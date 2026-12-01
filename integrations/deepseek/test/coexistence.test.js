@@ -7,7 +7,8 @@ import { CHAT_PREFIX } from "../lib/channel.js"
 // Issue #164: another plugin steers the same DSH agent and starts its turns. The producers are independent: they share no
 // protocol and have no priority. The real lifecycle and the real native half run over a double that models one agent with two
 // producers: a steer enters the inbox, an idle agent starts a turn and claims the inbox before `steer` returns, and a running
-// one claims it at its next step. The worker double keeps the ledger's rule (agent_chat/deliveries.py).
+// one claims it at its next step. A maintenance task refuses another one, and a steer inside it wakes the agent when it ends.
+// The worker double keeps the ledger's rule (agent_chat/deliveries.py).
 const config = {
   chatEnabled: true, directory: "/tmp/agent-chat-state", serverOrigin: "https://chat.example",
   hostToken: "synthetic-host-token", python: "/usr/bin/python3",
@@ -94,6 +95,7 @@ async function session(on = {}) {
   const inserted = [] // a foreign plugin's listeners on agent/inbox/inserted
   let delivery = null
   let claimed = 0
+  let task = null // the maintenance task that owns the agent: { wake }
   const agent = {
     id: "native-1", status: "idle", session: { id: "native-1", header: {} },
     inbox: {
@@ -111,7 +113,13 @@ async function session(on = {}) {
       agent.inbox.nextStep.push(message)
       delivery.onInserted(message)
       for (const fn of inserted.splice(0)) fn(message)
-      if (agent.status === "idle") { agent.status = "running"; native.step() }
+      if (task) task.wake = true
+      else if (agent.status === "idle") { agent.status = "running"; native.step() }
+    },
+    runMaintenance(job) {
+      if (task || agent.status !== "idle") throw new Error("the agent already has active work")
+      task = { wake: false }
+      return (async () => { try { return await job() } finally { native.endMaintenance() } })()
     },
   }
   const native = {
@@ -121,6 +129,11 @@ async function session(on = {}) {
     // DSH's `agent.inject`: the item waits for the next step of a turn that something else starts, and nothing wakes the agent.
     park(message) { agent.inbox.nextStep.push(message); delivery.onInserted(message) },
     start() { agent.status = "running" },
+    endMaintenance() {
+      const { wake } = task
+      task = null
+      if (wake && agent.status === "idle" && agent.inbox.nextStep.length) { native.start(); native.step() }
+    },
     // The running agent's next step claims the inbox.
     step() {
       for (const message of agent.inbox.nextStep.splice(0, native.limit)) { claimed += 1; transcript.push(message); delivery.onClaimed(message) }
@@ -334,13 +347,17 @@ test("the foreign plugin takes this package's message out of the inbox with no e
   await s.quiet()
 })
 
-test("maintenance that another plugin runs parks the steer: it is taken back at once, deferred busy, and the batch is handed once afterwards", async () => {
+test("maintenance that another plugin runs refuses the steer: nothing enters the inbox, deferred busy, and the batch is handed once afterwards", async () => {
   const s = await session()
-  const steer = s.native.agent.steer
-  s.native.agent.steer = message => { s.native.agent.steer = steer; s.steered.push(message); s.native.agent.inbox.nextStep.push(message) } // idle still
+  let end
+  const maintenance = s.native.agent.runMaintenance(() => new Promise(resolve => { end = resolve }))
   await s.lifecycle.poll()
   assert.deepEqual(s.books.settled, [{ outcome: "deferred", reason: "busy" }])
-  assert.deepEqual(s.native.agent.inbox.nextStep, [], "nothing is left to start a run after the maintenance")
+  assert.deepEqual(s.steered, [], "nothing was steered into the task")
+  assert.deepEqual(s.native.agent.inbox.nextStep, [])
+  end()
+  await maintenance
+  assert.equal(s.native.agent.status, "idle", "no turn follows the task")
   await s.lifecycle.poll()
   assert.deepEqual(s.books.settled, [{ outcome: "deferred", reason: "busy" }, HANDED])
   assert.equal(s.ours().length, 1)

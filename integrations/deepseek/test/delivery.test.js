@@ -28,6 +28,7 @@ function fakeAgent({ status = "idle", removeResult = true, removeThrows = false,
       if (throwSteer) throw new Error("native steer refused")
       if (runningAfterSteer) agent.status = "running"
     },
+    runMaintenance: async task => await task(),
   }
   return { agent, steers, removed }
 }
@@ -165,7 +166,7 @@ test("a steer throw with a failed removal is uncertain, never replayed", async (
   assert.deepEqual(result, { outcome: "uncertain", reason: "transport_ambiguous" })
 })
 
-test("a steer that leaves the agent idle is a maintenance park, retracted", async () => {
+test("a steer that leaves the agent idle is retracted: no turn started", async () => {
   const fake = setup({ runningAfterSteer: false })
   fake.delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
   const result = await fake.delivery.deliver({ content: "notice", attemptId: ATTEMPT }, DEADLINE)
@@ -415,10 +416,14 @@ test("peek never latches, warns or fences: a state it cannot read is unknown and
 //   steer(item)       appends to nextStep, then wakes the agent. An idle agent runs: its first step claims all of nextStep in
 //                     order, then one item of nextTurn, with one claim event for each, before steer returns. A maintenance task
 //                     parks the item instead: the status stays idle, and the task keeps the wake request.
+//   runMaintenance(t) throws while a turn or another task owns the agent. Else it calls `t` at once, and the task ends when its
+//                     promise settles, which a synchronous throw of `t` does inside the call.
 //   inbox.remove(id)  removes that one item from either list and fires its discard event.
 //   endMaintenance()  the task ends: with a wake requested and anything parked, the agent runs.
-// `turns` lists the ids that the first step of each turn claimed, in claim order.
-function dshAgent({ maintenance = false, throwsAfterInsert = false } = {}) {
+// `turns` lists the ids that the first step of each turn claimed, in claim order. `maintenance` starts the double inside a task
+// of another plugin, `lateRelease` ends a task one turn of the event loop after its promise settled, and `lateTask` calls the
+// task only then: neither is what the source does.
+function dshAgent({ maintenance = false, throwsAfterInsert = false, lateRelease = false, lateTask = false } = {}) {
   const events = { inserted() {}, claimed() {}, discarded() {} } // what the extension routes to the delivery
   const steers = []
   const discards = []
@@ -434,10 +439,29 @@ function dshAgent({ maintenance = false, throwsAfterInsert = false } = {}) {
     turns.push(claimed.map(message => message.id))
     for (const message of claimed) events.claimed(message)
   }
+  const endMaintenance = () => {
+    phase = "idle"
+    const asked = wakeRequested
+    wakeRequested = false
+    if (asked && agent.inbox.nextStep.length + agent.inbox.nextTurn.length > 0) wake()
+  }
   const agent = {
     id: "native-1",
     get status() { return phase === "running" ? "running" : "idle" },
     session: { id: "native-1", header: {} },
+    runMaintenance(task) {
+      if (phase !== "idle") throw new Error('agent "native-1" already has active work')
+      phase = "maintenance"
+      return (async () => {
+        try {
+          if (lateTask) await later()
+          return await task(new AbortController().signal)
+        } finally {
+          if (lateRelease) await later()
+          endMaintenance()
+        }
+      })()
+    },
     inbox: {
       nextStep: [],
       nextTurn: [],
@@ -461,16 +485,9 @@ function dshAgent({ maintenance = false, throwsAfterInsert = false } = {}) {
       wake()
     },
   }
-  return {
-    agent, events, steers, discards, turns,
-    endMaintenance() {
-      phase = "idle"
-      const asked = wakeRequested
-      wakeRequested = false
-      if (asked && agent.inbox.nextStep.length + agent.inbox.nextTurn.length > 0) wake()
-    },
-  }
+  return { agent, events, steers, discards, turns, endMaintenance, endTurn() { phase = "idle" } }
 }
+const later = () => new Promise(resolve => setImmediate(resolve))
 
 // The delivery under test, with the inbox events routed to it as the extension routes them, after a Web prompt.
 function dshSetup(agentOptions, ctxOptions, { prompted = true } = {}) {
@@ -713,19 +730,79 @@ test("peek and state agree with a parked notice, and peek with running keeps its
   }
 })
 
-test("a steer that a maintenance task holds is taken back by its own id: the parked notice stays in the inbox", async () => {
-  const { delivery, agent, steers, discards, turns, endMaintenance } = dshSetup({ maintenance: true })
+// DSH keeps a wake that a steer asked of a maintenance task, and no removal withdraws it. So a steer that lands in the task of
+// another plugin would make DSH run a turn for a parked notice alone, whether the notice came before the steer or after it.
+for (const [name, before, after] of [
+  ["a notice parked before the attempt", [planNotice("notice-off")], []],
+  ["a notice parked after the attempt", [], [planNotice("notice-off")]],
+  ["two notices around the attempt", [planNotice("notice-on", ENTERED)], [planNotice("notice-off")]],
+]) {
+  test(`a maintenance task of another plugin refuses the steer, with ${name}: nothing is parked, no turn follows the task, and a later attempt is handed`, async () => {
+    const { delivery, agent, steers, discards, turns, endMaintenance, events } = dshSetup({ maintenance: true })
+    const inserted = []
+    const route = events.inserted
+    for (const notice of before) agent.inject(notice)
+    events.inserted = message => { inserted.push(message.id); return route(message) }
+    assert.equal(delivery.state(), null, "the task reads idle")
+    assert.deepEqual(await deliverNow(delivery), { outcome: "deferred", reason: "busy" })
+    assert.deepEqual([steers, inserted, discards, turns], [[], [], [], []], "nothing was steered, inserted or removed")
+    for (const notice of after) agent.inject(notice)
+    endMaintenance()
+    await later()
+    assert.deepEqual(turns, [], "no turn runs for the notice alone")
+    assert.deepEqual(ids(agent.inbox.nextStep), ids([...before, ...after]))
+    const next = await delivery.deliver({ content: "notice", attemptId: ATTEMPT.replace("4", "5") }, DEADLINE)
+    assert.deepEqual(next, { outcome: "handed", reason: null })
+    assert.deepEqual(turns, [[...ids([...before, ...after]), steers[0].id]])
+  })
+}
+
+test("the steer, its turn and its claim are one synchronous block: no stop or disposal can come between them", async () => {
+  for (const interrupt of [delivery => delivery.disable(), delivery => delivery.dispose(), delivery => delivery.onTurnEnd({ kind: "aborted", reason: { kind: "user" } })]) {
+    const { delivery, agent, steers, turns } = dshSetup()
+    agent.inject(planNotice("notice-off"))
+    const result = deliverNow(delivery)
+    assert.deepEqual(turns, [["notice-off", steers[0].id]], "the turn runs before the call returns")
+    interrupt(delivery)
+    assert.deepEqual(await result, { outcome: "handed", reason: null })
+  }
+})
+
+test("another plugin can run its own maintenance as soon as the turn of the steer ends", async () => {
+  const { delivery, agent, endTurn } = dshSetup()
+  assert.deepEqual(await deliverNow(delivery), { outcome: "handed", reason: null })
+  endTurn()
+  assert.equal(await agent.runMaintenance(() => Promise.resolve("done")), "done")
+})
+
+test("a harness that releases the task after its promise settled still hands the message, once", async () => {
+  const { delivery, agent, steers, discards, turns } = dshSetup({ lateRelease: true })
+  agent.inject(planNotice("notice-off"))
+  assert.deepEqual(await deliverNow(delivery), { outcome: "handed", reason: null })
+  assert.equal(steers.length, 1)
+  assert.deepEqual(discards, [])
+  assert.deepEqual(turns, [["notice-off", steers[0].id]])
+})
+
+test("a task that the harness calls after the attempt was settled steers nothing", async () => {
+  const { delivery, agent, steers, turns } = dshSetup({ lateTask: true })
   agent.inject(planNotice("notice-off"))
   assert.deepEqual(await deliverNow(delivery), { outcome: "deferred", reason: "busy" })
-  assert.equal(steers.length, 1, "the agent read idle and the notice is not work, so the steer was made")
-  assert.deepEqual(discards, [steers[0].id], "only the steer was removed")
-  assert.deepEqual(ids(agent.inbox.nextStep), ["notice-off"], "the notice is still parked")
-  assert.deepEqual(turns, [])
-  // What DSH does next, from its source: the steer asked the maintenance task for a wake, and the removal does not withdraw
-  // it, so when the task ends the agent runs for what is still parked, which is the notice alone. With an empty inbox, as
-  // before a notice counted as ready, no turn followed.
-  endMaintenance()
-  assert.deepEqual(turns, [["notice-off"]])
+  await later()
+  await later()
+  assert.deepEqual([steers, turns], [[], []])
+  assert.deepEqual(ids(agent.inbox.nextStep), ["notice-off"])
+})
+
+test("an agent without runMaintenance cannot be classified: chat stops for it with one warning, and nothing is steered", async () => {
+  for (const change of [agent => { delete agent.runMaintenance }, agent => Object.defineProperty(agent, "runMaintenance", { get() { throw new Error("unreadable") } })]) {
+    const { delivery, agent, steers, warnings } = dshSetup()
+    change(agent)
+    assert.deepEqual(await deliverNow(delivery), { outcome: "deferred", reason: "unknown" })
+    assert.equal(steers.length, 0)
+    assert.equal(warnings.length, 1)
+    assert.equal(delivery.state(), "stopped")
+  }
 })
 
 test("a steer that throws after it was parked is removed by its own id: the notice stays, and the attempt fails", async () => {

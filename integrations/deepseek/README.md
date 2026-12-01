@@ -168,16 +168,22 @@ fits on `cli` fits on every route.
   reported only from the `agent/inbox/claimed` event for that message id.
 - **The fence.** Before steering, the plugin checks the refused states, `status
   === 'idle'`, an empty `nextTurn` and a `nextStep` that is empty or holds only
-  DSH's own Plan Mode notices. After steering it checks that the agent is
-  `running`. If the steer throws or the agent is not running, the item is
-  removed from the inbox by its message id, and a parked notice stays there. The
-  attempt is then reported `failed` after
-  a throw and `deferred` `unknown` after a status that cannot be read or is not
-  one of the two. Both count toward the batch's three counted attempts. After an
-  `idle` status it is reported `deferred` `busy`, which does not count. A failed
-  removal, or a claim that already happened, is `uncertain` and is never
-  replayed. An idle status alone is not enough: a maintenance task also reads
-  `idle`, and the post-check is what retracts the parked item.
+  DSH's own Plan Mode notices. An idle status alone is not enough, because a
+  maintenance task also reads `idle`: a steer made then is only parked, and it
+  leaves that task a wake that no removal withdraws. So the steer is made inside
+  `agent.runMaintenance`, which takes the agent's true idle phase or throws while
+  a turn or another task owns the agent. After such a throw nothing was parked
+  and no wake was asked for, and the attempt is reported `deferred` `busy`, which
+  does not count. Inside, the task ends at once, so DSH starts the turn that
+  claims the message before the call returns. After it the plugin checks that
+  the agent is `running`. If the steer throws or the agent is not running, the
+  item is removed from the inbox by its message id, and a parked notice stays
+  there. The attempt is then reported `failed` after a throw and `deferred`
+  `unknown` after a status that cannot be read or is not one of the two. Both
+  count toward the batch's three counted attempts. After an `idle` status it is
+  reported `deferred` `busy`. A failed removal, or a claim that already happened,
+  is `uncertain` and is never replayed. An agent without `runMaintenance` cannot
+  be classified: chat stops for it, as for an unreadable Plan Mode.
 - **Plan Mode.** Read from the client-visible `plan` projection
   (`ctx.sessionProjections.snapshot(agent.session, ["plan"]).values.plan`,
   `active || pending`). It is not read from the `planMode` service, which the
@@ -198,7 +204,8 @@ fits on `cli` fits on every route.
   An operator prompt, a `form: "notice"` item of another kind (DSH has several),
   an item that cannot be read and any `nextTurn` item keep the agent busy. Plan
   Mode still answers first: with it on, or a selection that waits, the state is
-  `plan` whatever is parked. The check runs again right before the steer.
+  `plan` whatever is parked. The check runs again right before the steer, and
+  the fence makes sure that no turn runs for a parked notice alone.
 - **Stop latch.** Every agent starts chat-stopped. Only an
   `agent/inbox/inserted` message with `source.kind === 'user'` and a non-empty
   `rpcId` (a Web prompt) clears it. A `turn/end` aborted by the user sets it. A
@@ -280,9 +287,11 @@ time, and an outcome is what the package asks the ledger for.
 - A foreign claim or discard event, even one with the same source and text,
   does not settle the delivery. Only the event for this delivery's id does,
   once.
-- A steer that a foreign turn or a maintenance task holds is taken back. When its
-  removal succeeds the package asks for `deferred`, and a later poll hands the
-  batch once. It asks for `deferred` too when the foreign plugin discards the
+- A maintenance task of another plugin refuses the steer: nothing enters the
+  inbox, the package asks for `deferred` `busy`, and a later poll hands the batch
+  once.
+- A steer that a foreign turn holds is taken back. When its removal succeeds the
+  package asks for `deferred`, and a later poll hands the batch once. It asks for `deferred` too when the foreign plugin discards the
   steer with its event.
 
 Limits:
@@ -310,15 +319,15 @@ Limits:
   [issue #208](https://github.com/mikomiel/agent-chat/issues/208). The rule has
   run only against doubles that follow the `0.2.2-rc.5` source. Leaving Plan
   Mode through the agent's own tool was not run.
-- **A parked notice during a maintenance task.** While DSH runs a maintenance
-  task, the agent's status reads `idle`, so a steer can be made and is then taken
-  back (`deferred` `busy`, which does not count). The steer has asked the task
-  for a wake, and the removal does not withdraw it. With a Plan Mode notice still
-  parked, the DSH source runs one model turn for that notice when the task ends.
-  The message is not shown twice, and its batch can be offered again under the
-  ledger's ordinary limits: the claim has spent a wake admission, the retry
-  backoff applies, and a message past the delivery age is no longer offered. The
-  plugin cannot read the maintenance phase.
+- **A maintenance task reads idle.** The plugin cannot read the maintenance phase,
+  so while DSH runs such a task the heartbeat reports `idle` and a poll can claim
+  a batch, which the fence then refuses (`deferred` `busy`). The batch can be
+  offered again under the ledger's ordinary limits: the claim has spent a wake
+  admission, the retry backoff applies, and a message past the delivery age is no
+  longer offered.
+- **The steer through `runMaintenance` is untested live.** It follows the
+  `0.2.2-rc.1` and `0.2.2-rc.5` sources, and the tests run it against doubles of
+  them.
 - **A switch of Plan Mode between turns is published with the next heartbeat.**
   DSH fires no agent event for it, and the server offers nothing while the last
   heartbeat that it took reported Plan Mode. So after `/plan off` a question
@@ -372,8 +381,8 @@ the rejoin policy pinned to `agent_chat/models.py`, lifecycle delivery and
 settlement with doubles, the shared notice vectors, the claim packing for bodies
 mode, and the delivery fence
 (claim, steer throw, retraction, discard, Plan Mode, DSH's parked Plan Mode
-notice, unreadable projections, mute, expired reservation, throwing native call
-and disposal), and sender
+notice, a maintenance task, unreadable projections, mute, expired reservation,
+throwing native call and disposal), and sender
 receipts: the offer rules, the `agent/pre-step` append, the output-time check
 (mute, age, Plan Mode), the confirmation and the mark, one request per pass, the
 read of the native state that latches nothing, and that a delivery and the

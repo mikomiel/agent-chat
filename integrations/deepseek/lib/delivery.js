@@ -1,17 +1,21 @@
 // The DSH native half of one Agent Chat lifecycle: eligibility, the stop latch,
 // Plan Mode, the optional native title and the delivery fence.
 //
-// THE FENCE. JavaScript is single-threaded and `steer` flips the agent to
-// `running` and claims the inbox before it returns, so one synchronous block
-// can check, steer and re-check:
+// THE FENCE. JavaScript is single-threaded, so one synchronous block can check
+// and steer:
 //   1. refused states clear, status idle, nextTurn empty, nextStep empty or holding
 //      only DSH's own Plan Mode notices (`isPlanModeNotice`);
-//   2. agent.steer with source `plugin:agent-chat` and a metadata-only payload;
-//   3. post-check: status running, or the claim event for that id has fired;
+//   2. agent.runMaintenance takes DSH's true idle phase, and inside it agent.steer
+//      parks one message with source `plugin:agent-chat` and a metadata-only
+//      payload. The task ends at once, and DSH then runs the turn that claims it;
+//   3. post-check, once the task has ended: status running, or the claim event for
+//      that id has fired;
 //   4. otherwise agent.inbox.remove(id) and report deferred.
 // `handed` comes only from the `agent/inbox/claimed` event for that message id.
-// Idle status alone is not enough: `runMaintenance` reads `idle`, so a steer
-// then parks and starts a surprise run after maintenance.
+// Idle status alone is not enough: another maintenance task reads `idle` too. A
+// steer made then is only parked, and it leaves the task a wake that no removal
+// withdraws, so DSH would run a turn for a parked notice alone. `runMaintenance`
+// throws before anything is parked while a turn or another task owns the agent.
 //
 // Plan Mode is read from the client-visible `plan` projection, never from the
 // `planMode` service: the Standard preset mounts that service in an isolated
@@ -22,6 +26,7 @@ import { CHAT_PREFIX, MAX_CONTEXT_BYTES } from "./channel.js"
 
 export const CHAT_SOURCE_KIND = "plugin:agent-chat"
 const HANDOFF_TIMEOUT_MS = 5000
+const RELEASED = new Error("the steer is parked") // ends the admission task; nothing failed
 const MAX_ATTEMPTS = 128
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const BIDI = /[\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
@@ -161,6 +166,7 @@ export function createDelivery(ctx, agent, {
       if (!["idle", "running"].includes(status) || !Array.isArray(nextStep) || !Array.isArray(nextTurn)) {
         throw new Error("agent state unclassifiable")
       }
+      if (typeof agent.runMaintenance !== "function") throw new Error("agent.runMaintenance unavailable")
       if (status === "running" || pending || nextTurn.length > 0 || !onlyPlanModeNotices(nextStep)) return { reason: "busy" }
       return { reason: null }
     } catch (error) {
@@ -263,33 +269,47 @@ export function createDelivery(ctx, agent, {
     attempts.set(attemptId, deadline)
 
     // From here to the end of the executor nothing awaits. `state` above is the
-    // pre-check; the post-check below shares this synchronous block.
+    // pre-check, and the steer shares its synchronous block.
     return new Promise(resolve => {
       const record = { id: randomUUID(), resolve, timer: null }
-      // Armed BEFORE steer: the claim event fires inside the call.
+      // Set BEFORE the steer: the claim event fires inside the call.
       pending = record
-      let threw = false
-      try {
-        agent.steer({
-          id: record.id,
-          role: "user",
-          source: { kind: CHAT_SOURCE_KIND },
-          content: [{ type: "text", text: CHAT_PREFIX + content }],
-        })
-      } catch { threw = true }
-      if (pending !== record) return // claimed (handed) or discarded inside the call
-      // A steer that throws is not a session that is busy: the server counts `failed`,
-      // so a harness that always refuses ends the batch's attempts.
-      if (threw) { retract("native_unavailable", "failed"); return }
-      let status = null
-      try { status = agent.status } catch { /* unreadable, so not a state this package knows */ }
-      if (status !== "running") { // `idle` is a maintenance task or any other non-start
-        retract(status === "idle" ? "busy" : "unknown")
-        return
+      const message = {
+        id: record.id,
+        role: "user",
+        source: { kind: CHAT_SOURCE_KIND },
+        content: [{ type: "text", text: CHAT_PREFIX + content }],
       }
-      // Running but not yet claimed: wait for the claim event, bounded.
-      record.timer = setTimeoutImpl(() => { if (pending === record) retract("busy") },
-        Math.max(0, Math.min(HANDOFF_TIMEOUT_MS, deadline - now())))
+      let entered = false
+      let threw = false
+      let task
+      try {
+        task = agent.runMaintenance(() => {
+          if (pending !== record) throw RELEASED // not called inside the call: the attempt is settled
+          entered = true
+          try { agent.steer(message) } catch { threw = true }
+          // A synchronous throw ends the task in this block: DSH releases the phase and starts the turn before
+          // `runMaintenance` returns, so no stop, fence or disposal can come between the steer and its turn.
+          throw RELEASED
+        })
+      } catch { /* a turn or another maintenance task owns the agent, unless the task was entered */ }
+      if (pending === record) {
+        // Not entered: nothing was parked, and no wake was asked for.
+        if (!entered) finish("deferred", "busy")
+        // A steer that throws is not a session that is busy: the server counts `failed`,
+        // so a harness that always refuses ends the batch's attempts.
+        else if (threw) retract("native_unavailable", "failed")
+        // Not claimed inside the call: wait for the claim event, bounded.
+        else record.timer = setTimeoutImpl(() => { if (pending === record) retract("busy") },
+          Math.max(0, Math.min(HANDOFF_TIMEOUT_MS, deadline - now())))
+      }
+      const check = () => {
+        if (pending !== record) return // claimed (handed), discarded or taken back
+        let status = null
+        try { status = agent.status } catch { /* unreadable, so not a state this package knows */ }
+        if (status !== "running") retract(status === "idle" ? "busy" : "unknown") // `idle`: no turn started
+      }
+      Promise.resolve(task).then(check, check)
     })
   }
 

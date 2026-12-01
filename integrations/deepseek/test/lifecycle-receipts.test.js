@@ -756,6 +756,7 @@ async function realSession({ rows = [] } = {}) {
     get status() { return world.status },
     inbox: { nextStep: [], nextTurn: [], remove: () => true },
     steer(message) { steered.push(message); world.status = "running"; delivery.onClaimed(message) },
+    runMaintenance: async task => await task(),
   }
   const ctx = {
     agents: { get: id => (id === agent.id ? agent : undefined) },

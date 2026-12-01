@@ -1007,6 +1007,22 @@ A package's receipts pass MUST send at most one receipts request: the mark that 
 - **WHEN** the package takes back its steer, because the steer threw or the agent did not run
 - **THEN** only the steer is removed, by its own message id, and the notice stays in the inbox
 
+### Requirement: `deepseek` steers only from DSH's true idle phase
+`deepseek` MUST make the steer of a delivery inside `agent.runMaintenance`, and MUST end that task in the same synchronous block, so that the turn of the steer starts before the call returns. When `runMaintenance` throws before it calls the task, the package MUST steer nothing and MUST ask for `deferred`, with reason `busy`. An agent that has no `runMaintenance` MUST be an agent whose state cannot be classified.
+
+#### Scenario: A maintenance task of another plugin runs
+- **WHEN** a delivery is claimed for an agent whose status reads idle while a maintenance task of another plugin owns it, with or without a Plan Mode notice parked before or after the attempt
+- **THEN** nothing enters the inbox and no wake is left to the task, so no turn runs for a parked notice alone when the task ends
+- **AND** the attempt settles `deferred`, with reason `busy`, and a later poll can hand the batch while the ledger still offers it
+
+#### Scenario: A stop, a disposal or a fence beside a steer
+- **WHEN** chat is stopped, disabled or disposed right after the package called `runMaintenance` for an idle agent
+- **THEN** the turn has already claimed the message and the notices parked before it, and the attempt settles `handed`
+
+#### Scenario: A harness that calls the task late
+- **WHEN** `runMaintenance` returns before it calls the task
+- **THEN** the attempt settles `deferred`, with reason `busy`, and the task steers nothing when it is called
+
 ### Requirement: A receipts request gives way to every other request
 A package MUST end a receipts request in flight with the worker's cancel when a heartbeat, a state report, a delivery poll or a claim falls due, MUST repeat the cancel every few milliseconds until that request answers, and MUST send no receipts request while one of them is due. A hook MUST NOT skip its claim because a receipts request is in flight. Client-side only: the first request after a cancel can wait up to 3 s for a server lock and then be refused.
 
