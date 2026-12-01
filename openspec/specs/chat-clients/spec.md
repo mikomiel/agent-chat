@@ -852,7 +852,7 @@ The caller MUST pass `bound`, the UTF-8 bytes it may send, with its own prefix a
 - **THEN** the renderer returns nothing
 
 ### Requirement: A batch with no notice is deferred, never partly delivered
-A package MUST settle a batch for which the renderer returns nothing as `deferred` with reason `offline`, and MUST NOT send a partial or metadata notice in its place. When a notice fits only beside a binding without its receipts sentence, the package MUST send that binding with it and MUST NOT defer the batch. A hook that still has to show the binding MUST NOT claim a batch that is not certain to fit beside it (see the next requirement).
+A package MUST settle a batch for which the renderer returns nothing as `deferred` with reason `offline`, and MUST NOT send a partial or metadata notice in its place. When the notice of a claimed batch fits only beside a binding without its receipts sentence, the package MUST send that binding with it and MUST NOT defer the batch. A hook that still has to show the binding MUST NOT claim a batch that is not certain to fit beside it (see the next requirement).
 
 #### Scenario: The renderer returns nothing
 - **WHEN** a claimed batch has a message that fails its pattern, or a batch that does not fit at cap 0
@@ -901,7 +901,7 @@ A `claude-code` or `codex` hook that still has to show the binding MUST check, b
 - **THEN** the package settles the batch as `deferred` with reason `offline`, as before
 
 ### Requirement: A package claims the longest prefix that one notice is estimated to carry
-Before the claim, the package MUST take the longest prefix of the pending candidates, and at least one, whose estimated rendering fits `bound`. The estimate MUST budget the widest header, markers and pointer for each message and 3 rendered bytes for each stored body byte, up to the body cap. It MUST claim a retry batch, or a batch for which the server reported no sizes, whole. A missing or invalid size MUST count as a full body.
+Before the claim, the package MUST take the longest prefix of the pending candidates, and at least one, whose estimated rendering fits `bound`. The estimate MUST budget the widest header, markers and pointer for each message and 3 rendered bytes for each stored body byte, up to the body cap. If it claims a retry batch, or a batch for which the server reported no sizes, it MUST claim the whole batch. A check that refuses a claim because the batch is not certain to fit takes precedence. A missing or invalid size MUST count as a full body.
 
 #### Scenario: More candidates than one notice is estimated to carry
 - **WHEN** `pending` reports more candidates, with sizes, than the estimate says fit `bound`
@@ -909,7 +909,7 @@ Before the claim, the package MUST take the longest prefix of the pending candid
 - **AND** when the selected prefix fits the estimate and every claimed body renders within 3 bytes for each stored byte, the halving step cuts none of them
 
 #### Scenario: A retry batch or a reply without sizes
-- **WHEN** `pending` marks the batch as a retry, or reports no sizes
+- **WHEN** `pending` marks the batch as a retry, or reports no sizes, and no check before the claim refuses it
 - **THEN** the package claims every candidate, because the server refuses any other set for a stored batch
 - **AND** the renderer cuts bodies as far as `bound` needs
 

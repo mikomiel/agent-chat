@@ -654,8 +654,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         // more room, handles the batch when it is still offered. A hook with no announcement to show claims as before: in bodies mode always
         // (a notice that then does not fit settles the batch deferred), in metadata mode when the widest rendering fits.
         // A wake claims the ids packed for that hook when renderWake fits them at their widest, and it does not ask whether
-        // that hook would claim them beside its announcement: a batch that a wake claims and then defers is offered again
-        // whole, as a retry, and a hook with the binding confirmed must be able to deliver it with bodies. A retry batch it
+        // that hook would claim them beside its announcement: a batch that a wake claims and then defers is whole, as a retry,
+        // when it is offered again, and a hook with the binding confirmed must be able to deliver it with bodies. A retry batch it
         // claims whole or not at all, as a hook does: the server refuses any other set for it.
         const packed = sizing
           ? packCandidates({ messages: ids, sizes: candidates.sizes, retry: candidates.retry }, { joined, python: config.python, bound, route: config.toolRoute })

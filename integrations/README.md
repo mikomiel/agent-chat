@@ -351,7 +351,8 @@ Such a batch can wait one hook for a binding that it would have fitted beside. O
 wait for that reason, a stored retry batch for example. `packCandidates` picks a fresh batch with sizes by the same
 widest frame, so two or more candidates that it picks always pass. No attempt is spent, and while the batch is
 still offered, the first hook that may claim after a confirmed write of the binding can deliver it. While no write is confirmed, each hook sends the binding alone
-again and the batch stays offered, until the core no longer offers it because of its age, as for any unclaimed message.
+again and leaves the batch unclaimed. The core offers it for as long as it would offer any unclaimed message: its age, an
+acknowledgement or another delivery can end that.
 
 Rule for a future package: read `toolRoute` with the same values and the same strict refusal, copy `shared/notice.js`
 as `lib/notice.js`, and take every route line from it. Do not add a second route key or route text of its own.

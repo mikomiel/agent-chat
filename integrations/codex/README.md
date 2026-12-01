@@ -466,8 +466,9 @@ sends its request: it does not wait for the worker to end its instance.
   that is claimed always renders; a larger batch is not claimed, and the poll
   waits 10 seconds. In bodies mode a wake packs its candidates for the hook that
   would arrive then, with the same sizes and announcement: a batch that a wake
-  claims and then defers is offered again whole, and a hook with the binding
-  confirmed must deliver it with its bodies. A retry batch is claimed whole or
+  claims and then defers is whole when it is offered again, and while it is
+  still offered, a hook with the binding confirmed must be able to deliver it
+  with its bodies. A retry batch is claimed whole or
   not at all, by a wake as by a hook. A wake carries no binding, so it does not
   ask whether the packed batch is certain to fit beside one: it can claim a
   retry batch that a hook with the binding still to show would leave.
