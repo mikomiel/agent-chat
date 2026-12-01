@@ -797,7 +797,8 @@ for wake producers and no coordination file. The shared rule, with what a lost r
 - A foreign item, in a turn of its own or steered into this package's turn,
   does not confirm the wake. Only the exact client id does.
 - A foreign turn that ended before the fence ran, with nothing else queued
-  ahead, leaves this package's turn dispatched: it settles `handed`, once.
+  ahead, leaves this package's turn dispatched: it settles `handed`, once, when
+  the confirmation finds its item.
 
 Limits:
 

@@ -1266,13 +1266,13 @@ The README of the OpenCode package MUST state each limit named in the scenario b
 Another extension, plugin or hook may wake or steer the same session. The producers are independent: they have no priority, no shared protocol and no coordination file, and a package has no configuration for wake producers. A package MUST NOT give an attempt more than one outcome, MUST report `handed` only for its own proof, and MUST deliver nothing while it reports Plan Mode. An attempt that a package can no longer settle is left to the server. A wake MAY be deferred to a later hook, poll or wake. The README of each package MUST state the limits of running beside another producer.
 
 #### Scenario: A foreign turn before the hand-over
-- **WHEN** the last check of an idle hand-over, after the claim and before the package has written, sent, steered or queued anything, sees that another producer started a turn or steered the session, or a `codex` fence finds the queued turn of the wake still behind other work
+- **WHEN** the last check of an idle hand-over, after the claim and before the package has written, sent, steered or queued anything, classifies the session as busy because another producer started a turn or steered it, or a `codex` fence finds the queued turn of the wake still behind other work
 - **THEN** the package writes, sends, steers or queues nothing, or the `codex` fence deletes the queued turn, and the claim settles `deferred`, with reason `busy`
 - **AND** after the backoff of the ledger a later hook, poll or wake that may deliver hands the batch once, while an attempt of the batch is left
 - **AND** foreign work that the package cannot see at that check does not change the hand-over
 
 #### Scenario: Plan Mode starts while a claim is out
-- **WHEN** Plan Mode starts after the claim of a `claude-code`, `pi` or `deepseek` delivery, and the last check before the package writes, sends or steers sees it
+- **WHEN** Plan Mode starts after the claim of a `claude-code`, `pi` or `deepseek` delivery, and the last check before the package writes, sends or steers sees it, whether or not another producer's turn runs
 - **THEN** the package settles the claim `deferred`, with reason `plan`, and shows nothing
 
 #### Scenario: A foreign event of a similar shape
