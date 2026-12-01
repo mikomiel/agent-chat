@@ -350,8 +350,8 @@ A frame whose body is whole has no pointer line, so a batch of short bodies can 
 Such a batch can wait one hook for a binding that it would have fitted beside. Only a batch that is claimed whole can
 wait for that reason, a stored retry batch for example. `packCandidates` picks a fresh batch with sizes by the same
 widest frame, so two or more candidates that it picks always pass. No attempt is spent, and while the batch is
-still offered, the first hook that may claim after a confirmed write of the binding can deliver it. While no write is confirmed, each hook sends the binding alone
-again and leaves the batch unclaimed. The core offers it for as long as it would offer any unclaimed message: its age, an
+still offered, the first hook that may claim after a confirmed write of the binding can deliver it. While no write is confirmed, each hook sends the binding
+again, and leaves the batch unclaimed as long as what it is offered is not certain to fit. The core offers it for as long as it would offer any unclaimed message: its age, an
 acknowledgement or another delivery can end that.
 
 Rule for a future package: read `toolRoute` with the same values and the same strict refusal, copy `shared/notice.js`

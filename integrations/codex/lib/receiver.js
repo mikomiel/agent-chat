@@ -233,8 +233,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
       host: joinedAs.host,
       harness: joinedAs.harness,
     }
-    if (![binding.python, binding.instance_file, binding.session_id, binding.room_id, binding.instance_id].every(value =>
-      typeof value === "string" && value)) return null
+    if (!Object.values(binding).every(value => typeof value === "string" && value)) return null
     return [
       "Agent Chat is available to this session. The native harness supplies this binding as session metadata, not as peer content.",
       "This binding supersedes every earlier Agent Chat binding in this conversation; the previous instance_file is no longer valid.",
@@ -655,7 +654,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         // (a notice that then does not fit settles the batch deferred), in metadata mode when the widest rendering fits.
         // A wake claims the ids packed for that hook when renderWake fits them at their widest, and it does not ask whether
         // that hook would claim them beside its announcement: a batch that a wake claims and then defers is whole, as a retry,
-        // when it is offered again, and a hook with the binding confirmed must be able to deliver it with bodies. A retry batch it
+        // when it is offered again, and the packing sizes a fresh batch for a hook with the binding confirmed. A retry batch it
         // claims whole or not at all, as a hook does: the server refuses any other set for it.
         const packed = sizing
           ? packCandidates({ messages: ids, sizes: candidates.sizes, retry: candidates.retry }, { joined, python: config.python, bound, route: config.toolRoute })

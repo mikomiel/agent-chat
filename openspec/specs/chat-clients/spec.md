@@ -43,7 +43,7 @@ After a successful join the adapter MUST expose `python`, `instance_file`, `room
 - **THEN** the package stops the worker, which ends the instance, and chat stays off with `CHAT_BINDING_TOO_LONG`
 
 #### Scenario: A join that lacks a field
-- **WHEN** the worker's join reply lacks `instance_file`, `room_id`, `session_id` or `instance_id`, or one of them is not a non-empty string
+- **WHEN** the worker's join reply lacks `instance_file`, `room_id`, `session_id`, `instance_id`, `host` or `harness`, or one of them is not a non-empty string
 - **THEN** the package stops the worker and chat stays off with `CHAT_PROTOCOL_INVALID`
 - **AND** a malformed success answer to the registration is no join reply: the worker reports `REQUEST_UNCERTAIN`, and the bounded rejoin applies. A refusal code that the client knows and that comes with its own HTTP status, such as `INSTANCE_LIMIT` with 429, is reported unchanged and keeps its own rule
 
@@ -888,12 +888,13 @@ A `claude-code` or `codex` hook that still has to show the binding MUST check, b
 
 #### Scenario: A binding write that is not confirmed
 - **WHEN** the write of the binding is not confirmed and the batch is not certain to fit beside it
-- **THEN** the next hook carries the binding again and still claims nothing
+- **THEN** a later hook that still has the binding to show, and whose candidates are not certain to fit beside it, carries the binding again and claims nothing
+- **AND** a later hook whose candidates are certain to fit beside it, because the offer changed, claims them, and one whose binding another hook's write has confirmed claims as a hook with no binding to show
 - **AND** while the batch is still offered, the first hook that is eligible to claim after a confirmed write handles it with no binding in front of it
 
 #### Scenario: A session start after a confirmed binding
 - **WHEN** a session start follows a confirmed binding and the write of its own binding is not confirmed
-- **THEN** the next hook carries the binding again and checks the fit again
+- **THEN** a later hook carries the binding again and checks the fit again, unless a write by a hook that arrived after that start has confirmed it
 - **AND** a receipt for a binding sent by a hook that arrived before that start does not count, and one for a hook that arrived after it does, also while the start still waits for the join
 
 #### Scenario: A hook with no binding to show

@@ -206,8 +206,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
       host: joinedAs.host,
       harness: joinedAs.harness,
     }
-    if (![binding.python, binding.instance_file, binding.session_id, binding.room_id, binding.instance_id].every(value =>
-      typeof value === "string" && value)) return null
+    if (!Object.values(binding).every(value => typeof value === "string" && value)) return null
     return [
       "Agent Chat is available to this session. The native harness supplies this binding as session metadata, not as peer content.",
       "This binding supersedes every earlier Agent Chat binding in this conversation; the previous instance_file is no longer valid.",

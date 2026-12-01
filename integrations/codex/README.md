@@ -465,11 +465,11 @@ sends its request: it does not wait for the worker to end its instance.
   claim is sized with the same renderer, on rows at their widest, so a batch
   that is claimed always renders; a larger batch is not claimed, and the poll
   waits 10 seconds. In bodies mode a wake packs its candidates for the hook that
-  would arrive then, with the same sizes and announcement: a batch that a wake
-  claims and then defers is whole when it is offered again, and while it is
-  still offered, a hook with the binding confirmed must be able to deliver it
-  with its bodies. A retry batch is claimed whole or
-  not at all, by a wake as by a hook. A wake carries no binding, so it does not
+  would arrive then, with the same sizes and announcement, because a batch that a
+  wake claims and then defers is whole when it is offered again. A retry batch is
+  claimed whole or not at all, by a wake as by a hook, and no packing sizes it: a
+  hook that claims it later hands it only when its notice fits, and 16 long bodies
+  of a batch stored in metadata mode can be more than a notice holds at body cap 0. A wake carries no binding, so it does not
   ask whether the packed batch is certain to fit beside one: it can claim a
   retry batch that a hook with the binding still to show would leave.
 - **Notice.** `lib/notice.js` is a byte-identical copy of the shared notice

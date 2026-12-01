@@ -228,6 +228,8 @@ test("a join whose own binding does not fit, or lacks a field, is ended at once 
   for (const [change, code] of [
     [joined => ({ ...joined, host: "h".repeat(MAX_BINDING_BYTES) }), "CHAT_BINDING_TOO_LONG"],
     [joined => ({ ...joined, instance_file: "" }), "CHAT_PROTOCOL_INVALID"],
+    ...["instance_file", "room_id", "session_id", "instance_id", "host", "harness"].flatMap(field => [undefined, 7].map(value =>
+      [joined => ({ ...joined, [field]: value }), "CHAT_PROTOCOL_INVALID"])),
   ]) {
     const double = workerDouble()
     const r = await rig({ start: (config, identity) => {
