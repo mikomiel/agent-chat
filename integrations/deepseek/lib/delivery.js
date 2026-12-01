@@ -5,17 +5,20 @@
 // and steer:
 //   1. refused states clear, status idle, nextTurn empty, nextStep empty or holding
 //      only DSH's own Plan Mode notices (`isPlanModeNotice`);
-//   2. agent.runMaintenance takes DSH's true idle phase, and inside it agent.steer
-//      parks one message with source `plugin:agent-chat` and a metadata-only
-//      payload. The task ends at once, and DSH then runs the turn that claims it;
-//   3. post-check, once the task has ended: status running, or the claim event for
-//      that id has fired;
+//   2. agent.runMaintenance takes DSH's true idle phase (`admit`), and inside it
+//      agent.steer parks one message with source `plugin:agent-chat` and a
+//      metadata-only payload. The task ends at once, and DSH then runs the turn
+//      that claims it;
+//   3. post-check: status running, or the claim event for that id has fired;
 //   4. otherwise agent.inbox.remove(id) and report deferred.
 // `handed` comes only from the `agent/inbox/claimed` event for that message id.
 // Idle status alone is not enough: another maintenance task reads `idle` too. A
 // steer made then is only parked, and it leaves the task a wake that no removal
 // withdraws, so DSH would run a turn for a parked notice alone. `runMaintenance`
 // throws before anything is parked while a turn or another task owns the agent.
+// A harness that calls a task late, or that still holds the phase after the call,
+// would open the same gap, so an empty task goes first and such a harness is
+// refused before anything is parked.
 //
 // Plan Mode is read from the client-visible `plan` projection, never from the
 // `planMode` service: the Standard preset mounts that service in an isolated
@@ -26,7 +29,7 @@ import { CHAT_PREFIX, MAX_CONTEXT_BYTES } from "./channel.js"
 
 export const CHAT_SOURCE_KIND = "plugin:agent-chat"
 const HANDOFF_TIMEOUT_MS = 5000
-const RELEASED = new Error("the steer is parked") // ends the admission task; nothing failed
+const RELEASED = new Error("the admission is over") // ends the task of `admit`; nothing failed
 const MAX_ATTEMPTS = 128
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const BIDI = /[\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
@@ -250,6 +253,36 @@ export function createDelivery(ctx, agent, {
     if (pending && message?.id === pending.id) finish("deferred", "stopped")
   }
 
+  // Run `step` in DSH's true idle phase. `entered`: it ran. `refused`: a turn or another maintenance task owns the agent, and
+  // nothing ran. `late`: DSH did not call it, against its contract. A synchronous throw ends the task in this block: DSH
+  // releases the phase, and starts the turn that `step` asked for, before `runMaintenance` returns.
+  function admit(step) {
+    let entered = false
+    let task
+    try {
+      task = agent.runMaintenance(() => {
+        entered = true
+        step()
+        throw RELEASED
+      })
+    } catch { return entered ? "entered" : "refused" }
+    Promise.resolve(task).catch(() => {}) // RELEASED
+    return entered ? "entered" : "late"
+  }
+
+  // Inside the task of `admit`, when the message left the inbox before the task ended: another plugin took it out in its
+  // `agent/inbox/inserted` listener, or the steer threw. DSH keeps the wake, and would run a turn for a parked notice alone.
+  // A cancel with the cause `disposed` ends this package's own task without the wake and leaves the inbox as it is. Anything
+  // else that is parked has its own claim on that turn.
+  function dropWake() {
+    try {
+      const { nextStep, nextTurn } = agent.inbox
+      if (agent.status === "idle" && nextTurn.length === 0 && onlyPlanModeNotices(nextStep)) {
+        agent.cancel({ kind: "disposed" }, { keepInbox: true })
+      }
+    } catch { /* DSH runs the turn */ }
+  }
+
   function sendChat(token, { content, attemptId, deadline, muted } = {}) {
     const settled = (outcome, reason) => Promise.resolve({ outcome, reason })
     if (disabled || closed) return settled("failed", "native_unavailable")
@@ -269,47 +302,42 @@ export function createDelivery(ctx, agent, {
     attempts.set(attemptId, deadline)
 
     // From here to the end of the executor nothing awaits. `state` above is the
-    // pre-check, and the steer shares its synchronous block.
+    // pre-check, and the steer and the post-check share its synchronous block.
+    // The empty task shows that the phase is free and that DSH calls a task at once.
+    const phase = admit(() => {})
+    if (phase !== "entered") return phase === "refused" ? settled("deferred", "busy") : settled("failed", "native_unavailable")
     return new Promise(resolve => {
       const record = { id: randomUUID(), resolve, timer: null }
       // Set BEFORE the steer: the claim event fires inside the call.
       pending = record
-      const message = {
-        id: record.id,
-        role: "user",
-        source: { kind: CHAT_SOURCE_KIND },
-        content: [{ type: "text", text: CHAT_PREFIX + content }],
+      const steered = admit(() => {
+        if (pending !== record) return // called late: the attempt is settled
+        try {
+          agent.steer({
+            id: record.id,
+            role: "user",
+            source: { kind: CHAT_SOURCE_KIND },
+            content: [{ type: "text", text: CHAT_PREFIX + content }],
+          })
+        } catch {
+          // A steer that throws is not a session that is busy: the server counts `failed`,
+          // so a harness that always refuses ends the batch's attempts.
+          if (pending === record) retract("native_unavailable", "failed")
+        }
+        if (pending !== record) dropWake()
+      })
+      if (pending !== record) return // claimed (handed), discarded or taken back inside the call
+      // The empty task still holds the phase, so a wake could come after a removal: nothing was parked.
+      if (steered !== "entered") { finish("failed", "native_unavailable"); return }
+      let status = null
+      try { status = agent.status } catch { /* unreadable, so not a state this package knows */ }
+      if (status !== "running") { // `idle`: no turn started
+        retract(status === "idle" ? "busy" : "unknown")
+        return
       }
-      let entered = false
-      let threw = false
-      let task
-      try {
-        task = agent.runMaintenance(() => {
-          if (pending !== record) throw RELEASED // not called inside the call: the attempt is settled
-          entered = true
-          try { agent.steer(message) } catch { threw = true }
-          // A synchronous throw ends the task in this block: DSH releases the phase and starts the turn before
-          // `runMaintenance` returns, so no stop, fence or disposal can come between the steer and its turn.
-          throw RELEASED
-        })
-      } catch { /* a turn or another maintenance task owns the agent, unless the task was entered */ }
-      if (pending === record) {
-        // Not entered: nothing was parked, and no wake was asked for.
-        if (!entered) finish("deferred", "busy")
-        // A steer that throws is not a session that is busy: the server counts `failed`,
-        // so a harness that always refuses ends the batch's attempts.
-        else if (threw) retract("native_unavailable", "failed")
-        // Not claimed inside the call: wait for the claim event, bounded.
-        else record.timer = setTimeoutImpl(() => { if (pending === record) retract("busy") },
-          Math.max(0, Math.min(HANDOFF_TIMEOUT_MS, deadline - now())))
-      }
-      const check = () => {
-        if (pending !== record) return // claimed (handed), discarded or taken back
-        let status = null
-        try { status = agent.status } catch { /* unreadable, so not a state this package knows */ }
-        if (status !== "running") retract(status === "idle" ? "busy" : "unknown") // `idle`: no turn started
-      }
-      Promise.resolve(task).then(check, check)
+      // Running but not yet claimed: wait for the claim event, bounded.
+      record.timer = setTimeoutImpl(() => { if (pending === record) retract("busy") },
+        Math.max(0, Math.min(HANDOFF_TIMEOUT_MS, deadline - now())))
     })
   }
 

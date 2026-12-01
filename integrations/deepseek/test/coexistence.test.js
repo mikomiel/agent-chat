@@ -7,7 +7,8 @@ import { CHAT_PREFIX } from "../lib/channel.js"
 // Issue #164: another plugin steers the same DSH agent and starts its turns. The producers are independent: they share no
 // protocol and have no priority. The real lifecycle and the real native half run over a double that models one agent with two
 // producers: a steer enters the inbox, an idle agent starts a turn and claims the inbox before `steer` returns, and a running
-// one claims it at its next step. A maintenance task refuses another one, and a steer inside it wakes the agent when it ends.
+// one claims it at its next step. A maintenance task refuses another one, and a steer inside it wakes the agent when it ends,
+// unless the task was cancelled with the cause `disposed`.
 // The worker double keeps the ledger's rule (agent_chat/deliveries.py).
 const config = {
   chatEnabled: true, directory: "/tmp/agent-chat-state", serverOrigin: "https://chat.example",
@@ -95,7 +96,7 @@ async function session(on = {}) {
   const inserted = [] // a foreign plugin's listeners on agent/inbox/inserted
   let delivery = null
   let claimed = 0
-  let task = null // the maintenance task that owns the agent: { wake }
+  let task = null // the maintenance task that owns the agent: { wake, disposed }
   const agent = {
     id: "native-1", status: "idle", session: { id: "native-1", header: {} },
     inbox: {
@@ -118,8 +119,12 @@ async function session(on = {}) {
     },
     runMaintenance(job) {
       if (task || agent.status !== "idle") throw new Error("the agent already has active work")
-      task = { wake: false }
+      task = { wake: false, disposed: false }
       return (async () => { try { return await job() } finally { native.endMaintenance() } })()
+    },
+    cancel(cause, { keepInbox }) {
+      assert.equal(keepInbox, true, "nothing that is parked is dropped")
+      if (task && cause.kind === "disposed") task.disposed = true
     },
   }
   const native = {
@@ -130,9 +135,9 @@ async function session(on = {}) {
     park(message) { agent.inbox.nextStep.push(message); delivery.onInserted(message) },
     start() { agent.status = "running" },
     endMaintenance() {
-      const { wake } = task
+      const { wake, disposed } = task
       task = null
-      if (wake && agent.status === "idle" && agent.inbox.nextStep.length) { native.start(); native.step() }
+      if (wake && !disposed && agent.status === "idle" && agent.inbox.nextStep.length) { native.start(); native.step() }
     },
     // The running agent's next step claims the inbox.
     step() {
@@ -373,6 +378,20 @@ const LEFT = "The user switched this session back to the default mode."
 const planNotice = (id, text) => ({ id, role: "user", source: { kind: "plan-mode", form: "notice", summary: text }, content: [{ type: "text", text }] })
 const operatorPrompt = native => native.foreign({ id: "prompt-1", source: { kind: "user", rpcId: "rpc-9" } })
 const tick = async (s, ms) => { s.intervals.find(timer => timer.ms === ms).fn(); await flush() }
+
+test("another plugin removes this package's message in its inserted listener with the notice parked: deferred, no turn for the notice alone, and the batch is handed once afterwards", async () => {
+  const s = await session()
+  s.native.park(planNotice("notice-off", LEFT))
+  s.native.onInserted(own => { assert.equal(s.native.agent.inbox.remove(own.id), true) })
+  await s.lifecycle.poll()
+  assert.deepEqual(s.books.settled, [{ outcome: "deferred", reason: "stopped" }])
+  assert.equal(s.native.agent.status, "idle")
+  assert.deepEqual(s.transcript, [], "nothing ran")
+  await s.lifecycle.poll()
+  assert.deepEqual(s.books.settled, [{ outcome: "deferred", reason: "stopped" }, HANDED])
+  assert.deepEqual(s.transcript.map(message => message.id), ["notice-off", s.steered[1].id])
+  await s.quiet()
+})
 
 test("Plan Mode and then `/plan off` with the notice parked: no claim in Plan Mode, and the first poll after the next heartbeat hands the batch, with no prompt", async () => {
   const s = await session()
