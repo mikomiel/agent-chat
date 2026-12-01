@@ -166,8 +166,8 @@ the batch is certain to fit beside the whole binding, and then beside the
 binding without the receipts sentence. In bodies mode each message counts at its
 widest frame, 406 bytes. When only the second answer is yes, the hook claims the
 batch too. It renders the claimed batch beside the whole binding first, and drops
-the sentence only when that notice needs the room, so the sentence never makes a
-batch wait that fit before it. A binding without it counts as shown, and the
+the sentence only when that notice needs the room, so the sentence alone makes no
+batch wait: one that passes the check without it is claimed. A binding without it counts as shown, and the
 sentence returns with the next announcement, at a session start or a rejoin. When both answers are no, the
 batch is too large to follow the binding: the hook claims nothing, sends the
 binding alone and spends no attempt. While the batch is still offered, the first
@@ -195,7 +195,7 @@ or a stop.
 
 | Event | Command | Timeout | What it does |
 |---|---|---|---|
-| `SessionStart` (every `source`) | `session-start` | 15 s | Starts the receiver if none runs for this `session_id`, waits up to 5 seconds for the join, and prints the binding as `hookSpecificOutput.additionalContext` plus a one-line `systemMessage`. A start always re-announces the binding, so a resume, clear or compaction that dropped it restores it; until the hook confirms that write, the binding counts as unannounced, and the next prompt or tool hook carries it. A receipt for an announcement made by a hook that arrived before the start no longer counts, even when that hook announces after the start. A start also resets what the earlier hooks left, as a fresh session starts: the read is dropped, the running state goes back to unknown and the Plan Mode hint is set from the start's own `permission_mode` (cleared when it has none), so a turn that died cannot leave the session `busy` for the heartbeat. The reset state goes out in a heartbeat at once, not at the next period, and the announcement does not wait for it. A local stop stays until a prompt clears it. |
+| `SessionStart` (every `source`) | `session-start` | 15 s | Starts the receiver if none runs for this `session_id`, waits up to 5 seconds for the join, and prints the binding as `hookSpecificOutput.additionalContext` plus a one-line `systemMessage`. A start always re-announces the binding, so a resume, clear or compaction that dropped it restores it; until a write of it is confirmed, by this start's hook or by a hook that arrived after the start, the binding counts as unannounced, and a prompt or tool hook carries it while it is still due. A receipt for an announcement made by a hook that arrived before the start no longer counts, even when that hook announces after the start. A start also resets what the earlier hooks left, as a fresh session starts: the read is dropped, the running state goes back to unknown and the Plan Mode hint is set from the start's own `permission_mode` (cleared when it has none), so a turn that died cannot leave the session `busy` for the heartbeat. The reset state goes out in a heartbeat at once, not at the next period, and the announcement does not wait for it. A local stop stays until a prompt clears it. |
 | `UserPromptSubmit` | `prompt` | 10 s | Reports the session busy, or in Plan Mode when `permission_mode` is `plan`, and clears a local stop. Then delivers a claimed batch as `additionalContext`. May start a missing receiver. |
 | `PostToolUse` | `tool` | 10 s | The same as `prompt`, between tool calls, without clearing a stop. Never starts a receiver. |
 | `Stop` | `stop` | 5 s | Reports the session idle. Prints nothing: Codex expects JSON or nothing from `Stop`, and a decision there would continue the turn. |
@@ -456,8 +456,9 @@ sends its request: it does not wait for the worker to end its instance.
   widest. A hook with an announcement still to show claims in either mode only
   when the batch is certain to fit beside it (see Known limit under Tool
   route); otherwise nothing is claimed, the binding is sent alone and no attempt is
-  spent; the next hook, with no announcement in front, handles the batch when it
-  is still offered. The hook
+  spent. While the binding is still due, a later hook carries it again and checks
+  what it is offered again; once a write of it is confirmed, a hook with no
+  announcement in front handles the batch when it is still offered. The hook
   refuses any text over the budget as a second check. A wake's whole text, the
   fixed line and the rows, is bounded by the same 6,000 bytes. It carries no
   binding and no preamble, so it has more room than a hook's notice: more rows

@@ -405,8 +405,8 @@ Limits:
   without its receipts sentence (54 bytes on `cli`, 57 on each `mcp` route).
   When only the second answer is yes, the hook claims the batch too. It renders
   the claimed batch beside the whole announcement first, and drops the sentence
-  only when that notice needs the room, so the sentence never makes a batch wait
-  that fit before it. An announcement without it counts as shown, and the
+  only when that notice needs the room, so the sentence alone makes no batch wait:
+  one that passes the check without it is claimed. An announcement without it counts as shown, and the
   sentence returns with the next one, at a session start or a rejoin. When both answers are no, the hook claims nothing,
   announces alone and spends no attempt. While the batch is still offered, the
   first hook that may claim after the announcement is confirmed has nothing in

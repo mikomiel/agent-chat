@@ -335,9 +335,9 @@ A hook that still has to show the binding shares its output cap with it, and the
 - The hook asks it for the messages that it would claim, first beside the whole binding and then beside the binding
   without the receipts sentence. When only the second answer is yes, the hook claims the batch. It renders the claimed
   batch beside the whole binding first, and drops the sentence only when that notice needs the room. So the sentence
-  never makes a batch wait that fit before it.
+  alone makes no batch wait: one that passes the check without it is claimed.
 - When both answers are no, the hook claims nothing and settles nothing: it sends the binding alone and spends no
-  attempt. While the batch is still offered, the first hook that may claim after the binding is confirmed has no binding
+  attempt. While the batch is still offered, the first hook that may claim after a write of the binding is confirmed has no binding
   in front of it, and hands it only when its notice fits; a wake can hand it before. The binding that counts is the one still to be shown right before the claim: a hook that waits for
   the candidates while another hook's write of the binding is confirmed claims as a hook with no binding to show.
   A session start drops the earlier confirmation, since a compaction may have removed the text, and a receipt for text

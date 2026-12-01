@@ -409,8 +409,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
           : ids
         // A hook that still has to announce the binding claims the batch only when batchFits says that it is certain to render
         // beside it: beside the whole announcement, or beside the one without the receipts sentence. Otherwise it claims
-        // nothing and the binding goes alone (see onTurn), so no attempt is spent; the next hook, with the binding confirmed and
-        // more room, handles the batch when it is still offered. A consumer with no announcement to show claims as before, and a notice that
+        // nothing and the binding goes alone (see onTurn), so no attempt is spent; a hook with the binding confirmed has more
+        // room and handles the batch when it is still offered. A consumer with no announcement to show claims as before, and a notice that
         // then does not fit settles the batch deferred.
         const fits = room => batchFits(claimIds.length, { joined, python: config.python, bound: room, bodies, route: config.toolRoute })
         if (announce && !fits(bound) && !fits(bareBound)) return false
