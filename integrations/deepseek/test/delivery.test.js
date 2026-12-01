@@ -166,11 +166,11 @@ test("a steer throw with a failed removal is uncertain, never replayed", async (
   assert.deepEqual(result, { outcome: "uncertain", reason: "transport_ambiguous" })
 })
 
-test("a steer that leaves the agent idle is retracted: no turn started", async () => {
+test("a steer that leaves the agent idle is retracted, which counts: no turn started", async () => {
   const fake = setup({ runningAfterSteer: false })
   fake.delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
   const result = await fake.delivery.deliver({ content: "notice", attemptId: ATTEMPT }, DEADLINE)
-  assert.deepEqual(result, { outcome: "deferred", reason: "busy" })
+  assert.deepEqual(result, { outcome: "failed", reason: "native_unavailable" })
   assert.equal(fake.removed.length, 1)
 })
 
@@ -423,9 +423,9 @@ test("peek never latches, warns or fences: a state it cannot read is unknown and
 //   inbox.remove(id)  removes that one item from either list and fires its discard event.
 //   endMaintenance()  the task ends: with a wake requested and anything parked, the agent runs.
 // `turns` lists the ids that the first step of each turn claimed, in claim order. `maintenance` starts the double inside a task
-// of another plugin, `lateRelease` ends a task one turn of the event loop late, and `lateFrom` is the number of the first task
-// that is called late: neither is what the source does.
-function dshAgent({ maintenance = false, throwsAfterInsert = false, lateRelease = false, lateFrom = Infinity } = {}) {
+// of another plugin, `lateRelease` ends a task one turn of the event loop late, `lateWake` does so only for a task that a wake
+// was asked of, and `lateFrom` is the number of the first task that is called late: none is what the source does.
+function dshAgent({ maintenance = false, throwsAfterInsert = false, lateRelease = false, lateWake = false, lateFrom = Infinity } = {}) {
   let tasks = 0
   const events = { inserted() {}, claimed() {}, discarded() {} } // what the extension routes to the delivery
   const steers = []
@@ -463,7 +463,7 @@ function dshAgent({ maintenance = false, throwsAfterInsert = false, lateRelease 
           if (tasks >= lateFrom) await later()
           return await task(new AbortController().signal)
         } finally {
-          if (lateRelease) await later()
+          if (lateRelease || (lateWake && wakeRequested)) await later()
           endMaintenance()
         }
       })()
@@ -802,6 +802,30 @@ for (const [name, timing] of [
   })
 }
 
+// Only the steer shows this timing: the empty task asks for no wake.
+test("a harness that still holds the phase of the steer's task after the call: the message is taken back, which counts, and no turn follows", async () => {
+  const { delivery, agent, steers, discards, turns } = dshSetup({ lateWake: true })
+  agent.inject(planNotice("notice-off"))
+  assert.deepEqual(await deliverNow(delivery), { outcome: "failed", reason: "native_unavailable" })
+  for (let count = 0; count < 4; count += 1) await later()
+  assert.deepEqual(discards, [steers[0].id])
+  assert.deepEqual(turns, [], "no turn runs for the notice alone")
+  assert.deepEqual(ids(agent.inbox.nextStep), ["notice-off"])
+})
+
+test("such a harness keeps the turn for an item that another plugin parked inside the steer", async () => {
+  const { delivery, agent, turns, events } = dshSetup({ lateWake: true })
+  agent.inject(planNotice("notice-off"))
+  const route = events.inserted
+  events.inserted = message => {
+    route(message)
+    if (message.source.kind === CHAT_SOURCE_KIND) agent.inject({ id: "foreign-1", source: { kind: "plugin:foreign" } })
+  }
+  assert.deepEqual(await deliverNow(delivery), { outcome: "failed", reason: "native_unavailable" })
+  await later()
+  assert.deepEqual(turns, [["notice-off", "foreign-1"]])
+})
+
 test("another plugin that takes the message out in its inserted listener leaves no turn for a parked notice", async () => {
   const { delivery, agent, steers, discards, turns, events } = dshSetup()
   agent.inject(planNotice("notice-off"))
@@ -815,6 +839,32 @@ test("another plugin that takes the message out in its inserted listener leaves 
   events.inserted = route
   assert.deepEqual(await delivery.deliver({ content: "notice", attemptId: ATTEMPT.replace("4", "5") }, DEADLINE), { outcome: "handed", reason: null })
   assert.deepEqual(turns, [["notice-off", steers[1].id]])
+})
+
+// A limit: DSH keeps the cause of the first cancel of an activity, and only `disposed` drops the wake.
+test("another plugin that first cancels the task as the user and then takes the message out: one outcome, and DSH runs the turn", async () => {
+  const { delivery, agent, steers, discards, turns, events } = dshSetup()
+  agent.inject(planNotice("notice-off"))
+  const route = events.inserted
+  events.inserted = message => {
+    route(message)
+    if (message.source.kind !== CHAT_SOURCE_KIND) return
+    agent.cancel({ kind: "user" }, { keepInbox: true })
+    agent.inbox.remove(message.id)
+  }
+  assert.deepEqual(await deliverNow(delivery), { outcome: "deferred", reason: "stopped" })
+  await later()
+  assert.deepEqual(discards, [steers[0].id])
+  assert.deepEqual(turns, [["notice-off"]])
+})
+
+test("another plugin that cancels the task as the user and leaves the message: its turn claims it", async () => {
+  const { delivery, agent, steers, turns, events } = dshSetup()
+  agent.inject(planNotice("notice-off"))
+  const route = events.inserted
+  events.inserted = message => { route(message); if (message.source.kind === CHAT_SOURCE_KIND) agent.cancel({ kind: "user" }, { keepInbox: true }) }
+  assert.deepEqual(await deliverNow(delivery), { outcome: "handed", reason: null })
+  assert.deepEqual(turns, [["notice-off", steers[0].id]])
 })
 
 for (const [name, act] of [

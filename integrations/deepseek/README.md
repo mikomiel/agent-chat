@@ -176,19 +176,23 @@ fits on `cli` fits on every route.
   and no wake was asked for, and the attempt is reported `deferred` `busy`, which
   does not count. Inside, the task ends at once, so DSH starts the turn that
   claims the message before the call returns. An empty task goes first: a harness
-  that calls a task late, or still holds the phase after the call, is refused with
-  `failed` before anything is parked. After the steer the plugin checks that the
-  agent is `running`. If the steer throws or the agent is not running, the
-  item is removed from the inbox by its message id, and a parked notice stays
-  there. The attempt is then reported `failed` after a throw and `deferred`
-  `unknown` after a status that cannot be read or is not one of the two. Both
-  count toward the batch's three counted attempts. After an `idle` status it is
-  reported `deferred` `busy`. A failed removal, or a claim that already happened,
-  is `uncertain` and is never replayed. When the message leaves the inbox inside
-  the call, because another plugin removes it in its `agent/inbox/inserted`
-  listener or chat is stopped there, and only Plan Mode notices are left, the
-  plugin ends its own task with `agent.cancel({ kind: "disposed" }, { keepInbox:
-  true })`, so DSH starts no turn for them. An agent without `runMaintenance`
+  that calls a task late, or still holds the phase after the empty task, is
+  refused with `failed` before anything is parked. After the steer the plugin
+  checks that the agent is `running`. If the steer throws or the agent is not
+  running, the item is removed from the inbox by its message id, and a parked
+  notice stays there. The attempt is then reported `failed` after a throw or an
+  `idle` status, which means that DSH still holds the phase of the steer's task,
+  and `deferred` `unknown` after a status that cannot be read or is not one of the
+  two. All of them count toward the batch's three counted attempts. A failed
+  removal, or a claim that already happened, is `uncertain` and is never replayed.
+  When the message leaves the inbox before DSH releases the task, because another
+  plugin removes it in its `agent/inbox/inserted` listener, chat is stopped there,
+  the steer threw or the agent stayed `idle`, and only Plan Mode notices are left,
+  the plugin ends its own task with `agent.cancel({ kind: "disposed" }, {
+  keepInbox: true })`, so DSH starts no turn for them. One case is left: DSH keeps
+  the cause of the first cancel, so when that listener first cancels the task
+  itself with another cause and then removes the message, DSH runs a turn for the
+  notices alone. An agent without `runMaintenance`
   cannot be classified: chat stops for it, as for an unreadable Plan Mode.
 - **Plan Mode.** Read from the client-visible `plan` projection
   (`ctx.sessionProjections.snapshot(agent.session, ["plan"]).values.plan`,
@@ -211,7 +215,8 @@ fits on `cli` fits on every route.
   an item that cannot be read and any `nextTurn` item keep the agent busy. Plan
   Mode still answers first: with it on, or a selection that waits, the state is
   `plan` whatever is parked. The check runs again right before the steer, and a
-  delivery that is refused or taken back starts no turn for a parked notice alone.
+  delivery that is refused or taken back starts no turn for a parked notice alone,
+  except in the one case that **The fence** names.
 - **Stop latch.** Every agent starts chat-stopped. Only an
   `agent/inbox/inserted` message with `source.kind === 'user'` and a non-empty
   `rpcId` (a Web prompt) clears it. A `turn/end` aborted by the user sets it. A

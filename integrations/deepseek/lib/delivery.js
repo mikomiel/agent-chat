@@ -273,7 +273,8 @@ export function createDelivery(ctx, agent, {
   // Inside the task of `admit`, when the message left the inbox before the task ended: another plugin took it out in its
   // `agent/inbox/inserted` listener, or the steer threw. DSH keeps the wake, and would run a turn for a parked notice alone.
   // A cancel with the cause `disposed` ends this package's own task without the wake and leaves the inbox as it is. Anything
-  // else that is parked has its own claim on that turn.
+  // else that is parked has its own claim on that turn. DSH keeps the first cause of a cancel: after one that the listener made
+  // itself with another cause, the wake stays and the turn runs.
   function dropWake() {
     try {
       const { nextStep, nextTurn } = agent.inbox
@@ -331,10 +332,14 @@ export function createDelivery(ctx, agent, {
       if (steered !== "entered") { finish("failed", "native_unavailable"); return }
       let status = null
       try { status = agent.status } catch { /* unreadable, so not a state this package knows */ }
-      if (status !== "running") { // `idle`: no turn started
-        retract(status === "idle" ? "busy" : "unknown")
+      if (status === "idle") {
+        // The steer asked for a turn and none started: DSH still holds the phase of this task, against its contract. The cancel
+        // ends it without the wake. It counts, like the timings that the empty task finds.
+        retract("native_unavailable", "failed")
+        dropWake()
         return
       }
+      if (status !== "running") { retract("unknown"); return }
       // Running but not yet claimed: wait for the claim event, bounded.
       record.timer = setTimeoutImpl(() => { if (pending === record) retract("busy") },
         Math.max(0, Math.min(HANDOFF_TIMEOUT_MS, deadline - now())))
