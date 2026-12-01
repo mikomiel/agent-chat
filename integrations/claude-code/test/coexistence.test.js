@@ -47,6 +47,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
     })
   }
   if (frame.op === "pending") {
+    log({ op: "pending" })
     const ids = offer()
     const sizes = Object.fromEntries(queue().filter(row => ids.includes(row.id)).map(row => [row.id, size(row)]))
     return reply(frame.id, { messages: ids, ...(frame.bodies ? { sizes, retry: batch !== null } : {}) })
@@ -153,6 +154,11 @@ async function session(t, name, extra = {}) {
       assert.deepEqual(await s.hook("stop", mode), { code: 0, stdout: "", stderr: "" })
       await s.until(() => s.ops("heartbeat").slice(before).some(entry => entry.state.native_state === "idle"), "an idle heartbeat")
     },
+    // While the session is idle only a registered waiter makes the receiver ask for candidates.
+    async polled() {
+      const before = s.ops("pending").length
+      await s.until(() => s.ops("pending").length > before, "a poll of the waiter")
+    },
     async until(ready, what) {
       for (let waited = 0; waited < 15_000; waited += 25) {
         if (ready()) return
@@ -182,7 +188,7 @@ test("another asyncRewake hook wakes the session first, with no batch for this p
   const s = await session(t, "coexist-empty")
   await s.idle()
   const waiter = s.hook("wait")
-  await sleep(300) // registered: the connection is open and the receiver polls for it
+  await s.polled() // registered
   assert.equal((await foreign(2, { stderr: "foreign wake" })).code, 2)
   // The turn that the foreign hook started: its first event of this package is a tool event, with no prompt event before it.
   assert.deepEqual(await s.hook("tool"), { code: 0, stdout: "", stderr: "" })
@@ -228,7 +234,7 @@ for (const [mode, reason] of [["default", "busy"], ["plan", "plan"]]) {
     await s.idle()
     const later = s.hook("wait")
     assert.deepEqual(await waiter, { code: 0, stdout: "", stderr: "" })
-    await sleep(2_500) // one poll of the new waiter
+    await s.polled() // the new waiter's
     assert.deepEqual(s.claims(), [[uid(1)], [uid(1)]])
     assert.deepEqual(s.settled(), [{ outcome: "deferred", reason }, HANDED])
     assert.deepEqual(s.ops("settle").map(entry => entry.attempt), ["attempt-1", "attempt-2"])
@@ -279,10 +285,11 @@ test("both waiters exit 2 for the same Stop: this package's notice is its own, a
   // The first woken turn has no hook of this package and ends: a Stop and a new waiter. A second one then calls a tool.
   await s.idle()
   const second = s.hook("wait")
-  await sleep(2_500) // one poll of the new waiter: the batch is not offered to it
-  s.queue(row(uid(1)), row(uid(2)))
-  assert.ok(context(await s.hook("tool")).additionalContext.includes(`"id":"${uid(2)}"`))
+  await s.polled() // the batch is not offered to the new waiter
+  assert.deepEqual(await s.hook("tool"), { code: 0, stdout: "", stderr: "" })
   assert.deepEqual(await second, { code: 0, stdout: "", stderr: "" }, "the turn event cancelled the new waiter")
+  s.queue(row(uid(1)), row(uid(2))) // no waiter is left to claim it
+  assert.ok(context(await s.hook("tool")).additionalContext.includes(`"id":"${uid(2)}"`))
   await s.until(() => s.settled().length === 2, "the settlement of the second batch")
   assert.deepEqual(await s.hook("tool"), { code: 0, stdout: "", stderr: "" })
   assert.deepEqual(s.claims(), [[uid(1)], [uid(2)]])
@@ -292,9 +299,9 @@ test("both waiters exit 2 for the same Stop: this package's notice is its own, a
   assert.deepEqual(s.ops("violation"), [])
 })
 
-// Claude Code measures the cap on each hook's string separately, so a foreign hook that fills its own leaves this package's
-// output as it was. The batch fills this package's bound by itself.
-test("another hook fills its additionalContext to the cap on the same event: this package's output is the one it prints alone, within its own cap", options, async t => {
+// This package's own output only: no host reads the two outputs here, and how Claude Code caps and joins them is its decision.
+// The batch fills this package's bound by itself.
+test("another hook prints a full additionalContext of its own on the same event: this package prints what it prints alone, within its own bound", options, async t => {
   // Line breaks: the candidate packing counts each as three bytes, which is what it renders as, so the claim fills the bound.
   const rows = Array.from({ length: 8 }, (_, index) => row(uid(index + 1), "\n".repeat(400)))
   const full = JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "f".repeat(10_000) } })

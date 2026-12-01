@@ -103,13 +103,14 @@ function ledger(ids, on = () => {}) {
 
 // One Codex thread, as two producers see it. An add on an idle thread starts the turn at the head of the queue, an add on a
 // busy one stays queued and drains after the turn, a delete removes only what is still queued, and the items are listed
-// newest first, `limit` of them. `after(method, fn)` runs `fn` once, right after the next answer to that method.
+// newest first, `limit` of them from the cursor. `after(method, fn)` runs `fn` once, right after the next answer to that method.
 function nativeThread() {
   const turns = [{ id: "turn-0", status: "completed" }]
   const queue = []
   const items = []
   const added = []
   const methods = []
+  const pages = [] // what each item listing asked for, and the cursor it was given
   const once = new Map()
   let running = null
   let sequence = 0
@@ -149,10 +150,16 @@ function nativeThread() {
       if (at >= 0) queue.splice(at, 1)
       return { deleted: at >= 0 }
     },
-    "thread/items/list": params => ({ data: items.slice().reverse().slice(0, params.limit), nextCursor: null }),
+    "thread/items/list": params => {
+      const from = params.cursor === undefined ? 0 : Number(params.cursor)
+      const to = from + params.limit
+      const nextCursor = to < items.length ? String(to) : null
+      pages.push({ cursor: params.cursor, nextCursor })
+      return { data: items.slice().reverse().slice(from, to), nextCursor }
+    },
   }
   return {
-    added, methods,
+    added, methods, pages,
     // The foreign producer. `queued` leaves the submission at the head of an idle thread's queue, not drained yet.
     foreign: {
       queued: text => submit({ clientUserMessageId: "foreign:1", input: [{ type: "text", text }] }),
@@ -280,8 +287,8 @@ test("control: with no other producer the idle wake queues one turn and settles 
 
 // ---- a foreign submission or turn that this package's add lands behind ---------------------------------------------------
 
-// Each case puts the foreign work at another point of the wake. The reading never sees it, so the add goes out, stays queued
-// behind it, and the fence withdraws it.
+// Each case puts the foreign work at another point of the wake. The reading never sees it and its prompt hook has not arrived
+// yet, so the add goes out, stays queued behind it, and the fence withdraws it.
 const BEHIND = [
   ["a submission queued before the read and not drained yet", s => s.native.foreign.queued("foreign")],
   ["a submission queued after the wake's clearing read, not drained yet", s => s.native.after("thread/turns/list", () => { s.native.foreign.queued("foreign") })],
@@ -293,7 +300,7 @@ const BEHIND = [
     let reads = 0
     s.native.after("thread/turns/list", () => { reads += 1; if (reads < 2) return false; s.native.foreign.queue("foreign"); return true })
   }],
-  ["a turn started while the wake's last mute check is out, after the thread was read", (s, at) => { at.status = 2 }],
+  ["a turn started while the wake's last mute check is out, after the thread was read, with its prompt hook delayed", (s, at) => { at.status = 2 }],
 ]
 for (const [label, arrange] of BEHIND) {
   for (const route of ["the foreign turn's own prompt hook", "the next wake"]) {
@@ -335,6 +342,30 @@ for (const [label, arrange] of BEHIND) {
     })
   }
 }
+
+test("a foreign turn's prompt hook arrives while the wake's last mute check is out: nothing is queued, the wake settles deferred busy, and a later hook delivers the rows once", async () => {
+  let statuses = 0
+  let early
+  const s = await idleSession([uid(1), uid(2)], (op, _fields, native) => {
+    if (op !== "status" || ++statuses !== 2) return
+    native.foreign.turn("foreign")
+    early = s.prompt()
+  })
+  await s.clock.advance(WAKE_POLL_MS)
+  await early
+  assert.deepEqual(s.native.added, [], "the hook came before the add")
+  assert.deepEqual(s.books.claims, [[uid(1), uid(2)]])
+  assert.deepEqual(s.books.settled, [DEFERRED])
+  assert.deepEqual(s.shown, [], "the early hook finds the wake's claim out")
+  await s.prompt()
+  assert.equal(s.shown.length, 1)
+  for (const id of [uid(1), uid(2)]) assert.ok(s.shown[0].includes(`"id":"${id}"`))
+  assert.deepEqual(s.books.settled, [DEFERRED, HANDED])
+  s.native.end()
+  await s.stop()
+  assert.deepEqual(s.native.ran(), [])
+  await s.quiet()
+})
 
 // ---- a foreign turn during the confirmation ------------------------------------------------------------------------------
 
@@ -385,6 +416,8 @@ for (const [newer, result] of [[19, HANDED], [20, UNCERTAIN], [60, UNCERTAIN]]) 
     assert.deepEqual(s.books.settled, [result])
     assert.equal(s.native.ran().length, 1)
     assert.deepEqual(s.shown, [])
+    assert.equal(s.native.pages[0].nextCursor, newer < 20 ? null : "20", "past one page the answer names a second one")
+    assert.deepEqual(s.native.pages.filter(page => page.cursor !== undefined), [], "and the confirmation does not follow it")
     s.native.end()
     await s.stop()
     await s.quiet()

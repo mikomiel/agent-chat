@@ -250,22 +250,23 @@ coordination file. The shared rule, with what a lost race costs, is in
 
 - A foreign turn, steer or parked inbox item that comes before the steer, while
   the pending, claim or status request is out, means that nothing is steered
-  beside it. A claim already made settles `deferred` `busy`, and the batch is
-  handed once when the agent is idle and its inbox is empty.
+  beside it. A claim already made settles `deferred` `busy`, and a later
+  poll hands the batch once, with the agent idle and its inbox empty.
 - Plan Mode that turns on while the claim is out settles `deferred` `plan`, and
   nothing is steered.
 - A foreign claim or discard event, even one with the same source and text,
   does not settle the delivery. Only the event for this delivery's id does,
   once.
 - A steer that a foreign turn or a maintenance task holds is taken back,
-  settles `deferred`, and the batch is handed once afterwards. So is a steer
-  that the foreign plugin discards with its event.
+  settles `deferred`, and a later poll hands the batch once. The same holds for a
+  steer that the foreign plugin discards with its event.
 
 Limits:
 
-- **A hand-off waits 5 seconds.** When a foreign turn reaches no step in that
-  time, the steer is removed from the inbox and the batch settles `deferred`
-  `busy`.
+- **A hand-off waits for its timer.** The timer is 5 seconds, or what is left of
+  the reservation if that is less. When a foreign turn reaches no step before it
+  ends the wait, the steer is removed from the inbox and the batch settles
+  `deferred` `busy`.
 - **A message taken with no event.** If another plugin removes this package's
   message without a claim or discard event, the batch settles `uncertain` and
   is not steered again.

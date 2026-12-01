@@ -1263,24 +1263,25 @@ The README of the OpenCode package MUST state each limit named in the scenario b
 - **THEN** a recorded run against one exact release shows that the hook fires, that the exact inbox id is delivered and settled `handed`, that an idle session gets no claim, that a session in Plan Mode gets no claim, that an Esc in the middle of a turn produces no hook call and no claim, that a forced error in the hook does not fail the turn, and the hook's measured latency
 
 ### Requirement: A package keeps its delivery rules beside another wake producer
-Another extension, plugin or hook may wake or steer the same session. The producers are independent: they have no priority, no shared protocol and no coordination file, and a package has no configuration for wake producers. A package MUST settle each attempt once, MUST report `handed` only for its own proof, and MUST deliver nothing while it reports Plan Mode. A wake MAY be deferred to the next hook or turn. The README of each package MUST state the limits of running beside another producer.
+Another extension, plugin or hook may wake or steer the same session. The producers are independent: they have no priority, no shared protocol and no coordination file, and a package has no configuration for wake producers. A package MUST NOT give an attempt more than one outcome, MUST report `handed` only for its own proof, and MUST deliver nothing while it reports Plan Mode. An attempt that a package can no longer settle is left to the server. A wake MAY be deferred to a later hook, poll or wake. The README of each package MUST state the limits of running beside another producer.
 
 #### Scenario: A foreign turn before the hand-over
-- **WHEN** another producer starts a turn or steers the session after the claim of a `claude-code`, `pi` or `deepseek` delivery and before the package has written, sent or steered anything, or has work ahead of the turn that a `codex` wake queued when the fence runs
-- **THEN** the package writes, sends or steers nothing for this claim, or a `codex` fence deletes its queued turn, and the claim settles `deferred`, with reason `busy`
-- **AND** a later hook, poll or wake hands the batch once, while an attempt of the batch is left
+- **WHEN** the last check of an idle hand-over, after the claim and before the package has written, sent, steered or queued anything, sees that another producer started a turn or steered the session, or a `codex` fence finds the queued turn of the wake still behind other work
+- **THEN** the package writes, sends, steers or queues nothing, or the `codex` fence deletes the queued turn, and the claim settles `deferred`, with reason `busy`
+- **AND** after the backoff of the ledger a later hook, poll or wake that may deliver hands the batch once, while an attempt of the batch is left
+- **AND** foreign work that the package cannot see at that check does not change the hand-over
 
 #### Scenario: Plan Mode starts while a claim is out
-- **WHEN** Plan Mode starts after the claim of a `claude-code`, `pi` or `deepseek` delivery and before the package has written, sent or steered anything, and the package can see it
+- **WHEN** Plan Mode starts after the claim of a `claude-code`, `pi` or `deepseek` delivery, and the last check before the package writes, sends or steers sees it
 - **THEN** the package settles the claim `deferred`, with reason `plan`, and shows nothing
 
 #### Scenario: A foreign event of a similar shape
 - **WHEN** another producer's item, message event, inbox claim or discard, or promotion carries a similar type, text, source or id
 - **THEN** it does not confirm or settle this package's delivery
-- **AND** this package's own event settles it once
+- **AND** this package's own event settles it once, while the attempt is open
 
 #### Scenario: A late proof
-- **WHEN** another producer's turn delays the proof past the package's own limit, so that delivery is possible but not proved
+- **WHEN** another producer's turn delays the proof until the package has ended its wait, at its own limit or at the end of the reservation, so that delivery is possible but not proved
 - **THEN** `codex`, `pi` and `opencode` settle the attempt `uncertain` and do not send the batch again
 - **AND** `deepseek` removes the steer from the inbox and settles `deferred`, with reason `busy`, or settles `uncertain` when the removal did not succeed
 
@@ -1290,9 +1291,10 @@ Another extension, plugin or hook may wake or steer the same session. The produc
 
 #### Scenario: A foreign hook fills its output
 - **WHEN** another hook fills its own `additionalContext` to the cap on an event of `claude-code`
-- **THEN** this package's output is the one it prints alone, within its own cap
+- **THEN** this package prints what it prints alone, within its own bound
+- **AND** its README says that it relies on Claude Code to cap each output separately
 
 #### Scenario: A foreign plugin extends an OpenCode execution
 - **WHEN** another plugin's inputs or idle hooks extend an execution
 - **THEN** they spend nothing of this package's allowance and clear none of it
-- **AND** a message held back by the allowance is admitted once, after the next `session.execution.started`
+- **AND** a message held back by the allowance is admitted once, by an idle hook after the next `session.execution.started`

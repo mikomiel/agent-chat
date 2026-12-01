@@ -487,7 +487,8 @@ coordination file. The shared rule is in
   its attempt, once.
 - A foreign plugin that extends an execution spends nothing of this package's
   allowance. The count is of this package's inputs only: the fourth is not
-  claimed, and the next `session.execution.started` hands it once.
+  claimed. The next `session.execution.started` clears the count; an idle hook
+  after it admits the input, and its promotion settles it `handed`, once.
 - A foreign `session.execution.started`, or an idle hook, while an input waits
   admits nothing more and ends no attempt.
 
@@ -496,6 +497,7 @@ Limits:
 - **The cap is per execution, not per turn of the model.** It bounds this
   package's own inputs. A foreign plugin that starts new executions clears the
   count each time.
+- **An execution that reaches no idle hook** delivers nothing.
 - **An input that a foreign plugin delays** past its reservation settles
   `uncertain`, and is not admitted again. Its late promotion changes nothing.
 

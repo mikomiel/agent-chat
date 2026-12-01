@@ -339,7 +339,7 @@ coordination file. The shared rule, with what a lost race costs, is in
 
 - A foreign turn or steer that comes before the send, while the pending, claim
   or status request is out, means that nothing is sent into it. A claim already
-  made settles `deferred` `busy`, and the batch is handed once after the turn.
+  made settles `deferred` `busy`, and a later poll hands the batch once.
 - Plan Mode that turns on while the claim is out settles `deferred` `plan`, and
   nothing is sent.
 - A foreign custom message of the same type, or with an equal `details` object,
@@ -349,10 +349,11 @@ coordination file. The shared rule, with what a lost race costs, is in
 
 Limits:
 
-- **A hand-off waits 5 seconds.** If a foreign turn starts inside the send, Pi
-  takes the message at its next boundary. After 5 seconds without its
-  `message_start` the batch settles `uncertain`, and it is not sent again. The
-  message may still arrive; the late event changes nothing. If the turn is
+- **A hand-off waits for its timer.** If a foreign turn starts inside the send,
+  Pi takes the message at its next boundary. The timer is 5 seconds, or what is
+  left of the reservation if that is less. When it ends the wait without the
+  `message_start`, the batch settles `uncertain`, and it is not sent again. The
+  message may still arrive; an event after that changes nothing. If the turn is
   aborted and Pi drops the steer, the model never sees it.
 
 ## Limitations

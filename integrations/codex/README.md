@@ -787,10 +787,12 @@ for wake producers and no coordination file. The shared rule, with what a lost r
 
 `test/coexistence.test.js` pins these results:
 
-- A foreign turn or queued submission that comes before this package's queued
-  turn has run leaves that turn behind it. The fence deletes it (`deleted:
-  true`), the wake settles `deferred` `busy`, and the next hook or the next
-  wake delivers the rows once.
+- A foreign turn or queued submission that the add lands behind leaves this
+  package's turn in the queue. The fence deletes it (`deleted: true`), and the
+  wake settles `deferred` `busy`.
+- A foreign turn whose prompt hook arrives before the add stops the add. Nothing
+  is queued, and the wake settles `deferred` `busy`.
+- After either one, a later hook or wake delivers the rows once.
 - A foreign item, in a turn of its own or steered into this package's turn,
   does not confirm the wake. Only the exact client id does.
 - A foreign turn that ended before the fence ran leaves this package's turn
@@ -798,12 +800,13 @@ for wake producers and no coordination file. The shared rule, with what a lost r
 
 Limits:
 
-- **One page of items.** The confirmation reads one page of 20 items. When 20
-  or more foreign items are newer than this package's, the wake settles
-  `uncertain` though its turn ran. The turn is not queued again.
+- **One page of items.** The confirmation polls the newest page of 20 items and
+  follows no cursor. While 20 or more foreign items are newer than this
+  package's, it does not find it, and the wake settles `uncertain` though its
+  turn ran. The turn is not queued again.
 - **The queue drains in the app-server's order.** An active `/goal`
   continuation or another producer's queue can keep the thread busy. The wake
-  is then deferred or not tried, and the rows wait for the next hook.
+  is then deferred or not tried, and the rows wait for a later hook or wake.
 - **An interrupted newest turn.** The package reads it as `stopped` and adds
   nothing: codex does not drain a queue item added after an interrupt until
   another turn starts

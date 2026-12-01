@@ -273,22 +273,26 @@ coordination file. The shared rule, with what a lost race costs, is in
 
 `test/coexistence.test.js` pins these results:
 
-- A foreign wake that starts a turn while a claim for the waiter is out settles
-  that claim `deferred` (`busy`, or `plan` in Plan Mode). The waiter shows
-  nothing, nothing is shown in Plan Mode, and a later hook hands the batch
-  once.
+- A foreign wake starts a turn while a claim for the waiter is out, and a hook
+  event of that turn arrives before the write: the claim settles `deferred`
+  (`busy`, or `plan` in Plan Mode). The waiter shows nothing, nothing is shown
+  in Plan Mode, and a later hook hands the batch once.
 - A turn that starts after the notice was written to the waiter does not cancel
   it. The waiter's receipt settles the batch `handed`, once, and no other hook
   shows it.
 - Two `asyncRewake` hooks may exit 2 for the same `Stop`. This package's notice
   is its own output, and its batch is handed once.
+- Another hook that prints a full `additionalContext` for the same event changes
+  nothing in this package's output, which stays within its own bound.
 
 Limits:
 
-- **Hook output.** Claude Code runs the hooks of an event in parallel and keeps
-  the `additionalContext` of each one. Its 10,000-character cap applies to each
-  string separately, so another hook's output takes nothing from this package's
-  cap.
+- **Hook output.** Claude Code documents that it runs the hooks of an event in
+  parallel, keeps the `additionalContext` of each one, and caps each string at
+  10,000 characters separately. The package relies on that. The tests run no
+  Claude Code, so they do not show it.
+- **A turn with no hook event yet.** The receiver does not see a foreign turn
+  before one of its hook events arrives. Until then an idle hand-over goes on.
 - **Two wakes may be one turn or two.** Claude Code does not merge the wakes of
   separate `asyncRewake` hooks. Whether two of them share a turn is its
   decision.
