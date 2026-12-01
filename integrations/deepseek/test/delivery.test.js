@@ -173,6 +173,26 @@ test("a steer that leaves the agent idle is a maintenance park, retracted", asyn
   assert.equal(fake.removed.length, 1)
 })
 
+for (const [name, change] of [
+  ["cannot be read", agent => Object.defineProperty(agent, "status", { get() { throw new Error("status unavailable") } })],
+  ["is not one this package knows", agent => { agent.status = "compacting" }],
+]) {
+  test(`a steer after which the status ${name} is retracted as unknown, which counts`, async () => {
+    const fake = setup({ runningAfterSteer: false, beforeSteer: () => change(fake.agent) })
+    fake.delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
+    const result = await fake.delivery.deliver({ content: "notice", attemptId: ATTEMPT }, DEADLINE)
+    assert.deepEqual(result, { outcome: "deferred", reason: "unknown" })
+    assert.equal(fake.removed.length, 1)
+  })
+}
+
+test("a status that cannot be read after a steer whose removal fails is uncertain", async () => {
+  const fake = setup({ runningAfterSteer: false, removeResult: false, beforeSteer: () => { fake.agent.status = "compacting" } })
+  fake.delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
+  const result = await fake.delivery.deliver({ content: "notice", attemptId: ATTEMPT }, DEADLINE)
+  assert.deepEqual(result, { outcome: "uncertain", reason: "transport_ambiguous" })
+})
+
 test("an unclaimed steer is retracted when the handoff timer expires", async () => {
   let timer = null
   const fake = fakeAgent()

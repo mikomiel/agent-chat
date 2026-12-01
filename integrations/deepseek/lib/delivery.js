@@ -257,9 +257,12 @@ export function createDelivery(ctx, agent, {
       // A steer that throws is not a session that is busy: the server counts `failed`,
       // so a harness that always refuses ends the batch's attempts.
       if (threw) { retract("native_unavailable", "failed"); return }
-      let running = false
-      try { running = agent.status === "running" } catch { running = false }
-      if (!running) { retract("busy"); return } // maintenance or any other non-start
+      let status = null
+      try { status = agent.status } catch { /* unreadable, so not a state this package knows */ }
+      if (status !== "running") { // `idle` is a maintenance task or any other non-start
+        retract(status === "idle" ? "busy" : "unknown")
+        return
+      }
       // Running but not yet claimed: wait for the claim event, bounded.
       record.timer = setTimeoutImpl(() => { if (pending === record) retract("busy") },
         Math.max(0, Math.min(HANDOFF_TIMEOUT_MS, deadline - now())))

@@ -168,11 +168,12 @@ fits on `cli` fits on every route.
   === 'idle'` and an empty `nextStep`/`nextTurn` inbox. After steering it checks
   that the agent is `running`. If the steer throws or the agent is not running,
   the item is removed from the inbox. The attempt is then reported `failed` after
-  a throw, which counts toward the batch's three counted attempts, and `deferred`
-  `busy` otherwise, which does not count. A failed removal, or a claim that
-  already happened, is `uncertain` and is never replayed. An idle status alone
-  is not enough: a maintenance task also reads `idle`, and the post-check is
-  what retracts the parked item.
+  a throw and `deferred` `unknown` after a status that cannot be read or is not
+  one of the two. Both count toward the batch's three counted attempts. After an
+  `idle` status it is reported `deferred` `busy`, which does not count. A failed
+  removal, or a claim that already happened, is `uncertain` and is never
+  replayed. An idle status alone is not enough: a maintenance task also reads
+  `idle`, and the post-check is what retracts the parked item.
 - **Plan Mode.** Read from the client-visible `plan` projection
   (`ctx.sessionProjections.snapshot(agent.session, ["plan"]).values.plan`,
   `active || pending`). It is not read from the `planMode` service, which the
