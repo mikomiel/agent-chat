@@ -170,9 +170,10 @@ the sentence only when that notice needs the room, so the sentence never makes a
 batch wait that fit before it. A binding without it counts as shown, and the
 sentence returns with the next announcement, at a session start or a rejoin. When both answers are no, the
 batch is too large to follow the binding: the hook claims nothing, sends the
-binding alone and spends no attempt, and the first hook that may claim after the
-binding is confirmed is offered the batch whole. A batch of short bodies can need
-less than that count, so it can wait one hook where it would have fitted. Only a batch
+binding alone and spends no attempt. While the batch is still offered, the first
+hook that may claim after the binding is confirmed has no binding in front of it,
+and hands it only when its notice fits; a wake can hand it before. A batch of
+short bodies can need less than that count, so it can wait one hook where it would have fitted. Only a batch
 claimed whole, a stored retry batch for example, can wait for that reason: a
 fresh batch is packed to what fits. How many messages fit depends on the
 binding. The interpreter path, the state directory and the host name are in the
@@ -454,9 +455,9 @@ sends its request: it does not wait for the worker to end its instance.
   always, and in metadata mode only when the notice fits with every row at its
   widest. A hook with an announcement still to show claims in either mode only
   when the batch is certain to fit beside it (see Known limit under Tool
-  route); otherwise nothing is claimed, the binding is sent alone, and the next
-  hook, with no announcement in front, is offered the batch whole, no attempt
-  spent. The hook
+  route); otherwise nothing is claimed, the binding is sent alone and no attempt is
+  spent; the next hook, with no announcement in front, handles the batch when it
+  is still offered. The hook
   refuses any text over the budget as a second check. A wake's whole text, the
   fixed line and the rows, is bounded by the same 6,000 bytes. It carries no
   binding and no preamble, so it has more room than a hook's notice: more rows

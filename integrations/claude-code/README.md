@@ -408,9 +408,10 @@ Limits:
   only when that notice needs the room, so the sentence never makes a batch wait
   that fit before it. An announcement without it counts as shown, and the
   sentence returns with the next one, at a session start or a rejoin. When both answers are no, the hook claims nothing,
-  announces alone and spends no attempt, and the first hook that may claim after
-  the announcement is confirmed is offered the batch whole. A batch of short
-  bodies can need less than that count, so it can wait one hook where it would
+  announces alone and spends no attempt. While the batch is still offered, the
+  first hook that may claim after the announcement is confirmed has nothing in
+  front of it, and hands it only when its notice fits; the idle-wake waiter can
+  hand it before. A batch of short bodies can need less than that count, so it can wait one hook where it would
   have fitted. Only a batch claimed whole, a stored retry batch for example, can wait
   for that reason: a fresh batch is packed to what fits. A hook with nothing to
   announce, and the idle-wake waiter, claim as before: a notice that does not

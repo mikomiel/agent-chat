@@ -45,7 +45,7 @@ After a successful join the adapter MUST expose `python`, `instance_file`, `room
 #### Scenario: A join that lacks a field
 - **WHEN** the worker's join reply lacks `instance_file`, `room_id`, `session_id` or `instance_id`, or one of them is not a non-empty string
 - **THEN** the package stops the worker and chat stays off with `CHAT_PROTOCOL_INVALID`
-- **AND** a malformed success answer to the registration is no join reply: the worker reports `REQUEST_UNCERTAIN`, and the bounded rejoin applies. A code that the server answers with, such as `INSTANCE_LIMIT`, is reported unchanged and keeps its own rule
+- **AND** a malformed success answer to the registration is no join reply: the worker reports `REQUEST_UNCERTAIN`, and the bounded rejoin applies. A refusal code that the client knows and that comes with its own HTTP status, such as `INSTANCE_LIMIT` with 429, is reported unchanged and keeps its own rule
 
 #### Scenario: A waiter when chat is refused
 - **WHEN** a `claude-code` idle-wake waiter is held while the join is open and the join gives a binding that cannot be shown, or registers after chat was refused
@@ -864,12 +864,13 @@ A package MUST settle a batch for which the renderer returns nothing as `deferre
 - **THEN** the hook carries that binding and the notice, and the batch settles `handed`
 
 ### Requirement: A hook that still has to show the binding claims only a batch that is certain to fit beside it
-A `claude-code` or `codex` hook that still has to show the binding MUST check, before the claim and in both modes, that the batch is certain to fit beside it, whole or without the receipts sentence. The check MUST use the binding that is still to be shown after the last wait before the claim. When the batch is not certain to fit, the hook MUST claim nothing, settle nothing and output the binding alone, and the first hook that is eligible to claim after that write is confirmed MUST be offered the batch whole. A hook with no binding to show, the idle-wake waiter and a `codex` wake MUST claim as before.
+A `claude-code` or `codex` hook that still has to show the binding MUST check, before the claim and in both modes, that the batch is certain to fit beside it, whole or without the receipts sentence. The check MUST use the binding that is still to be shown after the last wait before the claim. When the batch is not certain to fit, the hook MUST claim nothing, settle nothing and output the binding alone, so the skipped claim spends no attempt. While the batch is still offered after that write is confirmed, the first hook that is eligible to claim MUST treat it as a hook with no binding to show, and hands it only when its notice fits. A hook with no binding to show, the idle-wake waiter and a `codex` wake MUST claim as before.
 
 #### Scenario: A batch that is not certain to fit beside the binding
 - **WHEN** a hook has a binding still to show and the candidates that it would claim are not certain to fit beside it, whole or without the receipts sentence
 - **THEN** the hook sends no claim request, settles nothing and outputs the binding alone
-- **AND** once that write is confirmed the next hook that is eligible to claim claims the batch whole, with no binding in front of it, and hands it when its notice fits
+- **AND** once that write is confirmed, and while the batch is still offered, the next hook that is eligible to claim handles it with no binding in front of it, and hands it only when its notice fits
+- **AND** a delivery without a hook, such as a `codex` wake, may hand the batch before that hook
 
 #### Scenario: A binding that is confirmed while a hook waits to claim
 - **WHEN** a hook arrived with the binding still to show, and another hook's write of it is confirmed while the first one waits for the candidates or for its mode read
@@ -883,12 +884,12 @@ A `claude-code` or `codex` hook that still has to show the binding MUST check, b
 #### Scenario: A batch on its last counted attempt
 - **WHEN** a retry batch has one counted attempt left and is not certain to fit beside the binding that a hook has to show
 - **THEN** the hook does not claim it, so the attempt is not spent
-- **AND** the first hook that is eligible to claim after a confirmed write of the binding claims it once, and hands it when its notice fits
+- **AND** while the batch is still offered, the first hook that is eligible to claim after a confirmed write of the binding handles it with no binding in front of it, and hands it only when its notice fits
 
 #### Scenario: A binding write that is not confirmed
 - **WHEN** the write of the binding is not confirmed and the batch is not certain to fit beside it
 - **THEN** the next hook carries the binding again and still claims nothing
-- **AND** the first hook that is eligible to claim after a confirmed write delivers the batch whole
+- **AND** while the batch is still offered, the first hook that is eligible to claim after a confirmed write handles it with no binding in front of it
 
 #### Scenario: A session start after a confirmed binding
 - **WHEN** a session start follows a confirmed binding and the write of its own binding is not confirmed

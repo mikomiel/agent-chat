@@ -650,8 +650,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         // Metadata mode gets no retry marker, so it claims the candidates whole.
         // A hook that still has to announce the binding claims the packed ids only when batchFits says that they are certain to
         // render beside it: beside the whole announcement, or beside the one without the receipts sentence. Otherwise it claims
-        // nothing and the binding goes alone (see onTurn); the next hook, with the binding confirmed and more room, is offered
-        // the batch whole, so no attempt is spent. A hook with no announcement to show claims as before: in bodies mode always
+        // nothing and the binding goes alone (see onTurn), so no attempt is spent; the next hook, with the binding confirmed and
+        // more room, handles the batch when it is still offered. A hook with no announcement to show claims as before: in bodies mode always
         // (a notice that then does not fit settles the batch deferred), in metadata mode when the widest rendering fits.
         // A wake claims the ids packed for that hook when renderWake fits them at their widest, and it does not ask whether
         // that hook would claim them beside its announcement: a batch that a wake claims and then defers is offered again
