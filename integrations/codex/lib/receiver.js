@@ -898,6 +898,12 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   }
 
   async function onStart(request, link) {
+    // The earlier receipt is for text this start may have dropped (a compaction or resume), and so is one still on its way:
+    // until a write is confirmed, the next hook announces again. The generation changes as the start arrives, before any wait:
+    // a turn that arrives while the start waits for the join is newer than it, and its receipt counts.
+    announced = null
+    shown += 1
+    const from = shown
     // A start, whatever its source (resume, clear, compaction), is a new view of the session: the running state and the Plan Mode
     // hint that the earlier hooks left, maybe from a turn that died, say nothing about it. It is reset as in a fresh session and
     // the read is dropped; a local stop is not touched, since only a prompt clears it. The next hook or read sets the state again.
@@ -906,12 +912,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     void report()
     await within(attempted, clamp(request.wait_ms, 10_000))
     if (failure) return link.send(disabledReply())
-    // A start event always announces: a compaction or resume may have dropped the earlier text. The earlier receipt is for
-    // text this start may have dropped, and so is one still on its way: until this write is confirmed, the next hook
-    // announces again.
-    announced = null
-    shown += 1
-    const announce = announcement({ always: true })
+    // A start event always announces, whatever was confirmed meanwhile.
+    const announce = announcement({ always: true, from })
     const message = announce ? `Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.` : undefined
     if (!announce) return link.send({ context: null })
     await link.send({ context: announce.text, ack: true, message })

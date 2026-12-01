@@ -996,6 +996,30 @@ test("a turn that arrived before a start does not mark the binding announced, ev
   assert.match(next.sent[0].context ?? "", /Agent Chat is available/, "the binding is still announced")
 })
 
+// A start that waits for the join (its first heartbeat is out) has dropped the receipts when it arrived. A turn that arrives
+// while it waits is newer: the receipt for that turn's announcement counts, also when the start's own write is not confirmed.
+test("a turn that arrives while a start still waits for the join marks the binding announced", async () => {
+  let release
+  const r = await rig({ handlers: { heartbeat: () => (release ? {} : new Promise(resolve => { release = () => resolve({}) })) } })
+  assert.equal(typeof release, "function", "the first heartbeat is out")
+  const start = r.op({ op: "start", wait_ms: 5000 }, hookDouble({ events: r.events, answer: false })) // its write is not confirmed
+  await settle()
+  let land
+  const held = {
+    sent: [], closed: false, onClose() {}, close() {},
+    async send(value) { held.sent.push(value); return true },
+    next: () => new Promise(resolve => { land = () => resolve({ op: "done", outcome: "written" }) }),
+  }
+  const tool = r.op(turn({ event: "tool" }), held) // newer than the start, and its announcement is in flight
+  await settle()
+  assert.match(held.sent[0]?.context ?? "", /Agent Chat is available/)
+  release()
+  assert.match((await start).sent[0].context, /Agent Chat is available/, "the start still announces")
+  land()
+  await tool
+  assert.deepEqual((await r.op(turn({ event: "tool" }))).sent, [{ context: null }], "the binding was confirmed by the turn")
+})
+
 test("a receiver whose owner is gone and that nothing has contacted ends itself", async () => {
   let owner = true
   const r = await rig({ alive: () => owner })

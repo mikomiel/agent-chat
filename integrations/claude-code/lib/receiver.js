@@ -575,14 +575,16 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   }
 
   async function onStart(request, link) {
-    await within(attempted, clamp(request.wait_ms, 10_000))
-    if (failure) return link.send(disabledReply())
-    // A start event always announces: a compaction or resume may have dropped the earlier text. The earlier receipt is for
-    // text this start may have dropped, and so is one still on its way: until this write is confirmed, the next hook
-    // announces again.
+    // The earlier receipt is for text this start may have dropped (a compaction or resume), and so is one still on its way:
+    // until a write is confirmed, the next hook announces again. The generation changes as the start arrives, before any wait:
+    // a turn that arrives while the start waits for the join is newer than it, and its receipt counts.
     announced = null
     shown += 1
-    const announce = announcement({ always: true })
+    const from = shown
+    await within(attempted, clamp(request.wait_ms, 10_000))
+    if (failure) return link.send(disabledReply())
+    // A start event always announces, whatever was confirmed meanwhile.
+    const announce = announcement({ always: true, from })
     const message = announce ? `Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.` : undefined
     if (!announce) return link.send({ context: null })
     await link.send({ context: announce.text, ack: true, message })
