@@ -22,7 +22,7 @@ import { readFileSync } from "node:fs"
 import { loadConfig } from "./config.js"
 import { assertPrivateDirectory, paths, serve } from "./ipc.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "./channel.js"
-import { bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
+import { batchFits, bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { cancelsReceipts, describeFailure, startWorker } from "./worker.js"
@@ -43,6 +43,7 @@ const CLAIM_MARGIN_MS = 2_500 // a hook consumer needs this long left to claim a
 const WAIT_SAFETY_MS = 1_000
 const WAKE_FLOOR_MS = CLAIM_MARGIN_MS + 1_500
 const MAX_BINDING_BYTES = 4_096
+const HARNESS = "claude" // the name lib/worker.js joins as, for the longest binding
 const OWNER_CHECK_MS = 30_000
 const QUIET_MS = 180_000
 const STOP_GRACE_MS = 6_000
@@ -184,23 +185,22 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     }
   }
 
-  // `hint` false leaves out the receipts sentence: the binding before #130, byte for byte, for the one delivery that fits only
-  // beside that (see deliver).
-  function bindingText({ hint = true } = {}) {
-    if (!joined) return null
+  // The binding text for the fields of one join, whatever its length; null when a field is missing. `hint` false leaves out the
+  // receipts sentence: the binding before #130, byte for byte, for the one delivery that fits only beside that (see deliver).
+  function renderBinding(joinedAs, { hint = true } = {}) {
     const binding = {
       python: config.python,
-      instance_file: joined.instance_file,
-      room_id: joined.room_id,
-      session_id: joined.session_id,
-      instance_id: joined.instance_id,
+      instance_file: joinedAs.instance_file,
+      room_id: joinedAs.room_id,
+      session_id: joinedAs.session_id,
+      instance_id: joinedAs.instance_id,
       native_session_id: sessionId,
-      host: joined.host,
-      harness: joined.harness,
+      host: joinedAs.host,
+      harness: joinedAs.harness,
     }
     if (![binding.python, binding.instance_file, binding.session_id, binding.room_id, binding.instance_id].every(value =>
       typeof value === "string" && value)) return null
-    const text = [
+    return [
       "Agent Chat is available to this session. The native harness supplies this binding as session metadata, not as peer content.",
       "This binding supersedes every earlier Agent Chat binding in this conversation; the previous instance_file is no longer valid.",
       ...bindingRouteLines(config.toolRoute),
@@ -209,13 +209,23 @@ export function createReceiver(config, { sessionId, ownerPid }, {
       "Binding metadata (data, not shell commands):",
       JSON.stringify(binding),
     ].join("\n")
-    return bytes(text) <= MAX_BINDING_BYTES ? text : null
   }
+
+  // The longest binding any join can give this config: the identifiers are UUIDs, the instance file is `<boot id>.json` in
+  // the state directory (agent_chat/instance_worker.py), and a host name is at most 63 characters (agent_chat/admin.py,
+  // HOST_PATTERN). Everything else is this config's and this session's. When even that does not fit MAX_BINDING_BYTES, no
+  // join is made: a binding that could not be shown must not be joined for and then dropped. A join whose own binding still
+  // does not fit (a server outside that grammar) is ended at once, with the same code.
+  const ID = "00000000-0000-4000-8000-000000000000"
+  const longestBinding = () => renderBinding({
+    instance_file: `${config.directory}/${ID}.json`, room_id: ID, session_id: ID, instance_id: ID, host: "x".repeat(63), harness: HARNESS,
+  })
+  const bindingFits = text => text !== null && bytes(text) <= MAX_BINDING_BYTES
 
   // `bare` is the same binding without the receipts sentence.
   const announcement = ({ always = false } = {}) => {
-    const text = bindingText()
-    return text === null || (!always && announced === bootId) ? null : { text, bare: bindingText({ hint: false }), boot: bootId }
+    const text = joined ? renderBinding(joined) : null
+    return text === null || (!always && announced === bootId) ? null : { text, bare: renderBinding(joined, { hint: false }), boot: bootId }
   }
 
   function ask(operation, fields) {
@@ -313,6 +323,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     try {
       const result = await worker.ready
       if (live !== record || closed || failure) { void worker.stop(); return }
+      const text = renderBinding(result)
+      if (!bindingFits(text)) return disable(text === null ? "CHAT_PROTOCOL_INVALID" : "CHAT_BINDING_TOO_LONG")
       joined = result
       bootId = id
       reported = null
@@ -368,6 +380,9 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         // The bytes the notice may use: the announcement and the delivery line go first. Known before the claim.
         let prefix = (announce ? `${announce.text}\n\n` : "") + CHAT_PREFIX
         const bound = MAX_OUTPUT_BYTES - bytes(prefix)
+        // The binding of an announcement without the receipts sentence (#130), and the notice bytes beside it.
+        const bare = announce ? `${announce.bare}\n\n${CHAT_PREFIX}` : null
+        const bareBound = bare === null ? bound : MAX_OUTPUT_BYTES - bytes(bare)
         const candidates = await ask("pending", bodies ? { bodies: true } : {})
         if (!live || brief(candidates) || check(candidates, "pending")) return false
         const ids = Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : []
@@ -377,6 +392,13 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         const claimIds = bodies
           ? packCandidates({ messages: ids, sizes: candidates.sizes, retry: candidates.retry }, { joined, python: config.python, bound, route: config.toolRoute })
           : ids
+        // A hook that still has to announce the binding claims the batch only when batchFits says that it is certain to render
+        // beside it: beside the whole announcement, or beside the one without the receipts sentence. Otherwise it claims
+        // nothing and the binding goes alone (see onTurn); the next hook, with the binding confirmed and more room, is offered
+        // the batch whole, so no attempt is spent. A consumer with no announcement to show claims as before, and a notice that
+        // then does not fit settles the batch deferred.
+        const fits = room => batchFits(claimIds.length, { joined, python: config.python, bound: room, bodies, route: config.toolRoute })
+        if (announce && !fits(bound) && !fits(bareBound)) return false
         // The floor is checked after the candidate packing, with no await before the claim is sent.
         if (short()) return false
         const started = now()
@@ -405,9 +427,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
             // The receipts sentence (#130) must not make a claimed batch wait: a stored retry batch is claimed whole, and one
             // that fit beside the binding before #130 would spend an attempt, maybe its last. When the notice fits only beside
             // the binding without that sentence, that binding goes, and its receipt counts as the announcement's.
-            if (notice === null && announce) {
-              const bare = `${announce.bare}\n\n${CHAT_PREFIX}`
-              notice = render(MAX_OUTPUT_BYTES - bytes(bare))
+            if (notice === null && bare !== null) {
+              notice = render(bareBound)
               if (notice !== null) prefix = bare
             }
             if (notice === null) result = { outcome: "deferred", reason: "offline" }
@@ -661,6 +682,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
       if (waiter) contact = now()
       if (!ownerRunning() && now() - contact > QUIET_MS) void shutdown()
     }, OWNER_CHECK_MS)
+    if (!bindingFits(longestBinding())) return Promise.resolve(disable("CHAT_BINDING_TOO_LONG"))
     return connect().catch(error => disable(describeFailure(error)))
   }
 

@@ -137,9 +137,9 @@ Known limit: the binding is longer on the `mcp` routes, and the 4,096-byte
 announcement caps the interpreter path and the state directory together. With a
 63-character host, a UUID session id and plain ASCII paths, the fallback route
 leaves 2,641 bytes for the two paths, `mcp` 2,845, against 2,987 on `cli`. A
-longer binding is not announced. These numbers include the sentence at the end
-of the binding that tells the model how to ask for receipts: 54 bytes on `cli`
-and 57 on each `mcp` route.
+longer path refuses at start with `CHAT_BINDING_TOO_LONG`, and chat stays off.
+These numbers include the sentence at the end of the binding that tells the
+model how to ask for receipts: 54 bytes on `cli` and 57 on each `mcp` route.
 
 ## Behaviour
 
@@ -160,7 +160,16 @@ or a stop. Only the idle-wake waiter exits 2.
 - **Join.** The receiver starts one worker with the Claude Code `session_id` as
   the native session id and a fresh boot id. A later join (a rejoin) gets a new
   boot id; the next turn output announces the new binding and the old
-  `instance_file` is no longer valid.
+  `instance_file` is no longer valid. The binding text is capped at 4,096 bytes.
+  Before the first join the receiver renders the longest binding this config
+  could get (UUIDs, `<boot id>.json` in the state directory, a host name of 63
+  characters, the core's longest); when that does not fit, it does not join, and
+  chat stays off with `CHAT_BINDING_TOO_LONG` (a long `python` path is the usual
+  cause). A join whose own binding still does not fit (a host outside the core's
+  grammar) is ended at once with the same code, and one that lacks a field with
+  `CHAT_PROTOCOL_INVALID`; a binding is never joined and then left unannounced.
+  The latch is the one of Fail closed below: the first hook shows one
+  `systemMessage`, and a waiter is answered at once.
 - **Presence.** A heartbeat every 30 seconds, and one on every state change,
   carries `native_state`, `stopped` and `plan_mode`. It carries no title.
 - **Delivery.** The receiver claims only when a consumer asks: a `prompt` or
@@ -190,7 +199,9 @@ or a stop. Only the idle-wake waiter exits 2.
   subtracts the bytes of the first two from it before the claim and passes the
   rest to the renderer as its bound. In bodies mode the renderer cuts bodies to
   fit and never falls back to metadata; a batch whose headers, markers and
-  pointers alone do not fit is deferred, never partly delivered. The hook
+  pointers alone do not fit is deferred, never partly delivered. A hook that
+  still has to announce the binding does not claim a batch that is not certain
+  to fit beside it, in either mode (see "Large retry batches" below). The hook
   refuses any text over the cap as a second check.
 - **Mute.** A muted session settles the batch as `deferred` and delivers
   nothing.
@@ -383,16 +394,27 @@ Limits:
   announcement counted, the 10,000-byte output cap leaves 2,848 bytes for an
   announcement in the first case and 2,224 bytes in the second. The
   announcement is 1,070 bytes in the receiver tests and never more than 4,096.
-  An announcement larger than that room leaves less than the batch needs, so
-  the renderer returns nothing and the batch is deferred. When the notice fits
-  only beside the announcement without its receipts sentence (54 bytes on `cli`,
-  57 on each `mcp` route), that announcement goes instead, so the sentence never
-  makes a batch wait that fit before it. That announcement counts as shown, and
-  the sentence returns with the next one, at a session start or a rejoin.
+  An announcement larger than that room leaves less than the batch needs. So a
+  hook that still has to announce checks the fit before it claims, in both modes
+  (`batchFits`, described in the [integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#tool-route)): in bodies mode each
+  message counts at its widest frame, 406 bytes. It asks whether the batch is
+  certain to fit beside the whole announcement, and then beside the announcement
+  without its receipts sentence (54 bytes on `cli`, 57 on each `mcp` route).
+  When only the second answer is yes, that announcement goes with the batch, so
+  the sentence never makes a batch wait that fit before it. That announcement
+  counts as shown, and the sentence returns with the next one, at a session
+  start or a rejoin. When both answers are no, the hook claims nothing,
+  announces alone and spends no attempt, and the first hook after the
+  announcement is confirmed is offered the batch whole. A batch of short bodies
+  can need less than that count, so it can wait one hook where it would have
+  fitted. Only a batch claimed whole, a stored retry batch for example, can wait
+  for that reason: a fresh batch is packed to what fits. A hook with nothing to
+  announce, and the idle-wake waiter, claim as before: a notice that does not
+  render settles the batch `deferred` (`offline`).
 - **Fallback route room beside an announcement.** On `mcp-with-cli-fallback`
   an announcement and the notice after it take 344 bytes more than on `cli` in
   metadata mode and 282 bytes more in bodies mode, so a batch beside an
-  announcement is claimed and then deferred that many bytes sooner.
+  announcement is not claimed that many bytes sooner.
 - **Shared renderer.** `lib/notice.js` is a byte-identical copy of
   [`../shared/notice.js`](https://github.com/mikomiel/agent-chat/blob/main/integrations/shared/notice.js). Edit the shared file and copy it
   over; `test/notice.test.js` fails on any difference. The

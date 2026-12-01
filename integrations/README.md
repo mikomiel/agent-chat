@@ -219,7 +219,8 @@ Before the claim, `packCandidates` takes the longest prefix of the `pending` can
 fits `bound`, and at least one, from the `sizes` that `pending` reports. The estimate for a message is its header,
 markers and pointer at their longest, plus three bytes for each stored body byte, up to the body cap. A retry batch,
 or a `pending` reply without `sizes`, is claimed whole, because the server refuses any other set for a stored batch.
-A missing or invalid size counts as a full body.
+A missing or invalid size counts as a full body. A hook of `claude-code` or `codex` that still has to show the binding
+also checks that the batch is certain to fit beside it, before it claims: see [Tool route](#tool-route).
 
 The parts that differ per package stay in the package. `lib/channel.js` holds the delivery line, the limit and the
 bound, and the lifecycle makes the claim and the delivery call. `pi`, `deepseek` and `opencode` allow 8 KiB for the
@@ -314,17 +315,36 @@ other field at its widest:
 | Codex wake prefix, test limit under 800 | 655 | 608 | 737 |
 
 The binding caps the interpreter path and the state directory together. With a 63-character host, a UUID session id
-and plain ASCII paths, `codex` leaves 940 bytes on `cli`, 798 on `mcp` and 594 on the fallback route; one byte more
-refuses at start with `CHAT_BINDING_TOO_LONG`. `claude-code` leaves 2,987, 2,845 and 2,641; one byte more and the
-binding is not announced. A test in each of the two packages pins its numbers. They include the
+and plain ASCII paths, `codex` leaves 940 bytes on `cli`, 798 on `mcp` and 594 on the fallback route, and `claude-code`
+leaves 2,987, 2,845 and 2,641. One byte more refuses at start with `CHAT_BINDING_TOO_LONG` in both packages: no worker
+joins, chat stays off and the first hook says so once. A join whose own binding does not fit (a host outside the core's
+grammar) ends at once with the same code, and a join that lacks a field of the binding ends with
+`CHAT_PROTOCOL_INVALID`. A test in each of the two packages pins its numbers. They include the
 [receipts sentence](#sender-receipts) that the binding of these two packages carries: without it `codex` left 994, 855
-and 651 bytes, and `claude-code` 3,041, 2,902 and 2,698. In `noticeBodies` mode a retry batch is claimed whole. When its
-notice fits only beside the binding without the receipts sentence, `claude-code` and `codex` send that binding, so the
-sentence never makes a batch wait that fit before it. A `codex` hook that carries the binding can still find the batch too
-large to follow, since the interpreter path is in both: the hook sends the binding alone and settles the batch `deferred`
-with reason `offline`. An `offline` deferral counts: each such hook spends one of the batch's three counted
-attempts, and a batch with none left is not offered again; the first offer after the binding is confirmed, which the
-ledger makes after its backoff, is delivered whole. #172 tracks a fit check before the claim.
+and 651 bytes, and `claude-code` 3,041, 2,902 and 2,698.
+
+A hook that still has to show the binding shares its output cap with it, and the interpreter path is in both. So
+`claude-code` and `codex` check the fit before the claim, in both modes (#167, #172):
+
+- `batchFits(count, { joined, python, bound, bodies, route })` in [`shared/notice.js`](shared/notice.js) says whether
+  `count` messages are certain to render in `bound`. A yes holds for any valid messages. In metadata mode it renders
+  `count` rows at their widest. In bodies mode it adds the widest frame at body cap 0 (`WORST_FRAME_BYTES`, 406 bytes)
+  for each message to the notice lines before the first frame. A no can be wrong, since the messages are not known
+  before the claim.
+- The hook asks it for the messages that it would claim, first beside the whole binding and then beside the binding
+  without the receipts sentence. When only the second answer is yes, the hook claims the batch and sends that binding
+  with it, so the sentence never makes a batch wait that fit before it.
+- When both answers are no, the hook claims nothing and settles nothing: it sends the binding alone and spends no
+  attempt. The first hook after the binding is confirmed has no binding in front of the batch, and is offered it whole.
+- A hook with no binding to show claims as before. A notice that then does not render settles the batch `deferred`
+  with reason `offline`. That deferral counts: it spends one of the batch's three counted attempts, and a batch with
+  none left is not offered again. A Codex wake carries no binding and is unchanged.
+
+A frame whose body is whole has no pointer line, so a batch of short bodies can need less than `batchFits` counts.
+Such a batch can wait one hook for a binding that it would have fitted beside. Only a batch that is claimed whole can
+wait for that reason, a stored retry batch for example. `packCandidates` picks a fresh batch with sizes by the same
+widest frame, so two or more candidates that it picks always pass. Nothing is lost: no attempt is spent, and the next
+hook delivers the batch.
 
 Rule for a future package: read `toolRoute` with the same values and the same strict refusal, copy `shared/notice.js`
 as `lib/notice.js`, and take every route line from it. Do not add a second route key or route text of its own.

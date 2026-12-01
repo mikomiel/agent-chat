@@ -157,19 +157,32 @@ UUID session id and plain ASCII paths, the fallback route leaves 594 bytes for
 the two paths, `mcp` 798, against 940 on `cli`. A longer path refuses at start
 with `CHAT_BINDING_TOO_LONG`, and chat stays off. These numbers include the
 sentence at the end of the binding that tells the model how to ask for receipts:
-54 bytes on `cli` and 57 on each `mcp` route. In `noticeBodies` mode a hook
-that carries the binding, the first one after a rejoin for example, shares its
-6,000 bytes between the binding and the notice, and the interpreter path is in
-both. A retry batch is claimed whole. When the notice fits only beside the
-binding without the receipts sentence, the hook sends that binding, so the
-sentence never makes a batch wait that fit before it; that binding counts as
-shown, and the sentence returns with the next announcement, at a session start
-or a rejoin. A batch that does not fit
-even so is too large to follow the binding: the hook then sends the binding
-alone and settles the batch `deferred` with reason `offline`. An `offline` deferral counts: each such hook spends
-one of the batch's three counted attempts, and a batch with none left is not offered again; the first offer after the
-binding is confirmed, which the ledger makes after its backoff, is delivered
-whole. #172 tracks a fit check before the claim.
+54 bytes on `cli` and 57 on each `mcp` route. A hook that carries the binding,
+the first one after a rejoin for example, shares its 6,000 bytes between the
+binding and the notice, and the interpreter path is in both. So the hook checks
+the fit before it claims, in both modes (`batchFits`, described in the
+[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#tool-route)): it asks whether
+the batch is certain to fit beside the whole binding, and then beside the
+binding without the receipts sentence. In bodies mode each message counts at its
+widest frame, 406 bytes. When only the second answer is yes, the hook claims the
+batch and sends that binding, so the sentence never makes a batch wait that fit
+before it; that binding counts as shown, and the sentence returns with the next
+announcement, at a session start or a rejoin. When both answers are no, the
+batch is too large to follow the binding: the hook claims nothing, sends the
+binding alone and spends no attempt, and the first hook after the binding is
+confirmed is offered the batch whole. A batch of short bodies can need less than
+that count, so it can wait one hook where it would have fitted. Only a batch
+claimed whole, a stored retry batch for example, can wait for that reason: a
+fresh batch is packed to what fits. How many messages fit depends on the
+binding. The interpreter path, the state directory and the host name are in the
+binding and in the notice, so each byte of them takes two bytes of this room.
+With the short values of the test fixtures, the
+largest batch that a hook is certain to fit beside the binding, whole or without
+the receipts sentence, is nine messages at their widest on `cli` and `mcp` and
+eight on the fallback route. With a UUID session id and a 63-character host name
+it is eight on `cli`, nine on `mcp` and eight on the fallback route. Beside the
+longest binding that a start accepts it is four on `cli` and five on each `mcp`
+route.
 
 ## Behaviour
 
@@ -433,10 +446,13 @@ sends its request: it does not wait for the worker to end its instance.
   fit and never falls back to metadata; a batch whose headers, markers and
   pointers alone do not fit is deferred, never partly delivered. In metadata
   mode the pending answer carries no retry marker, so the candidates are
-  claimed whole, and only when their notice fits with every row at its widest;
-  otherwise nothing is claimed, the binding is sent alone, and the next hook,
-  with no announcement in front, is offered the batch whole, no attempt spent.
-  The hook
+  claimed whole. A hook with no announcement in front claims in bodies mode
+  always, and in metadata mode only when the notice fits with every row at its
+  widest. A hook with an announcement still to show claims in either mode only
+  when the batch is certain to fit beside it (see Known limit under Tool
+  route); otherwise nothing is claimed, the binding is sent alone, and the next
+  hook, with no announcement in front, is offered the batch whole, no attempt
+  spent. The hook
   refuses any text over the budget as a second check. A wake's whole text, the
   fixed line and the rows, is bounded by the same 6,000 bytes. It carries no
   binding and no preamble, so it has more room than a hook's notice: more rows
@@ -1017,18 +1033,19 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
   the adapter's own lines take 7,688 bytes when every header field is at its
   widest. The 6,000-byte output cap leaves 5,945 bytes after the delivery line,
   and 3,895 bytes once the longest binding announcement (2,048 bytes and two
-  line feeds) is counted too. A batch that does not fit renders nothing and is
-  deferred. Sixteen messages with short bodies also take more than 3,895 bytes,
-  so a full retry batch is deferred while an announcement of that size is in
-  front of it. One message at its widest takes 1,598 bytes in the same
+  line feeds) is counted too. A batch that does not fit renders nothing: a hook
+  with no announcement to show still claims it and settles it `deferred`, and a
+  hook with an announcement to show does not claim it (see Known limit under
+  Tool route). Sixteen messages with short bodies also take more than 3,895
+  bytes, so a full retry batch is not claimed while an announcement of that size
+  is in front of it. One message at its widest takes 1,598 bytes in the same
   fixture, which leaves 2,297 bytes at the smallest bound for longer
   interpreter, state and host values, so a packed first claim can be delivered.
   `test/notice.test.js` holds a first claim to that bound.
 - **Fallback route room beside a binding.** On `mcp-with-cli-fallback` a binding
   still to be shown and the notice after it take 344 bytes more than on `cli`
   in metadata mode and 282 bytes more in bodies mode, so a batch beside that
-  binding reaches the overflow behaviour above (not claimed, or claimed and
-  deferred) that many bytes sooner.
+  binding is not claimed that many bytes sooner.
 - **Self-started turns.** `UserPromptSubmit` also fires for turns the operator
   did not type. Each is a turn start to the receiver and may be delivered to.
 - **Receipts are untested live.** Sender receipts have run only against doubles

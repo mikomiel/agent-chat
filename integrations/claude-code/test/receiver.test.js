@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream"
 import { createReceiver, processStartTime } from "../lib/receiver.js"
 import { startWorker } from "../lib/worker.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "../lib/channel.js"
-import { renderNotice } from "../lib/notice.js"
+import { batchFits, renderNotice } from "../lib/notice.js"
 
 const ROOM = "33333333-3333-4333-8333-333333333333"
 const baseConfig = { python: "/usr/bin/python3", directory: "/tmp/agent-chat-state", serverOrigin: "https://chat.example", hostToken: "synthetic-host-token" }
@@ -115,13 +115,14 @@ function hookDouble({ events, receipt = "written", answer = true, sendOk = true 
   }
 }
 
-async function rig({ handlers, gate, joinErrors, alive = () => true, startTime = () => null, config = {} } = {}) {
+// `sessionId` is the native session id the binding names. `start` replaces the worker double's `startProcess`.
+async function rig({ handlers, gate, joinErrors, alive = () => true, startTime = () => null, config = {}, sessionId = "session-1", start } = {}) {
   const clock = scheduler()
   const events = []
   const worker = workerDouble({ events, handlers, gate, joinErrors })
   let exitCode
-  const receiver = createReceiver({ ...baseConfig, ...config }, { sessionId: "session-1", ownerPid: 4242 }, {
-    startProcess: worker.startProcess,
+  const receiver = createReceiver({ ...baseConfig, ...config }, { sessionId, ownerPid: 4242 }, {
+    startProcess: start ?? worker.startProcess,
     now: clock.now,
     random: () => 0.5,
     setTimeoutImpl: clock.setTimeoutImpl,
@@ -235,14 +236,14 @@ const bodyRow = (index, body = "synthetic body") => ({
 
 // The handlers of a worker that answers like the core in bodies mode: `pending` carries the sizes and the retry
 // marker (or neither), and `claim` returns the requested rows with the grant's admission time.
-function bodiesHandlers(rows, { sizes = true, retry = false, grant = rows => rows } = {}) {
+function bodiesHandlers(rows, { sizes = true, retry = false, grant = rows => rows, admitted = ADMITTED } = {}) {
   return {
     pending: () => {
       const ids = rows.map(row => row.id)
       return sizes ? { messages: ids, sizes: Object.fromEntries(rows.map(row => [row.id, bytes(row.body)])), retry } : { messages: ids }
     },
     claim: fields => ({
-      dispatch: true, attempt_id: "attempt-1", reservation_ms: 30_000, admitted_at: ADMITTED,
+      dispatch: true, attempt_id: "attempt-1", reservation_ms: 30_000, admitted_at: admitted,
       messages: grant(rows.filter(row => fields.messages.includes(row.id))),
     }),
   }
@@ -1264,19 +1265,95 @@ test("route: every route's widest binding fits MAX_BINDING_BYTES", async () => {
   }
 })
 
-// The bytes the interpreter path and the state directory may take together before a binding with a 63-character host
-// and a UUID session id passes the 4,096-byte announcement cap, for plain ASCII paths. Past it the binding is not
-// announced. The package README states these numbers. The fixture's host is 49 bytes shorter and its session id 27.
+// The bytes the interpreter path and the state directory may take together before the longest binding any join can give,
+// with a 63-character host, UUID identifiers and a UUID session id, passes the 4,096-byte announcement cap, for plain ASCII
+// paths. The package README states these numbers. Past it the receiver refuses before any join: the binding could not be
+// shown, and a session that holds none must not be sent notices.
 const BINDING_PATH_ROOM = { cli: 2_987, mcp: 2_845, "mcp-with-cli-fallback": 2_641 }
-test("route: each route leaves the documented room for interpreter and state paths; one byte more is not announced", async () => {
+test("route: each route leaves the documented room for interpreter and state paths; one byte more refuses with CHAT_BINDING_TOO_LONG", async () => {
+  const sessionId = "019a0000-0000-7000-8000-000000000000"
+  const { directory } = baseConfig // the worker double's instance_file is in this directory
+  const python = length => `/opt/${"p".repeat(length - "/opt/".length)}`
   for (const toolRoute of ["cli", "mcp", "mcp-with-cli-fallback"]) {
-    const fits = BINDING_PATH_ROOM[toolRoute] - baseConfig.directory.length + (63 - "synthetic-host".length) + (36 - "session-1".length)
-    const python = length => `/opt/${"p".repeat(length - "/opt/".length)}`
-    const shown = (await (await rig({ config: { toolRoute, python: python(fits) } })).op({ op: "start", wait_ms: 5000 })).sent[0]
-    assert.equal(bytes(shown.context), 4096, `${toolRoute}: paths of exactly the room fill the cap`)
-    const over = (await (await rig({ config: { toolRoute, python: python(fits + 1) } })).op({ op: "start", wait_ms: 5000 })).sent[0]
-    assert.deepEqual(over, { context: null }, `${toolRoute}: one byte more is not announced`)
+    const sized = await rig({ config: { toolRoute }, sessionId })
+    const shown = (await sized.begin()).sent[0].context
+    const fixed = bytes(shown) + (63 - "synthetic-host".length) - baseConfig.python.length - directory.length
+    assert.equal(4096 - fixed, BINDING_PATH_ROOM[toolRoute], `${toolRoute}: room for the two paths`)
+    const fits = BINDING_PATH_ROOM[toolRoute] - directory.length
+    const joins = await rig({ config: { toolRoute, python: python(fits) }, sessionId })
+    assert.equal(joins.worker.bootIds.length, 1, `${toolRoute}: paths of exactly the room join`)
+    assert.ok(bytes((await joins.begin()).sent[0].context) <= 4096, `${toolRoute}: and the binding is announced`)
+    const r = await rig({ config: { toolRoute, python: python(fits + 1) }, sessionId })
+    assert.equal(r.worker.bootIds.length, 0, `${toolRoute}: one byte more starts no worker`)
+    assert.equal(r.receiver.state(), "offline", toolRoute)
+    const start = await r.op({ op: "start", wait_ms: 5000 })
+    assert.deepEqual(start.sent, [{ disabled: true, message: "Agent Chat stopped (CHAT_BINDING_TOO_LONG); the Claude Code session is unchanged." }], toolRoute)
   }
+})
+
+// A receiver that is off from its start answers every hook as any other refusal does: the message once, on the first hook,
+// then the bare answer, and a waiter is told at once. No worker ran, so nothing is stopped, claimed or settled.
+test("a receiver that refused at start tells the first hook once, answers a waiter and a later hook with the bare refusal, and sends nothing", async () => {
+  const r = await rig({ config: { python: `/opt/${"p".repeat(4096)}` }, handlers: { pending: () => ({ messages: ["m1"] }) } })
+  assert.equal(r.worker.bootIds.length, 0, "no worker started")
+  assert.equal(r.receiver.state(), "offline")
+  const message = "Agent Chat stopped (CHAT_BINDING_TOO_LONG); the Claude Code session is unchanged."
+  assert.deepEqual((await r.op(turn())).sent, [{ disabled: true, message }], "the first hook says so")
+  assert.deepEqual((await r.op(turn())).sent, [{ disabled: true }], "once")
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default" })).sent, [{ ok: true }])
+  const wake = hookDouble()
+  const waiting = r.receiver.handle({ op: "wait" }, wake) // a waiter that was not refused would hold the connection open
+  await settle()
+  assert.deepEqual(wake.sent, [{ disabled: true }], "an idle waiter is answered at once")
+  wake.close()
+  await waiting
+  await r.clock.advance(120_000)
+  assert.deepEqual(r.worker.log, [], "nothing was asked of a worker")
+})
+
+// A server outside the core's grammar: a join whose own binding does not fit, or lacks a field, is not kept. The worker is
+// stopped at once and chat stays off with the code, not joined and silent.
+test("a join whose own binding does not fit, or lacks a field, is ended at once and says so", async () => {
+  for (const [change, code] of [
+    [joined => ({ ...joined, host: "h".repeat(4096) }), "CHAT_BINDING_TOO_LONG"],
+    [joined => ({ ...joined, instance_file: undefined }), "CHAT_PROTOCOL_INVALID"],
+    [joined => ({ ...joined, instance_file: "" }), "CHAT_PROTOCOL_INVALID"],
+  ]) {
+    const double = workerDouble()
+    const r = await rig({ start: (config, identity) => {
+      const worker = double.startProcess(config, identity)
+      return { ...worker, ready: worker.ready.then(change) }
+    } })
+    assert.equal(double.bootIds.length, 1, code)
+    assert.equal(double.state.stops, 1, `the joined worker is stopped (${code})`)
+    assert.deepEqual(double.ops("heartbeat"), [], code)
+    assert.equal(r.receiver.state(), "offline", code)
+    const start = await r.op({ op: "start", wait_ms: 5000 })
+    assert.deepEqual(start.sent, [{ disabled: true, message: `Agent Chat stopped (${code}); the Claude Code session is unchanged.` }])
+  }
+})
+
+// A waiter that registered while the join was open is cancelled when that join turns out to give a binding that cannot be shown.
+test("a waiter that registered before a join whose binding does not fit is cancelled with the refusal", async () => {
+  let open
+  const gate = { promise: new Promise(resolve => { open = resolve }) }
+  const double = workerDouble({ gate })
+  const r = await rig({ start: (config, identity) => {
+    const worker = double.startProcess(config, identity)
+    return { ...worker, ready: worker.ready.then(joined => ({ ...joined, host: "h".repeat(4096) })) }
+  } })
+  const wake = hookDouble()
+  const waiting = r.receiver.handle({ op: "wait", hold_ms: 60_000 }, wake)
+  await settle()
+  assert.deepEqual(wake.sent, [], "the waiter is held while the join is open")
+  open()
+  await settle()
+  assert.deepEqual(wake.sent, [{ disabled: true }], "the join gave a binding that cannot be shown: the waiter is cancelled")
+  wake.close()
+  await waiting
+  assert.equal(double.state.stops, 1)
+  await r.clock.advance(10_000)
+  assert.deepEqual(double.ops("pending"), [], "and nothing was polled")
 })
 
 // After a rejoin the new binding is still to be shown. The hook claims as it did before #131: when the binding and the
@@ -1301,8 +1378,8 @@ async function afterRejoin(config, handlers) {
   return r
 }
 const retryRows = count => Array.from({ length: count }, (_, index) => bodyRow(index, "r".repeat(4096)))
-const retryAfterRejoin = (toolRoute, { python, directory, rows }) =>
-  afterRejoin({ noticeBodies: true, toolRoute, python, directory }, bodiesHandlers(rows, { retry: true }))
+const retryAfterRejoin = (toolRoute, { python, directory, rows, admitted }) =>
+  afterRejoin({ noticeBodies: true, toolRoute, python, directory }, bodiesHandlers(rows, { retry: true, admitted }))
 
 for (const toolRoute of ["cli", "mcp", "mcp-with-cli-fallback"]) {
   test(`route: on ${toolRoute} a retry batch that fits beside the new binding goes out with it`, async () => {
@@ -1317,33 +1394,174 @@ for (const toolRoute of ["cli", "mcp", "mcp-with-cli-fallback"]) {
   })
 }
 
+// A message as wide as a notice frame can be: the longest kind, a principal sender, the longest timestamps and cursor, and a body
+// that is always cut, so that every frame ends in its pointer line. Its age is the widest too, against WIDEST_ADMITTED. A hook
+// claims a retry batch beside a binding only when it is certain to fit (#167, #172): the notice lines and the widest frame for each
+// message. With these messages the notice of a claim is the one that bound is made for, so on the cli route the bound is the real
+// notice (the other routes' pointer lines are four bytes shorter).
+const WIDEST_ADMITTED = "9999-12-31T23:59:59.999999+00:00"
+const widestBodyRow = index => ({
+  ...bodyRow(index, "x".repeat(16384)), kind: "consultation", history_after: "9".repeat(19), body_truncated: true,
+  sender_session_id: null, created_at: "0001-01-01T00:00:00.000000+00:00",
+})
+const widestRows = Array.from({ length: 12 }, (_, index) => widestBodyRow(index))
+const widestAfterRejoin = (toolRoute, python) =>
+  retryAfterRejoin(toolRoute, { python, directory: baseConfig.directory, rows: widestRows, admitted: WIDEST_ADMITTED })
+
+// The binding is the line of an announcement that holds its JSON. A notice may follow it in the same output.
+const bindingIn = text => JSON.parse(text.split("\n").find(line => line.startsWith("{") && line.includes('"instance_file"')))
+
+// The longest extra interpreter path, in bytes, for which a hook is certain to fit `count` widest messages beside the binding it
+// still has to announce, whole or without the receipts sentence: the answer of batchFits, which the claim rule asks and which the
+// shared notice suite holds to the real renderer. Each byte of path costs two (the binding and the notice carry it), and a longer
+// path leaves less room, so the search halves. The receiver is asked for nothing but the binding that it announces. Null when
+// not even the shortest path is certain to fit.
+async function claimEdge(toolRoute, { count, bodies }) {
+  const hint = `${RECEIPTS_LINE[toolRoute]}\n`
+  const certain = async length => {
+    const shown = (await (await rig({ config: { toolRoute, python: baseConfig.python + "x".repeat(length) } })).begin()).sent[0].context
+    const binding = bindingIn(shown)
+    const fits = text => batchFits(count, { joined: binding, python: binding.python, bound: MAX_OUTPUT_BYTES - bytes(`${text}\n\n${CHAT_PREFIX}`), bodies, route: toolRoute })
+    return fits(shown) || fits(shown.replace(hint, ""))
+  }
+  if (!(await certain(0))) return null
+  let yes = 0
+  let no = BINDING_PATH_ROOM[toolRoute] - baseConfig.directory.length - baseConfig.python.length + 1 // one byte past the room: no join
+  while (no - yes > 1) {
+    const middle = Math.floor((yes + no) / 2)
+    if (await certain(middle)) yes = middle
+    else no = middle
+  }
+  return yes
+}
+
 // Review 6057736618: the receipts sentence (#130) adds 54 to 57 bytes to the binding. A retry batch is claimed whole, so a batch
 // that fit beside the binding before #130 must not be claimed and then deferred because of that sentence: on its last attempt
-// the ledger does not offer it again. The double offers the batch once, as the ledger does after a third attempt. Bodies of one
-// byte keep the notice one size at every body cap above zero, so the batch either fits whole or not at all. When the notice fits
-// only without the sentence, the binding goes without it.
+// the ledger does not offer it again. The double offers the batch once, as the ledger does after a third attempt. When the
+// notice fits only without the sentence, the binding goes without it.
 for (const toolRoute of ["cli", "mcp", "mcp-with-cli-fallback"]) {
   test(`route: on ${toolRoute} a retry batch on its last attempt that fit beside the binding before #130 is handed with that binding, not deferred`, async () => {
     const hint = `${RECEIPTS_LINE[toolRoute]}\n`
-    const rows = Array.from({ length: 16 }, (_, index) => bodyRow(index, "q"))
-    const firstHook = async length => {
-      const r = await retryAfterRejoin(toolRoute, { python: baseConfig.python + "x".repeat(length), directory: baseConfig.directory, rows })
-      return { r, reply: (await r.op(turn({ event: "PostToolUse" }))).sent[0] }
-    }
-    // The longest extra path for which one hook carried the binding before #130 and the batch: each byte of it costs two.
-    const before = Math.floor((MAX_OUTPUT_BYTES - (bytes((await firstHook(0)).reply.context) - bytes(hint))) / 2)
-    assert.ok(baseConfig.python.length + before + baseConfig.directory.length <= BINDING_PATH_ROOM[toolRoute], "the path is inside the binding's room")
-    const { r, reply } = await firstHook(before)
-    assert.deepEqual(r.worker.ops("claim").map(entry => entry.messages), [rows.map(row => row.id)], "the batch was claimed whole")
+    // The longest extra path for which one hook claims the batch: it carries the binding without the sentence and the batch.
+    const before = await claimEdge(toolRoute, { count: widestRows.length, bodies: true })
+    assert.ok(before !== null && baseConfig.python.length + before + baseConfig.directory.length <= BINDING_PATH_ROOM[toolRoute], "the path is inside the binding's room")
+    const r = await widestAfterRejoin(toolRoute, baseConfig.python + "x".repeat(before))
+    const reply = (await r.op(turn({ event: "PostToolUse" }))).sent[0]
+    assert.deepEqual(r.worker.ops("claim").map(entry => entry.messages), [widestRows.map(row => row.id)], "the batch was claimed whole")
     assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), [{ outcome: "handed", reason: null }], "and handed, not deferred")
     assert.match(reply.context, /^Agent Chat is available to this session/)
     assert.ok(reply.context.includes(`${r.worker.bootIds[1]}.json`), "the hook carries the new binding")
     assert.ok(!reply.context.includes(hint), "without the receipts sentence")
-    for (const row of rows) assert.ok(reply.context.includes(`message ${row.id} kind question`), row.id)
+    for (const row of widestRows) assert.ok(reply.context.includes(`message ${row.id} kind consultation`), row.id)
     assert.ok(bytes(reply.context) <= MAX_OUTPUT_BYTES, `${bytes(reply.context)} bytes`)
     assert.ok(bytes(reply.context) + bytes(hint) > MAX_OUTPUT_BYTES, "with the sentence the two would not fit")
     assert.deepEqual((await r.op(turn({ event: "PostToolUse" }))).sent, [{ context: null }], "the binding was shown, and the batch is not offered again")
   })
+}
+
+// Issue #167 and #172. The fit is checked before the claim, in both modes. A hook that carries a binding claims only a batch
+// that is certain to fit beside it, or beside it without the receipts sentence. Otherwise nothing is claimed, so no attempt is
+// spent: the binding goes alone, and once its write is confirmed the next hook is offered the batch whole and delivers it.
+// Before, the batch was claimed and settled `deferred` with reason `offline`, a counted attempt: a batch on its last attempt
+// was not offered again. The double offers each batch once after the rejoin, as the ledger does after a third attempt.
+// `exact` says whether the bound is the real notice on that route, so that a batch refused by one byte of path would not
+// have rendered beside the binding either. In metadata mode the bound is the renderer itself, on every route.
+const widestMetadataRow = id => ({ id, kind: "consultation", room_id: ROOM, history_after: "9".repeat(19) })
+const fitRows = Array.from({ length: 16 }, (_, index) => bodyRow(index, "q"))
+const FIT_MODES = {
+  "metadata mode": {
+    ids: fitRows.map(row => row.id),
+    bodies: false,
+    after: (toolRoute, python) => afterRejoin({ toolRoute, python }, {
+      pending: () => ({ messages: fitRows.map(row => row.id) }),
+      claim: fields => ({ dispatch: true, attempt_id: "attempt-1", reservation_ms: 30_000, messages: fields.messages.map(widestMetadataRow) }),
+    }),
+    holds: (reply, id) => reply.context.includes(`"id":"${id}"`),
+    show: (binding, toolRoute, bound) => renderNotice(binding, binding.python, fitRows.map(row => widestMetadataRow(row.id)), { bound, route: toolRoute }),
+    exact: () => true,
+  },
+  "a bodies-mode retry batch": {
+    ids: widestRows.map(row => row.id),
+    bodies: true,
+    after: widestAfterRejoin,
+    holds: (reply, id) => reply.context.includes(`message ${id} kind consultation`),
+    show: (binding, toolRoute, bound) => renderNotice(binding, binding.python, widestRows, { bodies: true, bound, admittedAt: WIDEST_ADMITTED, route: toolRoute }),
+    exact: toolRoute => toolRoute === "cli",
+  },
+}
+
+for (const [mode, fixture] of Object.entries(FIT_MODES)) {
+  for (const toolRoute of ["cli", "mcp", "mcp-with-cli-fallback"]) {
+    const hint = `${RECEIPTS_LINE[toolRoute]}\n`
+    const room = baseConfig.directory.length + baseConfig.python.length
+    const firstHook = async (length, hook) => {
+      const r = await fixture.after(toolRoute, baseConfig.python + "x".repeat(length))
+      return { r, reply: (await r.op(turn({ event: "PostToolUse" }), hook?.(r))).sent[0] }
+    }
+    // The longest extra path for which one hook claims the batch, and so carries it beside the binding without the sentence.
+    const bareEdge = async () => {
+      const edge = await claimEdge(toolRoute, { count: fixture.ids.length, bodies: fixture.bodies })
+      assert.ok(edge !== null && room + edge + 1 <= BINDING_PATH_ROOM[toolRoute], `the path is inside the binding's room: ${room + edge + 1} of ${BINDING_PATH_ROOM[toolRoute]} bytes`)
+      return edge
+    }
+
+    test(`route: on ${toolRoute} ${mode} that cannot fit beside the new binding is not claimed; the next hook claims it once and hands it`, async () => {
+      const edge = await bareEdge()
+      // A path that takes all of the documented room, and one byte past the edge.
+      for (const length of new Set([BINDING_PATH_ROOM[toolRoute] - room, edge + 1])) {
+        const { r, reply } = await firstHook(length)
+        // The fixture's window: the batch renders alone. Where the bound is the real notice, and at the end of the room on every
+        // route, it does not render beside the binding even without its receipts sentence, so the claim of before would have
+        // been settled `deferred`.
+        const binding = bindingIn(reply.context)
+        assert.ok(fixture.show(binding, toolRoute, MAX_OUTPUT_BYTES - bytes(CHAT_PREFIX)), `${length}: the batch renders alone`)
+        if (fixture.exact(toolRoute) || length === BINDING_PATH_ROOM[toolRoute] - room) {
+          assert.equal(fixture.show(binding, toolRoute, MAX_OUTPUT_BYTES - bytes(`${reply.context.replace(hint, "")}\n\n${CHAT_PREFIX}`)), null, `${length}: and not beside the binding without the receipts sentence`)
+        }
+
+        assert.match(reply.context, /^Agent Chat is available to this session/)
+        assert.ok(reply.context.includes(`${r.worker.bootIds[1]}.json`), `${length}: the first hook carries the new binding`)
+        for (const id of fixture.ids) assert.ok(!fixture.holds(reply, id), `${length}: the binding goes alone: ${id} is not in it`)
+        assert.deepEqual(r.worker.ops("claim"), [], `${length}: no claim request was sent`)
+        assert.deepEqual(r.worker.ops("settle"), [], `${length}: and nothing was settled, so no attempt was spent`)
+
+        const [next] = (await r.op(turn({ event: "PostToolUse" }))).sent
+        assert.ok(!next.context.includes("Agent Chat is available"), `${length}: the binding is not sent again`)
+        for (const id of fixture.ids) assert.ok(fixture.holds(next, id), `${length}: the next hook delivers ${id}`)
+        assert.ok(bytes(next.context) <= MAX_OUTPUT_BYTES)
+        assert.deepEqual(r.worker.ops("claim").map(entry => entry.messages), [fixture.ids], `${length}: one claim, the batch whole`)
+        assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), [{ outcome: "handed", reason: null }], `${length}: handed`)
+        assert.deepEqual((await r.op(turn({ event: "PostToolUse" }))).sent, [{ context: null }], `${length}: and nothing is offered after it`)
+      }
+    })
+
+    test(`route: on ${toolRoute} ${mode} stays unclaimed at the next hook when the binding write was not confirmed`, async () => {
+      const { r, reply } = await firstHook(await bareEdge() + 1, r => hookDouble({ events: r.events, receipt: "failed" }))
+      assert.match(reply.context, /^Agent Chat is available to this session/)
+      assert.deepEqual(r.worker.ops("claim"), [], "no claim while the binding is unconfirmed")
+      const [again] = (await r.op(turn({ event: "PostToolUse" }))).sent
+      assert.match(again.context, /^Agent Chat is available to this session/, "the binding is sent again")
+      for (const id of fixture.ids) assert.ok(!fixture.holds(again, id), `the binding goes alone: ${id} is not in it`)
+      assert.deepEqual(r.worker.ops("claim"), [], "and the next hook claims nothing either")
+      assert.deepEqual(r.worker.ops("settle"), [], "no attempt was spent")
+      const [delivered] = (await r.op(turn({ event: "PostToolUse" }))).sent
+      for (const id of fixture.ids) assert.ok(fixture.holds(delivered, id), `the hook after a confirmed write delivers ${id}`)
+      assert.deepEqual(r.worker.ops("claim").map(entry => entry.messages), [fixture.ids], "one claim, the batch whole")
+      assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), [{ outcome: "handed", reason: null }])
+    })
+
+    // The batch that fits only beside the binding without the receipts sentence is still claimed, and handed with that binding.
+    test(`route: on ${toolRoute} ${mode} that fits only beside the binding without the receipts sentence is claimed and handed with it`, async () => {
+      const { r, reply } = await firstHook(await bareEdge())
+      assert.deepEqual(r.worker.ops("claim").map(entry => entry.messages), [fixture.ids], "claimed at once, whole")
+      assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), [{ outcome: "handed", reason: null }], "and handed")
+      assert.match(reply.context, /^Agent Chat is available to this session/)
+      assert.ok(reply.context.includes(`${r.worker.bootIds[1]}.json`), "the hook carries the new binding")
+      assert.ok(!reply.context.includes(hint), "without the receipts sentence")
+      for (const id of fixture.ids) assert.ok(fixture.holds(reply, id), id)
+      assert.ok(bytes(reply.context) <= MAX_OUTPUT_BYTES && bytes(reply.context) + bytes(hint) > MAX_OUTPUT_BYTES, `${bytes(reply.context)} bytes, and with the sentence the two would not fit`)
+    })
+  }
 }
 
 for (const toolRoute of ["mcp", "mcp-with-cli-fallback"]) {

@@ -24,7 +24,7 @@ import { createThread, monotonic } from "./appserver.js"
 import { CHAT_PREFIX, MAX_BINDING_BYTES, MAX_OUTPUT_BYTES, renderWake } from "./channel.js"
 import { appServerPath, HARNESS, loadConfig } from "./config.js"
 import { assertPrivateDirectory, paths, serve } from "./ipc.js"
-import { bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
+import { batchFits, bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice, WIDEST_METADATA_ROW } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
 import { ownerAlive, processStartTime } from "./process.js"
 import * as receipts from "./receipts.js"
@@ -257,11 +257,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   })
   const bindingFits = text => text !== null && bytes(text) <= MAX_BINDING_BYTES
 
-  // Whether a metadata notice of `count` rows fits `bound` with every row at its widest (UUIDs, the longest kind, a 19-digit
-  // cursor): the renderer itself answers, so the estimate is exact there and an upper bound for any other rows.
-  const WIDEST_METADATA_ROW = { id: ID, kind: "consultation", room_id: ID, history_after: "9".repeat(19) }
-  const metadataFits = (count, bound) => renderNotice(joined, config.python, Array(count).fill(WIDEST_METADATA_ROW), { bound, route: config.toolRoute }) !== null
-  // The same for a wake, whose text renderWake writes whole: the rows a claim can carry are the rows that it renders.
+  // Whether a wake's text, which renderWake writes whole, can carry `count` rows at their widest (UUIDs, the longest kind, a
+  // 19-digit cursor): the rows a claim can carry are the rows that it renders. A hook's notice asks batchFits (lib/notice.js).
   const wakeFits = count => renderWake(Array(count).fill(WIDEST_METADATA_ROW), config.toolRoute) !== null
 
   // `from` is the start generation the caller began under: a turn passes the one it arrived in, so a start that came after
@@ -635,6 +632,9 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         const carried = wake ? announcement() : announce
         let prefix = (carried ? `${carried.text}\n\n` : "") + CHAT_PREFIX
         const bound = MAX_OUTPUT_BYTES - bytes(prefix)
+        // The binding of a hook's announcement without the receipts sentence (#130), and the notice bytes beside it.
+        const bare = announce ? `${announce.bare}\n\n${CHAT_PREFIX}` : null
+        const bareBound = bare === null ? bound : MAX_OUTPUT_BYTES - bytes(bare)
         const candidates = await ask("pending", sizing ? { bodies: true } : {})
         if (live !== record || brief(candidates) || check(candidates, "pending")) return false
         const ids = Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : []
@@ -644,16 +644,20 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         if (wake && (!(await clearToWake(record)) || live !== record)) return false
         const cleared = { epoch, reads } // the hook generation and the read sequence that the wake was cleared at
         // Bodies mode claims only what one notice can carry. A retry batch, or a reply without sizes, is claimed whole.
-        // Metadata mode gets no retry marker, so it claims the candidates whole, and only when their widest rendering fits
-        // beside an announcement still to be shown; otherwise nothing is claimed and the binding goes alone (see onTurn),
-        // and the next hook, with more room, is offered the batch whole, no attempt spent.
+        // Metadata mode gets no retry marker, so it claims the candidates whole.
+        // A hook that still has to announce the binding claims the packed ids only when batchFits says that they are certain to
+        // render beside it: beside the whole announcement, or beside the one without the receipts sentence. Otherwise it claims
+        // nothing and the binding goes alone (see onTurn); the next hook, with the binding confirmed and more room, is offered
+        // the batch whole, so no attempt is spent. A hook with no announcement to show claims as before: in bodies mode always
+        // (a notice that then does not fit settles the batch deferred), in metadata mode when the widest rendering fits.
         // A wake claims what that hook would claim, and only when renderWake fits it at its widest: a batch that a wake
         // claims and then defers is offered again whole, as a retry, and the next hook must be able to deliver it with
         // bodies. A retry batch it claims whole or not at all, as a hook does: the server refuses any other set for it.
         const packed = sizing
           ? packCandidates({ messages: ids, sizes: candidates.sizes, retry: candidates.retry }, { joined, python: config.python, bound, route: config.toolRoute })
           : ids
-        const claimIds = bodies || (wake ? wakeFits(packed.length) : metadataFits(packed.length, bound)) ? packed : []
+        const fits = room => batchFits(packed.length, { joined, python: config.python, bound: room, bodies, route: config.toolRoute })
+        const claimIds = (wake ? wakeFits(packed.length) : announce ? fits(bound) || fits(bareBound) : bodies || fits(bound)) ? packed : []
         // Only a server that offers more rows than one wake can carry gets here for a wake: the poll waits, not spins.
         if (!claimIds.length) { if (wake) wakeAfter = now() + WAKE_RETRY_MS; return false }
         const started = now()
@@ -727,9 +731,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
             // The receipts sentence (#130) must not make a claimed batch wait: a stored retry batch is claimed whole, and one
             // that fit beside the binding before #130 would spend an attempt, maybe its last. When the notice fits only beside
             // the binding without that sentence, that binding goes, and its receipt counts as the announcement's.
-            if (notice === null && announce) {
-              const bare = `${announce.bare}\n\n${CHAT_PREFIX}`
-              notice = render(MAX_OUTPUT_BYTES - bytes(bare))
+            if (notice === null && bare !== null) {
+              notice = render(bareBound)
               if (notice !== null) prefix = bare
             }
             if (notice === null) result = { outcome: "deferred", reason: "offline" }
