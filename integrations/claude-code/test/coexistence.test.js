@@ -110,7 +110,6 @@ const foreign = (code, { stdout = "", stderr = "" } = {}) => run(process.execPat
 ], {}, "{}")
 
 const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
-const reap = pid => { try { process.kill(pid, "SIGKILL") } catch (error) { if (error?.code !== "ESRCH") throw error } }
 
 // One session, joined and past its first prompt. `output` collects what every hook of this package printed.
 async function session(t, name, extra = {}) {
@@ -181,10 +180,11 @@ async function session(t, name, extra = {}) {
   t.after(async () => {
     s.release()
     await s.hook("session-end")
-    // A failed test must not leave processes behind: stop exactly the two this test started.
+    // SessionEnd ends both processes. A process id alone does not say that it is still theirs, so nothing is signalled: a
+    // receiver that did not end stops by itself once this process, which it follows, is gone, and its worker ends with it.
     const [first] = s.ops("join")
     for (let waited = 0; waited < 5_000 && Number.isInteger(first?.ppid) && alive(first.ppid); waited += 25) await sleep(25)
-    for (const pid of [first?.pid, first?.ppid]) if (Number.isInteger(pid) && pid > 1 && alive(pid)) reap(pid)
+    if (Number.isInteger(first?.ppid) && alive(first.ppid)) t.diagnostic("the receiver had not ended 5 seconds after SessionEnd")
     rmSync(root, { recursive: true, force: true })
   })
   assert.match((await s.hook("session-start")).stdout, /Agent Chat is available to this session/)
@@ -233,7 +233,8 @@ for (const [mode, reason] of [["default", "busy"], ["plan", "plan"]]) {
     await s.until(() => s.settled().length === 1, "the waiter's settlement")
     assert.deepEqual(s.settled(), [{ outcome: "deferred", reason }])
     if (mode === "plan") {
-      assert.deepEqual(await s.hook("tool", mode), { code: 0, stdout: "", stderr: "" }, "nothing is delivered in Plan Mode")
+      // Three times: the first can meet the settlement's answer still on its way, and is then answered empty for that reason.
+      for (let turn = 0; turn < 3; turn += 1) assert.deepEqual(await s.hook("tool", mode), { code: 0, stdout: "", stderr: "" }, "nothing is delivered in Plan Mode")
       assert.equal(s.claims().length, 1)
     }
     assert.ok((await s.delivers()).includes(`"id":"${uid(1)}"`))
