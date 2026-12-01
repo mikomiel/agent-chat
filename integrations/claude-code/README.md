@@ -337,9 +337,12 @@ Limits:
   ends late. A write in that gap can reach a hook that left, and it settles
   `uncertain` like any unconfirmed write (#182). It starts no claim when less than
   4 seconds of the hold remain, by its own count. A deferred batch becomes eligible again at a later turn or waiter,
-  after the ledger's deferral backoff (1 second after the first attempt, 5
-  seconds after the second); a batch that has used its third delivery attempt is
-  not offered again. A write that may have reached the hook and was never
+  after the ledger's backoff: 1 second after the first attempt, 5 after the
+  second, 30 after the third, 120 after the fourth, 300 after the fifth and 900
+  (15 minutes) after every later one. A batch gets at most three attempts that count. A deferral
+  because the session was busy, in Plan Mode, stopped or muted does not count;
+  every other deferral and a failure do. A batch with three counted attempts is
+  not offered again, and neither is one stored more than 24 hours ago. A write that may have reached the hook and was never
   confirmed settles `uncertain`. A hook that sends no `hold_ms` has no known
   deadline, and only its socket close counts as leaving.
 - **A rejoin episode that outlasts the hold leaves no waiter.** The receiver

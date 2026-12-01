@@ -63,10 +63,11 @@ export function createDelivery(ctx, agent, {
   }
 
   // Take back an unclaimed steered message. Removable: it never runs, so the
-  // refusal is definite (`deferred`). Not removable (claimed, gone, or the call
-  // threw): the handover may have happened, so `uncertain`, never retried.
-  // `pending` is cleared first so the discard event of our own removal is inert.
-  function retract(reason) {
+  // refusal is definite (`deferred`, or `failed` when the harness refused the
+  // steer itself). Not removable (claimed, gone, or the removal threw): the
+  // handover may have happened, so `uncertain`, never retried. `pending` is
+  // cleared first so the discard event of our own removal is inert.
+  function retract(reason, outcome = "deferred") {
     const record = pending
     if (!record) return
     pending = null
@@ -74,7 +75,7 @@ export function createDelivery(ctx, agent, {
     let removed = false
     try { removed = agent.inbox.remove(record.id) === true } catch { removed = false }
     record.resolve(removed
-      ? { outcome: "deferred", reason }
+      ? { outcome, reason }
       : { outcome: "uncertain", reason: "transport_ambiguous" })
   }
 
@@ -253,7 +254,9 @@ export function createDelivery(ctx, agent, {
         })
       } catch { threw = true }
       if (pending !== record) return // claimed (handed) or discarded inside the call
-      if (threw) { retract("busy"); return }
+      // A steer that throws is not a session that is busy: the server counts `failed`,
+      // so a harness that always refuses ends the batch's attempts.
+      if (threw) { retract("native_unavailable", "failed"); return }
       let running = false
       try { running = agent.status === "running" } catch { running = false }
       if (!running) { retract("busy"); return } // maintenance or any other non-start

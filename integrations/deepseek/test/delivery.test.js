@@ -150,11 +150,11 @@ test("a claim that fires inside steer still resolves handed", async () => {
   assert.equal(fake.removed.length, 0)
 })
 
-test("a steer throw retracts the item and defers", async () => {
+test("a steer throw retracts the item and fails, which the server counts", async () => {
   const fake = setup({ throwSteer: true })
   fake.delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
   const result = await fake.delivery.deliver({ content: "notice", attemptId: ATTEMPT }, DEADLINE)
-  assert.deepEqual(result, { outcome: "deferred", reason: "busy" })
+  assert.deepEqual(result, { outcome: "failed", reason: "native_unavailable" })
   assert.equal(fake.removed.length, 1)
 })
 

@@ -53,18 +53,19 @@ function scheduler() {
   }
 }
 
-// The ledger's rule (agent_chat/deliveries.py): a batch is offered again only after `failed` or `deferred`, at most three
-// attempts in all, never after `handed` or `uncertain`, and never while an attempt is open. `violations` lists every request
-// that breaks it. The backoff between attempts is not modelled. `on` runs when an operation is asked, before its answer.
+// The ledger's rule (agent_chat/deliveries.py): a batch is offered again only after `failed` or `deferred`, until three of its
+// attempts count (a `busy`, `plan`, `stopped` or `muted` deferral does not), never after `handed` or `uncertain`, and never
+// while an attempt is open. `violations` lists every request that breaks it. The backoff between attempts is not modelled.
+// `on` runs when an operation is asked, before its answer.
 function ledger(ids, on = () => {}) {
   const done = new Set()
   const violations = []
   const claims = []
   const settled = []
-  let batch = null // { ids, ordinal, open }: the newest batch while it can still be offered or settled
+  let batch = null // { ids, counted, open }: the newest batch while it can still be offered or settled
   let attempts = 0
   const offer = () => {
-    if (batch) return batch.open || batch.ordinal >= 3 ? [] : batch.ids
+    if (batch) return batch.open || batch.counted >= 3 ? [] : batch.ids
     return ids.filter(id => !done.has(id))
   }
   return {
@@ -80,7 +81,7 @@ function ledger(ids, on = () => {}) {
           return { refused: "DELIVERY_CLOSED" }
         }
         attempts += 1
-        batch = { ids: fields.messages, ordinal: (batch ? batch.ordinal : 0) + 1, open: `attempt-${attempts}` }
+        batch = { ids: fields.messages, counted: batch ? batch.counted : 0, open: `attempt-${attempts}` }
         return {
           dispatch: true, attempt_id: batch.open, reservation_ms: 30_000,
           messages: fields.messages.map(id => ({
@@ -92,7 +93,10 @@ function ledger(ids, on = () => {}) {
       if (op === "settle") {
         settled.push(fields.result)
         if (!batch || batch.open !== fields.attempt) violations.push({ op, attempt: fields.attempt })
-        else if (["failed", "deferred"].includes(fields.result.outcome)) batch.open = null
+        else if (["failed", "deferred"].includes(fields.result.outcome)) {
+          batch.open = null
+          if (!["busy", "plan", "stopped", "muted"].includes(fields.result.reason)) batch.counted += 1
+        }
         else { for (const id of batch.ids) done.add(id); batch = null }
         return {}
       }

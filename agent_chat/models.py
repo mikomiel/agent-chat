@@ -34,8 +34,13 @@ DIRECT_WAKE_LIMIT = 60
 # replies and wakes in it until an operator reset.
 LOOP_REPLIES = 10
 LOOP_WINDOW_SECONDS = 120
-# Wait after a failed or deferred attempt before attempt 2, then before attempt 3.
-BACKOFF_SECONDS = (1, 5)
+# A batch is offered again only while fewer than this many of its attempts count; UNCOUNTED_DEFERRALS names the ones
+# that do not. 013_delivery_attempts.sql holds the rule.
+COUNTED_ATTEMPT_LIMIT = 3
+# Wait after a failed or deferred attempt: element n after attempt n, counted or not, and the last element after every
+# later one. Every claim is a wake admission, so the growth keeps a batch that is always deferred at 9 admissions in an
+# hour: two of them in one session stay below WAKE_LIMIT.
+BACKOFF_SECONDS = (1, 5, 30, 120, 300, 900)
 # An addressed item not handed within this time after it was stored is never offered again.
 DELIVERY_MAX_AGE_SECONDS = 86400
 # Volume caps that bound what one credential can create; hard refusals, never queued. The hourly windows roll.
@@ -375,6 +380,10 @@ DELIVERY_REASONS: dict[str, frozenset[str | None]] = {
     "deferred": frozenset({"busy", "muted", "stopped", "plan", "unknown", "offline", "stale_binding"}),
     "uncertain": frozenset({"transport_ambiguous"}),
 }
+# A deferral with one of these reasons is not an attempt that counts: the session was not ready, and it becomes ready
+# without a change to the batch. `offline`, `unknown` and `stale_binding` count, because a package also settles the
+# first two for a batch it cannot render or a state it cannot read, which can repeat with no outside change.
+UNCOUNTED_DEFERRALS = frozenset({"busy", "plan", "stopped", "muted"})
 
 
 class DeliveryResult(BaseModel):

@@ -393,6 +393,10 @@ change the MCP backend in the Traefik file-provider configuration, and in any
 Alloy scrape or probe target, from `mcp:8951` to `agent-chat-mcp:8951`, then
 reload them. MCP requests fail until this step is done.
 
+When upgrading from 0.9.1 or earlier, a message younger than 24 hours that three
+deferrals of a busy, planning, stopped or muted session had exhausted is offered
+again after the migration.
+
 ## Security properties
 
 - No PostgreSQL or MCP host port is published.

@@ -415,7 +415,7 @@ attempt is open for a session at a time.
 |---|---|
 | `handed` | `session.inbox.delivered` arrives for exactly the inbox id of the attempt, before its deadline. The deadline is the start of the claim plus the grant's `reservation_ms`. |
 | `uncertain`, reason `transport_ambiguous` | Every other case: `synthetic` throws or rejects, the hook's budget ends while `synthetic` is in flight, the exact event arrives late, the event stream is lost or restarts, the session's chat ends, a newer attempt replaces the attempt, or the deadline passes. Also a grant with 500 ms or less of its reservation left, while the hook is within its budget. |
-| `deferred`, reason `offline` | The renderer returns nothing, because the batch does not fit the bound, or the hook's budget ended after the claim and before `synthetic`, whatever is left of the reservation. Nothing is sent to the session, so the server offers the batch again. |
+| `deferred`, reason `offline` | The renderer returns nothing, because the batch does not fit the bound, or the hook's budget ended after the claim and before `synthetic`, whatever is left of the reservation. Nothing is sent to the session, so the server offers the batch again after its backoff. An `offline` deferral counts as one of the three counted attempts of a batch. |
 
 A delivered event for another id changes nothing. The host promotes every input
 of the session, such as another plugin's, and a replayed old event says nothing
