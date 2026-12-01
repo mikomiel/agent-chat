@@ -154,6 +154,17 @@ async function session(t, name, extra = {}) {
       assert.deepEqual(await s.hook("stop", mode), { code: 0, stdout: "", stderr: "" })
       await s.until(() => s.ops("heartbeat").slice(before).some(entry => entry.state.native_state === "idle"), "an idle heartbeat")
     },
+    // A hook of this package that delivers. One that reaches the receiver while another request of it is out is answered empty
+    // by design, and the next one delivers: the log of the fake worker does not show when the receiver has its answer.
+    async delivers() {
+      for (let tries = 0; tries < 100; tries += 1) {
+        const ended = await s.hook("tool")
+        assert.equal(ended.code, 0)
+        if (ended.stdout) return context(ended).additionalContext
+        await sleep(25)
+      }
+      return assert.fail("no hook delivered")
+    },
     // While the session is idle only a registered waiter makes the receiver ask for candidates.
     async polled() {
       const before = s.ops("pending").length
@@ -196,9 +207,7 @@ test("another asyncRewake hook wakes the session first, with no batch for this p
   const left = await Promise.race([waiter, sleep(10_000).then(() => "still waiting")])
   assert.deepEqual(left, { code: 0, stdout: "", stderr: "" })
   s.queue(row(uid(1)))
-  const next = await s.hook("tool")
-  assert.equal(next.code, 0)
-  assert.ok(context(next).additionalContext.startsWith(CHAT_PREFIX))
+  assert.ok((await s.delivers()).startsWith(CHAT_PREFIX))
   await s.until(() => s.settled().length === 1, "the settlement")
   assert.deepEqual(await s.hook("tool"), { code: 0, stdout: "", stderr: "" })
   assert.deepEqual(s.claims(), [[uid(1)]])
@@ -227,8 +236,7 @@ for (const [mode, reason] of [["default", "busy"], ["plan", "plan"]]) {
       assert.deepEqual(await s.hook("tool", mode), { code: 0, stdout: "", stderr: "" }, "nothing is delivered in Plan Mode")
       assert.equal(s.claims().length, 1)
     }
-    const next = await s.hook("tool")
-    assert.ok(context(next).additionalContext.includes(`"id":"${uid(1)}"`))
+    assert.ok((await s.delivers()).includes(`"id":"${uid(1)}"`))
     await s.until(() => s.settled().length === 2, "the second settlement")
     // The waiter was mid-claim, so the turn event did not cancel it. The next Stop's waiter replaces it, and it shows nothing.
     await s.idle()
@@ -289,7 +297,7 @@ test("both waiters exit 2 for the same Stop: this package's notice is its own, a
   assert.deepEqual(await s.hook("tool"), { code: 0, stdout: "", stderr: "" })
   assert.deepEqual(await second, { code: 0, stdout: "", stderr: "" }, "the turn event cancelled the new waiter")
   s.queue(row(uid(1)), row(uid(2))) // no waiter is left to claim it
-  assert.ok(context(await s.hook("tool")).additionalContext.includes(`"id":"${uid(2)}"`))
+  assert.ok((await s.delivers()).includes(`"id":"${uid(2)}"`))
   await s.until(() => s.settled().length === 2, "the settlement of the second batch")
   assert.deepEqual(await s.hook("tool"), { code: 0, stdout: "", stderr: "" })
   assert.deepEqual(s.claims(), [[uid(1)], [uid(2)]])

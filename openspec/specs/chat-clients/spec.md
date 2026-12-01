@@ -1284,6 +1284,7 @@ Another extension, plugin or hook may wake or steer the same session. The produc
 - **WHEN** another producer's turn delays the proof until the package has ended its wait, at its own limit or at the end of the reservation, so that delivery is possible but not proved
 - **THEN** `codex`, `pi` and `opencode` settle the attempt `uncertain` and do not send the batch again
 - **AND** `deepseek` removes the steer from the inbox and settles `deferred`, with reason `busy`, or settles `uncertain` when the removal did not succeed
+- **AND** an attempt whose reservation is over before the settlement arrives stays `uncertain`
 
 #### Scenario: Two waiters for one Stop
 - **WHEN** this package's `claude-code` waiter and another `asyncRewake` hook both exit 2 for one `Stop`

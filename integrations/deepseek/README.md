@@ -265,8 +265,9 @@ Limits:
 
 - **A hand-off waits for its timer.** The timer is 5 seconds, or what is left of
   the reservation if that is less. When a foreign turn reaches no step before it
-  ends the wait, the steer is removed from the inbox and the batch settles
-  `deferred` `busy`.
+  ends the wait, the steer is removed from the inbox and the package asks for
+  `deferred` `busy`. If the reservation is over by then, the ledger keeps
+  `uncertain`, and the batch is not offered again.
 - **A message taken with no event.** If another plugin removes this package's
   message without a claim or discard event, the batch settles `uncertain` and
   is not steered again.

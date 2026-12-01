@@ -497,7 +497,7 @@ Limits:
 - **The cap is per execution, not per turn of the model.** It bounds this
   package's own inputs. A foreign plugin that starts new executions clears the
   count each time.
-- **An execution that reaches no idle hook** delivers nothing.
+- **An execution that reaches no idle hook** admits no new Agent Chat input.
 - **An input that a foreign plugin delays** past its reservation settles
   `uncertain`, and is not admitted again. Its late promotion changes nothing.
 
