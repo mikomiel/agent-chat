@@ -17,6 +17,7 @@ import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "../lib/channel.js"
 const HOOK = fileURLToPath(new URL("../scripts/hook.js", import.meta.url))
 const ROOM = "33333333-3333-4333-8333-333333333333"
 const HANDED = { outcome: "handed", reason: null }
+const QUIET = { code: 0, stdout: "", stderr: "" }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const uid = number => `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`
 
@@ -150,7 +151,7 @@ async function session(t, name, extra = {}) {
     },
     async idle(mode = "default") {
       const before = s.ops("heartbeat").length
-      assert.deepEqual(await s.hook("stop", mode), { code: 0, stdout: "", stderr: "" })
+      assert.deepEqual(await s.hook("stop", mode), QUIET)
       await s.until(() => s.ops("heartbeat").slice(before).some(entry => entry.state.native_state === "idle"), "an idle heartbeat")
     },
     // A hook of this package that delivers. One that reaches the receiver while another request of it is out is answered empty
@@ -163,6 +164,17 @@ async function session(t, name, extra = {}) {
         await sleep(25)
       }
       return assert.fail("no hook delivered")
+    },
+    // Tool events of a running turn until the waiter has left; each prints nothing. One event is not always enough: a waiter
+    // whose poll or settlement still waits for its answer is not cancelled, and the log of the fake worker does not show when
+    // the receiver has that answer. A running turn lets the waiter start no new poll, so this ends.
+    async cancels(waiter) {
+      for (let tries = 0; tries < 100; tries += 1) {
+        assert.deepEqual(await s.hook("tool"), QUIET)
+        const left = await Promise.race([waiter, sleep(100).then(() => null)])
+        if (left) return left
+      }
+      return assert.fail("the waiter is still waiting")
     },
     // While the session is idle only a registered waiter makes the receiver ask for candidates.
     async polled() {
@@ -201,15 +213,12 @@ test("another asyncRewake hook wakes the session first, with no batch for this p
   const waiter = s.hook("wait")
   await s.polled() // registered
   assert.equal((await foreign(2, { stderr: "foreign wake" })).code, 2)
-  // The turn that the foreign hook started: its first event of this package is a tool event, with no prompt event before it.
-  assert.deepEqual(await s.hook("tool"), { code: 0, stdout: "", stderr: "" })
-  // Bounded: a waiter that the foreign turn does not cancel would hold the test for the hold's whole length.
-  const left = await Promise.race([waiter, sleep(10_000).then(() => "still waiting")])
-  assert.deepEqual(left, { code: 0, stdout: "", stderr: "" })
+  // The turn that the foreign hook started: its events of this package are tool events, with no prompt event before them.
+  assert.deepEqual(await s.cancels(waiter), QUIET)
   s.queue(row(uid(1)))
   assert.ok((await s.delivers()).startsWith(CHAT_PREFIX))
   await s.until(() => s.settled().length === 1, "the settlement")
-  assert.deepEqual(await s.hook("tool"), { code: 0, stdout: "", stderr: "" })
+  assert.deepEqual(await s.hook("tool"), QUIET)
   assert.deepEqual(s.claims(), [[uid(1)]])
   assert.deepEqual(s.settled(), [HANDED])
   assert.equal(s.shown(uid(1)), 1)
@@ -227,30 +236,30 @@ for (const [mode, reason] of [["default", "busy"], ["plan", "plan"]]) {
     const waiter = s.hook("wait")
     await s.until(() => s.claims().length === 1, "the waiter's claim")
     assert.equal((await foreign(2, { stderr: "foreign wake" })).code, 2)
-    assert.deepEqual(await s.hook("tool", mode), { code: 0, stdout: "", stderr: "" }, "the hook finds a claim out, and neither waits for it nor adds one")
+    assert.deepEqual(await s.hook("tool", mode), QUIET, "the hook finds a claim out, and neither waits for it nor adds one")
     assert.deepEqual(s.claims(), [[uid(1)]])
     s.release()
     await s.until(() => s.settled().length === 1, "the waiter's settlement")
     assert.deepEqual(s.settled(), [{ outcome: "deferred", reason }])
     if (mode === "plan") {
       // Three times: the first can meet the settlement's answer still on its way, and is then answered empty for that reason.
-      for (let turn = 0; turn < 3; turn += 1) assert.deepEqual(await s.hook("tool", mode), { code: 0, stdout: "", stderr: "" }, "nothing is delivered in Plan Mode")
+      for (let turn = 0; turn < 3; turn += 1) assert.deepEqual(await s.hook("tool", mode), QUIET, "nothing is delivered in Plan Mode")
       assert.equal(s.claims().length, 1)
     }
     assert.ok((await s.delivers()).includes(`"id":"${uid(1)}"`))
     await s.until(() => s.settled().length === 2, "the second settlement")
-    // The waiter was mid-claim, so the turn event did not cancel it. The next Stop's waiter replaces it, and it shows nothing.
+    // The waiter was mid-claim, so the foreign turn's first event did not cancel it. A later one does, and it shows nothing.
+    assert.deepEqual(await s.cancels(waiter), QUIET)
     await s.idle()
     const later = s.hook("wait")
-    assert.deepEqual(await waiter, { code: 0, stdout: "", stderr: "" })
-    await s.polled() // the new waiter's
+    await s.polled() // the next Stop's waiter
     assert.deepEqual(s.claims(), [[uid(1)], [uid(1)]])
     assert.deepEqual(s.settled(), [{ outcome: "deferred", reason }, HANDED])
     assert.deepEqual(s.ops("settle").map(entry => entry.attempt), ["attempt-1", "attempt-2"])
     assert.equal(s.shown(uid(1)), 1)
     assert.deepEqual(s.ops("violation"), [])
     await s.hook("session-end") // ends the new waiter
-    assert.deepEqual(await later, { code: 0, stdout: "", stderr: "" })
+    assert.deepEqual(await later, QUIET)
   })
 }
 
@@ -266,13 +275,13 @@ test("a foreign turn starts between the notice's write and its receipt: the hook
   assert.ok(notice.context.startsWith(CHAT_PREFIX))
   assert.ok(notice.context.includes(`"id":"${uid(1)}"`))
   assert.equal((await foreign(2, { stderr: "foreign wake" })).code, 2)
-  assert.deepEqual(await s.hook("tool"), { code: 0, stdout: "", stderr: "" })
+  assert.deepEqual(await s.hook("tool"), QUIET)
   assert.equal(await waiter.next(200), null, "no cancel follows the notice on its own connection")
   assert.deepEqual(s.settled(), [], "nothing is settled before the receipt")
   await waiter.send({ op: "done", outcome: "written" })
   await s.until(() => s.settled().length === 1, "the settlement")
   waiter.close()
-  assert.deepEqual(await s.hook("tool"), { code: 0, stdout: "", stderr: "" })
+  assert.deepEqual(await s.hook("tool"), QUIET)
   assert.deepEqual(s.claims(), [[uid(1)]])
   assert.deepEqual(s.settled(), [HANDED])
   assert.deepEqual(s.ops("violation"), [])
@@ -295,12 +304,11 @@ test("both waiters exit 2 for the same Stop: this package's notice is its own, a
   await s.idle()
   const second = s.hook("wait")
   await s.polled() // the batch is not offered to the new waiter
-  assert.deepEqual(await s.hook("tool"), { code: 0, stdout: "", stderr: "" })
-  assert.deepEqual(await second, { code: 0, stdout: "", stderr: "" }, "the turn event cancelled the new waiter")
+  assert.deepEqual(await s.cancels(second), QUIET, "a turn event cancels the new waiter")
   s.queue(row(uid(1)), row(uid(2))) // no waiter is left to claim it
   assert.ok((await s.delivers()).includes(`"id":"${uid(2)}"`))
   await s.until(() => s.settled().length === 2, "the settlement of the second batch")
-  assert.deepEqual(await s.hook("tool"), { code: 0, stdout: "", stderr: "" })
+  assert.deepEqual(await s.hook("tool"), QUIET)
   assert.deepEqual(s.claims(), [[uid(1)], [uid(2)]])
   assert.deepEqual(s.settled(), [HANDED, HANDED])
   assert.equal(s.shown(uid(1)), 1)

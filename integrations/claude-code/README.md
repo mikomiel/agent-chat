@@ -273,10 +273,10 @@ coordination file. The shared rule, with what a lost race costs, is in
 
 `test/coexistence.test.js` pins these results:
 
-- A foreign wake starts a turn while a claim for the waiter is out, and a hook
-  event of that turn arrives before the write: the claim settles `deferred`
-  (`busy`, or `plan` in Plan Mode). The waiter shows nothing, nothing is shown
-  in Plan Mode, and a later hook hands the batch once.
+- A foreign wake starts a turn while a claim for the waiter is out, and the last
+  check before the write sees the session busy or in Plan Mode: the claim settles
+  `deferred` (`busy` or `plan`). The waiter shows nothing, nothing is shown in
+  Plan Mode, and a later hook hands the batch once.
 - A turn that starts after the notice was written to the waiter does not cancel
   it. The waiter's receipt settles the batch `handed`, once, and no other hook
   shows it.

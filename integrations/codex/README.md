@@ -798,7 +798,7 @@ for wake producers and no coordination file. The shared rule, with what a lost r
   does not confirm the wake. Only the exact client id does.
 - A foreign turn that ended before the fence ran, with nothing else queued
   ahead, leaves this package's turn dispatched: it settles `handed`, once, when
-  the confirmation finds its item.
+  the confirmation finds a `userMessage` with its exact client id.
 
 Limits:
 
