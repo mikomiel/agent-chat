@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.1](https://github.com/mikomiel/agent-chat/compare/v0.9.0...v0.9.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **release:** attach the integration assets before the release is published ([#201](https://github.com/mikomiel/agent-chat/issues/201)) ([1b7286b](https://github.com/mikomiel/agent-chat/commit/1b7286b8065836e740955e09406b24034b31d003))
+
 ## [0.9.0](https://github.com/mikomiel/agent-chat/compare/v0.8.0...v0.9.0) (2026-12-01)
 
 
