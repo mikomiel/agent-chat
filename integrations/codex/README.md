@@ -786,15 +786,16 @@ for wake producers and no coordination file. The shared rule, with what a lost r
 [Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
 
 `test/coexistence.test.js` pins these results, each within the limits of the shared
-rule: a check sees what the harness has reported by then, and a proof counts only
-in time.
+rule: a check sees what the harness has reported by then, a proof counts only in
+time, and an outcome is what the package asks the ledger for.
 
 - A foreign turn or queued submission that the add lands behind leaves this
   package's turn in the queue. The fence deletes it (`deleted: true`), and the
   wake settles `deferred` `busy`.
 - A foreign turn whose default-mode prompt hook arrives after the claim and
   before the last check of the add stops the add. Nothing is queued, and the
-  wake settles `deferred` `busy`.
+  wake settles `deferred`: `busy`, also when that turn has ended, or `stopped`
+  when it was interrupted.
 - After either one, a later hook or wake delivers the rows once.
 - A foreign item, in a turn of its own or steered into this package's turn,
   does not confirm the wake. Only the exact client id does.

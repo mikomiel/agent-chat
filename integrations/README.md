@@ -613,10 +613,11 @@ outcome at most, reports `handed` only on the proof its README names, and delive
 nothing in a Plan Mode it can see. A deferred batch waits for the backoff of the
 ledger and then for a hook, poll or wake that may deliver.
 
-Two limits hold for every package. A check before a hand-over sees what the harness
+Three limits hold for every package. A check before a hand-over sees what the harness
 has reported by then, so foreign work that it cannot see changes nothing. A proof
-counts only while the package still waits for it and the reservation lasts; after
-that the attempt is not `handed`. Each package's README
+counts only while the package still waits for it. An outcome that a README names is
+the one the package asks the ledger for: the ledger keeps `uncertain` when the
+reservation is over before it commits that request. Each package's README
 says what its tests prove and where its limits are: [Claude Code](claude-code/README.md#running-beside-other-wake-producers),
 [Codex](codex/README.md#running-beside-other-wake-producers),
 [Pi](pi/README.md#running-beside-other-wake-producers),

@@ -247,8 +247,8 @@ coordination file. The shared rule, with what a lost race costs, is in
 [Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
 
 `test/coexistence.test.js` pins these results, each within the limits of the shared
-rule: a check sees what the harness has reported by then, and a proof counts only
-in time.
+rule: a check sees what the harness has reported by then, a proof counts only in
+time, and an outcome is what the package asks the ledger for.
 
 - A foreign turn, steer or parked inbox item that comes while the pending, claim
   or status request is out, and that the next check still sees, means that
@@ -260,9 +260,9 @@ in time.
   does not settle the delivery. Only the event for this delivery's id does,
   once.
 - A steer that a foreign turn or a maintenance task holds is taken back. When its
-  removal succeeds within the reservation it settles `deferred`, and a later poll
-  hands the batch once. A steer that the foreign plugin discards with its event
-  settles `deferred` too.
+  removal succeeds the package asks for `deferred`, and a later poll hands the
+  batch once. It asks for `deferred` too when the foreign plugin discards the
+  steer with its event.
 
 Limits:
 

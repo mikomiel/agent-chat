@@ -336,8 +336,8 @@ coordination file. The shared rule, with what a lost race costs, is in
 [Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
 
 `test/coexistence.test.js` pins these results, each within the limits of the shared
-rule: a check sees what the harness has reported by then, and a proof counts only
-in time.
+rule: a check sees what the harness has reported by then, a proof counts only in
+time, and an outcome is what the package asks the ledger for.
 
 - A foreign turn or steer that comes while the pending, claim or status request
   is out, and that the next check still sees, means that nothing is sent into

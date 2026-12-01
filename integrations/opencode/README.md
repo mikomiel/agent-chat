@@ -481,8 +481,8 @@ coordination file. The shared rule is in
 [Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
 
 `test/coexistence.test.js` pins these results, with `delivery: true` and each within
-the limits of the shared rule: a check sees what the harness has reported by then,
-and a proof counts only in time.
+the limits of the shared rule: a check sees what the harness has reported by then, a
+proof counts only in time, and an outcome is what the package asks the ledger for.
 
 - Another plugin's inputs that are promoted in the same execution, before or
   after this package's, prove nothing. Only this package's own inbox id settles
