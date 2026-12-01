@@ -95,6 +95,13 @@ export function processStartTime(pid, read = path => readFileSync(path, "utf8"))
   } catch { return null }
 }
 
+// The path of `name` in `directory` as the worker writes it: a pathlib path has no empty and no `.` part, and two leading
+// slashes stay two. The binding shows that spelling, not the one in the config.
+function workerPath(directory, name) {
+  const root = /^\/\/(?!\/)/.test(directory) ? "//" : "/"
+  return root + [...directory.split("/").filter(part => part && part !== "."), name].join("/")
+}
+
 export function createReceiver(config, { sessionId, ownerPid }, {
   startProcess = startWorker,
   now = Date.now,
@@ -114,6 +121,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   let joined = null
   let bootId = null
   let announced = null // the boot id whose binding the model has been shown
+  let shown = 0 // counts the starts that dropped the earlier receipt; a receipt for text sent before the newest one is not kept
   let native = "unknown" // idle | busy | plan | unknown, from the last hook event
   let stopped = true // clears on the first turn event; Claude Code reports no stop
   let failure = null // the fail-closed latch: the reason
@@ -218,15 +226,18 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   // does not fit (a server outside that grammar) is ended at once, with the same code.
   const ID = "00000000-0000-4000-8000-000000000000"
   const longestBinding = () => renderBinding({
-    instance_file: `${config.directory}/${ID}.json`, room_id: ID, session_id: ID, instance_id: ID, host: "x".repeat(63), harness: HARNESS,
+    instance_file: workerPath(config.directory, `${ID}.json`), room_id: ID, session_id: ID, instance_id: ID, host: "x".repeat(63), harness: HARNESS,
   })
   const bindingFits = text => text !== null && bytes(text) <= MAX_BINDING_BYTES
 
-  // `bare` is the same binding without the receipts sentence.
-  const announcement = ({ always = false } = {}) => {
+  // `from` is the start generation the caller began under: a turn passes the one it arrived in, so a start that came after
+  // it makes its receipt not count. `bare` is the same binding without the receipts sentence.
+  const announcement = ({ always = false, from = shown } = {}) => {
     const text = joined ? renderBinding(joined) : null
-    return text === null || (!always && announced === bootId) ? null : { text, bare: renderBinding(joined, { hint: false }), boot: bootId }
+    return text === null || (!always && announced === bootId) ? null : { text, bare: renderBinding(joined, { hint: false }), boot: bootId, shown: from }
   }
+  // A confirmed write of `announce` counts only while no start has dropped the receipts since it was made.
+  const confirm = announce => { if (announce.shown === shown) announced = announce.boot }
 
   function ask(operation, fields) {
     if (!live) return Promise.reject(Object.assign(new Error("CHAT_WORKER_CLOSED"), { code: "CHAT_WORKER_CLOSED", operation }))
@@ -354,7 +365,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     const sent = await link.send({ context: text, ack: true })
     const done = sent ? await link.next(Math.max(0, Math.min(HANDOFF_MS, until - now()))) : null
     if (isDone(done, "written")) {
-      if (announce) announced = announce.boot
+      if (announce) confirm(announce)
       if (wake) native = "busy" // the notice starts a turn; the next Stop reports idle
       return { result: { outcome: "handed", reason: null }, replied: true }
     }
@@ -457,7 +468,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
 
   async function announceOnly(link, announce) {
     await link.send({ context: announce.text, ack: true })
-    if (isDone(await link.next(2_000), "written")) announced = announce.boot
+    if (isDone(await link.next(2_000), "written")) confirm(announce)
   }
 
   // A request of the receipts pass. It is sent only if no counted sequence is queued behind it: that sequence goes first, and
@@ -566,12 +577,16 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   async function onStart(request, link) {
     await within(attempted, clamp(request.wait_ms, 10_000))
     if (failure) return link.send(disabledReply())
-    // A start event always announces: a compaction or resume may have dropped the earlier text.
+    // A start event always announces: a compaction or resume may have dropped the earlier text. The earlier receipt is for
+    // text this start may have dropped, and so is one still on its way: until this write is confirmed, the next hook
+    // announces again.
+    announced = null
+    shown += 1
     const announce = announcement({ always: true })
     const message = announce ? `Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.` : undefined
     if (!announce) return link.send({ context: null })
     await link.send({ context: announce.text, ack: true, message })
-    if (isDone(await link.next(2_000), "written")) announced = announce.boot
+    if (isDone(await link.next(2_000), "written")) confirm(announce)
   }
 
   function setNative(request, running) {
@@ -582,6 +597,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
 
   async function onTurn(request, link) {
     cancelWaiter({ cancelled: true })
+    const from = shown // the start generation it arrived in: a receipt for this turn's announcement counts only under it
     setNative(request, "busy")
     if (failure) return link.send(disabledReply())
     let replied = false
@@ -589,13 +605,13 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     else {
       await report({ atOnce: true }) // the head of this hook's claim sequence
       replied = (await guard(deliver({
-        link, wake: false, announce: announcement(), deadline: now() + clamp(request.patience_ms, 30_000),
+        link, wake: false, announce: announcement({ from }), deadline: now() + clamp(request.patience_ms, 30_000),
       }))) === true
     }
     if (replied) return undefined
     // The state report and the delivery can each end the binding this turn began with,
     // so announce the binding that is current now, never one read before them.
-    const current = announcement()
+    const current = announcement({ from })
     return current ? announceOnly(link, current) : receiptsReply(link)
   }
 

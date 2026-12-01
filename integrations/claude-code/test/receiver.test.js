@@ -192,6 +192,78 @@ test("a binding whose write was not confirmed is announced again", async () => {
   assert.match(next.sent[0].context, /Agent Chat is available/)
 })
 
+// A start drops the earlier receipt before it announces: a compaction may have removed the text, so a start whose write is
+// not confirmed leaves the binding unannounced, and the next hook carries it.
+test("a start whose announcement is not confirmed leaves the binding to the next tool hook", async () => {
+  for (const hook of [{ receipt: "failed" }, { answer: false }]) {
+    const r = await rig()
+    await r.begin() // the first start is confirmed
+    await r.op({ op: "start", wait_ms: 0 }, hookDouble({ events: r.events, ...hook })) // a compaction: no confirmed write
+    const tool = await r.op(turn({ event: "tool" }))
+    assert.match(tool.sent[0].context ?? "", /Agent Chat is available/, JSON.stringify(hook))
+    const next = await r.op(turn({ event: "tool" }))
+    assert.deepEqual(next.sent, [{ context: null }], "once confirmed, it is not sent again")
+  }
+})
+
+// The binding is due again after such a start, so the claim rule holds too: a batch that is not certain to fit beside it is not
+// claimed, and the hook after the confirmed write delivers it.
+test("after a start whose announcement is not confirmed a hook does not claim a batch that does not fit beside the binding", async () => {
+  const rows = Array.from({ length: 16 }, (_, index) => bodyRow(index, "q"))
+  for (const confirmed of [true, false]) {
+    const r = await rig({ config: { python: `/opt/${"p".repeat(1_500)}`, noticeBodies: true }, handlers: bodiesHandlers(rows, { retry: true }) })
+    await r.begin()
+    await r.op({ op: "start", wait_ms: 0 }, hookDouble({ events: r.events, answer: confirmed })) // a compaction
+    const tool = await r.op(turn({ event: "tool" }))
+    assert.equal(/Agent Chat is available/.test(tool.sent[0].context), !confirmed, `confirmed ${confirmed}`)
+    assert.equal(r.worker.ops("claim").length, confirmed ? 1 : 0, `confirmed ${confirmed}`)
+    if (!confirmed) await r.op(turn({ event: "tool" }))
+    assert.deepEqual(r.worker.ops("claim").map(entry => entry.messages), [rows.map(row => row.id)])
+    assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), [{ outcome: "handed", reason: null }])
+  }
+})
+
+// A receipt for an announcement sent before a start is not kept: the start dropped the receipts, and a write it confirms may
+// be of text that the start's compaction removed.
+test("a receipt that lands after a start reset does not mark the binding announced", async () => {
+  const r = await rig()
+  await r.op({ op: "start", wait_ms: 5000 }, hookDouble({ events: r.events, answer: false })) // nothing confirmed yet
+  let land
+  const held = {
+    sent: [], closed: false, onClose() {}, close() {},
+    async send(value) { held.sent.push(value); return true },
+    next: () => new Promise(resolve => { land = () => resolve({ op: "done", outcome: "written" }) }),
+  }
+  const tool = r.op(turn({ event: "tool" }), held) // its announcement is in flight
+  await settle()
+  assert.match(held.sent[0]?.context ?? "", /Agent Chat is available/)
+  await r.op({ op: "start", wait_ms: 0 }, hookDouble({ events: r.events, answer: false })) // a compaction, not confirmed
+  land() // the old receipt lands as written
+  await tool
+  const next = await r.op(turn({ event: "tool" }))
+  assert.match(next.sent[0].context ?? "", /Agent Chat is available/, "the binding is still announced")
+})
+
+// A turn's receipts belong to the start generation the turn arrived in. A turn that arrived before a start, and makes its
+// announcement only after that start, has its receipt dropped: the start may have removed the text, so the binding stays due.
+test("a turn that arrived before a start does not mark the binding announced, even when it announces after the start", async () => {
+  let hold = false
+  let release
+  const r = await rig({ handlers: { heartbeat: () => (hold ? new Promise(resolve => { release = () => resolve({}) }) : {}) } })
+  await r.op({ op: "start", wait_ms: 5000 }, hookDouble({ events: r.events, answer: false })) // nothing confirmed yet
+  hold = true
+  const tool = r.op(turn({ event: "tool" })) // its state report waits: it has not reached announcement() yet
+  await settle()
+  assert.equal(typeof release, "function", "the turn waits on its state report")
+  hold = false
+  await r.op({ op: "start", wait_ms: 0 }, hookDouble({ events: r.events, answer: false })) // a compaction, not confirmed
+  release()
+  const first = await tool
+  assert.match(first.sent[0]?.context ?? "", /Agent Chat is available/, "the turn announced after the start, and its write was confirmed")
+  const next = await r.op(turn({ event: "tool" }))
+  assert.match(next.sent[0].context ?? "", /Agent Chat is available/, "the binding is still announced")
+})
+
 test("a start event does not wait past its budget for a join that is still pending", async () => {
   let open
   const gate = { promise: new Promise(resolve => { open = resolve }) }
@@ -1289,6 +1361,22 @@ test("route: each route leaves the documented room for interpreter and state pat
     const start = await r.op({ op: "start", wait_ms: 5000 })
     assert.deepEqual(start.sent, [{ disabled: true, message: "Agent Chat stopped (CHAT_BINDING_TOO_LONG); the Claude Code session is unchanged." }], toolRoute)
   }
+})
+
+// The worker spells the instance file with pathlib, which drops a trailing slash, an empty part and a `.` part. The refusal
+// is measured on that spelling, so a directory written another way has the same room.
+test("route: the room for the paths does not depend on how the state directory is spelled in the config", async () => {
+  const sessionId = "019a0000-0000-7000-8000-000000000000"
+  const fits = BINDING_PATH_ROOM.cli - baseConfig.directory.length
+  for (const directory of [`${baseConfig.directory}/`, `/tmp//agent-chat-state`, `/tmp/./agent-chat-state/.`, `///tmp/agent-chat-state//`]) {
+    const joins = await rig({ config: { directory, python: `/opt/${"p".repeat(fits - "/opt/".length)}` }, sessionId })
+    assert.equal(joins.worker.bootIds.length, 1, `${directory}: paths of exactly the room join`)
+    const over = await rig({ config: { directory, python: `/opt/${"p".repeat(fits + 1 - "/opt/".length)}` }, sessionId })
+    assert.equal(over.worker.bootIds.length, 0, `${directory}: one byte more starts no worker`)
+  }
+  const doubled = `//${"tmp/agent-chat-state"}` // two leading slashes stay two, one byte more than one
+  assert.equal((await rig({ config: { directory: doubled, python: `/opt/${"p".repeat(fits - "/opt/".length)}` }, sessionId })).worker.bootIds.length, 0)
+  assert.equal((await rig({ config: { directory: doubled, python: `/opt/${"p".repeat(fits - 1 - "/opt/".length)}` }, sessionId })).worker.bootIds.length, 1)
 })
 
 // A receiver that is off from its start answers every hook as any other refusal does: the message once, on the first hook,

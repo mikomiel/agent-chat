@@ -885,6 +885,11 @@ A `claude-code` or `codex` hook that still has to show the binding MUST check, b
 - **THEN** the next hook carries the binding again and still claims nothing
 - **AND** the first hook after a confirmed write delivers the batch whole
 
+#### Scenario: A session start after a confirmed binding
+- **WHEN** a session start follows a confirmed binding and the write of its own binding is not confirmed
+- **THEN** the next hook carries the binding again and checks the fit again
+- **AND** a receipt for a binding sent by a hook that arrived before that start does not count
+
 #### Scenario: A hook with no binding to show
 - **WHEN** a hook has no binding to show and a claimed batch does not render
 - **THEN** the package settles the batch as `deferred` with reason `offline`, as before
