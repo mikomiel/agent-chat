@@ -407,3 +407,284 @@ test("peek never latches, warns or fences: a state it cannot read is unknown and
   assert.equal(delivery.state(), "stopped", "and only a later Web prompt restores it")
   assert.equal(delivery.state(token), "stale_binding", "the latch fenced the old token")
 })
+
+// ---- DSH's own Plan Mode notice, parked in the inbox (#208) -----------------------------------------------------------------
+// `dshAgent` follows the agent loop of DSH 0.2.2-rc.5 (`ReactLoopAgent` and `ReactLoopInbox` in `@deepseek-ai/dsh-agent-loop`),
+// for the tests whose result depends on what a parked item does. The doubles above leave the inbox alone.
+//   inject(item)      appends to nextStep and starts no turn.
+//   steer(item)       appends to nextStep, then wakes the agent. An idle agent runs: its first step claims all of nextStep in
+//                     order, then one item of nextTurn, with one claim event for each, before steer returns. A maintenance task
+//                     parks the item instead: the status stays idle, and the task keeps the wake request.
+//   inbox.remove(id)  removes that one item from either list and fires its discard event.
+//   endMaintenance()  the task ends: with a wake requested and anything parked, the agent runs.
+// `turns` lists the ids that the first step of each turn claimed, in claim order.
+function dshAgent({ maintenance = false, throwsAfterInsert = false } = {}) {
+  const events = { inserted() {}, claimed() {}, discarded() {} } // what the extension routes to the delivery
+  const steers = []
+  const discards = []
+  const turns = []
+  let phase = maintenance ? "maintenance" : "idle"
+  let wakeRequested = false
+  const park = message => { agent.inbox.nextStep.push(message); events.inserted(message) }
+  const wake = () => {
+    if (phase === "maintenance") wakeRequested = true
+    if (phase !== "idle") return
+    phase = "running"
+    const claimed = [...agent.inbox.nextStep.splice(0), ...agent.inbox.nextTurn.splice(0, 1)]
+    turns.push(claimed.map(message => message.id))
+    for (const message of claimed) events.claimed(message)
+  }
+  const agent = {
+    id: "native-1",
+    get status() { return phase === "running" ? "running" : "idle" },
+    session: { id: "native-1", header: {} },
+    inbox: {
+      nextStep: [],
+      nextTurn: [],
+      remove(id) {
+        for (const list of [agent.inbox.nextTurn, agent.inbox.nextStep]) {
+          const at = list.findIndex(message => message.id === id)
+          if (at < 0) continue
+          const [message] = list.splice(at, 1)
+          discards.push(message.id)
+          events.discarded(message)
+          return true
+        }
+        return false
+      },
+    },
+    inject: park,
+    steer(message) {
+      steers.push(message)
+      park(message)
+      if (throwsAfterInsert) throw new Error("native steer refused")
+      wake()
+    },
+  }
+  return {
+    agent, events, steers, discards, turns,
+    endMaintenance() {
+      phase = "idle"
+      const asked = wakeRequested
+      wakeRequested = false
+      if (asked && agent.inbox.nextStep.length + agent.inbox.nextTurn.length > 0) wake()
+    },
+  }
+}
+
+// The delivery under test, with the inbox events routed to it as the extension routes them, after a Web prompt.
+function dshSetup(agentOptions, ctxOptions, { prompted = true } = {}) {
+  const dsh = dshAgent(agentOptions)
+  const ctx = fakeCtx(dsh.agent, ctxOptions)
+  const warnings = []
+  ctx.logger = { warn: message => warnings.push(message) }
+  const delivery = createDelivery(ctx, dsh.agent, options)
+  dsh.events.inserted = message => delivery.onInserted(message)
+  dsh.events.claimed = message => delivery.onClaimed(message)
+  dsh.events.discarded = message => delivery.onDiscarded(message)
+  if (prompted) delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
+  return { ...dsh, ctx, delivery, warnings }
+}
+
+// What DSH's plan-mode service builds when Plan Mode is switched while the agent is idle. In the 0.2.2-rc.5 source it parks one
+// only when the last request described the other mode. So `/plan`, `/plan off` and `/plan` again between two requests park the
+// same text twice, and a notice for each direction cannot wait together.
+const ENTERED = "The user switched this session to plan mode."
+const LEFT = "The user switched this session back to the default mode."
+const planNotice = (id, text = LEFT) => ({
+  id, role: "user", content: [{ type: "text", text }], source: { kind: "plan-mode", form: "notice", summary: text },
+})
+const operatorPrompt = id => ({
+  id, role: "user", content: [{ type: "text", text: "a question" }], source: { kind: "user", rpcId: "rpc-9" },
+})
+const ids = list => list.map(item => item.id)
+const deliverNow = delivery => delivery.deliver({ content: "notice", attemptId: ATTEMPT }, DEADLINE)
+
+test("a Plan Mode notice that DSH parked is not work: an idle agent is eligible and peers are shown it idle", () => {
+  const { delivery, agent, turns } = dshSetup()
+  assert.equal(delivery.state(), null)
+  agent.inject(planNotice("notice-1"))
+  assert.deepEqual(turns, [], "parking starts no turn")
+  assert.equal(agent.status, "idle")
+  assert.equal(delivery.state(), null)
+  assert.deepEqual(delivery.heartbeatState(), { native_state: "idle", stopped: false, plan_mode: false })
+  agent.inject(operatorPrompt("prompt-1"))
+  assert.equal(delivery.state(), "busy", "an operator item beside it is work")
+  assert.deepEqual(delivery.heartbeatState(), { native_state: "busy", stopped: false, plan_mode: false })
+})
+
+test("two notices are not work either: the rule counts any number of them", () => {
+  const { delivery, agent } = dshSetup()
+  agent.inject(planNotice("notice-1", ENTERED))
+  agent.inject(planNotice("notice-2", ENTERED))
+  assert.equal(delivery.state(), null)
+})
+
+for (const [name, notices] of [
+  ["one notice", [planNotice("notice-1")]],
+  ["two notices", [planNotice("notice-1", ENTERED), planNotice("notice-2", ENTERED)]],
+]) {
+  test(`a delivery beside ${name}: one step claims them in order before the message, and the message is handed`, async () => {
+    const { delivery, agent, steers, turns, events } = dshSetup()
+    for (const notice of notices) agent.inject(notice)
+    const fired = []
+    const claimed = events.claimed
+    events.claimed = message => { fired.push(message.id); claimed(message) }
+    const result = await deliverNow(delivery)
+    assert.deepEqual(result, { outcome: "handed", reason: null })
+    assert.equal(steers.length, 1)
+    assert.deepEqual(turns, [[...ids(notices), steers[0].id]], "one turn, the notices first and the message last")
+    assert.deepEqual(fired, turns[0], "a claim event for each, and the notices' events settle nothing")
+    assert.deepEqual(agent.inbox.nextStep, [])
+    assert.equal(agent.status, "running")
+  })
+}
+
+test("the check runs again right before the steer: an operator prompt that arrived after the poll's check blocks it", async () => {
+  const { delivery, agent, steers } = dshSetup()
+  agent.inject(planNotice("notice-1"))
+  assert.equal(delivery.state(), null, "the poll's check")
+  agent.inject(operatorPrompt("prompt-1"))
+  assert.deepEqual(await deliverNow(delivery), { outcome: "deferred", reason: "busy" })
+  assert.equal(steers.length, 0)
+  assert.deepEqual(ids(agent.inbox.nextStep), ["notice-1", "prompt-1"])
+})
+
+test("an item in nextTurn keeps the agent busy, also beside a notice, and nothing is steered", async () => {
+  const { delivery, agent, steers } = dshSetup()
+  agent.inject(planNotice("notice-1"))
+  agent.inbox.nextTurn.push(operatorPrompt("prompt-1"))
+  assert.equal(delivery.state(), "busy")
+  assert.deepEqual(await deliverNow(delivery), { outcome: "deferred", reason: "busy" })
+  assert.equal(steers.length, 0)
+})
+
+// Everything that is not certain to be DSH's own Plan Mode notice is work, or cannot be read, and keeps the agent busy.
+const NOT_A_NOTICE = [
+  ["an operator prompt", operatorPrompt("item")],
+  ["a notice of a background job", { id: "item", source: { kind: "tool-jobs", form: "notice", summary: "a job ended" } }],
+  ["a notice that a subagent settled", { id: "item", source: { kind: "subagent-settled", form: "notice", summary: "a child ended", stopReason: "end", senderSessionId: "child-1" } }],
+  ["a notice of a model change", { id: "item", source: { kind: "model-selection", form: "notice", summary: "model changed" } }],
+  ["a Plan Mode item without the form", { id: "item", source: { kind: "plan-mode" } }],
+  ["a Plan Mode item of another form", { id: "item", source: { kind: "plan-mode", form: "reminder" } }],
+  ["a Plan Mode item whose form has another case", { id: "item", source: { kind: "plan-mode", form: "Notice" } }],
+  ["a notice form without the kind", { id: "item", source: { form: "notice" } }],
+  ["a notice of a kind that only starts like it", { id: "item", source: { kind: "plan-mode-2", form: "notice" } }],
+  ["a notice of a kind with another case", { id: "item", source: { kind: "Plan-Mode", form: "notice" } }],
+  ["a user item that names the form", { id: "item", source: { kind: "user", form: "notice", rpcId: "rpc-9" } }],
+  ["an item with no source", { id: "item", role: "user" }],
+  ["an item with a null source", { id: "item", source: null }],
+  ["an item with a text source", { id: "item", source: "plan-mode" }],
+  ["an empty object", {}],
+  ["null", null],
+  ["undefined", undefined],
+  ["a number", 42],
+  ["a text", "plan-mode"],
+]
+for (const [name, item] of NOT_A_NOTICE) {
+  test(`${name} in nextStep keeps the agent busy, alone or beside a notice, and nothing is steered`, async () => {
+    for (const parked of [[item], [planNotice("notice-1"), item], [item, planNotice("notice-1")]]) {
+      const { delivery, agent, steers, warnings } = dshSetup()
+      agent.inbox.nextStep.push(...parked)
+      assert.equal(delivery.state(), "busy")
+      assert.deepEqual(await deliverNow(delivery), { outcome: "deferred", reason: "busy" })
+      assert.equal(steers.length, 0)
+      assert.deepEqual(warnings, [], "busy is not an unclassifiable state: no warning")
+    }
+  })
+}
+
+test("a hole in nextStep is an item that cannot be read: busy, alone or beside a notice", () => {
+  const { delivery, agent } = dshSetup()
+  agent.inbox.nextStep.length = 1
+  assert.equal(delivery.state(), "busy")
+  agent.inbox.nextStep.push(planNotice("notice-1"))
+  assert.equal(0 in agent.inbox.nextStep, false)
+  assert.equal(delivery.state(), "busy")
+})
+
+for (const [name, item] of [
+  ["an item whose source cannot be read", { id: "item", get source() { throw new Error("source unreadable") } }],
+  ["an item whose kind cannot be read", { id: "item", source: { get kind() { throw new Error("kind unreadable") } } }],
+  ["an item whose form cannot be read", { id: "item", source: { kind: "plan-mode", get form() { throw new Error("form unreadable") } } }],
+]) {
+  test(`${name} is not a notice: the agent is busy, with no warning and no latch`, () => {
+    const { delivery, agent, warnings } = dshSetup()
+    agent.inbox.nextStep.push(planNotice("notice-1"), item)
+    assert.equal(delivery.state(), "busy")
+    assert.deepEqual(delivery.heartbeatState(), { native_state: "busy", stopped: false, plan_mode: false })
+    assert.deepEqual(warnings, [])
+    agent.inbox.nextStep.length = 0
+    assert.equal(delivery.state(), null, "nothing latched: no Web prompt is needed once the inbox is empty")
+  })
+}
+
+test("an inbox that cannot be read is still unknown: it latches the stop and logs one warning", () => {
+  const { delivery, agent, warnings } = dshSetup()
+  Object.defineProperty(agent.inbox, "nextStep", { get() { throw new Error("inbox unreadable") } })
+  assert.equal(delivery.state(), "unknown")
+  assert.equal(warnings.length, 1)
+  assert.equal(delivery.state(), "stopped")
+})
+
+for (const [name, plan] of [
+  ["Plan Mode on", { active: true, pending: false }],
+  ["a Plan Mode selection that waits", { active: false, pending: true }],
+]) {
+  test(`${name} with a notice parked is still plan: nothing is steered`, async () => {
+    const { delivery, agent, steers } = dshSetup({}, { plan })
+    agent.inject(planNotice("notice-on", ENTERED))
+    assert.equal(delivery.state(), "plan")
+    assert.deepEqual(delivery.heartbeatState(), { native_state: "unknown", stopped: false, plan_mode: true })
+    assert.deepEqual(await deliverNow(delivery), { outcome: "deferred", reason: "plan" })
+    assert.equal(steers.length, 0)
+  })
+}
+
+test("a parked notice is no Web prompt: it clears no stop latch, and the stop is answered first", () => {
+  const { delivery, agent } = dshSetup({}, {}, { prompted: false })
+  assert.equal(delivery.onInserted(planNotice("notice-1")), false)
+  agent.inject(planNotice("notice-2"))
+  assert.equal(delivery.state(), "stopped")
+  assert.equal(delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } }), true)
+  assert.equal(delivery.state(), null)
+})
+
+test("peek and state agree with a parked notice, and peek with running keeps its meaning", () => {
+  const cases = [
+    ["a parked notice", fake => fake.agent.inject(planNotice("notice-1")), null, null],
+    ["a notice and an operator prompt", fake => { fake.agent.inject(planNotice("notice-1")); fake.agent.inject(operatorPrompt("prompt-1")) }, "busy", null],
+    ["a running turn and a notice", fake => { fake.agent.steer(operatorPrompt("prompt-1")); fake.agent.inject(planNotice("notice-1")) }, "busy", "busy"],
+  ]
+  for (const [name, prepare, expected, whileRunning] of cases) {
+    const fake = dshSetup()
+    prepare(fake)
+    assert.equal(fake.delivery.peek(), expected, `${name}: peek`)
+    assert.equal(fake.delivery.state(), expected, `${name}: state`)
+    assert.equal(fake.delivery.peek({ running: true }), whileRunning, `${name}: peek with running`)
+  }
+})
+
+test("a steer that a maintenance task holds is taken back by its own id: the parked notice stays in the inbox", async () => {
+  const { delivery, agent, steers, discards, turns, endMaintenance } = dshSetup({ maintenance: true })
+  agent.inject(planNotice("notice-off"))
+  assert.deepEqual(await deliverNow(delivery), { outcome: "deferred", reason: "busy" })
+  assert.equal(steers.length, 1, "the agent read idle and the notice is not work, so the steer was made")
+  assert.deepEqual(discards, [steers[0].id], "only the steer was removed")
+  assert.deepEqual(ids(agent.inbox.nextStep), ["notice-off"], "the notice is still parked")
+  assert.deepEqual(turns, [])
+  // What DSH does next, from its source: the steer asked the maintenance task for a wake, and the removal does not withdraw
+  // it, so when the task ends the agent runs for what is still parked, which is the notice alone. With an empty inbox, as
+  // before a notice counted as ready, no turn followed.
+  endMaintenance()
+  assert.deepEqual(turns, [["notice-off"]])
+})
+
+test("a steer that throws after it was parked is removed by its own id: the notice stays, and the attempt fails", async () => {
+  const { delivery, agent, steers, discards } = dshSetup({ throwsAfterInsert: true })
+  agent.inject(planNotice("notice-off"))
+  assert.deepEqual(await deliverNow(delivery), { outcome: "failed", reason: "native_unavailable" })
+  assert.equal(steers.length, 1)
+  assert.deepEqual(discards, [steers[0].id])
+  assert.deepEqual(ids(agent.inbox.nextStep), ["notice-off"])
+})

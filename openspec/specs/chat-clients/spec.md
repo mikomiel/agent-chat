@@ -976,12 +976,35 @@ A package's receipts pass MUST send at most one receipts request: the mark that 
 - **AND** a later delivery is handed with no new Web prompt
 
 ### Requirement: `deepseek` counts only a running turn as busy for receipts
-`deepseek`'s native-state read for receipts MUST count the agent as busy only while its status is `running`. An idle agent whose inbox holds a parked item is busy for a delivery, which MUST still start no turn, but runs no turn and MUST NOT be asked for receipts.
+`deepseek`'s native-state read for receipts MUST count the agent as busy only while its status is `running`. An idle agent whose inbox holds a parked item other than DSH's own Plan Mode notice is busy for a delivery, which MUST still start no turn, but runs no turn and MUST NOT be asked for receipts.
 
 #### Scenario: A Web prompt parked while the agent is idle
 - **WHEN** a `deepseek` agent is idle and a Web prompt waits in its inbox, as it does while a maintenance task runs
 - **THEN** the receipts pass sends no `receipts` request and no notice is appended
 - **AND** the delivery still counts the agent as busy and starts no turn
+
+### Requirement: `deepseek` does not count DSH's own Plan Mode notice as work
+`deepseek` MUST count an idle agent outside Plan Mode as ready for a delivery when its `nextTurn` inbox is empty and its `nextStep` inbox holds nothing but DSH's own Plan Mode notices: items whose `source.kind` is `plan-mode` and whose `source.form` is `notice`. Every other item, and an item that cannot be read, MUST keep the agent busy. A refused state such as Plan Mode MUST still be answered first, and the check MUST run again right before the steer.
+
+#### Scenario: A notice parked after Plan Mode is switched
+- **WHEN** a `deepseek` agent is idle outside Plan Mode, its `nextStep` inbox holds one or more Plan Mode notices that DSH parked with `agent.inject`, and a poll finds a pending message
+- **THEN** the heartbeat reports the agent idle, not busy, while only the notices are parked
+- **AND** the package claims the batch and steers it
+- **AND** the turn that the steer starts claims the notices and the message in one step, the notices first, and the claim event of the message settles the attempt `handed`
+- **AND** no prompt is needed after Plan Mode is switched off
+
+#### Scenario: Another item is parked beside the notice
+- **WHEN** the inbox also holds an operator prompt, a `notice` item that another service parked, an item with only one of the two values, an item that cannot be read, or any `nextTurn` item
+- **THEN** the agent is busy, and the package claims nothing and steers nothing
+- **AND** an item whose read throws makes the agent busy, not unknown, and latches nothing
+
+#### Scenario: Plan Mode is on with a notice parked
+- **WHEN** the plan projection reports Plan Mode, or a selection that waits, and a notice is parked
+- **THEN** the state is `plan`, and the package claims nothing and steers nothing
+
+#### Scenario: A steer is taken back while a notice is parked
+- **WHEN** the package takes back its steer, because the steer threw or the agent did not run
+- **THEN** only the steer is removed, by its own message id, and the notice stays in the inbox
 
 ### Requirement: A receipts request gives way to every other request
 A package MUST end a receipts request in flight with the worker's cancel when a heartbeat, a state report, a delivery poll or a claim falls due, MUST repeat the cancel every few milliseconds until that request answers, and MUST send no receipts request while one of them is due. A hook MUST NOT skip its claim because a receipts request is in flight. Client-side only: the first request after a cancel can wait up to 3 s for a server lock and then be refused.

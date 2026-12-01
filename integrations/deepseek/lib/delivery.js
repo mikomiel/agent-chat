@@ -4,7 +4,8 @@
 // THE FENCE. JavaScript is single-threaded and `steer` flips the agent to
 // `running` and claims the inbox before it returns, so one synchronous block
 // can check, steer and re-check:
-//   1. refused states clear, status idle, nextStep and nextTurn both empty;
+//   1. refused states clear, status idle, nextTurn empty, nextStep empty or holding
+//      only DSH's own Plan Mode notices (`isPlanModeNotice`);
 //   2. agent.steer with source `plugin:agent-chat` and a metadata-only payload;
 //   3. post-check: status running, or the claim event for that id has fired;
 //   4. otherwise agent.inbox.remove(id) and report deferred.
@@ -39,6 +40,19 @@ export function normalizeTitle(value) {
     characters += 1
   }
   return out.trim() || undefined
+}
+
+// DSH's own Plan Mode notice: "The user switched this session to plan mode." or "... back to the default mode.". The plan-mode
+// service parks it in the next-step inbox with `agent.inject`, which starts no turn, for a Plan Mode switch that the operator
+// makes while the agent is idle. The turn that a delivery's `agent.steer` starts claims it together with the message, so the
+// model reads both, and the notice is not work: it does not make an idle agent busy. `form: "notice"` alone proves nothing,
+// because other DSH services park notices of their own kind. Only this exact source pair counts, and an item that cannot be
+// read is not one.
+function isPlanModeNotice(item) {
+  try {
+    const source = item?.source
+    return source?.kind === "plan-mode" && source.form === "notice"
+  } catch { return false }
 }
 
 export function createDelivery(ctx, agent, {
@@ -138,7 +152,10 @@ export function createDelivery(ctx, agent, {
       if (!["idle", "running"].includes(status) || !Array.isArray(nextStep) || !Array.isArray(nextTurn)) {
         throw new Error("agent state unclassifiable")
       }
-      if (status === "running" || pending || nextStep.length > 0 || nextTurn.length > 0) return { reason: "busy" }
+      // `Array.from` reads a hole as an item that is not a notice; `every` would skip it.
+      if (status === "running" || pending || nextTurn.length > 0 || !Array.from(nextStep).every(isPlanModeNotice)) {
+        return { reason: "busy" }
+      }
       return { reason: null }
     } catch (error) {
       return { reason: "unknown", failed: { error } }
@@ -160,8 +177,9 @@ export function createDelivery(ctx, agent, {
   // warns and never fences. A state it cannot read is `unknown`, and nothing else changes: whether the agent may
   // receive a delivery stays the delivery's own decision, made by `state` at its own question.
   // `running` asks whether a turn runs now, which is narrower than `busy`. The delivery counts an idle agent with a parked
-  // inbox item or a steer in flight as busy, so that it starts no second turn; such an agent runs no turn. With `running`,
-  // `busy` is answered only while `agent.status` is `running`, and an idle agent is answered null, whatever is parked.
+  // inbox item (but not DSH's own Plan Mode notice) or a steer in flight as busy, so that it starts no second turn; such an
+  // agent runs no turn. With `running`, `busy` is answered only while `agent.status` is `running`, and an idle agent is
+  // answered null, whatever is parked.
   function peek({ running = false } = {}) {
     const reason = classify(capture()).reason
     if (!running || reason !== "busy") return reason

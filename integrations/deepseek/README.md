@@ -156,7 +156,9 @@ fits on `cli` fits on every route.
   omits the field; it never disables chat.
 - **Delivery.** Every 2 seconds the plugin asks for pending messages. It claims
   only while the agent is idle, not stopped, outside Plan Mode, not already
-  busy, and not in an unknown state. A claimed batch becomes one framed notice
+  busy, and not in an unknown state. An agent is busy while a turn runs, while
+  a steer is in flight, and while its inbox holds an item that is not DSH's own
+  Plan Mode notice (see Plan Mode). A claimed batch becomes one framed notice
   (metadata by default; bodies only when configured) and is handed over with
   `agent.steer` using source `plugin:agent-chat`. With `noticeBodies`, the
   plugin reads each candidate's size from `pending` and claims the longest
@@ -165,9 +167,11 @@ fits on `cli` fits on every route.
   [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract) lists the limit. `handed` is
   reported only from the `agent/inbox/claimed` event for that message id.
 - **The fence.** Before steering, the plugin checks the refused states, `status
-  === 'idle'` and an empty `nextStep`/`nextTurn` inbox. After steering it checks
-  that the agent is `running`. If the steer throws or the agent is not running,
-  the item is removed from the inbox. The attempt is then reported `failed` after
+  === 'idle'`, an empty `nextTurn` and a `nextStep` that is empty or holds only
+  DSH's own Plan Mode notices. After steering it checks that the agent is
+  `running`. If the steer throws or the agent is not running, the item is
+  removed from the inbox by its message id, and a parked notice stays there. The
+  attempt is then reported `failed` after
   a throw and `deferred` `unknown` after a status that cannot be read or is not
   one of the two. Both count toward the batch's three counted attempts. After an
   `idle` status it is reported `deferred` `busy`, which does not count. A failed
@@ -181,6 +185,20 @@ fits on `cli` fits on every route.
   `undefined`. An absent registry, an unregistered unit, a read that throws and
   a malformed value are unclassifiable: they latch the stop, log one warning and
   report `native_state: "unknown"` with `stopped: true`, never a silent "off".
+- **Plan Mode notice.** When the operator switches Plan Mode while the agent is
+  idle, and the last model request described the other mode, DSH parks a notice
+  in `nextStep` with `agent.inject`, which starts no turn. Its `source.kind` is
+  `plan-mode`, its `source.form` is `notice`, and its text says that the user
+  switched to plan mode or back to the default mode. The plugin does not count
+  that item as work. An idle agent outside Plan Mode, with an empty `nextTurn`
+  and a `nextStep` that holds only such notices, is eligible, and its heartbeat
+  reports `idle`, not `busy`. The turn that the delivery's
+  `agent.steer` starts claims all of `nextStep` in order, so the model reads the
+  notices first and the message after them. Only that exact source pair counts.
+  An operator prompt, a `form: "notice"` item of another kind (DSH has several),
+  an item that cannot be read and any `nextTurn` item keep the agent busy. Plan
+  Mode still answers first: with it on, or a selection that waits, the state is
+  `plan` whatever is parked. The check runs again right before the steer.
 - **Stop latch.** Every agent starts chat-stopped. Only an
   `agent/inbox/inserted` message with `source.kind === 'user'` and a non-empty
   `rpcId` (a Web prompt) clears it. A `turn/end` aborted by the user sets it. A
@@ -285,6 +303,20 @@ Limits:
   appended message's id, follows the DSH `0.2.2-rc.1` and `0.2.2-rc.5` sources;
   no live DSH run has shown it. Without that event the plugin would show the
   same receipts again in each later turn and never mark them.
+- **The Plan Mode notice rule is untested live.** A live run on DSH
+  `0.2.2-rc.5` showed the wait that the rule targets: after `/plan off`, a
+  question stayed unclaimed for 73.5 and 36.9 seconds in two runs, until a Web
+  prompt started a turn. The report is
+  [issue #208](https://github.com/mikomiel/agent-chat/issues/208). The rule has
+  run only against doubles that follow the `0.2.2-rc.5` source. Leaving Plan
+  Mode through the agent's own tool was not run.
+- **A parked notice during a maintenance task.** While DSH runs a maintenance
+  task, the agent's status reads `idle`, so a steer can be made and is then taken
+  back (`deferred` `busy`, which does not count). The steer has asked the task
+  for a wake, and the removal does not withdraw it. With a Plan Mode notice still
+  parked, the DSH source runs one model turn for that notice when the task ends.
+  Nothing is lost, and the batch is offered again. The plugin cannot read the
+  maintenance phase.
 - **Optional title.** The heartbeat title is present only when
   `ctx.get("sessionTitle")` exists and returns usable text. The native title
   read is not exercised by these contract tests.
@@ -331,8 +363,9 @@ The suite covers config refusal, the worker join frame and frame validation,
 the rejoin policy pinned to `agent_chat/models.py`, lifecycle delivery and
 settlement with doubles, the shared notice vectors, the claim packing for bodies
 mode, and the delivery fence
-(claim, steer throw, retraction, discard, Plan Mode, unreadable projections,
-mute, expired reservation, throwing native call and disposal), and sender
+(claim, steer throw, retraction, discard, Plan Mode, DSH's parked Plan Mode
+notice, unreadable projections, mute, expired reservation, throwing native call
+and disposal), and sender
 receipts: the offer rules, the `agent/pre-step` append, the output-time check
 (mute, age, Plan Mode), the confirmation and the mark, one request per pass, the
 read of the native state that latches nothing, and that a delivery and the

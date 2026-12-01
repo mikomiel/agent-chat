@@ -415,7 +415,7 @@ The rules below bind every package that shows receipts.
   confirms lets that notice out and changes nothing else: it never lifts Plan Mode.
 - **When a package offers receipts.** The session is joined and chat is not failed, its native state is `busy` (not idle,
   Plan Mode, stopped, unknown or offline; for `deepseek`, a running turn, since an idle agent with a parked inbox item is
-  busy only for a delivery), and the worker's answer says `muted === false`. The worker reads
+  busy at most for a delivery), and the worker's answer says `muted === false`. The worker reads
   `GET /v1/instance/receipts/feed`, which carries the session's `muted` flag, read in the same transaction as the rows,
   and passes it on with rows or without. A receipts request is therefore one request to the server and never a `status`
   read. The flag is required: a feed answer without a boolean `muted` is refused by the worker as `INVALID_RESPONSE`, and
