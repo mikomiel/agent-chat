@@ -477,9 +477,16 @@ def test_a_same_boot_retry_marks_an_old_record_live_before_its_lookup(
 def test_an_alarm_while_marking_the_record_live_ends_the_join_before_any_request(
     server: _Server, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Fails on 209d620: the best-effort touch swallowed the alarm, and the join sent its registration late."""
+    """Fails on 209d620: the best-effort touch swallowed the alarm, and the join sent its registration late.
+
+    The retry marks a saved record live as it adopts it, under the record's lock. A record that the join creates
+    needs no mark, so the join here finds one that an earlier attempt left.
+    """
     directory = tmp_path / "binding"
     directory.mkdir(mode=0o700)
+    boot_id = uuid4()
+    origin = f"http://127.0.0.1:{server.port}"
+    prepare_instance(directory, "late-native", boot_id, server_origin=origin)
     real = os.utime
 
     def alarm_in_utime(*args: Any, **kwargs: Any) -> None:
@@ -490,8 +497,8 @@ def test_an_alarm_while_marking_the_record_live_ends_the_join_before_any_request
         instance_client.join_instance(
             directory,
             "late-native",
-            uuid4(),
-            server_origin=f"http://127.0.0.1:{server.port}",
+            boot_id,
+            server_origin=origin,
             host_token=HOST_TOKEN,
             harness="pi",
             enabled=True,

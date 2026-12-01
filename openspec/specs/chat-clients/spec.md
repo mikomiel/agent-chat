@@ -384,6 +384,28 @@ The adapter MUST join only when `enabled` is true and the harness is `pi`, `code
 - **THEN** it sends no end request and discards no binding file
 - **AND** an earlier binding file stays on disk, and the server's 90-second lease ends any live instance
 
+### Requirement: A stale sweep removes a record only under an exclusive lock
+A sweep of the binding directory MUST remove a `<boot_id>.json` file of another instance only when nobody has touched it for 3600 seconds, and only under an exclusive lock, after it checked again under that lock that the file is still that old and still has its name. A join that adopts a saved record MUST hold a shared lock on it while it checks the record, where the file system has locks, and MUST mark the record live only when it accepts it.
+
+#### Scenario: A retry adopts a record that a sweep has checked
+- **WHEN** a sweep has found a record older than 3600 seconds, and a retry of the same boot adopts the record before the sweep locks it
+- **THEN** the retry marks the record live and returns the secret that the record holds
+- **AND** the sweep leaves the record
+
+#### Scenario: A sweep removes a record that a retry waits for
+- **WHEN** a sweep holds its exclusive lock on an old record and removes it while a retry of the same boot waits for its shared lock
+- **THEN** the retry creates the record again, and returns the secret that the new record holds
+- **AND** it fails with `BINDING_FILE_CONFLICT` if the record is removed or replaced again at each of 3 tries
+
+#### Scenario: A locked record is left
+- **WHEN** another process holds a lock on an old record, or the file system has no locks
+- **THEN** the sweep leaves the record
+- **AND** a retry of the same boot on a file system without locks adopts the record without a lock
+
+#### Scenario: A refused record is not marked live
+- **WHEN** a retry finds a record that names another native session or server origin, or that is unsafe or invalid
+- **THEN** the retry fails with the code of its refusal, and the record keeps its modification time
+
 ### Requirement: The adapter rejoins after a jittered back-off
 When a request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, when it runs past the adapter's own 20-second request deadline, or when a join meets `BINDING_CONFLICT`, the adapter MUST rejoin with a fresh instance. The nominal wait MUST start at 5 seconds and double to at most 120 seconds, and each wait MUST be multiplied by a random factor from 0.5 to 1, so the first wait lasts 2.5 to 5 seconds.
 

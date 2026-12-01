@@ -6,7 +6,6 @@ credential discovery, automatic join or model work.
 """
 
 import json
-import os
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -58,20 +57,6 @@ def _not_refused(result: Any) -> None:
         raise ValueError("refused in a server reply")
 
 
-def _mark_live(directory: Path, boot_id: UUID) -> None:
-    """Refresh the record's mtime before the lookup, so a sibling's stale sweep sees an adopted record as live.
-
-    Best effort like `touch_instance`, except that a timeout, the caller's alarm included, ends the join: the
-    lookup that follows must not start, and the registration must not be sent, once the deadline has passed.
-    """
-    try:
-        os.utime(directory / f"{boot_id}.json", follow_symlinks=False)
-    except TimeoutError:
-        raise
-    except OSError:
-        pass
-
-
 def join_instance(
     directory: Path,
     native_session_id: str,
@@ -88,6 +73,8 @@ def join_instance(
 
     On uncertainty the owner may explicitly repeat this exact boot/origin/ID.
     It must not rotate the secret or turn a retry into a replacement process.
+    The retry adopts the saved record and marks it live under a lock, before anything else, so that a sibling's
+    stale sweep leaves it while the join looks the host up and registers.
     A malformed response remains uncertain even if registration committed.
 
     With `resolve_by`, a monotonic time, the server host is resolved once before that time, after the record's own
@@ -106,7 +93,6 @@ def join_instance(
     secret = prepare_instance(directory, native_session_id, boot_id, server_origin=server_origin)
     addresses: tuple[Address, ...] = ()
     if resolve_by is not None:
-        _mark_live(directory, boot_id)
         addresses = resolve_origin(server_origin, deadline=resolve_by)
         registration_client = Client(server_origin, host_token, deadline=deadline, addresses=addresses)
     result = registration_client.request(
