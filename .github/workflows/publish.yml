@@ -1,7 +1,8 @@
 # Publishes the distribution to PyPI as `sessionyard` when a GitHub Release is
-# published. release-please creates that release with a personal access token,
-# so the `release` event does start this workflow; a release created with the
-# default GITHUB_TOKEN would not.
+# published. release-please creates a draft and release-integrations.yml
+# publishes it with a personal access token once its assets are attached, so the
+# `release` event does start this workflow; a release published with the default
+# GITHUB_TOKEN would not.
 #
 # PyPI trusted publishing does not support reusable workflows, and `automerge`
 # calls release-please.yml through `workflow_call`, so publication is its own

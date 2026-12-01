@@ -130,7 +130,8 @@ request moves every `integrations/*/package.json`, the Claude Code
 product version; `tests/test_release_artifacts.py` fails a release pull request
 that leaves one behind. Merging the
 release pull request is the release decision; release-please then creates the
-tag and the GitHub Release. release-please creates a lightweight tag. Never tag
+tag and a draft GitHub Release (`force-tag-creation` and `draft` in
+`release-please-config.json`). release-please creates a lightweight tag. Never tag
 by hand and never move a published tag. A `docs`, `chore` or
 `test` commit does not by itself open a release pull request.
 
@@ -147,6 +148,27 @@ token`, and an expired one fails authentication.
 The release pull request always changes a sensitive path, so the merge policy
 never auto-merges it: a maintainer merges it.
 
+The tag push starts `.github/workflows/release-integrations.yml`, which attaches
+`agent-chat-<harness>-<version>.tgz` for every `integrations/*/` directory, each
+with the repository `LICENSE`, and `SHA256SUMS` to the draft and then publishes
+it. The order matters: the repository has immutable releases enabled, so a
+published release accepts no asset. `v0.9.0` was published before its assets
+were attached and has none. It is a separate workflow so that `publish.yml` keeps
+its single trust binding. Its `pack` job runs read-only, checks the tag like
+`publish.yml` does and runs `scripts/check_release_artifacts.py --pack`. Its
+`upload` job holds `contents: write`, and its `publish-release` job holds
+`RELEASE_PLEASE_TOKEN`, because a release published with the default
+`GITHUB_TOKEN` starts no workflow. Both check nothing out and run no repository
+code. If a job fails while the release is still a draft, re-run the failed jobs;
+the draft stays out of the public release list until then. Nothing is published
+to npm. Run the script over a `uv build`
+output directory to check the sdist and the wheel as well:
+`python3 scripts/check_release_artifacts.py --pack <dist-dir>`.
+The CI `build` job runs the same script over the built sdist and wheel, so a
+missing or misplaced integration file fails a pull request and not a release.
+`integrations/README.md` owns the release rule and the install-by-version
+steps.
+
 Publishing the GitHub Release starts `.github/workflows/publish.yml`, which
 uploads the distribution to PyPI as `sessionyard` through trusted publishing; no
 PyPI token is stored in this repository. Its `build` job checks out the commit
@@ -161,22 +183,6 @@ and not a job in `release-please.yml`. The PyPI trusted publisher is bound to
 this repository, the file name `publish.yml` and the environment `pypi`;
 renaming any of them needs a matching change on PyPI. Tags up to `v0.6.0`
 predate the rename and carry the distribution name `agent-chat`.
-
-Publishing the GitHub Release also starts
-`.github/workflows/release-integrations.yml`, which attaches
-`agent-chat-<harness>-<version>.tgz` for every `integrations/*/` directory, each
-with the repository `LICENSE`, and `SHA256SUMS` to the release. It is a separate
-workflow so that `publish.yml` keeps its single trust binding. Its `pack` job
-runs read-only, checks the tag like `publish.yml` does and runs
-`scripts/check_release_artifacts.py --pack`.
-Its `upload` job holds `contents: write`, checks nothing out and runs no
-repository code. Nothing is published to npm. Run the script over a `uv build`
-output directory to check the sdist and the wheel as well:
-`python3 scripts/check_release_artifacts.py --pack <dist-dir>`.
-The CI `build` job runs the same script over the built sdist and wheel, so a
-missing or misplaced integration file fails a pull request and not a release.
-`integrations/README.md` owns the release rule and the install-by-version
-steps.
 
 One-time setup belongs to the repository and PyPI maintainers.
 

@@ -380,14 +380,25 @@ def workflow() -> dict:
     return yaml.safe_load((WORKFLOWS / "release-integrations.yml").read_text(encoding="utf-8"))
 
 
-def test_integration_assets_are_attached_only_when_a_release_is_published() -> None:
+def test_release_please_leaves_a_draft_and_its_tag() -> None:
+    """Immutable releases: a published release accepts no asset, and a draft alone creates no tag to push."""
+    config = read_json(ROOT / "release-please-config.json")
+    for scope in (config, *config["packages"].values()):
+        assert scope.get("draft", True) is True
+        assert scope.get("force-tag-creation", True) is True
+        assert "skip-github-release" not in scope
+    assert config["draft"] is True
+    assert config["force-tag-creation"] is True
+
+
+def test_integration_assets_are_attached_to_the_draft_of_a_pushed_release_tag() -> None:
     document = workflow()
-    assert document.get("on", document.get(True)) == {"release": {"types": ["published"]}}
+    assert document.get("on", document.get(True)) == {"push": {"tags": ["v*"]}}
     assert document["permissions"] == {}
     assert document.get("env") is None
     assert document.get("defaults") is None
     jobs = document["jobs"]
-    assert set(jobs) == {"pack", "upload"}
+    assert set(jobs) == {"pack", "upload", "publish-release"}
     for job in jobs.values():
         assert job["runs-on"] == DEFAULT_RUNNER
         assert job["timeout-minutes"] <= 10
@@ -398,11 +409,30 @@ def test_integration_assets_are_attached_only_when_a_release_is_published() -> N
     assert jobs["pack"]["permissions"] == {"contents": "read"}
     assert jobs["upload"]["permissions"] == {"contents": "write"}
     assert jobs["upload"]["needs"] == "pack"
+    assert jobs["publish-release"]["permissions"] == {}
+    assert jobs["publish-release"]["needs"] == "upload"
+    for job in jobs.values():
+        assert "if" not in job and "continue-on-error" not in job
 
 
 def test_the_job_that_may_write_runs_no_repository_code() -> None:
-    """``pack`` runs npm and the check script with a read-only token; ``upload`` only downloads and uploads."""
+    """``pack`` runs npm and the check script with a read-only token; ``upload`` only downloads and uploads.
+
+    ``publish-release`` holds the personal access token, because a release published with the job token starts no
+    workflow and so no PyPI upload. It runs one command, and it is the only job that reads a secret.
+    """
     jobs = workflow()["jobs"]
+    (publish,) = jobs["publish-release"]["steps"]
+    assert set(publish) == {"name", "env", "run"}
+    assert publish["env"] == {
+        "GH_TOKEN": "${{ secrets.RELEASE_PLEASE_TOKEN }}",
+        "RELEASE_TAG": "${{ github.ref_name }}",
+    }
+    assert publish["run"] == (
+        'gh release edit "$RELEASE_TAG" --draft=false --verify-tag --repo "$GITHUB_REPOSITORY"'
+    )
+    for name in ("pack", "upload"):
+        assert "secrets." not in json.dumps(jobs[name])
     pack, upload = jobs["pack"]["steps"], jobs["upload"]["steps"]
     checkout = pack[0]
     assert checkout["uses"].startswith("actions/checkout@")
@@ -413,7 +443,7 @@ def test_the_job_that_may_write_runs_no_repository_code() -> None:
     assert not any(step.get("uses", "").startswith("actions/checkout@") for step in upload)
     assert release["env"] == {
         "GH_TOKEN": "${{ github.token }}",
-        "RELEASE_TAG": "${{ github.event.release.tag_name }}",
+        "RELEASE_TAG": "${{ github.ref_name }}",
     }
     assert "${{" not in release["run"]
     # Only the checked set is uploaded: the tarballs and SHA256SUMS, never assets/*.
@@ -434,7 +464,7 @@ def test_the_release_packs_every_directory_through_the_checked_command() -> None
     assert steps.index(tag) < steps.index(pack) < steps.index(upload)
     for step in (tag, pack):
         assert "if" not in step and "continue-on-error" not in step
-    assert tag["env"] == {"RELEASE_TAG": "${{ github.event.release.tag_name }}"}
+    assert tag["env"] == {"RELEASE_TAG": "${{ github.ref_name }}"}
     assert "${{" not in tag["run"]
     assert "set -euo pipefail" in tag["run"]
 
