@@ -332,8 +332,9 @@ A hook that still has to show the binding shares its output cap with it, and the
   for each message to the notice lines before the first frame. A no can be wrong, since the messages are not known
   before the claim.
 - The hook asks it for the messages that it would claim, first beside the whole binding and then beside the binding
-  without the receipts sentence. When only the second answer is yes, the hook claims the batch and sends that binding
-  with it, so the sentence never makes a batch wait that fit before it.
+  without the receipts sentence. When only the second answer is yes, the hook claims the batch. It renders the claimed
+  batch beside the whole binding first, and drops the sentence only when that notice needs the room. So the sentence
+  never makes a batch wait that fit before it.
 - When both answers are no, the hook claims nothing and settles nothing: it sends the binding alone and spends no
   attempt. The first hook that may claim after the binding is confirmed has no binding in front of the batch, and is
   offered it whole. The binding that counts is the one still to be shown right before the claim: a hook that waits for

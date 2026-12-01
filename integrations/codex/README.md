@@ -165,9 +165,10 @@ the fit before it claims, in both modes (`batchFits`, described in the
 the batch is certain to fit beside the whole binding, and then beside the
 binding without the receipts sentence. In bodies mode each message counts at its
 widest frame, 406 bytes. When only the second answer is yes, the hook claims the
-batch and sends that binding, so the sentence never makes a batch wait that fit
-before it; that binding counts as shown, and the sentence returns with the next
-announcement, at a session start or a rejoin. When both answers are no, the
+batch too. It renders the claimed batch beside the whole binding first, and drops
+the sentence only when that notice needs the room, so the sentence never makes a
+batch wait that fit before it. A binding without it counts as shown, and the
+sentence returns with the next announcement, at a session start or a rejoin. When both answers are no, the
 batch is too large to follow the binding: the hook claims nothing, sends the
 binding alone and spends no attempt, and the first hook that may claim after the
 binding is confirmed is offered the batch whole. A batch of short bodies can need

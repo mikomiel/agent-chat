@@ -400,10 +400,11 @@ Limits:
   message counts at its widest frame, 406 bytes. It asks whether the batch is
   certain to fit beside the whole announcement, and then beside the announcement
   without its receipts sentence (54 bytes on `cli`, 57 on each `mcp` route).
-  When only the second answer is yes, that announcement goes with the batch, so
-  the sentence never makes a batch wait that fit before it. That announcement
-  counts as shown, and the sentence returns with the next one, at a session
-  start or a rejoin. When both answers are no, the hook claims nothing,
+  When only the second answer is yes, the hook claims the batch too. It renders
+  the claimed batch beside the whole announcement first, and drops the sentence
+  only when that notice needs the room, so the sentence never makes a batch wait
+  that fit before it. An announcement without it counts as shown, and the
+  sentence returns with the next one, at a session start or a rejoin. When both answers are no, the hook claims nothing,
   announces alone and spends no attempt, and the first hook that may claim after
   the announcement is confirmed is offered the batch whole. A batch of short
   bodies can need less than that count, so it can wait one hook where it would
