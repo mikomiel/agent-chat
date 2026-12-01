@@ -321,8 +321,10 @@ Limits:
   plugin cannot read the maintenance phase.
 - **A switch of Plan Mode between turns is published with the next heartbeat.**
   DSH fires no agent event for it, and the server offers nothing while the last
-  heartbeat reported Plan Mode. So after `/plan off` a question can wait up to 30
-  seconds, plus a poll.
+  heartbeat that it took reported Plan Mode. So after `/plan off` a question
+  waits for the next heartbeat, normally within 30 seconds, and then for a poll.
+  That is a cadence, not a deadline: a heartbeat waits behind a request in
+  flight, and one that a brief outage refused is sent again at a later tick.
 - **Optional title.** The heartbeat title is present only when
   `ctx.get("sessionTitle")` exists and returns usable text. The native title
   read is not exercised by these contract tests.

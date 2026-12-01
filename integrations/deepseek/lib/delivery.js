@@ -47,16 +47,18 @@ export function normalizeTitle(value) {
 // makes while the agent is idle. The turn that a delivery's `agent.steer` starts claims it together with the message, so the
 // model reads both, and the notice is not work: it does not make an idle agent busy. `form: "notice"` alone proves nothing,
 // because other DSH services park notices of their own kind. Only this exact source pair counts, and an item that cannot be
-// read is not one.
+// read is not one. DSH parks plain, deep-frozen data, so each value is read as an own data property: an accessor is not such a
+// notice, and it is never called, since it could change a slot that was checked before it.
+const own = (object, key) => (object !== null && typeof object === "object" ? Object.getOwnPropertyDescriptor(object, key)?.value : undefined)
 function isPlanModeNotice(list, index) {
   try {
-    const source = Object.hasOwn(list, index) ? list[index]?.source : undefined
-    return source?.kind === "plan-mode" && source.form === "notice"
+    const source = own(own(list, index), "source")
+    return own(source, "kind") === "plan-mode" && own(source, "form") === "notice"
   } catch { return false }
 }
 
-// Whether nothing but such notices is parked in `list`. Each own slot is read by its index: a hole, a slot that cannot be read
-// and an item that the list's iterator would leave out are items that are not notices.
+// Whether nothing but such notices is parked in `list`. Each slot is read by its index: a hole, an accessor, a slot that cannot be
+// read and an item that the list's iterator would leave out are items that are not notices.
 function onlyPlanModeNotices(list) {
   for (let index = 0; index < list.length; index += 1) if (!isPlanModeNotice(list, index)) return false
   return true

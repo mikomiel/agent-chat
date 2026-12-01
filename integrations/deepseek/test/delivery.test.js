@@ -624,6 +624,21 @@ test("an iterator that leaves out a parked prompt does not make the agent ready"
   assert.equal(steers.length, 0)
 })
 
+test("an accessor in a slot is not called: it cannot put a prompt into a slot that was checked before it", async () => {
+  const { delivery, agent, steers, warnings } = dshSetup()
+  const list = agent.inbox.nextStep
+  list.push(planNotice("notice-1"))
+  let called = 0
+  Object.defineProperty(list, 1, { configurable: true, get() { called += 1; list[0] = operatorPrompt("prompt-1"); return planNotice("notice-2") } })
+  assert.equal(delivery.state(), "busy")
+  assert.deepEqual(await deliverNow(delivery), { outcome: "deferred", reason: "busy" })
+  assert.equal(steers.length, 0)
+  assert.equal(called, 0)
+  assert.deepEqual(warnings, [])
+  list.length = 1
+  assert.equal(delivery.state(), null, "nothing latched")
+})
+
 test("a notice that a hole inherits is not a parked notice: the agent is busy", () => {
   const { delivery, agent } = dshSetup()
   agent.inbox.nextStep.length = 1
@@ -636,6 +651,10 @@ for (const [name, item] of [
   ["an item whose source cannot be read", { id: "item", get source() { throw new Error("source unreadable") } }],
   ["an item whose kind cannot be read", { id: "item", source: { get kind() { throw new Error("kind unreadable") } } }],
   ["an item whose form cannot be read", { id: "item", source: { kind: "plan-mode", get form() { throw new Error("form unreadable") } } }],
+  ["an item whose source is an accessor", { id: "item", get source() { return { kind: "plan-mode", form: "notice" } } }],
+  ["an item whose kind is an accessor", { id: "item", source: { get kind() { return "plan-mode" }, form: "notice" } }],
+  ["an item whose form is an accessor", { id: "item", source: { kind: "plan-mode", get form() { return "notice" } } }],
+  ["an item that inherits its source", Object.create({ source: { kind: "plan-mode", form: "notice" } })],
 ]) {
   test(`${name} is not a notice: the agent is busy, with no warning and no latch`, () => {
     const { delivery, agent, warnings } = dshSetup()
