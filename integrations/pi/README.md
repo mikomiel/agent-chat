@@ -335,13 +335,16 @@ independent: there is no priority, no configuration for wake producers and no
 coordination file. The shared rule, with what a lost race costs, is in
 [Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
 
-`test/coexistence.test.js` pins these results:
+`test/coexistence.test.js` pins these results, each within the limits of the shared
+rule: a check sees what the harness has reported by then, and a proof counts only
+in time.
 
-- A foreign turn or steer that comes before the send, while the pending, claim
-  or status request is out, means that nothing is sent into it. A claim already
-  made settles `deferred` `busy`, and a later poll hands the batch once.
-- Plan Mode that turns on while the claim is out settles `deferred` `plan`, and
-  nothing is sent.
+- A foreign turn or steer that comes while the pending, claim or status request
+  is out, and that the next check still sees, means that nothing is sent into
+  it. A claim already made settles `deferred` `busy`, and a later poll hands the
+  batch once.
+- Plan Mode that turns on while the claim is out, and that the last check sees,
+  settles `deferred` `plan`, and nothing is sent.
 - A foreign custom message of the same type, or with an equal `details` object,
   does not confirm the delivery. Only the `message_start` that carries this
   package's own object does, once. Foreign steers taken before or after it in

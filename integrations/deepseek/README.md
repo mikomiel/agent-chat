@@ -246,20 +246,23 @@ independent: there is no priority, no configuration for wake producers and no
 coordination file. The shared rule, with what a lost race costs, is in
 [Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
 
-`test/coexistence.test.js` pins these results:
+`test/coexistence.test.js` pins these results, each within the limits of the shared
+rule: a check sees what the harness has reported by then, and a proof counts only
+in time.
 
-- A foreign turn, steer or parked inbox item that comes before the steer, while
-  the pending, claim or status request is out, means that nothing is steered
-  beside it. A claim already made settles `deferred` `busy`, and a later
-  poll hands the batch once, with the agent idle and its inbox empty.
-- Plan Mode that turns on while the claim is out settles `deferred` `plan`, and
-  nothing is steered.
+- A foreign turn, steer or parked inbox item that comes while the pending, claim
+  or status request is out, and that the next check still sees, means that
+  nothing is steered beside it. A claim already made settles `deferred` `busy`,
+  and a later poll hands the batch once, with the agent idle and its inbox empty.
+- Plan Mode that turns on while the claim is out, and that the last check sees,
+  settles `deferred` `plan`, and nothing is steered.
 - A foreign claim or discard event, even one with the same source and text,
   does not settle the delivery. Only the event for this delivery's id does,
   once.
-- A steer that a foreign turn or a maintenance task holds is taken back,
-  settles `deferred`, and a later poll hands the batch once. The same holds for a
-  steer that the foreign plugin discards with its event.
+- A steer that a foreign turn or a maintenance task holds is taken back. When its
+  removal succeeds within the reservation it settles `deferred`, and a later poll
+  hands the batch once. A steer that the foreign plugin discards with its event
+  settles `deferred` too.
 
 Limits:
 

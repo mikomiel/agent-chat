@@ -480,7 +480,9 @@ independent: there is no priority, no configuration for wake producers and no
 coordination file. The shared rule is in
 [Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
 
-`test/coexistence.test.js` pins these results, with `delivery: true`:
+`test/coexistence.test.js` pins these results, with `delivery: true` and each within
+the limits of the shared rule: a check sees what the harness has reported by then,
+and a proof counts only in time.
 
 - Another plugin's inputs that are promoted in the same execution, before or
   after this package's, prove nothing. Only this package's own inbox id settles

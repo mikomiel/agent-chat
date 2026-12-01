@@ -271,17 +271,20 @@ independent: there is no priority, no configuration for wake producers and no
 coordination file. The shared rule, with what a lost race costs, is in
 [Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
 
-`test/coexistence.test.js` pins these results:
+`test/coexistence.test.js` pins these results, each within the limits of the shared
+rule: a check sees what the harness has reported by then, and a proof counts only
+in time.
 
 - A foreign wake starts a turn while a claim for the waiter is out, and the last
   check before the write sees the session busy or in Plan Mode: the claim settles
   `deferred` (`busy` or `plan`). The waiter shows nothing, nothing is shown in
   Plan Mode, and a later hook hands the batch once.
 - A turn that starts after the notice was written to the waiter does not cancel
-  it. The waiter's receipt settles the batch `handed`, once, and no other hook
-  shows it.
+  it. The waiter's receipt, when it comes in time, settles the batch `handed`,
+  once, and no other hook shows it.
 - Two `asyncRewake` hooks may exit 2 for the same `Stop`. This package's notice
-  is its own output, and its batch is handed once.
+  is its own output, and its batch settles once: `handed` when the waiter's
+  receipt comes in time, `uncertain` when it does not.
 - Another hook that prints a full `additionalContext` for the same event changes
   nothing in this package's output, which stays within its own bound.
 

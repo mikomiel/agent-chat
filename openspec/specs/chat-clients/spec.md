@@ -1288,7 +1288,7 @@ Another extension, plugin or hook may wake or steer the same session. The produc
 
 #### Scenario: Two waiters for one Stop
 - **WHEN** this package's `claude-code` waiter and another `asyncRewake` hook both exit 2 for one `Stop`
-- **THEN** this package's notice carries only its own text, and the batch settles `handed` once
+- **THEN** this package's notice carries only its own text, and the batch settles once: `handed` when the receiver gets the waiter's write receipt while it waits for it, and `uncertain` otherwise
 
 #### Scenario: A foreign hook fills its output
 - **WHEN** another hook fills its own `additionalContext` to the cap on an event of `claude-code`
