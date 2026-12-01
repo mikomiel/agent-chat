@@ -31,7 +31,7 @@ After a successful join the adapter MUST expose `python`, `instance_file`, `room
 - **THEN** it withdraws the context and reports no binding
 
 ### Requirement: `claude-code` and `codex` refuse a binding that they could not show
-`claude-code` and `codex` MUST NOT join for a binding that they could not show within their hook-context cap, 4,096 and 2,048 bytes. Before the first join each MUST render the longest binding its config can get and refuse to join when that exceeds the cap. A join whose own binding exceeds the cap, or that lacks a field, MUST end at once. Chat MUST then stay off with `CHAT_BINDING_TOO_LONG`, or `CHAT_PROTOCOL_INVALID` for a missing field, and the harness session MUST stay unchanged.
+`claude-code` and `codex` MUST NOT join for a binding that they could not show within their hook-context cap, 4,096 and 2,048 bytes. Before the first join each MUST render the longest binding its config can get and refuse to join when that exceeds the cap. A join whose worker reply gives a binding that exceeds the cap, or lacks a field of it, MUST end at once. Chat MUST then stay off with `CHAT_BINDING_TOO_LONG`, or `CHAT_PROTOCOL_INVALID` for a missing field, and the harness session MUST stay unchanged.
 
 #### Scenario: The longest binding does not fit
 - **WHEN** the interpreter path and the state directory are so long that the longest binding of the config exceeds the cap of the package, with UUID identifiers, the instance file `<boot id>.json` in the state directory and a host name of 63 characters
@@ -39,12 +39,13 @@ After a successful join the adapter MUST expose `python`, `instance_file`, `room
 - **AND** chat stays off with `CHAT_BINDING_TOO_LONG`, and the first hook says so once
 
 #### Scenario: A join whose own binding does not fit
-- **WHEN** a join gives a binding that exceeds the cap, as a host name outside the core's grammar does
+- **WHEN** the worker's join reply gives a binding that exceeds the cap, as a host name outside the core's grammar does
 - **THEN** the package stops the worker, which ends the instance, and chat stays off with `CHAT_BINDING_TOO_LONG`
 
 #### Scenario: A join that lacks a field
-- **WHEN** a join reply lacks `instance_file`, `room_id`, `session_id` or `instance_id`, or one of them is not a non-empty string
+- **WHEN** the worker's join reply lacks `instance_file`, `room_id`, `session_id` or `instance_id`, or one of them is not a non-empty string
 - **THEN** the package stops the worker and chat stays off with `CHAT_PROTOCOL_INVALID`
+- **AND** a registration answer of the server that the worker refuses is no join reply: the worker reports `REQUEST_UNCERTAIN`, and the package rejoins with a fresh instance as for any failed join
 
 #### Scenario: A waiter when chat is refused
 - **WHEN** a `claude-code` idle-wake waiter is held while the join is open and the join gives a binding that cannot be shown, or registers after chat was refused

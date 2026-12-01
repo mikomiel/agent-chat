@@ -317,9 +317,10 @@ other field at its widest:
 The binding caps the interpreter path and the state directory together. With a 63-character host, a UUID session id
 and plain ASCII paths, `codex` leaves 940 bytes on `cli`, 798 on `mcp` and 594 on the fallback route, and `claude-code`
 leaves 2,987, 2,845 and 2,641. One byte more refuses at start with `CHAT_BINDING_TOO_LONG` in both packages: no worker
-joins, chat stays off and the first hook says so once. A join whose own binding does not fit (a host outside the core's
-grammar) ends at once with the same code, and a join that lacks a field of the binding ends with
-`CHAT_PROTOCOL_INVALID`. A test in each of the two packages pins its numbers. They include the
+joins, chat stays off and the first hook says so once. When the worker's join reply gives a binding that does not fit (a
+host outside the core's grammar), the join ends at once with the same code, and a reply that lacks a field of it ends the
+join with `CHAT_PROTOCOL_INVALID`. A registration answer that the worker itself refuses is `REQUEST_UNCERTAIN`, and the
+package rejoins. A test in each of the two packages pins its numbers. They include the
 [receipts sentence](#sender-receipts) that the binding of these two packages carries: without it `codex` left 994, 855
 and 651 bytes, and `claude-code` 3,041, 2,902 and 2,698.
 

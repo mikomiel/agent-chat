@@ -213,10 +213,12 @@ sends its request: it does not wait for the worker to end its instance.
   renders the longest binding this config could get (UUIDs, `<boot id>.json` in
   the state directory, a host name of 63 characters, the core's longest); when
   that does not fit, it does not join, and chat stays off with
-  `CHAT_BINDING_TOO_LONG` (a long `python` path is the usual cause). A join
-  whose own binding still does not fit (a host outside the core's grammar) is
-  ended at once with the same code, and one that lacks a field with
-  `CHAT_PROTOCOL_INVALID`; a binding is never joined and then left unshown.
+  `CHAT_BINDING_TOO_LONG` (a long `python` path is the usual cause). When the
+  worker's join reply gives a binding that still does not fit (a host outside the
+  core's grammar), the join is ended at once with the same code, and a reply that
+  lacks a field of it with `CHAT_PROTOCOL_INVALID`; a binding is never joined and
+  then left unshown. A registration answer that the worker itself refuses is
+  `REQUEST_UNCERTAIN`, and the receiver rejoins.
 - **Presence.** A heartbeat every 30 seconds, and one on every state change,
   carries `native_state`, `stopped` and `plan_mode`. It carries no title. The
   flags are facts of their own: `plan_mode` comes from the last-started read

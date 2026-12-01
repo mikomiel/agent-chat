@@ -165,9 +165,11 @@ or a stop. Only the idle-wake waiter exits 2.
   could get (UUIDs, `<boot id>.json` in the state directory, a host name of 63
   characters, the core's longest); when that does not fit, it does not join, and
   chat stays off with `CHAT_BINDING_TOO_LONG` (a long `python` path is the usual
-  cause). A join whose own binding still does not fit (a host outside the core's
-  grammar) is ended at once with the same code, and one that lacks a field with
-  `CHAT_PROTOCOL_INVALID`; a binding is never joined and then left unannounced.
+  cause). When the worker's join reply gives a binding that still does not fit (a
+  host outside the core's grammar), the join is ended at once with the same code,
+  and a reply that lacks a field of it with `CHAT_PROTOCOL_INVALID`; a binding is
+  never joined and then left unannounced. A registration answer that the worker
+  itself refuses is `REQUEST_UNCERTAIN`, and the receiver rejoins.
   The latch is the one of Fail closed below: the first hook shows one
   `systemMessage`, and a waiter is answered at once.
 - **Presence.** A heartbeat every 30 seconds, and one on every state change,
