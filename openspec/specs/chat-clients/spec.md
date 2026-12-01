@@ -1029,9 +1029,10 @@ A package's receipts pass MUST send at most one receipts request: the mark that 
 - **WHEN** `runMaintenance` returns before it calls a task, or still holds the phase after the empty task
 - **THEN** the attempt settles `failed`, nothing is parked, and a task that is called later steers nothing
 
-#### Scenario: A harness that holds the phase of the steer's task
-- **WHEN** the agent is still idle after the steer, and nothing but Plan Mode notices is left in the inbox once the message is taken back
-- **THEN** the attempt settles `failed`, and the package ends its own task with a cancel of the cause `disposed` that keeps the inbox, so no turn runs for the notices when DSH releases the phase
+#### Scenario: The agent is still idle after the steer
+- **WHEN** no turn started for the steer, because DSH still holds the phase of its task or another plugin's cancel dropped the wake, and nothing but Plan Mode notices is parked beside the message
+- **THEN** the package first makes a cancel of the cause `disposed` that keeps the inbox, so a task that DSH still holds leaves no turn for the notices, and then takes the message back, and the attempt settles `failed`
+- **AND** a maintenance task that another plugin starts when the message is discarded is not cancelled
 
 ### Requirement: A receipts request gives way to every other request
 A package MUST end a receipts request in flight with the worker's cancel when a heartbeat, a state report, a delivery poll or a claim falls due, MUST repeat the cancel every few milliseconds until that request answers, and MUST send no receipts request while one of them is due. A hook MUST NOT skip its claim because a receipts request is in flight. Client-side only: the first request after a cancel can wait up to 3 s for a server lock and then be refused.

@@ -181,15 +181,16 @@ fits on `cli` fits on every route.
   checks that the agent is `running`. If the steer throws or the agent is not
   running, the item is removed from the inbox by its message id, and a parked
   notice stays there. The attempt is then reported `failed` after a throw or an
-  `idle` status, which means that DSH still holds the phase of the steer's task,
-  and `deferred` `unknown` after a status that cannot be read or is not one of the
-  two. All of them count toward the batch's three counted attempts. A failed
+  `idle` status, which means that no turn started, and `deferred` `unknown` after
+  a status that cannot be read or is not one of the two. All of them count toward the batch's three counted attempts. A failed
   removal, or a claim that already happened, is `uncertain` and is never replayed.
   When the message leaves the inbox before DSH releases the task, because another
-  plugin removes it in its `agent/inbox/inserted` listener, chat is stopped there,
-  the steer threw or the agent stayed `idle`, and only Plan Mode notices are left,
-  the plugin ends its own task with `agent.cancel({ kind: "disposed" }, {
-  keepInbox: true })`, so DSH starts no turn for them. One case is left: DSH keeps
+  plugin removes it in its `agent/inbox/inserted` listener, chat is stopped there
+  or the steer threw, and only Plan Mode notices are left, the plugin ends its own
+  task with `agent.cancel({ kind: "disposed" }, { keepInbox: true })`, so DSH
+  starts no turn for them. It makes the same cancel for an agent that stayed
+  `idle`, before it removes the message: a task that DSH still holds ends without
+  its wake, and with no task the cancel does nothing. One case is left: DSH keeps
   the cause of the first cancel, so when that listener first cancels the task
   itself with another cause and then removes the message, DSH runs a turn for the
   notices alone. An agent without `runMaintenance`

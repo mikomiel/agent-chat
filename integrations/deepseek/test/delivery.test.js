@@ -434,6 +434,7 @@ function dshAgent({ maintenance = false, throwsAfterInsert = false, lateRelease 
   let phase = maintenance ? "maintenance" : "idle"
   let wakeRequested = false
   let aborted = null // the cause of the first cancel of the activity
+  let activity = null // the abort controller of the maintenance task
   const park = message => { agent.inbox.nextStep.push(message); events.inserted(message) }
   const wake = () => {
     if (phase === "maintenance" && aborted !== "disposed") wakeRequested = true
@@ -457,11 +458,13 @@ function dshAgent({ maintenance = false, throwsAfterInsert = false, lateRelease 
     runMaintenance(task) {
       if (phase !== "idle") throw new Error('agent "native-1" already has active work')
       phase = "maintenance"
+      activity = new AbortController()
+      const { signal } = activity
       return (async () => {
         try {
           tasks += 1
           if (tasks >= lateFrom) await later()
-          return await task(new AbortController().signal)
+          return await task(signal)
         } finally {
           if (lateRelease || (lateWake && wakeRequested)) await later()
           endMaintenance()
@@ -486,7 +489,9 @@ function dshAgent({ maintenance = false, throwsAfterInsert = false, lateRelease 
     inject: park,
     cancel(cause, { keepInbox = false } = {}) {
       if (!keepInbox) { agent.inbox.nextStep.length = 0; agent.inbox.nextTurn.length = 0; wakeRequested = false }
-      if (phase !== "idle") aborted ??= cause.kind
+      if (phase === "idle") return
+      aborted ??= cause.kind
+      activity?.abort()
     },
     steer(message) {
       steers.push(message)
@@ -824,6 +829,24 @@ test("such a harness keeps the turn for an item that another plugin parked insid
   assert.deepEqual(await deliverNow(delivery), { outcome: "failed", reason: "native_unavailable" })
   await later()
   assert.deepEqual(turns, [["notice-off", "foreign-1"]])
+})
+
+test("a maintenance task that another plugin starts in the discard event of the message is not cancelled", async () => {
+  const { delivery, agent, steers, discards, turns, events } = dshSetup()
+  agent.inject(planNotice("notice-off"))
+  const route = events.inserted
+  events.inserted = message => {
+    route(message)
+    if (message.source.kind === CHAT_SOURCE_KIND) agent.cancel({ kind: "disposed" }, { keepInbox: true }) // drops the wake
+  }
+  let foreign = null
+  const removed = events.discarded
+  events.discarded = message => { removed(message); foreign ??= agent.runMaintenance(async signal => { await later(); return signal.aborted }) }
+  assert.deepEqual(await deliverNow(delivery), { outcome: "failed", reason: "native_unavailable" })
+  assert.deepEqual(discards, [steers[0].id])
+  assert.equal(await foreign, false, "the task of the other plugin runs to its end")
+  assert.deepEqual(turns, [])
+  assert.deepEqual(ids(agent.inbox.nextStep), ["notice-off"])
 })
 
 test("another plugin that takes the message out in its inserted listener leaves no turn for a parked notice", async () => {
