@@ -11,9 +11,9 @@ import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "../lib/channel.js"
 // Issue #164: another plugin's hooks run for the same events, and another asyncRewake hook can wake the same session. The
 // producers are independent: they share no protocol and have no priority. These tests run the real hook commands and the
 // real detached receiver beside a foreign hook process. Only the product's Python worker is replaced. The double keeps the
-// ledger's rule (agent_chat/deliveries.py): a batch is offered again only after `failed` or `deferred`, at most three
-// attempts in all, never after `handed` or `uncertain`, and never while an attempt is open. It writes down every request
-// that breaks the rule. The ledger's backoff between attempts is not modelled.
+// ledger's rule (agent_chat/deliveries.py): a batch is offered again only after `failed` or `deferred`, until three of its
+// attempts count (a `busy`, `plan`, `stopped` or `muted` deferral does not), never after `handed` or `uncertain`, and never
+// while an attempt is open. It writes down every request that breaks the rule. The ledger's backoff is not modelled.
 const HOOK = fileURLToPath(new URL("../scripts/hook.js", import.meta.url))
 const ROOM = "33333333-3333-4333-8333-333333333333"
 const HANDED = { outcome: "handed", reason: null }
@@ -30,10 +30,10 @@ const log = entry => fs.appendFileSync(dir + "/worker.log", JSON.stringify(entry
 const queue = () => { try { return JSON.parse(fs.readFileSync(dir + "/queue.json", "utf8")) } catch { return [] } }
 const size = row => Buffer.byteLength(row.body, "utf8")
 const done = new Set()
-let batch = null // { ids, ordinal, open }: the newest batch while it can still be offered or settled
+let batch = null // { ids, counted, open }: the newest batch while it can still be offered or settled
 let attempts = 0
 const offer = () => {
-  if (batch) return batch.open || batch.ordinal >= 3 ? [] : batch.ids
+  if (batch) return batch.open || batch.counted >= 3 ? [] : batch.ids
   return queue().filter(row => !done.has(row.id)).map(row => row.id)
 }
 const reply = (id, result) => process.stdout.write(JSON.stringify({ id, result }) + "\\n")
@@ -61,7 +61,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
       return reply(frame.id, { refused: "DELIVERY_CLOSED" })
     }
     attempts += 1
-    batch = { ids: frame.messages, ordinal: (batch ? batch.ordinal : 0) + 1, open: "attempt-" + attempts }
+    batch = { ids: frame.messages, counted: batch ? batch.counted : 0, open: "attempt-" + attempts }
     const grant = {
       dispatch: true, attempt_id: batch.open, reservation_ms: 30000, admitted_at: "2026-01-01T00:00:05+00:00",
       messages: queue().filter(row => frame.messages.includes(row.id)),
@@ -75,7 +75,10 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
   if (frame.op === "settle") {
     log({ op: "settle", attempt: frame.attempt, result: frame.result })
     if (!batch || batch.open !== frame.attempt) log({ op: "violation", what: "settled an attempt that is not open", attempt: frame.attempt })
-    else if (["failed", "deferred"].includes(frame.result.outcome)) batch.open = null
+    else if (["failed", "deferred"].includes(frame.result.outcome)) {
+      batch.open = null
+      if (!["busy", "plan", "stopped", "muted"].includes(frame.result.reason)) batch.counted += 1
+    }
     else { for (const id of batch.ids) done.add(id); batch = null }
     return reply(frame.id, {})
   }

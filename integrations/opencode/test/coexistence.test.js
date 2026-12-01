@@ -25,18 +25,19 @@ const flush = async () => { for (let index = 0; index < 16; index += 1) await ne
 // A delivery that never settles fails its test instead of holding the run.
 const test = (name, fn) => nodeTest(name, { timeout: 10_000 }, fn)
 
-// A batch is offered again only after `failed` or `deferred`, at most three attempts in all, never after `handed` or
-// `uncertain`, and never while an attempt is open. `violations` lists every request that breaks the rule. The backoff between
-// attempts is not modelled. `on` runs when an operation is asked, before its answer.
+// A batch is offered again only after `failed` or `deferred`, until three of its attempts count (a `busy`, `plan`, `stopped`
+// or `muted` deferral does not), never after `handed` or `uncertain`, and never while an attempt is open. `violations` lists
+// every request that breaks the rule. The backoff between attempts is not modelled. `on` runs when an operation is asked,
+// before its answer.
 function ledger(ids, on) {
   const done = new Set()
   const violations = []
   const claims = []
   const settled = []
-  let batch = null // { ids, ordinal, open }: the newest batch while it can still be offered or settled
+  let batch = null // { ids, counted, open }: the newest batch while it can still be offered or settled
   let attempts = 0
   const offer = () => {
-    if (batch) return batch.open || batch.ordinal >= 3 ? [] : batch.ids
+    if (batch) return batch.open || batch.counted >= 3 ? [] : batch.ids
     return ids.filter(id => !done.has(id))
   }
   return {
@@ -52,7 +53,7 @@ function ledger(ids, on) {
           return { refused: "DELIVERY_CLOSED" }
         }
         attempts += 1
-        batch = { ids: fields.messages, ordinal: (batch ? batch.ordinal : 0) + 1, open: attemptID(attempts) }
+        batch = { ids: fields.messages, counted: batch ? batch.counted : 0, open: attemptID(attempts) }
         return {
           dispatch: true, attempt_id: batch.open, reservation_ms: RESERVATION_MS,
           messages: fields.messages.map(id => ({ id, kind: "message", room_id: ROOM, history_after: "42" })),
@@ -61,7 +62,10 @@ function ledger(ids, on) {
       if (op === "settle") {
         settled.push(fields.result)
         if (!batch || batch.open !== fields.attempt) violations.push({ op, attempt: fields.attempt })
-        else if (["failed", "deferred"].includes(fields.result.outcome)) batch.open = null
+        else if (["failed", "deferred"].includes(fields.result.outcome)) {
+          batch.open = null
+          if (!["busy", "plan", "stopped", "muted"].includes(fields.result.reason)) batch.counted += 1
+        }
         else { for (const id of batch.ids) done.add(id); batch = null }
         return {}
       }
@@ -254,6 +258,8 @@ test("another plugin extends an execution past the cap: three deliveries in it, 
   assert.deepEqual(s.books.settled, [HANDED, HANDED, HANDED, HANDED])
   assert.equal(new Set(s.shown()).size, 4)
   assert.equal(s.shown().length, 4)
+  const last = s.transcript.filter(input => input.metadata.source === CHAT_SOURCE).at(-1)
+  for (const id of [uid(4), uid(5)]) assert.ok(last.text.includes(id), `the last input shows ${id}`)
   await s.quiet()
 })
 

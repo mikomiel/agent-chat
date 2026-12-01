@@ -166,8 +166,8 @@ sentence never makes a batch wait that fit before it; that binding counts as
 shown, and the sentence returns with the next announcement, at a session start
 or a rejoin. A batch that does not fit
 even so is too large to follow the binding: the hook then sends the binding
-alone and settles the batch `deferred` with reason `offline`. Each such hook spends one of the batch's three attempts,
-and a batch with none left is not offered again; the first offer after the
+alone and settles the batch `deferred` with reason `offline`. An `offline` deferral counts: each such hook spends
+one of the batch's three counted attempts, and a batch with none left is not offered again; the first offer after the
 binding is confirmed, which the ledger makes after its backoff, is delivered
 whole. #172 tracks a fit check before the claim.
 
@@ -417,8 +417,10 @@ sends its request: it does not wait for the worker to end its instance.
   after the status request: the wake was not started, so nothing reached the
   app-server. So does a wake whose reservation the wall clock shows used up
   right before the add (a suspend since the claim), with nothing sent. The add is never sent twice. The ledger, not the adapter,
-  offers a `failed` or `deferred` batch again as a new attempt after a backoff,
-  at most three attempts in all; an `uncertain` batch is not offered again.
+  offers a `failed` or `deferred` batch again as a new attempt after a backoff
+  that grows from 1 second to 15 minutes, at most three attempts that count. A
+  deferral because the session was busy, in Plan Mode, stopped or muted does not
+  count. An `uncertain` batch is not offered again.
 - **Output budget.** Codex sends a hook's `additionalContext` to the model
   whole up to an approximate token threshold (2,500 by default), saves a
   longer one to a file and shows a preview. `hooks/hooks.json` sets

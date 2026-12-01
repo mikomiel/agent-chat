@@ -28,7 +28,6 @@ from .auth import authenticate, authenticate_producer, lock_actor
 from .http_boundary import LOG, UNMATCHED, RequestBoundary, error_response, log_error
 from .metrics import Metrics
 from .models import (
-    BACKOFF_SECONDS,
     DELIVERY_MAX_AGE_SECONDS,
     HTTP_ERROR_STATUS,
     LEASE_SECONDS,
@@ -628,7 +627,7 @@ def create_app(
             SELECT
               (SELECT count(*) FROM agent_chat.instances
                 WHERE ended_at IS NULL
-                  AND heartbeat_at > clock_timestamp() - make_interval(secs => %s)) AS instances,
+                  AND heartbeat_at > clock_timestamp() - make_interval(secs => %(lease)s)) AS instances,
               (WITH eligible AS MATERIALIZED (
                   SELECT r.message_id, r.session_id, r.delivery_batch_id
                     FROM agent_chat.recipients r
@@ -640,20 +639,15 @@ def create_app(
                      AND r.acknowledged_at IS NULL
                      AND r.replying_message_id IS NULL
                      AND r.uncertainty_reason IS NULL
-                     AND r.stored_at > clock_timestamp() - make_interval(secs => %s)
+                     AND r.stored_at > clock_timestamp() - make_interval(secs => %(max_age)s)
                 ), retry AS (
                   SELECT b.id
                     FROM agent_chat.delivery_batches b
-                    JOIN LATERAL (
-                      SELECT outcome, ordinal, completed_at
-                        FROM agent_chat.delivery_attempts
-                       WHERE batch_id = b.id ORDER BY ordinal DESC LIMIT 1
-                    ) last ON true
-                   WHERE last.outcome IN ('failed', 'deferred')
-                     AND last.ordinal < 3
-                     AND last.completed_at + make_interval(
-                       secs => CASE WHEN last.ordinal = 1 THEN %s ELSE %s END
-                     ) <= clock_timestamp()
+            """
+            + deliveries.RETRY
+            + """
+                   WHERE b.id IN (SELECT delivery_batch_id FROM eligible)
+                     AND retry.refusal IS NULL
                      AND NOT EXISTS (
                        SELECT 1 FROM unnest(b.message_ids) AS item(id)
                         WHERE NOT EXISTS (
@@ -672,7 +666,7 @@ def create_app(
                   AND r.replying_message_id IS NULL
                   AND m.expires_at > clock_timestamp()) AS uncertain
             """,
-            (LEASE_SECONDS, DELIVERY_MAX_AGE_SECONDS, BACKOFF_SECONDS[0], BACKOFF_SECONDS[1]),
+            {**deliveries.retry_params(), "lease": LEASE_SECONDS, "max_age": DELIVERY_MAX_AGE_SECONDS},
         ).fetchone()
         if counts is None:  # an aggregate SELECT always yields a row; this is the same refusal as `events._take`
             raise ChatError("SCHEMA_MISMATCH")

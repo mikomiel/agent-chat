@@ -14,6 +14,7 @@ from . import events, receipts
 from .auth import authorize_message_room, lock_agent, require_live
 from .models import (
     BACKOFF_SECONDS,
+    COUNTED_ATTEMPT_LIMIT,
     DELIVERY_MAX_AGE_SECONDS,
     DIRECT_REPLY_LIMIT,
     DIRECT_WAKE_LIMIT,
@@ -21,6 +22,7 @@ from .models import (
     LOOP_REPLIES,
     LOOP_WINDOW_SECONDS,
     REPLY_LIMIT,
+    UNCOUNTED_DEFERRALS,
     WAKE_LIMIT,
     WAKE_WINDOW_SECONDS,
     Actor,
@@ -54,6 +56,23 @@ def _consultation_params(joining: Iterable[UUID] = ()) -> dict[str, Any]:
         "direct_reply_limit": DIRECT_REPLY_LIMIT,
         "loop_replies": LOOP_REPLIES,
         "loop_window": LOOP_WINDOW_SECONDS,
+    }
+
+
+# The one judgement of whether a batch may be claimed again, for pending, claim and the pending gauge
+# (013_delivery_attempts.sql). `retry.refusal` is NULL when it may. Joins on `b`.
+RETRY = """
+    CROSS JOIN LATERAL agent_chat.delivery_retry(
+        b.id, clock_timestamp(), %(uncounted_reasons)s::text[], %(counted_limit)s, %(backoff)s::integer[]
+    ) retry
+"""
+
+
+def retry_params() -> dict[str, Any]:
+    return {
+        "uncounted_reasons": sorted(UNCOUNTED_DEFERRALS),
+        "counted_limit": COUNTED_ATTEMPT_LIMIT,
+        "backoff": list(BACKOFF_SECONDS),
     }
 
 
@@ -145,33 +164,28 @@ def pending(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
                 SELECT jsonb_object_agg(x.message_id::text, x.body_bytes) AS sizes, bool_and(x.direct) AS direct
                 FROM eligible x WHERE x.message_id = ANY(b.message_ids)
             ) batch ON true
-            LEFT JOIN LATERAL (
-                SELECT outcome, ordinal, completed_at FROM agent_chat.delivery_attempts
-                WHERE batch_id = b.id ORDER BY ordinal DESC LIMIT 1
-            ) last ON true
+            """
+            + RETRY
+            + """
             WHERE NOT EXISTS (
                 SELECT 1 FROM agent_chat.delivery_attempts a JOIN agent_chat.instances i ON i.id = a.instance_id
                 WHERE a.session_id = %(session)s AND a.outcome IS NULL AND a.expires_at > clock_timestamp()
                   AND i.ended_at IS NULL AND i.heartbeat_at > clock_timestamp() - make_interval(secs => %(lease)s)
             ) AND CASE WHEN COALESCE(batch.direct, eligible.direct) THEN %(open_direct)s ELSE %(open_other)s END
             AND (b.id IS NULL OR (
-                last.outcome IN ('failed', 'deferred') AND last.ordinal < 3
-                AND last.completed_at + make_interval(
-                    secs => CASE WHEN last.ordinal = 1 THEN %(first_backoff)s ELSE %(later_backoff)s END
-                ) <= clock_timestamp()
+                retry.refusal IS NULL
                 AND NOT EXISTS (SELECT 1 FROM unnest(b.message_ids) AS item(id)
                                 WHERE NOT EXISTS (SELECT 1 FROM eligible x WHERE x.message_id = item.id))
             )) ORDER BY eligible.position LIMIT 16
             """,
             {
                 **_consultation_params(),
+                **retry_params(),
                 "principal": actor.principal_id,
                 "session": actor.session_id,
                 "open_direct": open_direct,
                 "open_other": open_other,
                 "lease": LEASE_SECONDS,
-                "first_backoff": BACKOFF_SECONDS[0],
-                "later_backoff": BACKOFF_SECONDS[1],
                 "max_age": DELIVERY_MAX_AGE_SECONDS,
             },
         ).fetchall()
@@ -397,31 +411,21 @@ def _claim(
         if len(batches) != 1:
             raise ChatError("DELIVERY_BATCH_CONFLICT")
         batch_id = next(iter(batches))
-        batch = db.execute("SELECT message_ids FROM agent_chat.delivery_batches WHERE id = %s", (batch_id,)).fetchone()
+        batch = db.execute(
+            "SELECT b.message_ids, retry.last_ordinal, retry.refusal FROM agent_chat.delivery_batches b"
+            + RETRY
+            + "WHERE b.id = %(batch)s",
+            {**retry_params(), "batch": batch_id},
+        ).fetchone()
         # A recipient naming a batch that is gone is a stored inconsistency, not a caller error: refuse it
         # with the same code as a mismatched batch instead of letting an AssertionError become INTERNAL_ERROR.
         if batch is None or tuple(batch["message_ids"]) != request.messages:
             raise ChatError("DELIVERY_BATCH_CONFLICT")
-        last = db.execute(
-            """
-            SELECT *, completed_at + make_interval(
-                          secs => CASE WHEN ordinal = 1 THEN %s ELSE %s END
-                      ) > clock_timestamp() AS backing_off
-            FROM agent_chat.delivery_attempts WHERE batch_id = %s ORDER BY ordinal DESC LIMIT 1
-        """,
-            (*BACKOFF_SECONDS, batch_id),
-        ).fetchone()
         # A batch with no attempt has nothing to continue; retention keeps one alive only while it has attempts,
-        # so this is a defence-in-depth refusal rather than an assertion that would surface as INTERNAL_ERROR.
-        if last is None:
-            raise ChatError("DELIVERY_CLOSED")
-        if last["outcome"] not in ("failed", "deferred"):
-            raise ChatError("DELIVERY_CLOSED")
-        if last["ordinal"] >= 3:
-            raise ChatError("DELIVERY_EXHAUSTED")
-        if last["backing_off"]:
-            raise ChatError("DELIVERY_BACKOFF")
-        ordinal = last["ordinal"] + 1
+        # so its DELIVERY_CLOSED is defence in depth rather than an assertion that would surface as INTERNAL_ERROR.
+        if batch["refusal"] is not None:
+            raise ChatError(batch["refusal"])
+        ordinal = batch["last_ordinal"] + 1
     else:
         batch_id = uuid4()
     if any(

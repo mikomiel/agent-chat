@@ -387,6 +387,45 @@ The service MUST leave a recipient entry stored more than 24 hours ago, with no 
 - **WHEN** a live recipient claims a message whose retention has expired and whose row still exists
 - **THEN** the claim is refused with `MESSAGE_EXPIRED` and the expiry sweep skips the message
 
+### Requirement: A batch is offered again until three of its attempts count
+The service MUST offer a batch again, and admit its claim, only after its last attempt ended `failed` or `deferred` and while fewer than three of its attempts count. An attempt MUST count unless it ended `deferred` with reason `busy`, `plan`, `stopped` or `muted`. An attempt that does not count MUST NOT reset the count. The ordinal of an attempt MUST be its running number in the batch, so it can exceed three.
+
+#### Scenario: The session was not ready
+- **WHEN** a batch is deferred three times with reason `busy`, `plan`, `stopped` or `muted` and the delay after the last attempt is over
+- **THEN** the pending view offers it again and a claim is admitted as attempt 4
+- **AND** its receipts show `attempt` 4
+
+#### Scenario: Three counted attempts
+- **WHEN** three attempts of a batch ended `failed`, or `deferred` with reason `offline`, `unknown` or `stale_binding`
+- **THEN** the pending view and the pending gauge leave the batch out
+- **AND** a claim is refused with `DELIVERY_EXHAUSTED` unless an earlier refusal such as `DELIVERY_BLOCKED` applies
+
+#### Scenario: Counted and uncounted attempts mixed
+- **WHEN** a batch ends `failed`, `deferred` `busy`, `failed`, `deferred` `busy` and `failed` in turn
+- **THEN** it is offered again after each of the first four and is exhausted after the fifth
+
+#### Scenario: Entry past the age limit
+- **WHEN** a batch with fewer than three counted attempts holds an entry stored more than 24 hours ago
+- **THEN** the pending view leaves the batch out and a claim is refused as for any expired entry
+
+#### Scenario: Upgrade with batches that deferrals exhausted
+- **WHEN** a database holds a batch, younger than 24 hours, that three `busy` deferrals exhausted before this rule, and the operator migrates
+- **THEN** the batch is offered again once the delay after its last attempt is over
+
+### Requirement: The delay before the next attempt grows to 15 minutes
+The service MUST offer a batch again, and admit its claim, only once the delay after its last attempt is over. The delay MUST be 1, 5, 30, 120 and 300 seconds after attempt 1, 2, 3, 4 and 5, and 900 seconds after every later attempt, whether the attempts count or not. The pending view, the claim and the pending gauge MUST apply one definition of the delay and of the attempts that count.
+
+#### Scenario: Claim inside the delay
+- **WHEN** an adapter claims a batch with fewer than three counted attempts before the delay after its last attempt is over
+- **THEN** the claim is refused with `DELIVERY_BACKOFF` unless an earlier refusal applies
+- **AND** the pending view and the pending gauge leave the batch out
+
+#### Scenario: A batch that is always deferred
+- **WHEN** one batch that is not from a direct thread is deferred with reason `busy` each time, as soon as it is offered, for an hour
+- **THEN** it uses 9 of the 20 wake admissions that the session has in that hour for threads other than direct ones, and a second such batch 9 more
+- **AND** a new message of such a thread is still offered while one of the 20 is left
+- **AND** the wake admissions for direct threads are not used
+
 ### Requirement: Expired questions, consultations and replies are settled
 The service MUST settle an eligible recipient entry of a retained `question`, `consultation` or `reply` whose body is present and that was stored more than 24 hours ago, has no handed, acknowledged or reply evidence and has no uncertainty reason yet, with uncertainty reason `expired_undelivered` and a receipt event. It MUST NOT settle an entry of another kind, and MUST NOT replace an existing uncertainty reason such as `transport_ambiguous`.
 

@@ -322,7 +322,7 @@ and 651 bytes, and `claude-code` 3,041, 2,902 and 2,698. In `noticeBodies` mode 
 notice fits only beside the binding without the receipts sentence, `claude-code` and `codex` send that binding, so the
 sentence never makes a batch wait that fit before it. A `codex` hook that carries the binding can still find the batch too
 large to follow, since the interpreter path is in both: the hook sends the binding alone and settles the batch `deferred`
-with reason `offline`. Each such hook spends one of the batch's three
+with reason `offline`. An `offline` deferral counts: each such hook spends one of the batch's three counted
 attempts, and a batch with none left is not offered again; the first offer after the binding is confirmed, which the
 ledger makes after its backoff, is delivered whole. #172 tracks a fit check before the claim.
 
@@ -624,9 +624,14 @@ says what its tests prove and where its limits are: [Claude Code](claude-code/RE
 [DeepSeek](deepseek/README.md#running-beside-other-wake-producers) and
 [OpenCode](opencode/README.md#running-beside-other-wake-producers).
 
-A race that defers a claim spends one of the three attempts the ledger gives a
-batch. A batch that loses three races is not offered again, and its messages stay
-readable with `history`.
+A race that defers a claim as `busy`, `plan` or `stopped` uses none of the three
+attempts that count. The ledger offers the batch again after a delay that grows to
+15 minutes, until one of its messages is 24 hours old. Each claim uses a wake
+admission of the session: one of the 60 an hour for direct threads, or one of the
+20 an hour for all other threads. A batch that loses every race uses at most 9 in
+an hour. Three such batches, or two beside other wakes, can use up the 20. The
+messages of that allowance then wait until admissions are free again; those of the
+other allowance do not. The messages stay readable with `history`.
 
 ## Release rule
 

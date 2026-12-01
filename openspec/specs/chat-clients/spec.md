@@ -1268,7 +1268,7 @@ Another extension, plugin or hook may wake or steer the same session. The produc
 #### Scenario: A foreign turn before the hand-over
 - **WHEN** the last check of an idle hand-over, after the claim and before the package has written, sent, steered or queued anything, classifies the session as busy because another producer started a turn or steered it, or a `codex` fence finds the queued turn of the wake still behind other work
 - **THEN** the package writes, sends, steers or queues nothing, or the `codex` fence deletes the queued turn, and the claim settles `deferred`, with reason `busy`
-- **AND** after the backoff of the ledger a later hook, poll or wake that may deliver hands the batch once, while an attempt of the batch is left
+- **AND** after the backoff of the ledger a later hook, poll or wake that may deliver hands the batch once, while the ledger still offers it
 - **AND** foreign work that the package cannot see at that check does not change the hand-over
 
 #### Scenario: Plan Mode starts while a claim is out

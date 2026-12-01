@@ -2,8 +2,9 @@
 
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime
+from http.client import HTTPConnection
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -11,11 +12,12 @@ import pytest
 from psycopg.errors import QueryCanceled
 from psycopg.pq import TransactionStatus
 
-from agent_chat import deliveries, events
+from agent_chat import deliveries, events, models, sessions, storage
 from agent_chat.deliveries import expire_undelivered
 from agent_chat.models import DELIVERY_MAX_AGE_SECONDS
 from agent_chat.retention import prune
 from agent_chat.storage import connect
+from tests.agent_chat.conftest import seed_actor
 
 
 @pytest.fixture
@@ -74,6 +76,40 @@ def backoff_held_open(db, attempt_id):
             "UPDATE agent_chat.delivery_attempts SET completed_at = completed_at - interval '1 hour' WHERE id = %s",
             (attempt_id,),
         )
+
+
+def backdate(db, seconds):
+    """Make the last attempt of the one batch under test end exactly `seconds` ago, by the PostgreSQL clock."""
+    db.execute(
+        """UPDATE agent_chat.delivery_attempts SET completed_at = clock_timestamp() - make_interval(secs => %s)
+        WHERE ordinal = (SELECT max(ordinal) FROM agent_chat.delivery_attempts)""",
+        (seconds,),
+    )
+
+
+def attempts(service, token, db, messages, outcomes):
+    """Claim and settle one batch once per (outcome, reason); every delay is over, the last one too."""
+    for outcome, reason in outcomes:
+        status, admitted = claim(service, token, messages)
+        assert status == 200, admitted
+        assert result(service, token, admitted["attempt"], outcome, reason)[0] == 200
+        backdate(db, 3600)
+
+
+def offered(service, token):
+    status, body = service.request("GET", "/v1/instance/deliveries/pending", token=token)
+    assert status == 200
+    return body["messages"]
+
+
+def gauge(service):
+    """The pending gauge, which counts messages."""
+    with closing(HTTPConnection("127.0.0.1", int(service.origin.rsplit(":", 1)[1]), timeout=8)) as connection:
+        connection.request("GET", "/metrics")
+        body = connection.getresponse().read().decode()
+    return int(float(next(
+        line.split()[1] for line in body.splitlines() if line.startswith("agent_chat_delivery_pending ")
+    )))
 
 
 def question(service, credentials, send, binding, **changes):
@@ -202,7 +238,7 @@ def test_claim_and_result_bind_to_instance_not_payload(process_api, credentials,
     assert db.execute("SELECT outcome FROM agent_chat.delivery_attempts").fetchone()["outcome"] is None
 
 
-@pytest.mark.parametrize("outcome,reason", [("failed", "native_unavailable"), ("deferred", "busy")])
+@pytest.mark.parametrize("outcome,reason", [("failed", "native_unavailable"), ("deferred", "offline")])
 def test_exact_batch_has_three_attempts_with_one_and_five_second_backoff(
     process_api, credentials, target, send, db, outcome, reason
 ):
@@ -314,6 +350,252 @@ def test_same_key_race_returns_one_dispatch_and_different_keys_cannot_overlap(
     other = question(process_api, credentials, send, binding)
     refusal(claim(process_api, token, [other["id"]]), 409, "DELIVERY_IN_FLIGHT")
     assert db.execute("SELECT count(*) AS n FROM agent_chat.delivery_attempts").fetchone()["n"] == 1
+
+
+BUSY = ("deferred", "busy")
+FAILED = ("failed", "native_unavailable")
+
+
+def test_the_retry_numbers_and_reasons_are_the_decided_ones():
+    assert models.BACKOFF_SECONDS == (1, 5, 30, 120, 300, 900)
+    assert models.COUNTED_ATTEMPT_LIMIT == 3
+    assert {"busy", "plan", "stopped", "muted"} == models.UNCOUNTED_DEFERRALS
+    assert models.UNCOUNTED_DEFERRALS < models.DELIVERY_REASONS["deferred"]
+
+
+@pytest.mark.parametrize(
+    "counted",
+    [FAILED, ("deferred", "offline"), ("deferred", "unknown"), ("deferred", "stale_binding")],
+    ids=lambda pair: pair[1],
+)
+def test_three_attempts_that_count_exhaust_a_batch_whatever_the_delay(
+    process_api, credentials, target, send, db, counted
+):
+    token, binding = target
+    message = question(process_api, credentials, send, binding)["id"]
+    attempts(process_api, token, db, [message], [counted] * 2)
+    assert (offered(process_api, token), gauge(process_api)) == ([message], 1)
+    attempts(process_api, token, db, [message], [counted])
+    assert (offered(process_api, token), gauge(process_api)) == ([], 0)
+    refusal(claim(process_api, token, [message]), 409, "DELIVERY_EXHAUSTED")
+
+
+@pytest.mark.parametrize("reason", ["busy", "plan", "stopped", "muted"])
+def test_a_batch_deferred_while_the_session_was_not_ready_is_offered_again_and_handed_once(
+    process_api, credentials, target, send, db, reason
+):
+    token, binding = target
+    message = question(process_api, credentials, send, binding)["id"]
+    attempts(process_api, token, db, [message], [("deferred", reason)] * 3)
+    assert (offered(process_api, token), gauge(process_api)) == ([message], 1)
+    status, admitted = claim(process_api, token, [message])
+    assert status == 200 and admitted["dispatch"] is True and admitted["attempt"]["ordinal"] == 4
+    assert result(process_api, token, admitted["attempt"])[0] == 200
+    assert (offered(process_api, token), gauge(process_api)) == ([], 0)
+    refusal(claim(process_api, token, [message]), 409, "DELIVERY_CLOSED")
+    history = process_api.request("GET", f"/v1/rooms/{credentials.room}/history", token=token)[1]
+    receipt = history["messages"][0]["receipts"][0]
+    assert receipt["delivery"] == {"attempt": 4, "outcome": "handed", "reason": None} and receipt["handed_at"]
+
+
+def test_uncounted_deferrals_between_failures_neither_count_nor_reset_the_count(
+    process_api, credentials, target, send, db
+):
+    token, binding = target
+    message = question(process_api, credentials, send, binding)["id"]
+    attempts(process_api, token, db, [message], [FAILED, BUSY, FAILED, BUSY])
+    assert (offered(process_api, token), gauge(process_api)) == ([message], 1)
+    attempts(process_api, token, db, [message], [FAILED])
+    assert (offered(process_api, token), gauge(process_api)) == ([], 0)
+    refusal(claim(process_api, token, [message]), 409, "DELIVERY_EXHAUSTED")
+    # A failure stays counted: the batch was not exhausted by its last attempt alone.
+    ordinals = db.execute("SELECT count(*) AS n, max(ordinal) AS last FROM agent_chat.delivery_attempts").fetchone()
+    assert ordinals == {"n": 5, "last": 5}
+
+
+@pytest.mark.parametrize("ordinal,delay", [(1, 1), (2, 5), (3, 30), (4, 120), (5, 300), (6, 900), (7, 900)])
+def test_the_delay_after_each_attempt_holds_in_pending_claim_and_gauge(
+    process_api, credentials, target, send, db, ordinal, delay
+):
+    token, binding = target
+    message = question(process_api, credentials, send, binding)["id"]
+    attempts(process_api, token, db, [message], [BUSY] * ordinal)
+    ready(process_api, token)
+
+    def probe():
+        """A claim that cannot be admitted: past its delay it meets the closed thread, a later refusal."""
+        db.execute("UPDATE agent_chat.threads SET agent_replies = 6")
+        try:
+            return claim(process_api, token, [message])[1]["error"]["code"]
+        finally:
+            db.execute("UPDATE agent_chat.threads SET agent_replies = 0")
+
+    def within(read):
+        """`read` with at most a second of the delay left, and repeated when a slow runner outlasted that second."""
+        for _ in range(20):
+            backdate(db, delay - 1)
+            answer = read()
+            row = db.execute(
+                """SELECT clock_timestamp() < completed_at + make_interval(secs => %s) AS held
+                FROM agent_chat.delivery_attempts ORDER BY ordinal DESC LIMIT 1""",
+                (delay,),
+            ).fetchone()
+            if row["held"]:
+                return answer
+        pytest.fail("the runner outlasted every delay")
+
+    assert within(lambda: offered(process_api, token)) == []
+    assert within(lambda: gauge(process_api)) == 0
+    assert within(probe) == "DELIVERY_BACKOFF"
+    backdate(db, delay)
+    assert offered(process_api, token) == [message]
+    assert gauge(process_api) == 1
+    assert probe() == "CONSULTATION_LIMIT"
+    status, admitted = claim(process_api, token, [message])
+    assert status == 200 and admitted["attempt"]["ordinal"] == ordinal + 1
+
+
+def test_two_batches_that_are_always_deferred_leave_wake_budget():
+    claims = elapsed = 0
+    while elapsed < models.WAKE_WINDOW_SECONDS:
+        elapsed += models.BACKOFF_SECONDS[min(claims, len(models.BACKOFF_SECONDS) - 1)]
+        claims += 1
+    assert claims == 9 and 2 * claims < models.WAKE_LIMIT
+
+
+def test_a_batch_that_is_always_deferred_leaves_wake_budget_for_a_new_message(
+    process_api, credentials, target, send, db
+):
+    """The hour is simulated: the real rule gives each delay, and every stored time then moves back by it."""
+    token, binding = target
+    message = question(process_api, credentials, send, binding)["id"]
+
+    def due(seconds):
+        backdate(db, seconds)
+        return offered(process_api, token) == [message]
+
+    elapsed = admissions = 0
+    while True:
+        status, admitted = claim(process_api, token, [message])
+        assert status == 200, (admissions, admitted)
+        assert result(process_api, token, admitted["attempt"], *BUSY)[0] == 200
+        ready(process_api, token)
+        admissions += 1
+        # The first whole second at which the batch is offered again.
+        low, high = 0, 2 * models.BACKOFF_SECONDS[-1]
+        assert due(high), admissions
+        while low < high:
+            middle = (low + high) // 2
+            low, high = (low, middle) if due(middle) else (middle + 1, high)
+        if elapsed + low >= models.WAKE_WINDOW_SECONDS:
+            break
+        elapsed += low
+        db.execute(
+            """UPDATE agent_chat.delivery_attempts SET admitted_at = admitted_at - %(by)s * interval '1 second',
+                expires_at = expires_at - %(by)s * interval '1 second'""",
+            {"by": low},
+        )
+        backdate(db, low)
+    assert admissions == 9
+    budget = process_api.request("GET", "/v1/instance/status", token=token)[1]["wake_budget"]
+    assert (budget["used"], budget["remaining"]) == (9, models.WAKE_LIMIT - 9)
+    backdate(db, 0)
+    fresh = question(process_api, credentials, send, binding)["id"]
+    assert offered(process_api, token) == [fresh]
+    assert claim(process_api, token, [fresh])[0] == 200
+
+
+@pytest.mark.parametrize(
+    "outcomes,last,refused",
+    [
+        ([], None, None),
+        ([BUSY], 3600, None),
+        ([BUSY], -60, "DELIVERY_BACKOFF"),
+        ([BUSY] * 6, 3600, None),
+        ([BUSY] * 6, 800, "DELIVERY_BACKOFF"),
+        ([FAILED] * 2, 3600, None),
+        ([FAILED] * 2 + [BUSY] * 2, 3600, None),
+        ([FAILED] * 3, 3600, "DELIVERY_EXHAUSTED"),
+        # Exhausted comes before the delay, and a settled end before both.
+        ([FAILED] * 3, -60, "DELIVERY_EXHAUSTED"),
+        ([FAILED] * 2 + [("handed", None)], -60, "DELIVERY_CLOSED"),
+        ([BUSY] * 4 + [("uncertain", "transport_ambiguous")], 3600, "DELIVERY_CLOSED"),
+        ("lost", None, "DELIVERY_CLOSED"),
+    ],
+)
+def test_pending_claim_and_gauge_give_one_verdict(
+    process_api, credentials, target, send, db, outcomes, last, refused
+):
+    token, binding = target
+    message = question(process_api, credentials, send, binding)["id"]
+    if outcomes == "lost":  # a batch with no attempt left has nothing to continue
+        attempts(process_api, token, db, [message], [BUSY])
+        db.execute("DELETE FROM agent_chat.delivery_attempts")
+    else:
+        attempts(process_api, token, db, [message], outcomes)
+        # The batch's own verdict is under test, so the entry itself stays undelivered.
+        db.execute("UPDATE agent_chat.recipients SET handed_at = NULL, uncertainty_reason = NULL")
+        if last is not None:
+            backdate(db, last)
+    assert offered(process_api, token) == ([message] if refused is None else [])
+    assert gauge(process_api) == (1 if refused is None else 0)
+    answer = claim(process_api, token, [message])
+    if refused is None:
+        assert answer[0] == 200 and answer[1]["dispatch"] is True
+    else:
+        refusal(answer, 409, refused)
+
+
+def test_013_upgrades_a_database_at_012_and_offers_a_batch_that_three_busy_deferrals_exhausted(database, monkeypatch):
+    with connect(database) as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "MIGRATIONS", storage.MIGRATIONS[:12])
+            storage.migrate(client)
+        room = client.execute("SELECT id FROM agent_chat.rooms WHERE slug = 'homelab'").fetchone()["id"]
+        sender, recipient = seed_actor(client, room), seed_actor(client, room)
+        sessions.heartbeat(client, recipient, models.Heartbeat(native_state="idle", stopped=False, plan_mode=False))
+        message, batch = uuid4(), uuid4()
+        with client.transaction():
+            thread = uuid4()
+            client.execute(
+                "INSERT INTO agent_chat.threads(id, room_id, root_message_id) VALUES (%s, %s, %s)",
+                (thread, room, message),
+            )
+            client.execute(
+                """INSERT INTO agent_chat.messages(id, room_id, thread_id, sender_principal_id, sender_session_id,
+                       kind, body) VALUES (%s, %s, %s, %s, %s, 'question', 'written before 013')""",
+                (message, room, thread, sender.principal_id, sender.session_id),
+            )
+            events.lock(client)
+            events.append(client, room, "message", message)
+            client.execute(
+                "INSERT INTO agent_chat.delivery_batches VALUES (%s, %s, %s)", (batch, recipient.session_id, [message])
+            )
+            client.execute(
+                "INSERT INTO agent_chat.recipients(message_id, session_id, delivery_batch_id) VALUES (%s, %s, %s)",
+                (message, recipient.session_id, batch),
+            )
+            for ordinal in (1, 2, 3):
+                client.execute(
+                    """INSERT INTO agent_chat.delivery_attempts(id, batch_id, session_id, instance_id, request_key,
+                           ordinal, admitted_at, expires_at, outcome, reason, completed_at)
+                    SELECT %s, %s, %s, %s, %s, %s, at, at + interval '30 seconds', 'deferred', 'busy', at
+                    FROM (SELECT clock_timestamp() - interval '1 hour' AS at) AS past""",
+                    (uuid4(), batch, recipient.session_id, recipient.instance_id, uuid4(), ordinal),
+                )
+        storage.migrate(client)
+        storage.migrate(client)
+        ledger = client.execute("SELECT max(version) AS v FROM agent_chat.schema_migrations").fetchone()
+        assert ledger == {"v": len(storage.MIGRATIONS)}
+        assert deliveries.pending(client, recipient)["messages"] == [message]
+        admitted = deliveries.claim(client, recipient, uuid4(), models.DeliveryClaim(messages=(message,)))
+        assert admitted["dispatch"] is True and admitted["attempt"]["ordinal"] == 4
+        constraint = client.execute(
+            """SELECT conname, pg_get_constraintdef(oid) AS definition FROM pg_constraint
+            WHERE conrelid = 'agent_chat.delivery_attempts'::regclass AND contype = 'c'
+              AND pg_get_constraintdef(oid) LIKE '%ordinal%'"""
+        ).fetchall()
+        assert constraint == [{"conname": "delivery_ordinal", "definition": "CHECK ((ordinal >= 1))"}]
 
 
 def test_twenty_attempts_persist_across_resume_but_not_other_sessions(
@@ -772,7 +1054,12 @@ def test_pending_excludes_ineligible_or_terminal_items(process_api, credentials,
         )
         assert result(process_api, token, attempt, outcome, reason)[0] == 200
         if condition == "exhausted":
-            db.execute("UPDATE agent_chat.delivery_attempts SET ordinal = 3 WHERE id = %s", (attempt["id"],))
+            # Two more attempts that count, due again: only the count of three refuses the batch.
+            backdate(db, 3600)
+            for _ in range(2):
+                attempt = claim(process_api, token, [message["id"]])[1]["attempt"]
+                assert result(process_api, token, attempt, outcome, reason)[0] == 200
+                backdate(db, 3600)
     elif condition == "expired":
         db.execute("UPDATE agent_chat.messages SET expires_at = clock_timestamp() - interval '1 second'")
     elif condition == "scope":
