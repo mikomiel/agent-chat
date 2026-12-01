@@ -661,16 +661,16 @@ package directory, and the output directory must hold no link. The checks:
   accepts nothing else.
 
 The release workflow `release-integrations.yml` runs the script before it
-attaches the tarballs to the release.
+attaches the tarballs to the draft release, and publishes the release after.
 
 ## Install a pinned release
 
 A GitHub Release `v<version>` carries one tarball per integration,
 `agent-chat-<harness>-<version>.tgz`, and `SHA256SUMS` over them. Install the
 core and the integration from the same release: an integration is tested only
-with the core of its own version. Releases up to and including `v0.8.0` carry
-no integration assets and no Claude Code marketplace manifest, so use a later
-release.
+with the core of its own version. Releases up to and including `v0.9.0` carry
+no integration assets, and those up to and including `v0.8.0` no Claude Code
+marketplace manifest, so use a release after `v0.9.0`.
 
 1. **Core.** Install the PyPI distribution `sessionyard` at the same version,
    as the product [README](../README.md#install-and-run) describes. The
