@@ -305,7 +305,7 @@ and the real PostgreSQL/Chromium boundaries remain.
 
 Releases use Git tags named `vMAJOR.MINOR.PATCH` on `main`; `v0.1.0` is the
 first release. The release-please workflow creates the tag and a draft GitHub
-Release; release-please creates lightweight tags. The tag push attaches the
+Release; release-please creates lightweight tags. The same run attaches the
 integration tarballs to the draft and publishes it. [CHANGELOG.md](CHANGELOG.md)
 owns the human-readable notes. Publishing a GitHub Release builds the
 distribution from its tag and uploads it to PyPI as `sessionyard`, once a

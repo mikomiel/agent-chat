@@ -148,21 +148,34 @@ token`, and an expired one fails authentication.
 The release pull request always changes a sensitive path, so the merge policy
 never auto-merges it: a maintainer merges it.
 
-The tag push starts `.github/workflows/release-integrations.yml`, which attaches
+The same run then calls `.github/workflows/release-integrations.yml`, which attaches
 `agent-chat-<harness>-<version>.tgz` for every `integrations/*/` directory, each
 with the repository `LICENSE`, and `SHA256SUMS` to the draft and then publishes
 it. The order matters: the repository has immutable releases enabled, so a
 published release accepts no asset. `v0.9.0` was published before its assets
 were attached and has none. It is a separate workflow so that `publish.yml` keeps
-its single trust binding. Its `pack` job runs read-only, checks the tag like
-`publish.yml` does and runs `scripts/check_release_artifacts.py --pack`. Its
-`upload` job holds `contents: write`, and its `publish-release` job holds
+its single trust binding, and it has no trigger of its own: a tag push would run
+the workflow of the tagged commit. Its `pack` job runs read-only, checks the tag
+like `publish.yml` does and runs `scripts/check_release_artifacts.py --pack`. Its
+`upload` job holds `contents: write` and passes only when the draft holds exactly
+the packed files, by name and SHA-256. Its `publish-release` job holds
 `RELEASE_PLEASE_TOKEN`, because a release published with the default
-`GITHUB_TOKEN` starts no workflow. Both check nothing out and run no repository
-code. If a job fails while the release is still a draft, re-run the failed jobs;
-the draft stays out of the public release list until then. Nothing is published
-to npm. Run the script over a `uv build`
-output directory to check the sdist and the wheel as well:
+`GITHUB_TOKEN` starts no workflow. It refuses a tag that does not name the
+release commit. Both check nothing out and run no repository code. Nothing is
+published to npm.
+
+The tag is public at once; the release and its assets are not while it is a draft:
+
+- A job of `release-integrations` failed: re-run the failed jobs. Re-running all
+  jobs starts release-please again, which finds the release already made and
+  skips the rest.
+- The `release-please` job failed after it made the tag and before the draft:
+  re-run that job. It keeps the tag and creates the draft.
+- The packages of that commit cannot pass: delete the draft and fix them in the
+  next version. The tag stays and its version is not used again.
+
+Run the script over a `uv build` output directory to check the sdist and the
+wheel as well:
 `python3 scripts/check_release_artifacts.py --pack <dist-dir>`.
 The CI `build` job runs the same script over the built sdist and wheel, so a
 missing or misplaced integration file fails a pull request and not a release.

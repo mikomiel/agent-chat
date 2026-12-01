@@ -179,7 +179,10 @@ def test_every_action_reference_is_sha_pinned() -> None:
             if "uses" in job:
                 # A reusable workflow in this repository is addressed by path: it
                 # runs the default-branch file the caller already trusts.
-                assert job["uses"] == "./.github/workflows/release-please.yml", f"{path.name}: {job['uses']}"
+                assert job["uses"] in {
+                    "./.github/workflows/release-please.yml",
+                    "./.github/workflows/release-integrations.yml",
+                }, f"{path.name}: {job['uses']}"
             for step in job.get("steps", ()):
                 if "uses" in step:
                     assert PINNED_ACTION.match(step["uses"]), f"{path.name}: unpinned {step['uses']}"
@@ -241,6 +244,29 @@ def test_release_please_is_called_or_pushed_and_never_observes_a_completion() ->
         "token": "${{ secrets.RELEASE_PLEASE_TOKEN }}",
         "config-file": "release-please-config.json",
         "manifest-file": ".release-please-manifest.json",
+    }
+
+
+def test_the_release_run_packs_and_publishes_only_the_release_it_created() -> None:
+    """The draft exists only after release-please made it, and the values come from that step, not from a tag."""
+    jobs = workflow("release-please.yml")["jobs"]
+    assert set(jobs) == {"release-please", "integrations"}
+    (step,) = jobs["release-please"]["steps"]
+    assert step["id"] == "release"
+    assert jobs["release-please"]["outputs"] == {
+        name: f"${{{{ steps.release.outputs.{name} }}}}" for name in ("release_created", "tag_name", "sha", "id")
+    }
+    assert jobs["integrations"] == {
+        "needs": "release-please",
+        "if": "needs.release-please.outputs.release_created == 'true'",
+        "uses": "./.github/workflows/release-integrations.yml",
+        "with": {
+            "tag": "${{ needs.release-please.outputs.tag_name }}",
+            "sha": "${{ needs.release-please.outputs.sha }}",
+            "release_id": "${{ needs.release-please.outputs.id }}",
+        },
+        "secrets": {"RELEASE_PLEASE_TOKEN": "${{ secrets.RELEASE_PLEASE_TOKEN }}"},
+        "permissions": {"contents": "write"},
     }
 
 

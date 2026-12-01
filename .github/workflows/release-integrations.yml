@@ -1,31 +1,43 @@
-# Attaches one tarball per harness integration, and SHA256SUMS over them, to the
-# draft GitHub Release of a pushed release tag, and then publishes that release.
-# A consumer who knows only the release tag can then install any one integration
-# at that exact version. The order is fixed: the repository has immutable
-# releases enabled, so a published release accepts no asset (HTTP 422). The packages
-# are released at the product version: release-please bumps every
-# `integrations/*/package.json` with the project version, and the tag check
-# below refuses a release whose tag is not `v` plus that version.
+# Attaches one tarball per harness integration, and SHA256SUMS over them, to a
+# draft GitHub Release, and then publishes that release. A consumer who knows
+# only the release tag can then install any one integration at that exact
+# version. The order is fixed: the repository has immutable releases enabled, so
+# a published release accepts no asset (HTTP 422). The packages are released at
+# the product version: release-please bumps every `integrations/*/package.json`
+# with the project version, and the tag check below refuses a release whose tag
+# is not `v` plus that version.
+#
+# Only release-please.yml calls this workflow, in the run that created the draft
+# and from the same default-branch commit. A tag push is not a trigger: it would
+# run the workflow of the tagged commit, with the personal access token, for
+# whoever can push a tag. The caller names the tag, the commit and the release
+# id, and every job works on those values.
 #
 # This is its own workflow, not a job in publish.yml: that workflow's trust is
 # bound to one file name and the `pypi` environment, and its `build` job is
 # deliberately read-only. For the same reason this one splits like it does:
-# `pack` runs repository code (npm and the check script) with a read-only
-# token. `upload` holds the only write grant of the job token and
-# `publish-release` holds the personal access token; both run no repository code
-# and check nothing out. Nothing is published to npm: the packages stay
-# `private`.
-#
-# release-please creates the tag with a personal access token, so the tag push
-# does start this workflow; a tag created with the default GITHUB_TOKEN would
-# not. `publish-release` uses the same token for the same reason: publishing
-# with GITHUB_TOKEN would not start publish.yml. release-please creates the tag
-# before the draft; a tag without a draft release fails in `upload`.
+# `pack` runs repository code (npm and the check script) with a read-only token.
+# `upload` holds the only write grant of the job token and `publish-release`
+# holds the personal access token, because a release that GITHUB_TOKEN publishes
+# does not start publish.yml. Those two run no repository code and check nothing
+# out. Nothing is published to npm: the packages stay `private`.
 name: release-integrations
 
 on:
-  push:
-    tags: ['v*']
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      sha:
+        required: true
+        type: string
+      release_id:
+        required: true
+        type: string
+    secrets:
+      RELEASE_PLEASE_TOKEN:
+        required: true
 
 permissions: {}
 
@@ -39,16 +51,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The commit the tag push names, never a ref resolved again by
-          # name: a branch named like the tag, or a moved tag, would
-          # otherwise change what is packed.
-          ref: ${{ github.sha }}
+          # The commit release-please released, never a ref resolved again by
+          # name: a branch named like the tag, or a moved tag, would otherwise
+          # change what is packed.
+          ref: ${{ inputs.sha }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Release tag matches the project version
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
@@ -80,23 +92,37 @@ jobs:
         with:
           name: integration-assets
           path: assets/
-      # --clobber makes a re-run after a partial upload finish the set while the
-      # release is a draft. A re-run packs again and uploads a SHA256SUMS that
-      # matches its own tarballs. The install steps verify each download against
-      # SHA256SUMS, so a tarball that does not match it is refused. A re-run
-      # after publication fails here: the release is immutable.
+      # Only the checked set: the tarballs (each one checked, an unexpected one
+      # fails the pack job) and SHA256SUMS. Any other file left in assets/ is
+      # not uploaded. --clobber makes a re-run after a partial upload finish the
+      # set. The last check reads the draft by its id: the upload finds it by
+      # tag, and a stale or foreign asset would be locked in by publication.
       - name: Attach the assets to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        # Only the checked set: the tarballs (each one checked, an unexpected one
-        # fails the pack job) and SHA256SUMS. Any other file left in assets/ is
-        # not uploaded.
-        run: gh release upload "$RELEASE_TAG" assets/*.tgz assets/SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_ID: ${{ inputs.release_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]
+          release="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          state=$(gh api "$release" --jq '"\(.draft) \(.tag_name)"')
+          if [ "$state" != "true $RELEASE_TAG" ]; then
+            echo "Release $RELEASE_ID is not the draft of $RELEASE_TAG." >&2
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" assets/*.tgz assets/SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+          expected=$(cd assets && sha256sum *.tgz SHA256SUMS | awk '{print $2 " sha256:" $1}' | LC_ALL=C sort)
+          attached=$(gh api "$release" --jq '.assets[] | "\(.name) \(.digest)"' | LC_ALL=C sort)
+          if [ "$attached" != "$expected" ]; then
+            echo "The draft does not hold exactly the packed assets." >&2
+            exit 1
+          fi
 
-  # Runs only after every asset is on the draft. --verify-tag refuses to let
-  # GitHub create a missing tag. Publication locks the assets and the tag and
-  # starts publish.yml.
+  # Runs only after the draft holds exactly the packed assets. Publication locks
+  # the assets and the tag, and starts publish.yml. The tag is read again after
+  # it: publish.yml builds the tagged commit, and a tag that moved in between
+  # must fail here, before a reviewer approves the upload to PyPI.
   publish-release:
     needs: upload
     runs-on: ubuntu-24.04
@@ -106,5 +132,26 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: gh release edit "$RELEASE_TAG" --draft=false --verify-tag --repo "$GITHUB_REPOSITORY"
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_SHA: ${{ inputs.sha }}
+          RELEASE_ID: ${{ inputs.release_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_ID" =~ ^[0-9]+$ && "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          release="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          tag_is_release_commit() {
+            local commit
+            commit=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)
+            if [ "$commit" != "$RELEASE_SHA" ]; then
+              echo "$RELEASE_TAG does not name the release commit $RELEASE_SHA." >&2
+              return 1
+            fi
+          }
+          state=$(gh api "$release" --jq '"\(.draft) \(.tag_name)"')
+          if [ "$state" != "true $RELEASE_TAG" ]; then
+            echo "Release $RELEASE_ID is not the draft of $RELEASE_TAG." >&2
+            exit 1
+          fi
+          tag_is_release_commit
+          gh api --method PATCH "$release" -F draft=false --silent
+          tag_is_release_commit
