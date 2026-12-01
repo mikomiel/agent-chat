@@ -603,6 +603,35 @@ test("a hole in nextStep is an item that cannot be read: busy, alone or beside a
   assert.equal(delivery.state(), "busy")
 })
 
+// The slots are read by index, each in its own guard. A slot that throws is one more item that cannot be read, and what the
+// list's iterator or its prototype says about the parked items does not count.
+test("a slot of nextStep that cannot be read keeps the agent busy, with no warning and no latch", () => {
+  const { delivery, agent, warnings } = dshSetup()
+  agent.inbox.nextStep.push(planNotice("notice-1"))
+  Object.defineProperty(agent.inbox.nextStep, 1, { configurable: true, get() { throw new Error("slot unreadable") } })
+  assert.equal(delivery.state(), "busy")
+  assert.deepEqual(warnings, [])
+  agent.inbox.nextStep.length = 1
+  assert.equal(delivery.state(), null, "nothing latched: no Web prompt is needed once the slot is gone")
+})
+
+test("an iterator that leaves out a parked prompt does not make the agent ready", async () => {
+  const { delivery, agent, steers } = dshSetup()
+  agent.inbox.nextStep.push(planNotice("notice-1"), operatorPrompt("prompt-1"))
+  agent.inbox.nextStep[Symbol.iterator] = function* () { yield agent.inbox.nextStep[0] }
+  assert.equal(delivery.state(), "busy")
+  assert.deepEqual(await deliverNow(delivery), { outcome: "deferred", reason: "busy" })
+  assert.equal(steers.length, 0)
+})
+
+test("a notice that a hole inherits is not a parked notice: the agent is busy", () => {
+  const { delivery, agent } = dshSetup()
+  agent.inbox.nextStep.length = 1
+  Object.setPrototypeOf(agent.inbox.nextStep, Object.assign(Object.create(Array.prototype), { 0: planNotice("notice-1") }))
+  assert.equal(agent.inbox.nextStep[0].id, "notice-1", "reading the hole gives the inherited notice")
+  assert.equal(delivery.state(), "busy")
+})
+
 for (const [name, item] of [
   ["an item whose source cannot be read", { id: "item", get source() { throw new Error("source unreadable") } }],
   ["an item whose kind cannot be read", { id: "item", source: { get kind() { throw new Error("kind unreadable") } } }],

@@ -25,8 +25,9 @@ const test = (name, fn) => nodeTest(name, { timeout: 10_000 }, fn)
 
 // A batch is offered again only after `failed` or `deferred`, until three of its attempts count (a `busy`, `plan`, `stopped`
 // or `muted` deferral does not), never after `handed` or `uncertain`, and never while an attempt is open. `violations` lists
-// every request that breaks the rule. The backoff between attempts is not modelled. `on` runs when an operation is asked,
-// before its answer.
+// every request that breaks the rule. The backoff between attempts is not modelled. With `gated` set, nothing is offered
+// while the last heartbeat reported a state that blocks delivery, as in the core. `on` runs when an operation is asked, before
+// its answer.
 function ledger(ids, on) {
   const done = new Set()
   const violations = []
@@ -39,12 +40,14 @@ function ledger(ids, on) {
     if (batch) return batch.open || batch.counted >= 3 ? [] : batch.ids
     return ids.filter(id => !done.has(id))
   }
-  return {
-    violations, claims, settled, beats,
+  const books = {
+    violations, claims, settled, beats, gated: false,
     answer(op, fields) {
       on(op)
       if (op === "heartbeat") beats.push(fields.state)
-      if (op === "pending") return { messages: offer() }
+      const last = beats.at(-1)
+      const blocked = books.gated && (!last || last.stopped || last.plan_mode || last.native_state === "unknown")
+      if (op === "pending") return { messages: blocked ? [] : offer() }
       if (op === "claim") {
         const offered = offer()
         claims.push(fields.messages)
@@ -75,6 +78,7 @@ function ledger(ids, on) {
       return op === "status" ? { muted: false } : {}
     },
   }
+  return books
 }
 
 // A joined agent after a Web prompt, idle, with one message waiting. `on[op]` runs once, when that operation is asked.
@@ -353,14 +357,19 @@ const planNotice = (id, text) => ({ id, role: "user", source: { kind: "plan-mode
 const operatorPrompt = native => native.foreign({ id: "prompt-1", source: { kind: "user", rpcId: "rpc-9" } })
 const tick = async (s, ms) => { s.intervals.find(timer => timer.ms === ms).fn(); await flush() }
 
-test("Plan Mode and then `/plan off` with the notice parked: no claim in Plan Mode, and the next poll after it hands the batch, with no prompt", async () => {
+test("Plan Mode and then `/plan off` with the notice parked: no claim in Plan Mode, and the first poll after the next heartbeat hands the batch, with no prompt", async () => {
   const s = await session()
+  await tick(s, HEARTBEAT_MS) // the state after the Web prompt is published
+  s.books.gated = true
   s.state.plan = true // Plan Mode is on, and an earlier turn has already told the model
   for (let count = 0; count < 3; count += 1) await tick(s, POLL_MS)
   assert.deepEqual(s.books.claims, [], "the question is offered at every poll and never claimed in Plan Mode")
+  await tick(s, HEARTBEAT_MS) // the server learns of Plan Mode and offers nothing
   s.state.plan = false // `/plan off`: the logged change, then the notice, with no input and no agent event
   s.native.park(planNotice("notice-off", LEFT))
-  assert.deepEqual(s.steered, [])
+  await tick(s, POLL_MS)
+  assert.deepEqual(s.steered, [], "the server still holds Plan Mode")
+  await tick(s, HEARTBEAT_MS)
   await tick(s, POLL_MS)
   assert.deepEqual(s.books.settled, [HANDED])
   assert.deepEqual(s.transcript.map(message => message.id), ["notice-off", s.steered[0].id], "one step: the notice, then the message")

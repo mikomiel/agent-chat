@@ -315,8 +315,14 @@ Limits:
   back (`deferred` `busy`, which does not count). The steer has asked the task
   for a wake, and the removal does not withdraw it. With a Plan Mode notice still
   parked, the DSH source runs one model turn for that notice when the task ends.
-  Nothing is lost, and the batch is offered again. The plugin cannot read the
-  maintenance phase.
+  The message is not shown twice, and its batch can be offered again under the
+  ledger's ordinary limits: the claim has spent a wake admission, the retry
+  backoff applies, and a message past the delivery age is no longer offered. The
+  plugin cannot read the maintenance phase.
+- **A switch of Plan Mode between turns is published with the next heartbeat.**
+  DSH fires no agent event for it, and the server offers nothing while the last
+  heartbeat reported Plan Mode. So after `/plan off` a question can wait up to 30
+  seconds, plus a poll.
 - **Optional title.** The heartbeat title is present only when
   `ctx.get("sessionTitle")` exists and returns usable text. The native title
   read is not exercised by these contract tests.

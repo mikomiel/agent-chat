@@ -991,12 +991,13 @@ A package's receipts pass MUST send at most one receipts request: the mark that 
 - **THEN** the heartbeat reports the agent idle, not busy, while only the notices are parked
 - **AND** the package claims the batch and steers it
 - **AND** the turn that the steer starts claims the notices and the message in one step, the notices first, and the claim event of the message settles the attempt `handed`
-- **AND** no prompt is needed after Plan Mode is switched off
+- **AND** no prompt is needed after Plan Mode is switched off, once a heartbeat has reported it
 
 #### Scenario: Another item is parked beside the notice
-- **WHEN** the inbox also holds an operator prompt, a `notice` item that another service parked, an item with only one of the two values, an item that cannot be read, or any `nextTurn` item
+- **WHEN** the inbox also holds an operator prompt, a `notice` item that another service parked, an item with only one of the two values, a hole, a slot or an item that cannot be read, or any `nextTurn` item
 - **THEN** the agent is busy, and the package claims nothing and steers nothing
-- **AND** an item whose read throws makes the agent busy, not unknown, and latches nothing
+- **AND** an item or a slot whose read throws makes the agent busy, not unknown, and latches nothing
+- **AND** the package reads each own slot of the list by its index, so an iterator that leaves an item out does not make the agent ready
 
 #### Scenario: Plan Mode is on with a notice parked
 - **WHEN** the plan projection reports Plan Mode, or a selection that waits, and a notice is parked

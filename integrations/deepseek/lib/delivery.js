@@ -48,11 +48,18 @@ export function normalizeTitle(value) {
 // model reads both, and the notice is not work: it does not make an idle agent busy. `form: "notice"` alone proves nothing,
 // because other DSH services park notices of their own kind. Only this exact source pair counts, and an item that cannot be
 // read is not one.
-function isPlanModeNotice(item) {
+function isPlanModeNotice(list, index) {
   try {
-    const source = item?.source
+    const source = Object.hasOwn(list, index) ? list[index]?.source : undefined
     return source?.kind === "plan-mode" && source.form === "notice"
   } catch { return false }
+}
+
+// Whether nothing but such notices is parked in `list`. Each own slot is read by its index: a hole, a slot that cannot be read
+// and an item that the list's iterator would leave out are items that are not notices.
+function onlyPlanModeNotices(list) {
+  for (let index = 0; index < list.length; index += 1) if (!isPlanModeNotice(list, index)) return false
+  return true
 }
 
 export function createDelivery(ctx, agent, {
@@ -152,10 +159,7 @@ export function createDelivery(ctx, agent, {
       if (!["idle", "running"].includes(status) || !Array.isArray(nextStep) || !Array.isArray(nextTurn)) {
         throw new Error("agent state unclassifiable")
       }
-      // `Array.from` reads a hole as an item that is not a notice; `every` would skip it.
-      if (status === "running" || pending || nextTurn.length > 0 || !Array.from(nextStep).every(isPlanModeNotice)) {
-        return { reason: "busy" }
-      }
+      if (status === "running" || pending || nextTurn.length > 0 || !onlyPlanModeNotices(nextStep)) return { reason: "busy" }
       return { reason: null }
     } catch (error) {
       return { reason: "unknown", failed: { error } }
