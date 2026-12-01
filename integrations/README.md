@@ -617,7 +617,7 @@ Three limits hold for every package. A check before a hand-over sees what the ha
 has reported by then, so foreign work that it cannot see changes nothing. A proof
 counts only while the package still waits for it. An outcome that a README names is
 the one the package asks the ledger for: the ledger keeps `uncertain` when the
-reservation is over before it commits that request. Each package's README
+reservation is over at its last check of that request. Each package's README
 says what its tests prove and where its limits are: [Claude Code](claude-code/README.md#running-beside-other-wake-producers),
 [Codex](codex/README.md#running-beside-other-wake-producers),
 [Pi](pi/README.md#running-beside-other-wake-producers),
