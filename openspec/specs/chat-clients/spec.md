@@ -45,7 +45,7 @@ After a successful join the adapter MUST expose `python`, `instance_file`, `room
 #### Scenario: A join that lacks a field
 - **WHEN** the worker's join reply lacks `instance_file`, `room_id`, `session_id` or `instance_id`, or one of them is not a non-empty string
 - **THEN** the package stops the worker and chat stays off with `CHAT_PROTOCOL_INVALID`
-- **AND** a registration answer of the server that the worker refuses is no join reply: the worker reports `REQUEST_UNCERTAIN`, and the package rejoins with a fresh instance as for any failed join
+- **AND** a malformed success answer to the registration is no join reply: the worker reports `REQUEST_UNCERTAIN`, and the bounded rejoin applies. A code that the server answers with, such as `INSTANCE_LIMIT`, is reported unchanged and keeps its own rule
 
 #### Scenario: A waiter when chat is refused
 - **WHEN** a `claude-code` idle-wake waiter is held while the join is open and the join gives a binding that cannot be shown, or registers after chat was refused

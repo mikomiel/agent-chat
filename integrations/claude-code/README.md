@@ -168,8 +168,9 @@ or a stop. Only the idle-wake waiter exits 2.
   cause). When the worker's join reply gives a binding that still does not fit (a
   host outside the core's grammar), the join is ended at once with the same code,
   and a reply that lacks a field of it with `CHAT_PROTOCOL_INVALID`; a binding is
-  never joined and then left unannounced. A registration answer that the worker
-  itself refuses is `REQUEST_UNCERTAIN`, and the receiver rejoins.
+  never joined and then left unannounced. A malformed success answer to the
+  registration does not reach the receiver as a join reply: the worker reports
+  `REQUEST_UNCERTAIN`, which starts the bounded rejoin below.
   The latch is the one of Fail closed below: the first hook shows one
   `systemMessage`, and a waiter is answered at once.
 - **Presence.** A heartbeat every 30 seconds, and one on every state change,

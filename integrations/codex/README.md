@@ -217,8 +217,9 @@ sends its request: it does not wait for the worker to end its instance.
   worker's join reply gives a binding that still does not fit (a host outside the
   core's grammar), the join is ended at once with the same code, and a reply that
   lacks a field of it with `CHAT_PROTOCOL_INVALID`; a binding is never joined and
-  then left unshown. A registration answer that the worker itself refuses is
-  `REQUEST_UNCERTAIN`, and the receiver rejoins.
+  then left unshown. A malformed success answer to the registration does not
+  reach the receiver as a join reply: the worker reports `REQUEST_UNCERTAIN`,
+  which starts the bounded rejoin below.
 - **Presence.** A heartbeat every 30 seconds, and one on every state change,
   carries `native_state`, `stopped` and `plan_mode`. It carries no title. The
   flags are facts of their own: `plan_mode` comes from the last-started read
