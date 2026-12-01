@@ -861,7 +861,7 @@ A package MUST settle a batch for which the renderer returns nothing as `deferre
 
 #### Scenario: A batch that fits only beside the binding without the receipts sentence
 - **WHEN** `claude-code` or `codex` claims a batch whose notice does not fit beside the binding still to be shown, and fits beside that binding without the receipts sentence
-- **THEN** the hook carries that binding and the notice, and the batch settles `handed`
+- **THEN** the hook carries that binding and the notice, and the batch settles `handed` once the hook confirms the write
 
 ### Requirement: A hook that still has to show the binding claims only a batch that is certain to fit beside it
 A `claude-code` or `codex` hook that still has to show the binding MUST check, before the claim and in both modes, that the batch is certain to fit beside it, whole or without the receipts sentence. The check MUST use the binding that is still to be shown after the last wait before the claim. When the batch is not certain to fit, the hook MUST claim nothing, settle nothing and output the binding alone, so the skipped claim spends no attempt. While the batch is still offered after that write is confirmed, the first hook that is eligible to claim MUST treat it as a hook with no binding to show does, and MUST hand it only when its notice fits. A hook with no binding to show, the idle-wake waiter and a `codex` wake MUST claim as before.
@@ -888,13 +888,13 @@ A `claude-code` or `codex` hook that still has to show the binding MUST check, b
 
 #### Scenario: A binding write that is not confirmed
 - **WHEN** the write of the binding is not confirmed and the batch is not certain to fit beside it
-- **THEN** a later hook that still has the binding to show, and whose candidates are not certain to fit beside it, carries the binding again and claims nothing
+- **THEN** a later hook that still has the binding to show carries it again, and claims nothing when its candidates are not certain to fit beside it
 - **AND** a later hook whose candidates are certain to fit beside it, because the offer changed, claims them, and one whose binding another hook's write has confirmed claims as a hook with no binding to show
 - **AND** while the batch is still offered, the first hook that is eligible to claim after a confirmed write handles it with no binding in front of it
 
 #### Scenario: A session start after a confirmed binding
 - **WHEN** a session start follows a confirmed binding and the write of its own binding is not confirmed
-- **THEN** a later hook carries the binding again and checks the fit again, unless a write by a hook that arrived after that start has confirmed it
+- **THEN** a later hook carries the binding again, and checks the fit again before a claim, unless a write by a hook that arrived after that start has confirmed it
 - **AND** a receipt for a binding sent by a hook that arrived before that start does not count, and one for a hook that arrived after it does, also while the start still waits for the join
 
 #### Scenario: A hook with no binding to show

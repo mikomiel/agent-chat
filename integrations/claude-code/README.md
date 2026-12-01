@@ -405,14 +405,15 @@ Limits:
   without its receipts sentence (54 bytes on `cli`, 57 on each `mcp` route).
   When only the second answer is yes, the hook claims the batch too. It renders
   the claimed batch beside the whole announcement first, and drops the sentence
-  only when that notice needs the room, so the sentence alone makes no batch wait:
-  one that passes the check without it is claimed. An announcement without it counts as shown, and the
-  sentence returns with the next one, at a session start or a rejoin. When both answers are no, the hook claims nothing,
-  announces alone and spends no attempt. While the batch is still offered, the
+  only when that notice needs the room, so the sentence alone makes no selected
+  batch wait: one that passes the check without it is claimed. A confirmed write of
+  an announcement without it counts, and a later one, at a session start or a
+  rejoin, has the sentence again unless its notice needs the room. When both
+  answers are no, the hook claims nothing, announces alone and spends no attempt. While the batch is still offered, the
   first hook that may claim after the announcement is confirmed has nothing in
   front of it, and hands it only when its notice fits; the idle-wake waiter can
-  hand it before. A batch of short bodies can need less than that count, so it can wait one hook where it would
-  have fitted. Only a batch claimed whole, a stored retry batch for example, can wait
+  hand it before. A batch of short bodies can need less than that count, so it can
+  wait, while the announcement is due, where it would have fitted. Only a batch claimed whole, a stored retry batch for example, can wait
   for that reason: a fresh batch is packed to what fits. A hook with nothing to
   announce, and the idle-wake waiter, claim as before: a notice that does not
   render settles the batch `deferred` (`offline`).

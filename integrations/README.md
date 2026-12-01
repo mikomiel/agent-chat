@@ -283,7 +283,7 @@ the new binding still re-binds. No protocol field or state is added.
 Self-contained notices. A notice can be the first Agent Chat text a model sees: a Claude Code idle wake can follow a
 join that no hook has shown. So a notice never depends on the binding having been shown: the `cli` notice names the
 CLI form, the `mcp` notice says to bind its `instance_file` first when it is new, and the fallback notice names its
-own CLI. The Claude Code waiter delivers the notice alone, and the next hook shows the pending binding. A Codex wake
+own CLI. The Claude Code waiter delivers the notice alone, and a later prompt or tool hook shows the binding while it is due. A Codex wake
 carries no binding and points at the one shown: it is a queued user turn, and that turn's own prompt hook carries a
 binding still to be shown in the same turn.
 
@@ -335,7 +335,8 @@ A hook that still has to show the binding shares its output cap with it, and the
 - The hook asks it for the messages that it would claim, first beside the whole binding and then beside the binding
   without the receipts sentence. When only the second answer is yes, the hook claims the batch. It renders the claimed
   batch beside the whole binding first, and drops the sentence only when that notice needs the room. So the sentence
-  alone makes no batch wait: one that passes the check without it is claimed.
+  alone makes no batch wait that was selected for the check: one that passes without it is claimed. (The packing of a fresh
+  batch counts the whole binding, so the sentence can change how many messages are selected.)
 - When both answers are no, the hook claims nothing and settles nothing: it sends the binding alone and spends no
   attempt. While the batch is still offered, the first hook that may claim after a write of the binding is confirmed has no binding
   in front of it, and hands it only when its notice fits; a wake can hand it before. The binding that counts is the one still to be shown right before the claim: a hook that waits for
@@ -347,10 +348,10 @@ A hook that still has to show the binding shares its output cap with it, and the
   none left is not offered again. A Codex wake carries no binding and is unchanged.
 
 A frame whose body is whole has no pointer line, so a batch of short bodies can need less than `batchFits` counts.
-Such a batch can wait one hook for a binding that it would have fitted beside. Only a batch that is claimed whole can
+Such a batch can wait, while a binding is due, where it would have fitted beside it. Only a batch that is claimed whole can
 wait for that reason, a stored retry batch for example. `packCandidates` picks a fresh batch with sizes by the same
 widest frame, so two or more candidates that it picks always pass. No attempt is spent, and while the batch is
-still offered, the first hook that may claim after a confirmed write of the binding can deliver it. While no write is confirmed, each hook sends the binding
+still offered, the first hook that may claim after a confirmed write of the binding can deliver it. While the binding is due, a hook sends it
 again, and leaves the batch unclaimed as long as what it is offered is not certain to fit. The core offers it for as long as it would offer any unclaimed message: its age, an
 acknowledgement or another delivery can end that.
 
@@ -512,8 +513,8 @@ handed/acked receipts.` on `cli`, and `send/reply receipts=true asks for handed/
 adds 54 bytes to the binding on `cli` and 57 on each `mcp` route. A notice and a wake do not carry it, and the Python
 reference mirrors no binding, so only the packages' byte pins and the room numbers in [Tool route](#tool-route) moved.
 One case leaves it out: when a `claude-code` or `codex` notice fits only beside a binding without the sentence, that
-binding goes with it and counts as shown. The sentence then returns with the next announcement, at a session start or a
-rejoin.
+binding goes with it, and a confirmed write of it counts as one of the binding. A later announcement, at a session start or
+a rejoin, has the sentence again, unless its notice needs the room.
 
 Limits that remain:
 

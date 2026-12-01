@@ -167,13 +167,16 @@ binding without the receipts sentence. In bodies mode each message counts at its
 widest frame, 406 bytes. When only the second answer is yes, the hook claims the
 batch too. It renders the claimed batch beside the whole binding first, and drops
 the sentence only when that notice needs the room, so the sentence alone makes no
-batch wait: one that passes the check without it is claimed. A binding without it counts as shown, and the
-sentence returns with the next announcement, at a session start or a rejoin. When both answers are no, the
-batch is too large to follow the binding: the hook claims nothing, sends the
-binding alone and spends no attempt. While the batch is still offered, the first
+selected batch wait: one that passes the check without it is claimed. A confirmed
+write of a binding without it counts as one of the binding, and a later
+announcement, at a session start or a rejoin, has the sentence again unless its
+notice needs the room. When both answers are no, the batch is not certain to fit
+beside either version of the binding: the hook claims nothing, sends the binding
+alone and spends no attempt. While the batch is still offered, the first
 hook that may claim after the binding is confirmed has no binding in front of it,
 and hands it only when its notice fits; a wake can hand it before. A batch of
-short bodies can need less than that count, so it can wait one hook where it would have fitted. Only a batch
+short bodies can need less than that count, so it can wait, while the binding is
+due, where it would have fitted. Only a batch
 claimed whole, a stored retry batch for example, can wait for that reason: a
 fresh batch is packed to what fits. How many messages fit depends on the
 binding. The interpreter path, the state directory and the host name are in the
