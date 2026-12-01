@@ -414,6 +414,10 @@ def test_integration_assets_are_attached_only_by_the_release_run() -> None:
     assert jobs["pack"]["permissions"] == {"contents": "read"}
     assert jobs["publish-release"]["permissions"] == {"contents": "write"}
     assert jobs["publish-release"]["needs"] == "pack"
+    assert jobs["publish-release"]["concurrency"] == {
+        "group": "release-${{ inputs.release_id }}",
+        "cancel-in-progress": False,
+    }
 
 
 def test_the_job_that_may_write_runs_no_repository_code() -> None:
@@ -458,10 +462,16 @@ release = state["release"]
 
 
 def answer(value):
-    shown = subprocess.run(["jq", "-r", args[3]], input=json.dumps(value), text=True, capture_output=True)
+    expression = args[args.index("--jq") + 1]
+    shown = subprocess.run(["jq", "-r", expression], input=json.dumps(value), text=True, capture_output=True)
     sys.stderr.write(shown.stderr)
     sys.stdout.write(shown.stdout)
     return shown.returncode
+
+
+def view():
+    assets = [{"id": state["first_id"] + i, "name": name} for i, name in enumerate(release["files"])]
+    return {**release, "assets": assets}
 
 
 if args[:2] == ["release", "upload"]:
@@ -470,13 +480,18 @@ if args[:2] == ["release", "upload"]:
         path = pathlib.Path(name)
         release["files"][path.name] = path.read_text()
     code = 0 if len(release["files"]) >= len(names) else 1
-elif args[:4] == ["api", "--method", "PATCH", "repos/o/r/releases/7"] and "--silent" in args:
-    fields = dict(a.split("=", 1) for a in args[4:] if "=" in a)
+elif args[:4] == ["api", "--method", "PATCH", "repos/o/r/releases/7"] and "--jq" in args:
+    fields = dict(a.split("=", 1) for a in args[4 : args.index("--jq")] if "=" in a)
+    race = state["race"]
+    release.update(race.get("release", {}))
+    release["files"].update(race.get("files", {}))
+    state.update({key: race[key] for key in ("tag", "first_id") if key in race})
     release["draft"] = fields["draft"] != "false"
     release["tag_name"] = fields.get("tag_name", "untagged")
+    code = answer(view())
 elif args[:3] == ["api", "-H", "Accept: application/octet-stream"]:
     files = list(release["files"].values())
-    index = int(args[3].removeprefix("repos/o/r/releases/assets/")) - 100
+    index = int(args[3].removeprefix("repos/o/r/releases/assets/")) - state["first_id"]
     sys.stdout.write(files[index])
     code = 1 if args[3] in state["unreadable"] else 0
 elif args[0] == "api" and args[2] == "--jq" and args[1] == "repos/o/r/rulesets":
@@ -484,8 +499,7 @@ elif args[0] == "api" and args[2] == "--jq" and args[1] == "repos/o/r/rulesets":
 elif args[0] == "api" and args[2] == "--jq" and args[1].startswith("repos/o/r/rulesets/"):
     code = answer(state["rulesets"][int(args[1].rsplit("/", 1)[1])])
 elif args[:3] == ["api", "repos/o/r/releases/7", "--jq"] and release is not None:
-    assets = [{"id": 100 + i, "name": name} for i, name in enumerate(release["files"])]
-    code = answer({**release, "assets": assets})
+    code = answer(view())
 elif args[:3] == ["api", "repos/o/r/git/ref/tags/v1.2.3", "--jq"] and state["tag"] is not None:
     code = answer({"object": state["tag"]})
 else:
@@ -502,6 +516,7 @@ DRAFT = {"draft": True, "tag_name": "v1.2.3", "target_commitish": RELEASE_COMMIT
 RULESET = {
     "target": "tag",
     "enforcement": "active",
+    "bypass_actors": [],
     "current_user_can_bypass": "never",
     "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},
     "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}, {"type": "update"}],
@@ -526,7 +541,7 @@ class ReleaseRun:
             (directory / "assets" / name).write_text(name, encoding="utf-8")
         (directory / "assets" / "unchecked.txt").write_text("x", encoding="utf-8")
         tag = {"type": "commit", "sha": RELEASE_COMMIT}
-        self.set(release=DRAFT, tag=tag, rulesets=[RULESET], unreadable=[], calls=[])
+        self.set(release=DRAFT, tag=tag, rulesets=[RULESET], first_id=100, unreadable=[], race={}, calls=[])
 
     def state(self) -> dict:
         return read_json(self.bin / "state.json")
@@ -581,8 +596,8 @@ def test_a_partial_upload_fails_and_a_re_run_finishes_the_draft(tmp_path: Path) 
     "release",
     [
         None,
-        {**DRAFT, "draft": False},
-        {**DRAFT, "tag_name": "v1.2.4"},
+        {**DRAFT, "draft": False, "files": {name: name for name in PACKED}},
+        {**DRAFT, "tag_name": "v1.2.4", "files": {name: name for name in PACKED}},
     ],
     ids=["missing", "already published", "another tag"],
 )
@@ -643,12 +658,33 @@ def test_a_release_that_is_not_of_this_commit_is_not_published(tmp_path: Path, c
 
 @needs_jq
 @pytest.mark.parametrize(
+    "race",
+    [
+        {"files": {"late.tgz": "x"}},
+        {"first_id": 200},
+        {"tag": {"type": "commit", "sha": OTHER_COMMIT}},
+        {"release": {"target_commitish": OTHER_COMMIT}},
+    ],
+    ids=["an added asset", "a replaced asset", "a moved tag", "another target"],
+)
+def test_a_change_during_publication_fails_the_run(tmp_path: Path, race: dict) -> None:
+    """Nothing can undo the publication, but the run must not pass as if it had published what it verified."""
+    run = ReleaseRun(tmp_path)
+    run.set(race=race)
+    assert run.run(ATTACH) == 0
+    assert run.run(PUBLISH) != 0
+    assert run.edited()
+
+
+@needs_jq
+@pytest.mark.parametrize(
     "rulesets",
     [
         [],
         [{**RULESET, "target": "branch"}],
         [{**RULESET, "enforcement": "evaluate"}],
         [{**RULESET, "current_user_can_bypass": "always"}],
+        [{**RULESET, "bypass_actors": [{"actor_id": 1, "actor_type": "Integration"}]}],
         [{**RULESET, "conditions": {"ref_name": {"include": ["refs/tags/w*"], "exclude": []}}}],
         [{**RULESET, "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": ["refs/tags/v1*"]}}}],
         [{**RULESET, "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}]}],
@@ -661,6 +697,7 @@ def test_a_release_that_is_not_of_this_commit_is_not_published(tmp_path: Path, c
         "for branches",
         "not enforced",
         "with a bypass",
+        "with a bypass of another actor",
         "for other tags",
         "with an exclusion",
         "without updates",
@@ -680,7 +717,7 @@ def test_nothing_is_published_while_a_release_tag_can_move(tmp_path: Path, rules
 @needs_jq
 def test_the_tag_ruleset_is_found_among_others(tmp_path: Path) -> None:
     run = ReleaseRun(tmp_path)
-    unknown = {key: value for key, value in RULESET.items() if key != "current_user_can_bypass"}
+    unknown = {key: value for key, value in RULESET.items() if "bypass" not in key}
     run.set(rulesets=[{**RULESET, "target": "branch"}, unknown, {**RULESET, "enforcement": "disabled"}])
     assert run.run(ATTACH) == 0
     assert run.run(PUBLISH) == 0

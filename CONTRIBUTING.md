@@ -165,14 +165,17 @@ draft back from GitHub and publishes it only when:
 - the draft and the tag name the commit of the run;
 - the draft holds exactly the packed files, by name and SHA-256.
 
-The last step of that job holds `RELEASE_PLEASE_TOKEN`, because a release
-published with the default `GITHUB_TOKEN` starts no workflow. Nothing is
-published to npm.
+It then compares the published release with what it verified, and fails if another
+writer changed it in between. The last step of that job holds
+`RELEASE_PLEASE_TOKEN`, because a release published with the default
+`GITHUB_TOKEN` starts no workflow. Nothing is published to npm.
 
-Merge the release pull request alone and wait for its run. Another run that
-starts release-please first makes the draft from its own commit, which `pack`
-refuses. Once a later commit on `main` changes a workflow file, GitHub may refuse
-the token (HTTP 404), because it has no Workflows permission.
+Merge the release pull request alone, wait for its run, and do not edit the draft,
+its assets or the tag until it ends. Only the run of the release commit can
+publish: when the run of another commit is the first to see the merged pull
+request, it makes the draft, and its `pack` job refuses to build the release
+commit from there. Once a later commit on `main` changes a workflow file, GitHub
+may refuse the token (HTTP 404), because it has no Workflows permission.
 
 The tag is public at once; the release and its assets are not while it is a
 draft. A re-run uses the workflow and the commit of the original run, so it
@@ -184,16 +187,19 @@ cannot pick up a fix from `main`:
 - The `release-please` job failed and the tag has no draft: re-run that job. It
   keeps the tag and creates the draft.
 - The tag has a draft that no `release-integrations` run can publish, because the
-  `release-please` job failed after it made the draft, or a run at another commit
-  made it: delete every draft of the tag, put the label `autorelease: pending`
+  `release-please` job failed after it made the draft, or the run of another
+  commit made it: delete every draft of the tag, put the label `autorelease: pending`
   back on the release pull request in place of `autorelease: tagged`, and re-run
   all jobs of the `release-please` run of the release commit.
 - The packages of that commit cannot pass: delete the draft, make sure the release
   pull request has the label `autorelease: tagged`, and fix them in the next
   version. The tag stays and its version is not used again.
-- The release is published: it is final, and a re-run changes nothing. If the
-  `build` job of `publish.yml` fails, reject the PyPI upload and release the next
-  version.
+- The release is published: it is final, and a re-run of `release-integrations`
+  changes nothing. If `publish-release` failed after the publication, check the
+  tag and the assets of the release; when one is wrong, reject the PyPI upload and
+  release the next version. If the `build` job of `publish.yml` failed, there is
+  no upload to approve: re-run it when the cause is transient, and release the
+  next version when the fix needs another commit.
 
 Run the script over a `uv build` output directory to check the sdist and the
 wheel as well:
@@ -230,9 +236,11 @@ One-time setup belongs to the repository and PyPI maintainers.
    `agent-chat`, workflow `publish.yml` and environment `pypi`. Use a
    pending publisher only when bootstrapping a project that does not exist yet.
 3. In the repository settings, enable immutable releases and create an active tag
-   ruleset that includes exactly `refs/tags/v*`, excludes nothing, has no bypass
-   and restricts updates and deletions. `release-integrations.yml` publishes
-   nothing without that ruleset.
+   ruleset that includes exactly `refs/tags/v*`, excludes nothing, has an empty
+   bypass list and restricts updates and deletions. `release-integrations.yml`
+   publishes nothing without that ruleset, but the bypass list is yours to keep
+   empty: GitHub shows it only to a token that may edit the ruleset, and
+   `RELEASE_PLEASE_TOKEN` must not be one.
 
 [pypi-env]: https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments
 [pypi-trust]: https://docs.pypi.org/trusted-publishers/adding-a-publisher/

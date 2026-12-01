@@ -100,6 +100,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    concurrency:
+      group: release-${{ inputs.release_id }}
+      cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -127,7 +130,10 @@ jobs:
       # cannot be taken back, so everything is read back from GitHub first:
       #
       # - an active ruleset refuses to move or delete a release tag, so the tag
-      #   checked here is the tag that is published;
+      #   checked here is the tag that is published. GitHub shows the bypass list
+      #   only to a token that may edit the ruleset, and this token must not be
+      #   able to turn it off: a visible bypass fails, and keeping the list empty
+      #   is part of the one-time setup in CONTRIBUTING.md;
       # - the release, read by its id, is the draft of the tag and of this
       #   commit, and the tag names this commit;
       # - the draft holds exactly the packed files, by the bytes GitHub serves.
@@ -135,7 +141,9 @@ jobs:
       #   be locked in.
       #
       # The edit names the tag because the API drops the tag of a release when an
-      # edit does not name it.
+      # edit does not name it. A published release no longer changes, so the edit's
+      # own answer and the tag after it show whether another writer came in
+      # between. A replaced asset has a new id.
       - name: Verify the draft and publish it
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
@@ -154,6 +162,7 @@ jobs:
             if [ "$locked" != true ]; then
               locked=$(gh api "$repo/rulesets/$id" --jq '
                 .target == "tag" and .enforcement == "active"
+                and (.bypass_actors // []) == []
                 and (.current_user_can_bypass // "never") == "never"
                 and .conditions.ref_name == {include: ["refs/tags/v*"], exclude: []}
                 and (["update", "deletion"] - [.rules[].type]) == []')
@@ -161,16 +170,23 @@ jobs:
           done
           [ "$locked" = true ] || fail "No active ruleset refuses updates and deletion of refs/tags/v*."
 
-          state=$(gh api "$release" --jq '"\(.draft) \(.tag_name) \(.target_commitish)"')
-          [ "$state" = "true $RELEASE_TAG $GITHUB_SHA" ] || fail "Release $RELEASE_ID is not the draft of $RELEASE_TAG at $GITHUB_SHA."
-          tag=$(gh api "$repo/git/ref/tags/$RELEASE_TAG" --jq '"\(.object.type) \(.object.sha)"')
-          [ "$tag" = "commit $GITHUB_SHA" ] || fail "$RELEASE_TAG does not name $GITHUB_SHA."
+          check_tag() {
+            local tag
+            tag=$(gh api "$repo/git/ref/tags/$RELEASE_TAG" --jq '"\(.object.type) \(.object.sha)"')
+            [ "$tag" = "commit $GITHUB_SHA" ] || fail "$RELEASE_TAG does not name $GITHUB_SHA."
+          }
+          shape='"\(.draft) \(.tag_name) \(.target_commitish)", (.assets | sort_by(.id)[] | "\(.id) \(.name)")'
+          draft=$(gh api "$release" --jq "$shape")
+          [ "${draft%%$'\n'*}" = "true $RELEASE_TAG $GITHUB_SHA" ] || fail "Release $RELEASE_ID is not the draft of $RELEASE_TAG at $GITHUB_SHA."
+          check_tag
 
-          attached=$(gh api "$release" --jq '.assets[] | "\(.id) \(.name)"' | while read -r id name; do
+          attached=$(tail -n +2 <<< "$draft" | while read -r id name; do
             digest=$(gh api -H 'Accept: application/octet-stream' "$repo/releases/assets/$id" | sha256sum) || exit 1
             echo "${digest%% *}  $name"
           done | LC_ALL=C sort)
           packed=$(cd assets && sha256sum -- *.tgz SHA256SUMS | LC_ALL=C sort)
           [ "$attached" = "$packed" ] || fail "The draft does not hold exactly the packed assets."
 
-          gh api --method PATCH "$release" -f tag_name="$RELEASE_TAG" -F draft=false --silent
+          published=$(gh api --method PATCH "$release" -f tag_name="$RELEASE_TAG" -F draft=false --jq "$shape")
+          [ "$published" = "${draft/#true/false}" ] || fail "The published release is not the one that was verified. Do not approve the PyPI upload."
+          check_tag
