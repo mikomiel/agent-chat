@@ -15,6 +15,10 @@
 # Pull requests: write on this repository, stored as RELEASE_PLEASE_TOKEN. The
 # default GITHUB_TOKEN cannot be used: a pull request it creates does not
 # trigger the pull-request workflows, so the required checks would never run.
+#
+# A merged release pull request leaves the tag and a draft release. `integrations`
+# then attaches the packages and publishes the draft, in this run and from this
+# commit, because the draft exists only once release-please has created it.
 name: release-please
 
 on:
@@ -31,9 +35,28 @@ jobs:
   release-please:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      sha: ${{ steps.release.outputs.sha }}
+      id: ${{ steps.release.outputs.id }}
     steps:
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: release
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+  integrations:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    uses: ./.github/workflows/release-integrations.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag_name }}
+      sha: ${{ needs.release-please.outputs.sha }}
+      release_id: ${{ needs.release-please.outputs.id }}
+    secrets:
+      RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+    permissions:
+      contents: write

@@ -130,7 +130,8 @@ request moves every `integrations/*/package.json`, the Claude Code
 product version; `tests/test_release_artifacts.py` fails a release pull request
 that leaves one behind. Merging the
 release pull request is the release decision; release-please then creates the
-tag and the GitHub Release. release-please creates a lightweight tag. Never tag
+tag and a draft GitHub Release (`force-tag-creation` and `draft` in
+`release-please-config.json`). release-please creates a lightweight tag. Never tag
 by hand and never move a published tag. A `docs`, `chore` or
 `test` commit does not by itself open a release pull request.
 
@@ -147,12 +148,81 @@ token`, and an expired one fails authentication.
 The release pull request always changes a sensitive path, so the merge policy
 never auto-merges it: a maintainer merges it.
 
+The same run then calls `.github/workflows/release-integrations.yml`, which attaches
+`agent-chat-<harness>-<version>.tgz` for every harness package, each with the
+repository `LICENSE`, and `SHA256SUMS` to the draft and then publishes it. The
+order matters: the repository has immutable releases enabled, so a published
+release accepts no asset. `v0.9.0` was published first and has none. The workflow
+has no trigger of its own: a tag push would run the workflow of the tagged commit.
+
+Its `pack` job runs read-only and only in the run of the release commit, checks the
+tag like `publish.yml` does and runs `scripts/check_release_artifacts.py --pack`. Its
+`publish-release` job checks nothing out and runs no repository code. It empties the
+draft, uploads the packed files and publishes the draft only when:
+
+- an active ruleset refuses updates and deletion of `refs/tags/v*`;
+- the draft and the tag name the commit of the run, and the draft is not marked a
+  prerelease;
+- the draft holds exactly the packed files, by name and SHA-256.
+
+After the publication it fails unless the release is immutable, is not marked a
+prerelease and lists the same tag, commit and assets, and the tag names that commit.
+It does not keep out another writer: whoever has Contents write can edit, publish or
+delete a release without it. Its last step holds `RELEASE_PLEASE_TOKEN`, because a
+release published with the default `GITHUB_TOKEN` starts no workflow. Nothing is
+published to npm.
+
+Merge the release pull request alone, wait for its run, and do not edit the draft,
+its assets or the tag until it ends. Only the run of the release commit can publish:
+when the run of another commit makes the draft, its `pack` job fails. Once a later
+commit on `main` changes a workflow file, GitHub may refuse the token (HTTP 404),
+because it has no Workflows permission.
+
+A re-run uses the workflow and the commit of the original run, so it cannot pick up
+a fix from `main`:
+
+- A job of `release-integrations` failed before the publication: correct the setting,
+  the tag or the draft that the failed check names, and re-run the failed jobs. When
+  the packed artifact is gone, re-run the `pack` job instead: GitHub also re-runs the
+  jobs that depend on it. Do not re-run all jobs: release-please then has nothing
+  left to release, so the run passes and the draft stays unpublished.
+- The `release-please` job failed and the tag has no draft: re-run that job. It
+  keeps the tag and creates the draft.
+- The tag has a draft that no `release-integrations` run can publish, because the
+  `release-please` job failed after it made the draft, or the run of another
+  commit made it: delete every draft of the tag, put the label `autorelease: pending`
+  back on the release pull request in place of `autorelease: tagged`, and re-run
+  all jobs of the `release-please` run of the release commit.
+- The packages of that commit cannot pass: delete the draft, make sure the release
+  pull request has the label `autorelease: tagged`, and fix them in the next
+  version. The tag stays and its version is not used again.
+- `publish-release` failed after the publication: compare the tag and the target
+  commit of the release with the commit of that run, and the assets with the
+  `integration-assets` artifact of that run, and check that the release is immutable
+  and not marked a prerelease. When anything is wrong or missing, reject the PyPI
+  upload and release the next version.
+
+Approve the PyPI upload when `publish-release` ended green, or that comparison found
+nothing wrong, and the release is still on the releases page. When the `build` job
+of `publish.yml` failed there is no upload to approve: re-run it when the cause is
+transient, and release the next version when the fix needs another commit.
+
+Run the script over a `uv build` output directory to check the sdist and the
+wheel as well:
+`python3 scripts/check_release_artifacts.py --pack <dist-dir>`.
+The CI `build` job runs the same script over the built sdist and wheel, so a
+missing or misplaced integration file fails a pull request and not a release.
+`integrations/README.md` owns the release rule and the install-by-version
+steps.
+
 Publishing the GitHub Release starts `.github/workflows/publish.yml`, which
 uploads the distribution to PyPI as `sessionyard` through trusted publishing; no
 PyPI token is stored in this repository. Its `build` job checks out the commit
 the release event names (`github.sha`, not the tag name, which a same-named
-branch or a moved tag could redirect), fails unless the tag is `v` plus the
-version in `pyproject.toml`, and runs `uv build`. Its `publish` job holds only
+branch or a moved tag could redirect), fails unless that is the target commit of
+the release, which release-please sets to the commit it released, and the tag is
+`v` plus the version in `pyproject.toml`, and runs `uv build`. It does not check
+who made the release. Its `publish` job holds only
 `id-token: write` and runs in the `pypi` environment, where a required reviewer
 approves each upload. PyPI trusted
 publishing does not support reusable workflows, and `automerge` calls
@@ -161,22 +231,6 @@ and not a job in `release-please.yml`. The PyPI trusted publisher is bound to
 this repository, the file name `publish.yml` and the environment `pypi`;
 renaming any of them needs a matching change on PyPI. Tags up to `v0.6.0`
 predate the rename and carry the distribution name `agent-chat`.
-
-Publishing the GitHub Release also starts
-`.github/workflows/release-integrations.yml`, which attaches
-`agent-chat-<harness>-<version>.tgz` for every `integrations/*/` directory, each
-with the repository `LICENSE`, and `SHA256SUMS` to the release. It is a separate
-workflow so that `publish.yml` keeps its single trust binding. Its `pack` job
-runs read-only, checks the tag like `publish.yml` does and runs
-`scripts/check_release_artifacts.py --pack`.
-Its `upload` job holds `contents: write`, checks nothing out and runs no
-repository code. Nothing is published to npm. Run the script over a `uv build`
-output directory to check the sdist and the wheel as well:
-`python3 scripts/check_release_artifacts.py --pack <dist-dir>`.
-The CI `build` job runs the same script over the built sdist and wheel, so a
-missing or misplaced integration file fails a pull request and not a release.
-`integrations/README.md` owns the release rule and the install-by-version
-steps.
 
 One-time setup belongs to the repository and PyPI maintainers.
 
@@ -188,6 +242,12 @@ One-time setup belongs to the repository and PyPI maintainers.
    for the `sessionyard` project. Use owner `mikomiel`, repository
    `agent-chat`, workflow `publish.yml` and environment `pypi`. Use a
    pending publisher only when bootstrapping a project that does not exist yet.
+3. In the repository settings, enable immutable releases and create an active tag
+   ruleset that includes exactly `refs/tags/v*`, excludes nothing, has an empty
+   bypass list and restricts updates and deletions. `release-integrations.yml`
+   publishes nothing without that ruleset, but the bypass list is yours to keep
+   empty: GitHub shows it only to a token that may edit the ruleset, and
+   `RELEASE_PLEASE_TOKEN` must not be one.
 
 [pypi-env]: https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments
 [pypi-trust]: https://docs.pypi.org/trusted-publishers/adding-a-publisher/

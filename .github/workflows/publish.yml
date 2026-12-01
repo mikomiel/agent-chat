@@ -1,7 +1,8 @@
 # Publishes the distribution to PyPI as `sessionyard` when a GitHub Release is
-# published. release-please creates that release with a personal access token,
-# so the `release` event does start this workflow; a release created with the
-# default GITHUB_TOKEN would not.
+# published. release-please creates a draft and release-integrations.yml
+# publishes it with a personal access token once its assets are attached, so the
+# `release` event does start this workflow; a release published with the default
+# GITHUB_TOKEN would not.
 #
 # PyPI trusted publishing does not support reusable workflows, and `automerge`
 # calls release-please.yml through `workflow_call`, so publication is its own
@@ -9,11 +10,11 @@
 # this repository, this file name and the `pypi` environment, so renaming any of
 # them needs a matching change on PyPI.
 #
-# `build` is read-only, checks out the commit the release event names, checks
-# that the release tag is `v` plus the project version and builds with the
-# pinned uv. `publish` holds only `id-token: write`,
-# runs no repository code and waits in the `pypi` environment, where a required
-# reviewer is the per-release approval.
+# `build` is read-only, checks that the commit the release event names is the
+# target commit of the release, checks it out, checks that the release tag is `v`
+# plus the project version and builds with the pinned uv. `publish` holds only
+# `id-token: write`, runs no repository code and waits in the `pypi` environment,
+# where a required reviewer is the per-release approval.
 name: publish
 
 on:
@@ -29,6 +30,18 @@ jobs:
     permissions:
       contents: read
     steps:
+      # The event's commit is the one the tag names. release-please records the
+      # commit it released as the target of the release. The check is that the two
+      # are equal, not who made the release.
+      - name: Release tag names the release commit
+        env:
+          RELEASE_COMMIT: ${{ github.event.release.target_commitish }}
+        run: |
+          set -euo pipefail
+          if [ "$RELEASE_COMMIT" != "$GITHUB_SHA" ]; then
+            echo "The release is at $RELEASE_COMMIT, but its tag names $GITHUB_SHA." >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -58,6 +71,9 @@ jobs:
           name: dist
           path: dist/
           if-no-files-found: error
+          # A failed attempt can leave its artifact behind, and a name is taken
+          # for the whole run. This job is the only one that writes it.
+          overwrite: true
 
   publish:
     needs: build

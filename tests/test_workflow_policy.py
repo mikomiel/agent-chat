@@ -179,7 +179,10 @@ def test_every_action_reference_is_sha_pinned() -> None:
             if "uses" in job:
                 # A reusable workflow in this repository is addressed by path: it
                 # runs the default-branch file the caller already trusts.
-                assert job["uses"] == "./.github/workflows/release-please.yml", f"{path.name}: {job['uses']}"
+                assert job["uses"] in {
+                    "./.github/workflows/release-please.yml",
+                    "./.github/workflows/release-integrations.yml",
+                }, f"{path.name}: {job['uses']}"
             for step in job.get("steps", ()):
                 if "uses" in step:
                     assert PINNED_ACTION.match(step["uses"]), f"{path.name}: unpinned {step['uses']}"
@@ -241,6 +244,29 @@ def test_release_please_is_called_or_pushed_and_never_observes_a_completion() ->
         "token": "${{ secrets.RELEASE_PLEASE_TOKEN }}",
         "config-file": "release-please-config.json",
         "manifest-file": ".release-please-manifest.json",
+    }
+
+
+def test_the_release_run_packs_and_publishes_only_the_release_it_created() -> None:
+    """The draft exists only after release-please made it, and the values come from that step, not from a tag."""
+    jobs = workflow("release-please.yml")["jobs"]
+    assert set(jobs) == {"release-please", "integrations"}
+    (step,) = jobs["release-please"]["steps"]
+    assert step["id"] == "release"
+    assert jobs["release-please"]["outputs"] == {
+        name: f"${{{{ steps.release.outputs.{name} }}}}" for name in ("release_created", "tag_name", "sha", "id")
+    }
+    assert jobs["integrations"] == {
+        "needs": "release-please",
+        "if": "needs.release-please.outputs.release_created == 'true'",
+        "uses": "./.github/workflows/release-integrations.yml",
+        "with": {
+            "tag": "${{ needs.release-please.outputs.tag_name }}",
+            "sha": "${{ needs.release-please.outputs.sha }}",
+            "release_id": "${{ needs.release-please.outputs.id }}",
+        },
+        "secrets": {"RELEASE_PLEASE_TOKEN": "${{ secrets.RELEASE_PLEASE_TOKEN }}"},
+        "permissions": {"contents": "write"},
     }
 
 
@@ -382,7 +408,10 @@ def test_publish_builds_the_release_tag_and_publishes_only_what_was_built() -> N
     document = workflow("publish.yml")
     build = document["jobs"]["build"]["steps"]
     publish = document["jobs"]["publish"]["steps"]
-    checkout = build[0]
+    commit, checkout = build[:2]
+    assert commit["env"] == {"RELEASE_COMMIT": "${{ github.event.release.target_commitish }}"}
+    assert set(commit) == {"name", "env", "run"}
+    assert "${{" not in commit["run"]
     assert checkout["uses"].startswith("actions/checkout@")
     # The release event commit, not the tag name: a same-named branch or a
     # moved tag must not change what is built (review of #86).
@@ -393,7 +422,7 @@ def test_publish_builds_the_release_tag_and_publishes_only_what_was_built() -> N
     (build_step,) = [step for step in build if step.get("run") == "uv build"]
     (upload,) = [step for step in build if step.get("uses", "").startswith("actions/upload-artifact@")]
     assert build.index(build_step) < build.index(upload)
-    assert upload["with"] == {"name": "dist", "path": "dist/", "if-no-files-found": "error"}
+    assert upload["with"] == {"name": "dist", "path": "dist/", "if-no-files-found": "error", "overwrite": True}
     # The job that holds the OIDC token runs no shell and no repository code, and
     # the publisher takes no password: trusted publishing is its only credential.
     assert [step["uses"].split("@")[0] for step in publish] == [
@@ -406,6 +435,24 @@ def test_publish_builds_the_release_tag_and_publishes_only_what_was_built() -> N
     for step in (*build, *publish):
         if "uses" in step:
             assert PINNED_ACTION.match(step["uses"]), step["uses"]
+
+
+@pytest.mark.parametrize(
+    ("target", "code"),
+    [("a" * 40, 0), ("b" * 40, 1), ("main", 1), ("", 1)],
+    ids=["the release commit", "another commit", "a branch", "none"],
+)
+def test_publish_builds_only_the_commit_the_release_was_made_for(target: str, code: int) -> None:
+    """A release whose target is not the event's commit stops before the checkout."""
+    step = workflow("publish.yml")["jobs"]["build"]["steps"][0]
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        capture_output=True,
+        timeout=60,
+        check=False,
+        env={"PATH": os.environ["PATH"], "RELEASE_COMMIT": target, "GITHUB_SHA": "a" * 40},
+    )
+    assert result.returncode == code
 
 
 def test_publish_refuses_a_tag_that_is_not_the_project_version() -> None:

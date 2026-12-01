@@ -1,26 +1,40 @@
-# Attaches one tarball per harness integration, and SHA256SUMS over them, to a
-# GitHub Release when it is published. A consumer who knows only the release
-# tag can then install any one integration at that exact version. The packages
-# are released at the product version: release-please bumps every
-# `integrations/*/package.json` with the project version, and the tag check
-# below refuses a release whose tag is not `v` plus that version.
+# Attaches one tarball per harness package, and SHA256SUMS over them, to a draft
+# GitHub Release, and then publishes it. A consumer who knows only the release
+# tag can then install any one package at that exact version. The order is fixed:
+# the repository has immutable releases enabled, so a published release accepts
+# no asset (HTTP 422). CONTRIBUTING.md says what is checked before and after the
+# publication, what is not prevented and how to recover from a failed run.
+#
+# Only release-please.yml calls this workflow. A tag push is not a trigger: it
+# would run the workflow of the tagged commit, with the personal access token, for
+# whoever can push a tag.
 #
 # This is its own workflow, not a job in publish.yml: that workflow's trust is
 # bound to one file name and the `pypi` environment, and its `build` job is
 # deliberately read-only. For the same reason this one splits like it does:
-# `pack` runs repository code (npm and the check script) with a read-only
-# token, and `upload` holds the only write grant but runs no repository code
-# and checks nothing out. Nothing is published to npm: the packages stay
-# `private`.
-#
-# release-please creates the release with a personal access token, so the
-# `release` event does start this workflow; a release created with the default
-# GITHUB_TOKEN would not.
+# `pack` runs repository code (npm and the check script) with a read-only token.
+# `publish-release` holds the write grants, runs no repository code and checks
+# nothing out. It is one job so that every attempt, a re-run included, verifies
+# the draft before it publishes. Its last step alone holds the personal access
+# token, because a release that GITHUB_TOKEN publishes does not start publish.yml.
+# Nothing is published to npm: the packages stay `private`.
 name: release-integrations
 
 on:
-  release:
-    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      sha:
+        required: true
+        type: string
+      release_id:
+        required: true
+        type: string
+    secrets:
+      RELEASE_PLEASE_TOKEN:
+        required: true
 
 permissions: {}
 
@@ -31,19 +45,30 @@ jobs:
     permissions:
       contents: read
     steps:
+      # A later run can be the one that finds the merged release pull request.
+      # CONTRIBUTING.md owns the recovery.
+      - name: This run is at the release commit
+        env:
+          RELEASE_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$RELEASE_SHA" != "$GITHUB_SHA" ]; then
+            echo "The release is at $RELEASE_SHA and this run is at $GITHUB_SHA." >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The commit the release event names, never a ref resolved again
-          # by name: a branch named like the tag, or a moved tag, would
-          # otherwise change what is packed.
+          # The commit of this run, never a ref resolved again by name: a branch
+          # named like the tag, or a moved tag, would otherwise change what is
+          # packed.
           ref: ${{ github.sha }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Release tag matches the project version
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
@@ -51,11 +76,10 @@ jobs:
             echo "The release tag must be v${version}, the version in pyproject.toml." >&2
             exit 1
           fi
-      # Packs every integrations/*/ directory, found by listing, and fails
-      # unless there is one tarball per directory, each at the project
-      # version, with its entry points and the repository LICENSE and without
-      # its tests, and SHA256SUMS is in the GNU text form that the install
-      # block reads.
+      # Packs every harness package, found by listing, and fails unless there is
+      # one tarball per package, each at the project version, with its entry
+      # points and the repository LICENSE and without its tests, and SHA256SUMS is
+      # in the GNU text form that the install block reads.
       - name: Pack and check the integrations
         run: python scripts/check_release_artifacts.py --pack --integrations-only assets
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -63,27 +87,103 @@ jobs:
           name: integration-assets
           path: assets/
           if-no-files-found: error
+          # A failed attempt can leave its artifact behind, and a name is taken
+          # for the whole run. This job is the only one that writes it.
+          overwrite: true
 
-  upload:
+  publish-release:
     needs: pack
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
+    concurrency:
+      group: release-${{ inputs.release_id }}
+      cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: integration-assets
           path: assets/
-      # --clobber makes a re-run after a partial upload finish the set. A re-run
-      # packs again and uploads a SHA256SUMS that matches its own tarballs. The
-      # install steps verify each download against SHA256SUMS, so a tarball that
-      # does not match it is refused.
-      - name: Attach the assets to the release
+      # The draft is emptied first, so that a re-run replaces what a broken upload
+      # left behind. The listing comes before the check, so that nothing added
+      # after the check is deleted.
+      - name: Attach the assets to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        # Only the checked set: the tarballs (each one checked, an unexpected one
-        # fails the pack job) and SHA256SUMS. Any other file left in assets/ is
-        # not uploaded.
-        run: gh release upload "$RELEASE_TAG" assets/*.tgz assets/SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_ID: ${{ inputs.release_id }}
+        run: |
+          set -euo pipefail
+          fail() { echo "$1" >&2; exit 1; }
+          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]] || fail "The release id is not a number."
+          repo="repos/$GITHUB_REPOSITORY"
+          release="$repo/releases/$RELEASE_ID"
+          old=$(gh api --paginate "$release/assets?per_page=100" --jq '.[].id')
+          state=$(gh api "$release" --jq '"\(.draft) \(.prerelease) \(.tag_name) \(.target_commitish)"')
+          [ "$state" = "true false $RELEASE_TAG $GITHUB_SHA" ] || fail "Release $RELEASE_ID is not the stable draft of $RELEASE_TAG at $GITHUB_SHA."
+          for id in $old; do
+            gh api --method DELETE "$repo/releases/assets/$id" --silent
+          done
+          for file in assets/*.tgz assets/SHA256SUMS; do
+            gh api --method POST "https://uploads.github.com/$release/assets?name=${file#assets/}" \
+              -H 'Content-Type: application/octet-stream' --input "$file" --silent
+          done
+      # A publication cannot be taken back, so everything is read back first.
+      # GitHub shows the bypass list of a ruleset only to a token that may edit the
+      # ruleset, and this token must not be able to turn it off: a visible bypass
+      # fails. The edit names the tag because the API drops the tag of a release
+      # when an edit does not name it.
+      - name: Verify the draft and publish it
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_ID: ${{ inputs.release_id }}
+        run: |
+          set -euo pipefail
+          fail() { echo "$1" >&2; exit 1; }
+          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]] || fail "The release id is not a number."
+          repo="repos/$GITHUB_REPOSITORY"
+          release="$repo/releases/$RELEASE_ID"
+
+          rulesets=$(gh api --paginate "$repo/rulesets?per_page=100" --jq '.[].id')
+          locked=false
+          for id in $rulesets; do
+            if [ "$locked" != true ]; then
+              locked=$(gh api "$repo/rulesets/$id" --jq '
+                .target == "tag" and .enforcement == "active"
+                and (.bypass_actors // []) == []
+                and (.current_user_can_bypass // "never") == "never"
+                and .conditions.ref_name == {include: ["refs/tags/v*"], exclude: []}
+                and (["update", "deletion"] - [.rules[].type]) == []')
+            fi
+          done
+          [ "$locked" = true ] || fail "No active ruleset refuses updates and deletion of refs/tags/v*."
+
+          check_tag() {
+            local tag
+            tag=$(gh api "$repo/git/ref/tags/$RELEASE_TAG" --jq '"\(.object.type) \(.object.sha)"')
+            [ "$tag" = "commit $GITHUB_SHA" ] || fail "$RELEASE_TAG does not name $GITHUB_SHA."
+          }
+          shape='"\(.draft) \(.prerelease) \(.tag_name) \(.target_commitish)", (.assets | sort_by(.id)[] | "\(.id) \(.name)")'
+          draft=$(gh api "$release" --jq "$shape")
+          [ "${draft%%$'\n'*}" = "true false $RELEASE_TAG $GITHUB_SHA" ] || fail "Release $RELEASE_ID is not the stable draft of $RELEASE_TAG at $GITHUB_SHA."
+          check_tag
+
+          attached=$(tail -n +2 <<< "$draft" | while read -r id name; do
+            digest=$(gh api -H 'Accept: application/octet-stream' "$repo/releases/assets/$id" | sha256sum) || exit 1
+            echo "${digest%% *}  $name"
+          done | LC_ALL=C sort)
+          packed=$(cd assets && sha256sum -- *.tgz SHA256SUMS | LC_ALL=C sort)
+          [ "$attached" = "$packed" ] || fail "The draft does not hold exactly the packed assets."
+
+          gh api --method PATCH "$release" -f tag_name="$RELEASE_TAG" -F draft=false -F prerelease=false --silent
+          for _ in 1 2 3 4 5 6; do
+            immutable=$(gh api "$release" --jq .immutable)
+            [ "$immutable" != true ] || break
+            sleep 10
+          done
+          [ "$immutable" = true ] || fail "The published release is not immutable. See CONTRIBUTING.md before you approve the PyPI upload."
+          published=$(gh api "$release" --jq "$shape")
+          [ "$published" = "${draft/#true/false}" ] || fail "The published release is not the one that was verified. See CONTRIBUTING.md before you approve the PyPI upload."
+          check_tag
