@@ -462,7 +462,7 @@ The rules below bind every package that shows receipts.
 
 | Package | Where a notice is output | What confirms it | When it is marked |
 |---|---|---|---|
-| `pi` | An `agent-chat-receipts` custom message with `triggerTurn: false`, while a turn runs | Pi's `message_start` carries the message's own marker object | At the next pass |
+| `pi` | An `agent-chat-receipts` custom message with `triggerTurn: false`, while a turn runs | The session tree holds a `custom_message` entry of that type, on the current branch, whose `details` is the message's own marker object. Pi 1.7.0 emits no `message_start` for it | At the next pass |
 | `deepseek` | A message appended at `agent/pre-step` to a model step that is already entering (on the first step of a turn only when that step already has a message), source `plugin:agent-chat-receipts` | The `session/event` `user/message` with that message's id | At the next pass |
 | `claude-code` | `additionalContext` of a `UserPromptSubmit` or `PostToolUse` reply that has nothing else to carry | The hook's write receipt, `written` | At once |
 | `codex` | `additionalContext` of a prompt or tool hook reply that has nothing else to carry | The hook's write receipt, `written` | At once |
@@ -490,9 +490,11 @@ rejoin.
 Limits that remain:
 
 - No live run has shown a receipt reach a model. The [compatibility table](#compatibility) records no run of receipts: the
-  live runs it lists did not exercise them, and its `NOT RUN` rows stay `NOT RUN`. The `pi` confirmation follows the Pi
-  1.5.2 source, which emits `message_start` with the message's own `details` object for a `triggerTurn: false` message.
-  If a release did not, `pi` would show the same receipts again in each later turn and never mark them. The `deepseek`
+  live runs it lists did not exercise them, and its `NOT RUN` rows stay `NOT RUN`. A live run on Pi 1.7.0 showed that the
+  first `pi` confirmation, a `message_start` with the message's own `details` object, never came: Pi emits no extension
+  event for a `triggerTurn: false` message, so `pi` showed the same receipts again in each later turn and never marked
+  them ([issue #210](https://github.com/mikomiel/agent-chat/issues/210)). `pi` now confirms from the session tree. That
+  follows the Pi 1.7.0 source and has run only against a harness double. The `deepseek`
   confirmation follows the DSH `0.2.2-rc.1` and `0.2.2-rc.5` sources. The hook receipts of `claude-code` and `codex` are
   the hook protocol's own, and one test each drives them through the real hook command, receiver and socket with a
   worker double.
@@ -581,7 +583,7 @@ Limits that remain:
   not an instruction, so the cost is one notice shown to a session that was just muted.
 - `pi` hands its notice to Pi in the pass that got the answer, but Pi holds a `triggerTurn: false` message while a run is
   active and appends it at the end of the running turn, after the assistant message and every tool result, or when the
-  run ends if that comes first (the Pi 1.5.0 and 1.5.2 source). The mute window on `pi` therefore extends to the end of
+  run ends if that comes first (the Pi 1.5.0, 1.5.2 and 1.7.0 source). The mute window on `pi` therefore extends to the end of
   that turn, tool calls that have not started included, and the package cannot withdraw the message.
 - A notice is output only at a boundary within 5 seconds of the request that staged it: a second prompt or tool event in
   `claude-code` and `codex`, a pre-step in `deepseek`. A staged notice holds the next poll until a boundary shows it or

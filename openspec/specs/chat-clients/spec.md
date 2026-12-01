@@ -725,7 +725,7 @@ With the optional config key `planEntries`, `pi` MUST also report Plan Mode when
 #### Scenario: A configured entry says planning
 - **WHEN** the newest entry of a configured type holds a listed value, and the shipped Plan Mode entry, if there is one, can be read
 - **THEN** the state is `plan`, the heartbeat says `plan_mode` true and no claim is sent
-- **AND** this holds when another configured entry cannot be read
+- **AND** this holds when another configured entry cannot be read, and before any message has said what the shipped mode is
 
 #### Scenario: No source says planning
 - **WHEN** the shipped source says not planning, and for each configured type either no entry of that type exists or the newest entry holds a string or a boolean in its field that is not listed
@@ -742,6 +742,45 @@ With the optional config key `planEntries`, `pi` MUST also report Plan Mode when
 #### Scenario: The branch changes at an equal entry count
 - **WHEN** tree navigation makes a branch current whose newest entry of that type is not planning, the entry count is the same, and no other source says planning
 - **THEN** the next state read says not planning
+
+### Requirement: `pi` reads Plan Mode of a start with `--plan` from the context message of the shipped extension
+With no `plan-mode` entry in the session, `pi` MUST report Plan Mode once this runtime has seen a `message_start` of a custom message of type `plan-mode-context`, which the Plan Mode extension shipped with Pi 1.7.0 adds before each user prompt while the mode is on. Until it has seen that message or a `message_start` of an assistant message, the state MUST be `unknown`, and `stopped` MUST still come first. A `plan-mode` entry MUST win over both. A new session MUST start without them.
+
+#### Scenario: A start with `--plan`
+- **WHEN** Pi starts with `--plan`, which writes no `plan-mode` entry, and the run of the first user prompt emits the `plan-mode-context` message
+- **THEN** from then on the state is `plan`, no claim is sent and the heartbeat says `plan_mode` true
+- **AND** before that prompt the state is `stopped`, and from the input to that message it is `unknown`
+- **AND** the assistant message that follows does not end Plan Mode
+
+#### Scenario: The mode is not known yet
+- **WHEN** the user has typed, no `plan-mode` entry exists, and neither the context message nor an assistant message has started in this runtime
+- **THEN** the state is `unknown` and no claim is sent, in an idle session and in a run
+- **AND** a `message_start` of an assistant message then makes the state the one of a session whose mode is off, unless its stop reason is `error` or `aborted`, as of the message that ends a failed run
+
+#### Scenario: An input that starts no run
+- **WHEN** another extension handles the input, or Pi throws before it starts the run
+- **THEN** the state stays `unknown` and no poll sends a claim, until a run starts an assistant message
+
+#### Scenario: An entry wins over the sign
+- **WHEN** the sign was seen and a `plan-mode` entry says `enabled` is false, as after the toggle or after the choice to execute the plan
+- **THEN** the state is not `plan`
+- **AND** an entry that says `enabled` is true needs no sign
+
+#### Scenario: The entry does not hold a boolean
+- **WHEN** the `data.enabled` of the `plan-mode` entry is not a boolean, whatever the sign says
+- **THEN** the state is `unknown` and no claim is sent
+
+#### Scenario: A new session
+- **WHEN** Pi emits `session_start` after a session that had seen the sign or an assistant message
+- **THEN** the new session has seen neither, and its state is `stopped`, and `unknown` after its next input until it sees one
+
+#### Scenario: A message that is not the context message
+- **WHEN** a message of another custom type, or a message that is not a custom message, starts
+- **THEN** it is no sign of Plan Mode
+
+#### Scenario: The flag is not read
+- **WHEN** `pi.getFlag("plan")` would answer true
+- **THEN** `pi` does not ask it and takes no state from it, because Pi 1.7.0 answers `pi.getFlag` only for a flag that the asking extension registered
 
 ### Requirement: A peer message body is framed behind a per-notice nonce
 When a harness package passes message bodies to its session, the notice MUST carry a nonce of at least 64 bits from a cryptographic generator, drawn after the claim and never derived from message data. Each message MUST be a header line, an opening marker `<<<AGENT-CHAT-BODY NONCE`, the body and a closing marker `AGENT-CHAT-BODY NONCE>>>`. Every body line MUST start with `> `, added after the cut.
@@ -906,6 +945,31 @@ A package that stages a receipts notice and outputs it at a later boundary MUST 
 - **WHEN** `pi` reads a `receipts` answer more than 5 seconds after it wrote the request
 - **THEN** `pi` hands no notice to Pi and marks no id
 - **AND** a later poll offers the rows again
+
+### Requirement: `pi` confirms a receipts notice from the session tree
+`pi` MUST confirm a receipts notice from the session tree and MUST NOT wait for a `message_start` of it, which Pi 1.7.0 does not send for a message with `triggerTurn: false`. The notice is confirmed when a `custom_message` entry of the receipts type on the current branch holds, as its `details`, the same object that `pi` sent. `pi` MUST look right after the send, before a receipts pass acts on a pending notice, and when the run settles, and MUST NOT read the session while no notice is pending.
+
+#### Scenario: Pi appends the notice at the end of the turn
+- **WHEN** `pi` sends a notice while a run is active, and Pi appends the entry when the turn ends
+- **THEN** the next receipts pass marks exactly the ids of the notice, once
+- **AND** no second notice shows those ids
+
+#### Scenario: Pi appends the notice at once
+- **WHEN** `pi` sends a notice while no run is active, as during a compaction, and Pi appends the entry inside the call
+- **THEN** the notice is confirmed when the call returns, and the next receipts pass marks its ids
+
+#### Scenario: The tree never holds the notice
+- **WHEN** the run settles and the tree has no entry that holds the notice's own object
+- **THEN** the notice is dropped and its ids are not marked
+- **AND** a later poll offers its rows again
+
+#### Scenario: An entry that is not the notice
+- **WHEN** the tree holds an entry of the receipts type whose `details` is an equal object that is not the notice's own, or an entry of another type or kind that holds the notice's own object, or the entry is not on the current branch
+- **THEN** none of them confirms the notice
+
+#### Scenario: The session cannot be read
+- **WHEN** the session manager throws, has no branch to read, or answers with something that is not a list
+- **THEN** nothing is confirmed, no error leaves the event handler, and the notice is dropped when the run settles
 
 ### Requirement: `deepseek` outputs a staged receipts notice only into a running turn
 `deepseek` MUST also drop a staged receipts notice at output unless its native state, read without side effect, is a running turn outside Plan Mode. A notice it drops MUST NOT be marked, and its rows MUST be offered again.

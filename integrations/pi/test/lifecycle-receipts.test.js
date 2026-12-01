@@ -42,27 +42,59 @@ const row = n => ({
 })
 const ids = rows => rows.map(entry => entry.id)
 
-// A Pi that records every send. `confirm` decides when Pi reports a receipts message as output: "inside" (the idle path
-// emits inside the call), "later" (the test calls confirm(), as when Pi appends at the end of the turn), "never", or
-// "throw" (the send itself throws). A delivery is always confirmed on the next microtask, as in lifecycle.test.js.
-function fakePi(confirm) {
+// The session tree of the double: entries with an id and a parent, the current leaf, and `getBranch`, which walks from the leaf to
+// the root and returns the path root first, as Pi does. `reads` counts the calls of `getBranch`.
+function fakeTree() {
+  const tree = { rows: [], leaf: null, reads: 0 }
+  tree.append = row => {
+    const entry = { id: `entry-${tree.rows.length + 1}`, parentId: tree.leaf, ...row }
+    tree.rows.push(entry)
+    tree.leaf = entry.id
+    return entry
+  }
+  tree.getBranch = () => {
+    tree.reads += 1
+    const path = []
+    for (let row = tree.rows.find(item => item.id === tree.leaf); row; row = tree.rows.find(item => item.id === row.parentId)) path.unshift(row)
+    return path
+  }
+  return tree
+}
+
+// A Pi that records every send, and answers a `triggerTurn: false` message as Pi 1.7.0 does (AgentSession.sendCustomMessage). While
+// a run is active (`streaming()`) the message is held: Pi appends it when the turn ends, after the turn_end handlers have run
+// (`turnEnd`), and at the latest just before it emits agent_settled. When no run is active it is appended at once, inside the
+// call. That is the case with the session idle, and also during a compaction, where `isIdle()` is false all the same. Either way
+// no extension event is emitted for it: only the session's own listeners hear of the new entry, so the tree is the only evidence.
+// `append` decides what the tree gets: "state" (all of the above), "never" (Pi takes the message and the entry never lands) or
+// "throw" (the send itself throws). A delivery wakes a run, and Pi's message_start for it reaches the extension on the next
+// microtask, as in lifecycle.test.js.
+function fakePi({ append, streaming, tree }) {
   const handlers = new Map()
   const sent = []
-  const waiting = []
-  function emit(name, ...args) { for (const fn of handlers.get(name) ?? []) fn(...args) }
+  const held = []
+  const land = row => { if (append !== "never") tree.append({ type: "custom_message", ...row }) }
+  const flushHeld = () => { for (const row of held.splice(0)) land(row) }
+  function emit(name, ...args) {
+    if (name === "agent_settled") flushHeld() // a run flushes what it held before it settles
+    for (const fn of handlers.get(name) ?? []) fn(...args)
+  }
   const pi = {
     on(name, fn) { handlers.set(name, [...(handlers.get(name) ?? []), fn]) },
     registerCommand() {},
     sendMessage(payload, options) {
       sent.push({ payload, options })
-      const event = { message: { ...payload, role: "custom" } }
-      if (payload.customType !== RECEIPTS) queueMicrotask(() => emit("message_start", event))
-      else if (confirm === "inside") emit("message_start", event)
-      else if (confirm === "later") waiting.push(event)
-      else if (confirm === "throw") throw new Error("native send refused")
+      if (payload.customType !== RECEIPTS) {
+        queueMicrotask(() => emit("message_start", { message: { ...payload, role: "custom" } }))
+        return
+      }
+      if (append === "throw") throw new Error("native send refused")
+      const row = { customType: payload.customType, content: payload.content, display: payload.display, details: payload.details }
+      if (streaming()) held.push(row)
+      else land(row)
     },
   }
-  return { pi, emit, sent, confirm: () => { for (const event of waiting.splice(0)) emit("message_start", event) } }
+  return { pi, emit, sent, turnEnd: () => { emit("turn_end", { type: "turn_end" }); flushHeld() } }
 }
 
 // One session with a scripted server. `server` is what the worker answers; `log` is every request, in order, across
@@ -70,11 +102,15 @@ function fakePi(confirm) {
 // (`capabilities` is what its first worker names, `rejoinedCapabilities` what a later one does; null names none), and a
 // promise in `server.gates` holds that operation's answer until it resolves. `cancel()` ends a held receipts request, which
 // then answers `refused: CLI_INTERRUPTED` as the worker's does on the signal; `cancels` records every call and what was held.
-// `lease` is the lease tracker's options, and `statuses` every footer text that was set.
+// `lease` is the lease tracker's options, and `statuses` every footer text that was set. `append`, `tree` and `turnEnd()` are the
+// session tree of the Pi double (see `fakePi`); a session starts mid-run (`native.idle` is false), so a receipts message waits for
+// `turnEnd()`, and a test that wants the other path sets `native.compacting` first.
 const RECEIPTS_OPS = new Set(["receipts", "receipts_delivered"])
-async function session({ confirm = "inside", rows = [], toolRoute, capabilities = ["receipts-cancel"], rejoinedCapabilities = capabilities, lease } = {}) {
-  const { pi, emit, sent, confirm: confirmNow } = fakePi(confirm)
-  const native = { idle: false, mode: "tui", plan: false }
+async function session({ append = "state", rows = [], toolRoute, capabilities = ["receipts-cancel"], rejoinedCapabilities = capabilities, lease } = {}) {
+  // A run is active while the session is not idle and not compacting: Pi's `isIdle()` is `!isStreaming && !isCompacting`.
+  const native = { idle: false, mode: "tui", plan: false, compacting: false }
+  const tree = fakeTree()
+  const { pi, emit, sent, turnEnd } = fakePi({ append, streaming: () => !native.idle && !native.compacting, tree })
   const server = { rows, muted: false, receiptsReply: null, markReply: null, delivery: null, fail: {}, heartbeatRefusal: null, gates: {} }
   const log = []
   const cancels = [] // every cancel() call in order: { worker, held } with the receipts operation held then, or null
@@ -90,7 +126,8 @@ async function session({ confirm = "inside", rows = [], toolRoute, capabilities 
     mode: "tui", signal: undefined, isIdle: () => native.idle,
     sessionManager: {
       getSessionId: () => "native-1", getSessionName: () => "synthetic",
-      getEntries: () => [{ type: "custom", customType: "plan-mode", data: { enabled: native.plan } }],
+      getEntries: () => [{ type: "custom", customType: "plan-mode", data: { enabled: native.plan } }, ...tree.rows],
+      getBranch: () => tree.getBranch(),
     },
     ui: { notify: text => notices.push(text), setStatus: (key, text) => statuses.push(text) },
   }
@@ -146,10 +183,11 @@ async function session({ confirm = "inside", rows = [], toolRoute, capabilities 
   await flush()
   emit("input", { source: "interactive" }, ctx)
   const api = {
-    lifecycle, emit, sent, native, server, log, clock, notices, statuses, workers, ctx, cancels,
+    lifecycle, emit, sent, native, server, log, clock, notices, statuses, workers, ctx, cancels, tree,
     // The rejoin timer: the first rejoin waits 2,500 ms (random is fixed at 0). A delivery's handoff timer waits 5,000 ms.
     rejoins: () => timeouts.filter(entry => entry.ms === 2500),
-    confirm: confirmNow,
+    // The turn ends: the turn_end handlers run, and then Pi appends the messages that it held for the run.
+    turnEnd,
     // One poll tick, `seconds` after the last one.
     async tick(seconds = POLL_MS / 1000) { clock.t += seconds * 1000; log.push({ op: "tick" }); await lifecycle.poll() },
     count: op => log.filter(entry => entry.op === op).length,
@@ -202,6 +240,7 @@ test("a feed longer than ten rows is shown ten at a time, oldest first", async (
   await s.tick(0)
   assert.equal(s.receiptSends().length, 1)
   assert.equal(s.receiptSends()[0].payload.content.split("\n").length, 11, "the head and ten rows")
+  s.turnEnd()
   await s.tick()
   assert.deepEqual(s.log.find(entry => entry.op === "receipts_delivered").fields, { receipts: ids(feed.slice(0, 10)) })
   // The server answers with its remaining rows once the mark landed.
@@ -209,6 +248,7 @@ test("a feed longer than ten rows is shown ten at a time, oldest first", async (
   await s.tick()
   assert.equal(s.receiptSends().length, 2)
   assert.equal(s.receiptSends()[1].payload.content.split("\n").length, 3, "the head and two rows")
+  s.turnEnd()
   await s.tick()
   assert.deepEqual(s.log.filter(entry => entry.op === "receipts_delivered").map(entry => entry.fields.receipts), [ids(feed.slice(0, 10)), ids(feed.slice(10))])
 })
@@ -262,20 +302,22 @@ test("at most one poll every five seconds, however often the lifecycle ticks", a
 
 test("only output that Pi confirmed is marked, and with exactly the ids shown", async () => {
   const feed = [row(1), row(2), row(3)]
-  const s = await session({ rows: feed, confirm: "later" })
+  const s = await session({ rows: feed })
   await s.tick(0)
   assert.equal(s.receiptSends().length, 1)
   await s.tick()
   await s.tick()
   assert.equal(s.count("receipts_delivered"), 0, "queued in Pi, not yet output: no mark")
   assert.equal(s.count("receipts"), 1, "and no second poll while one output is queued")
-  // A message of the same type whose details are not this output's object confirms nothing.
-  const forged = { message: { role: "custom", customType: RECEIPTS, content: "x", details: { receipts: 3 } } }
-  s.emit("message_start", forged)
-  s.emit("message_start", { message: { ...s.receiptSends()[0].payload, role: "custom", customType: "agent-chat" } })
+  // An entry of the same type whose details are not this output's object confirms nothing, and no more does this output's own
+  // object in an entry of another type or of another kind.
+  const marker = s.receiptSends()[0].payload.details
+  s.tree.append({ type: "custom_message", customType: RECEIPTS, content: "x", details: { receipts: 3 } })
+  s.tree.append({ type: "custom_message", customType: "agent-chat", content: "x", details: marker })
+  s.tree.append({ type: "custom", customType: RECEIPTS, data: marker, details: marker })
   await s.tick()
-  assert.equal(s.count("receipts_delivered"), 0, "only this output's own marker confirms it")
-  s.confirm()
+  assert.equal(s.count("receipts_delivered"), 0, "only this output's own marker, in its own kind of entry, confirms it")
+  s.turnEnd()
   await s.tick()
   const marks = s.log.filter(entry => entry.op === "receipts_delivered")
   assert.equal(marks.length, 1)
@@ -287,9 +329,9 @@ test("only output that Pi confirmed is marked, and with exactly the ids shown", 
 
 test("a confirmed notice is marked even when the turn has ended: a mark is not a poll", async () => {
   const feed = [row(1)]
-  const s = await session({ rows: feed, confirm: "later" })
+  const s = await session({ rows: feed })
   await s.tick(0)
-  s.confirm()
+  s.turnEnd()
   s.native.idle = true
   await s.tick()
   assert.deepEqual(s.log.filter(entry => entry.op === "receipts_delivered").map(entry => entry.fields), [{ receipts: ids(feed) }])
@@ -298,7 +340,7 @@ test("a confirmed notice is marked even when the turn has ended: a mark is not a
 
 test("output Pi never confirmed is not marked: it is released at the end of the turn and offered again", async () => {
   const feed = [row(1)]
-  const s = await session({ rows: feed, confirm: "never" })
+  const s = await session({ rows: feed, append: "never" })
   await s.tick(0)
   assert.equal(s.receiptSends().length, 1)
   s.emit("agent_settled", { aborted: false })
@@ -309,7 +351,7 @@ test("output Pi never confirmed is not marked: it is released at the end of the 
 })
 
 test("a send that throws is not marked and the row is offered again at the next poll", async () => {
-  const s = await session({ rows: [row(1)], confirm: "throw" })
+  const s = await session({ rows: [row(1)], append: "throw" })
   await s.tick(0)
   assert.equal(s.receiptSends().length, 1)
   await s.tick()
@@ -319,12 +361,207 @@ test("a send that throws is not marked and the row is offered again at the next 
   assert.notEqual(globalThis[Symbol.for("agent-chat.pi.disabled")], true)
 })
 
+// #210: Pi 1.7.0 emits no extension event for a `triggerTurn: false` message, so the session tree is the only evidence that a
+// notice was output. These tests drive the double the way Pi behaves (see `fakePi`): the entry lands at the end of the turn, or at
+// once when no run is active, and nothing is emitted for it.
+const marksOf = s => s.log.filter(entry => entry.op === "receipts_delivered").map(entry => entry.fields)
+
+test("a notice that Pi appends when the turn ends is found in the session tree, and marked at the next pass", async () => {
+  const feed = [row(1), row(2)]
+  const s = await session({ rows: feed })
+  await s.tick(0)
+  assert.equal(s.receiptSends().length, 1)
+  assert.deepEqual(s.tree.rows, [], "a run is active: Pi holds the message, and the tree has no entry yet")
+  await s.tick()
+  await s.tick()
+  assert.deepEqual(marksOf(s), [], "queued in Pi: no mark")
+  assert.equal(s.count("receipts"), 1, "and no second poll while the one output is queued")
+  s.turnEnd()
+  assert.equal(s.tree.rows.length, 1)
+  assert.equal(s.tree.rows[0].details, s.receiptSends()[0].payload.details, "the entry holds this output's own marker object")
+  await s.tick()
+  assert.deepEqual(marksOf(s), [{ receipts: ids(feed) }])
+  await s.tick()
+  await s.tick()
+  assert.equal(marksOf(s).length, 1, "marked once")
+  assert.equal(s.receiptSends().length, 1, "and shown once")
+})
+
+// `isIdle()` is false while a session compacts, but no run is active, so Pi appends the message inside the call. The look that
+// the lifecycle takes right after the send finds it, and what it found stays found: a session that cannot be read afterwards does
+// not take the confirmation back.
+test("a notice that Pi appends at once, as during a compaction, is confirmed when the send returns, and stays confirmed", async () => {
+  const feed = [row(1)]
+  const s = await session({ rows: feed })
+  s.native.compacting = true
+  await s.tick(0)
+  assert.equal(s.receiptSends().length, 1)
+  assert.equal(s.tree.rows.length, 1, "the entry is in the tree when the call returns")
+  assert.equal(s.tree.rows[0].details, s.receiptSends()[0].payload.details)
+  s.ctx.sessionManager.getBranch = () => { throw new Error("unreadable") }
+  await s.tick()
+  assert.deepEqual(marksOf(s), [{ receipts: ids(feed) }])
+  assert.equal(s.receiptSends().length, 1)
+})
+
+test("a notice that Pi appended just before the run settled is confirmed there: it is marked, and not offered again", async () => {
+  const feed = [row(1)]
+  const s = await session({ rows: feed })
+  await s.tick(0)
+  assert.deepEqual(s.tree.rows, [])
+  s.emit("agent_settled", { aborted: false }) // Pi appends what it held for the run, and then settles
+  assert.equal(s.tree.rows.length, 1)
+  s.native.idle = true
+  await s.tick()
+  assert.deepEqual(marksOf(s), [{ receipts: ids(feed) }], "a mark is not a poll: it goes while idle")
+  s.native.idle = false // the next run
+  await s.tick()
+  await s.tick()
+  assert.equal(s.receiptSends().length, 1, "the row was not released at the end of the run, so it is not offered again")
+  assert.equal(marksOf(s).length, 1)
+})
+
+// A session that cannot be read confirms nothing, and nothing throws out of a handler. Each case also has its other leg: once the
+// session can be read, the notice that was offered again is confirmed and marked.
+const unreadable = {
+  "a branch that throws": s => {
+    const manager = s.ctx.sessionManager
+    const { getBranch } = manager
+    manager.getBranch = () => { throw new Error("unreadable") }
+    return () => { manager.getBranch = getBranch }
+  },
+  "a branch that throws a falsy value": s => {
+    const manager = s.ctx.sessionManager
+    const { getBranch } = manager
+    // eslint-disable-next-line no-throw-literal
+    manager.getBranch = () => { throw undefined }
+    return () => { manager.getBranch = getBranch }
+  },
+  "a manager with no getBranch": s => {
+    const manager = s.ctx.sessionManager
+    const { getBranch } = manager
+    delete manager.getBranch
+    return () => { manager.getBranch = getBranch }
+  },
+  "a branch that is not a list": s => {
+    const manager = s.ctx.sessionManager
+    const { getBranch } = manager
+    manager.getBranch = () => ({ some: () => true })
+    return () => { manager.getBranch = getBranch }
+  },
+  "a context whose session manager getter throws": s => {
+    const manager = s.ctx.sessionManager
+    Object.defineProperty(s.ctx, "sessionManager", { configurable: true, get() { throw new Error("stale context") } })
+    return () => Object.defineProperty(s.ctx, "sessionManager", { configurable: true, writable: true, value: manager })
+  },
+}
+for (const [name, spoil] of Object.entries(unreadable)) {
+  test(`${name} confirms nothing: the notice is released at the end of the run and offered again, and a session that reads is then confirmed`, async () => {
+    const feed = [row(1)]
+    const s = await session({ rows: feed })
+    await s.tick(0)
+    const restore = spoil(s)
+    s.turnEnd() // the entry lands, and the lifecycle cannot read it
+    await s.tick()
+    assert.deepEqual(marksOf(s), [], "not confirmed: no mark")
+    assert.doesNotThrow(() => s.emit("agent_settled", { aborted: false }), "nothing throws out of the handler")
+    restore()
+    await s.tick()
+    assert.equal(s.receiptSends().length, 2, "released at the end of the run: the same row is offered again")
+    s.turnEnd()
+    await s.tick()
+    assert.deepEqual(marksOf(s), [{ receipts: ids(feed) }], "and found in the tree once it can be read")
+  })
+}
+
+test("a notice that is not on the current branch is not confirmed, and is confirmed once its branch is current again", async () => {
+  const feed = [row(1)]
+  const s = await session({ rows: feed })
+  const root = s.tree.append({ type: "message", message: { role: "user", content: "synthetic prompt" } })
+  await s.tick(0)
+  s.turnEnd()
+  const notice = s.tree.rows.at(-1)
+  assert.equal(notice.parentId, root.id)
+  s.tree.leaf = root.id // the session moved to an earlier entry: the notice is on a branch that was left
+  await s.tick()
+  assert.deepEqual(marksOf(s), [], "an entry that is not on the current branch is not in the context: it was not shown")
+  s.tree.leaf = notice.id
+  await s.tick()
+  assert.deepEqual(marksOf(s), [{ receipts: ids(feed) }])
+})
+
+// The marker object of the first run stays in the tree. The second run's marker is equal to it and not identical, and only the
+// identical one confirms.
+test("two runs: each notice is confirmed by its own entry, and each is marked once", async () => {
+  const s = await session({ rows: [row(1)] })
+  await s.tick(0)
+  s.emit("agent_settled", { aborted: false }) // run 1: the notice lands before the run settles
+  s.native.idle = true
+  await s.tick()
+  assert.deepEqual(marksOf(s), [{ receipts: [row(1).id] }])
+  s.native.idle = false // run 2
+  s.server.rows = [row(1), row(2)]
+  await s.tick()
+  assert.equal(s.receiptSends().length, 2)
+  const [first, second] = s.receiptSends().map(entry => entry.payload.details)
+  assert.deepEqual(first, second, "the two markers are equal")
+  assert.notEqual(first, second, "and not identical")
+  await s.tick()
+  await s.tick()
+  assert.equal(marksOf(s).length, 1, "the entry of run 1 does not confirm the notice of run 2")
+  s.turnEnd()
+  await s.tick()
+  assert.deepEqual(marksOf(s), [{ receipts: [row(1).id] }, { receipts: [row(2).id] }])
+  await s.tick()
+  await s.tick()
+  assert.equal(marksOf(s).length, 2, "each marked once")
+})
+
+test("the session is read only while a notice is pending", async () => {
+  const s = await session({ rows: [] })
+  await s.tick(0)
+  s.emit("agent_settled", { aborted: false })
+  await s.tick()
+  assert.equal(s.tree.reads, 0, "no notice was sent: nothing was read")
+  s.server.rows = [row(1)]
+  await s.tick()
+  assert.equal(s.receiptSends().length, 1)
+  s.turnEnd()
+  await s.tick()
+  assert.ok(s.tree.reads > 0, "a notice was pending: the tree was read")
+  assert.equal(marksOf(s).length, 1)
+  const reads = s.tree.reads
+  s.emit("agent_settled", { aborted: false })
+  await s.tick()
+  await s.tick()
+  assert.equal(s.tree.reads, reads, "the notice is confirmed and marked: nothing is read any more")
+})
+
+// The offer is made into a turn that runs, and it is checked once more when the answer is in. A session that went idle while the
+// request was in flight gets no notice, so Pi never appends one into an idle session. The one append that Pi makes at once is the
+// one while `isIdle()` is false and no run is active, as during a compaction (see above).
+test("an answer that comes after the run ended sends no notice: nothing is appended into an idle session", async () => {
+  const s = await session({ rows: [row(1)] })
+  let release
+  s.server.gates.receipts = new Promise(resolve => { release = resolve })
+  const poll = s.tick(0)
+  await flush()
+  assert.equal(s.count("receipts"), 1, "the read is in flight")
+  s.native.idle = true // the run ends while the answer is on its way
+  release()
+  await poll
+  assert.deepEqual(s.receiptSends(), [], "no notice was sent")
+  assert.deepEqual(s.tree.rows, [], "so nothing was appended")
+  assert.deepEqual(marksOf(s), [])
+})
+
 test("a mark that did not land keeps its ids and is sent again at the next poll", async () => {
   const feed = [row(1), row(2)]
   const s = await session({ rows: feed })
   const replies = [{ refused: "SERVICE_UNAVAILABLE" }, {}, { delivered: "x" }, null]
   s.server.markReply = fields => replies.length ? replies.shift() : { delivered: fields.receipts }
   await s.tick(0)
+  s.turnEnd()
   for (let attemptNumber = 0; attemptNumber < 5; attemptNumber += 1) await s.tick()
   const marks = s.log.filter(entry => entry.op === "receipts_delivered")
   assert.equal(marks.length, 5, "four that did not land and one that did, one per poll")
@@ -340,6 +577,7 @@ test("a thrown request invalid error on a mark is held and the mark is retried",
   const invalid = () => Object.assign(new Error("CHAT_REQUEST_INVALID"), { code: "CHAT_REQUEST_INVALID", operation: "receipts_delivered" })
   s.server.fail = { receipts_delivered: invalid }
   await s.tick(0)
+  s.turnEnd()
   await s.tick()
   assert.equal(s.count("receipts_delivered"), 1)
   s.server.fail = {}
@@ -354,12 +592,14 @@ test("a row the feed keeps listing is shown once, while it waits for a mark and 
   const s = await session({ rows: feed })
   s.server.markReply = () => ({ refused: "SERVICE_UNAVAILABLE" })
   await s.tick(0)
+  s.turnEnd()
   for (let index = 0; index < 4; index += 1) await s.tick()
   assert.equal(s.receiptSends().length, 1, "listed again while the mark fails: not shown again")
   s.server.markReply = null
   await s.tick()
   s.server.rows = [row(1), row(2)]
   await s.tick()
+  s.turnEnd()
   await s.tick()
   await s.tick()
   assert.equal(s.receiptSends().length, 2, "a new row is shown")
@@ -387,6 +627,7 @@ for (const code of ["SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "REQUEST_UNC
     await s.tick()
     s.server.receiptsReply = null
     await s.tick()
+    s.turnEnd()
     await s.tick()
     await s.tick()
     assert.ok(s.count("receipts") >= 2 && s.count("receipts_delivered") >= 1, "both operations were refused")
@@ -440,6 +681,7 @@ test("a notice is as old as the request that asked for it: an answer read after 
   assert.equal(s.count("receipts"), 2, "the id was never marked: the feed is asked again")
   assert.equal(s.receiptSends().length, 1, "and the same row is shown")
   assert.ok(s.receiptSends()[0].payload.content.includes(feed[0].message_id))
+  s.turnEnd()
   await s.tick()
   assert.deepEqual(s.log.find(entry => entry.op === "receipts_delivered").fields, { receipts: ids(feed) })
 })
@@ -448,7 +690,7 @@ test("a thrown worker error on a receipts request takes the rejoin path, like an
   t.after(() => { delete globalThis[Symbol.for("agent-chat.pi.disabled")] })
   for (const op of ["receipts", "receipts_delivered"]) {
     const s = await session({ rows: [row(1)] })
-    if (op === "receipts_delivered") await s.tick(0)
+    if (op === "receipts_delivered") { await s.tick(0); s.turnEnd() }
     s.server.fail = { [op]: () => Object.assign(new Error("REQUEST_UNCERTAIN"), { code: "REQUEST_UNCERTAIN", operation: op }) }
     await s.tick(op === "receipts" ? 0 : POLL_MS / 1000)
     assert.equal(s.rejoins().length, 1, `${op}: a rejoin is scheduled`)
@@ -460,7 +702,7 @@ test("a thrown fault with no code on a receipts request is held: no rejoin, and 
   t.after(() => { delete globalThis[Symbol.for("agent-chat.pi.disabled")] })
   for (const op of ["receipts", "receipts_delivered"]) {
     const s = await session({ rows: [row(1)] })
-    if (op === "receipts_delivered") await s.tick(0)
+    if (op === "receipts_delivered") { await s.tick(0); s.turnEnd() }
     s.server.fail = { [op]: () => new TypeError("synthetic fault with no code") }
     await s.tick(op === "receipts" ? 0 : POLL_MS / 1000)
     assert.equal(s.workers[0].requests.at(-1).op, op, `${op}: the request was made`)
@@ -482,6 +724,7 @@ test("after a rejoin the unmarked ids are marked through the new instance, and o
   const s = await session({ rows: feed })
   await s.tick(0)
   assert.equal(s.receiptSends().length, 1)
+  s.turnEnd()
   s.server.heartbeatRefusal = "STALE_INSTANCE"
   await s.lifecycle.heartbeat()
   s.server.heartbeatRefusal = null
@@ -515,6 +758,7 @@ async function deliveryRun({ rows, receiptsReply = null, markReply = null, toolR
   capture()
   // A turn runs and receipts are offered, then the turn ends and a delivery comes, then another turn.
   await s.tick(0)
+  s.turnEnd()
   await s.tick()
   capture()
   s.native.idle = true
@@ -580,11 +824,11 @@ test("isolation: every tick asks the delivery questions first, and no receipts r
 })
 
 test("the binding does not depend on receipts: same bytes before, during and after a notice", async () => {
-  const s = await session({ rows: [row(1)], confirm: "later" })
+  const s = await session({ rows: [row(1)] })
   const before = s.lifecycle.binding()
   await s.tick(0)
   const during = s.lifecycle.binding()
-  s.confirm()
+  s.turnEnd()
   await s.tick()
   assert.equal(during, before)
   assert.equal(s.lifecycle.binding(), before)
@@ -597,7 +841,8 @@ test("a tick with a mark waiting sends no feed request: the mark takes it, and t
   const feed = [row(1)]
   const s = await session({ rows: feed })
   s.server.markReply = () => ({ refused: "SERVICE_UNAVAILABLE" }) // the mark does not land
-  await s.tick(0) // the poll shows the notice, and Pi confirms it inside the call
+  await s.tick(0) // the poll shows the notice
+  s.turnEnd() // and Pi appends it when the turn ends
   assert.equal(s.count("receipts"), 1)
   const asked = () => s.count("receipts") + s.count("receipts_delivered")
   for (let attempt = 1; attempt <= 3; attempt += 1) {
@@ -660,9 +905,9 @@ test("a heartbeat that falls due while a receipts read is in flight ends the rea
 
 test("a delivery waits for no receipts mark: the poll that finds a message ends the mark in flight, and delivers it", async () => {
   const feed = [row(1)]
-  const s = await session({ rows: feed, confirm: "later" })
-  await s.tick(0) // the notice is sent, and Pi has not yet reported it as output
-  s.confirm()
+  const s = await session({ rows: feed })
+  await s.tick(0) // the notice is sent, and Pi has not yet appended it
+  s.turnEnd()
   s.native.idle = true // the turn ended: a message can be delivered
   s.server.gates.receipts_delivered = held()
   const first = s.tick() // its poll finds nothing, and the mark that waits is held
@@ -996,9 +1241,9 @@ for (const [name, stop] of [
 // after it, and the mark that was ended is not sent again before the next pass.
 test("when local input ends a stop while a receipts mark is in flight, the mark ends at once and the heartbeat of the resumed state goes right after it", async () => {
   const feed = [row(1)]
-  const s = await session({ rows: feed, confirm: "later" })
-  await s.tick(0) // the notice is sent, and Pi has not yet reported it as output
-  s.confirm()
+  const s = await session({ rows: feed })
+  await s.tick(0) // the notice is sent, and Pi has not yet appended it
+  s.turnEnd()
   s.emit("agent_settled", { aborted: true }) // the turn is aborted: the session is stopped, and the mark waits
   s.server.gates.receipts_delivered = held()
   const start = s.log.length

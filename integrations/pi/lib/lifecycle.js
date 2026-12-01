@@ -29,6 +29,8 @@ const HANDOFF_MS = 5_000
 const CLOSE_WAIT_MS = CLOSE_MS + 1_000
 const DISABLED = Symbol.for("agent-chat.pi.disabled")
 const RECEIPTS_TYPE = "agent-chat-receipts"
+// The custom message that Pi's shipped Plan Mode extension injects before each user prompt while the mode is on.
+const PLAN_CONTEXT_TYPE = "plan-mode-context"
 // What the footer says while no instance serves: the lease lapsed, chat failed closed or the operator turned it off. A
 // blank footer means that chat was never configured.
 const NO_LIVE_INSTANCE = "Agent Chat: no live instance"
@@ -95,12 +97,14 @@ export function createAgentChat(pi, config, {
   let beatSincePoll = false // a heartbeat was sent in this run since the last delivery poll pass: a poll that waits goes before the next one. A run starts with none, and a receipts pass does not end it
   let connecting = null // the one flight of connect(): the wait for the closing workers, the start and the join
   let receiptState = receipts.createReceipts()
-  let pendingReceipts = null // { marker, ids }: sent to Pi, not yet confirmed by message_start
+  let pendingReceipts = null // { marker, ids }: sent to Pi, not yet found in the session tree
   let prompts = 0
   let stopped = true
   let closed = false
   let displayedStatus
   let planSnapshot = null
+  let planContextSeen = false // this runtime saw a message_start of the shipped Plan Mode extension's context message
+  let assistantSeen = false // this runtime saw a message_start of an assistant message that is not the end of a failed run
   const attempts = new Map()
   // The close of every worker that this instance stopped and whose exit has not been seen yet. A replacement joins with the
   // native session id of the instance before it, so no worker starts, and no shutdown returns, while one of them is still
@@ -242,8 +246,20 @@ export function createAgentChat(pi, config, {
     const cacheable = Number.isInteger(count) && (!config.planEntries || typeof leaf === "string")
     if (cacheable && planSnapshot?.count === count && planSnapshot.leaf === leaf) return planSnapshot.enabled
     const entry = manager?.getEntries?.().findLast(row => row.type === "custom" && row.customType === "plan-mode")
-    let enabled = entry ? entry.data?.enabled : pi.getFlag?.("plan") === true
-    if (typeof enabled !== "boolean") throw new Error("Unrecognized Plan Mode state")
+    // The shipped extension writes its entry only when the mode is toggled, so a start with `--plan` leaves none. The extension
+    // then injects a `plan-mode-context` message before each user prompt while the mode is on, and the first one that this runtime
+    // sees (the message_start listener below) is the sign. `pi.getFlag("plan")` is no source: Pi answers it only for a flag that
+    // the same extension registered, and this package registers none. An entry wins over the sign, whichever way it says.
+    // With neither, the mode is known not to be on only once an assistant message has started. Until then the answer is null,
+    // not false, and chatState says unknown: a prompt that Pi never starts leaves the mode unknown. A run of Pi 1.7.0 emits the
+    // message_start of each message that it begins with, the context message included, before that of its first assistant message.
+    // A run that fails while Pi handles an event of an earlier message (a failed write of the user's message) ends with an
+    // assistant message that can come before the context message. Its stop reason is `error` or `aborted`, so it says nothing.
+    let enabled
+    if (entry) {
+      enabled = entry.data?.enabled
+      if (typeof enabled !== "boolean") throw new Error("Unrecognized Plan Mode state")
+    } else enabled = planContextSeen ? true : assistantSeen ? false : null
     if (config.planEntries) {
       let branch
       try { branch = manager.getBranch() } catch { branch = null }
@@ -262,8 +278,10 @@ export function createAgentChat(pi, config, {
   function chatState() {
     if (disabled()) return "offline"
     try {
-      if (planMode()) return "plan"
+      const plan = planMode()
+      if (plan) return "plan"
       if (stopped) return "stopped"
+      if (plan === null) return "unknown"
       if (!context || context.mode !== "tui" || prompts || context.signal?.aborted) return "unknown"
       const idle = context.isIdle()
       if (typeof idle !== "boolean") return "unknown"
@@ -446,6 +464,7 @@ export function createAgentChat(pi, config, {
   async function receiptsPass(record) {
     try {
       if (!cancelsReceipts(joined) || !receipts.due(receiptState, now())) return
+      confirmReceipts() // a notice that Pi appended since the last pass is shown from here, so a pending one never hides a mark
       if (receipts.toMark(receiptState).length > 0) {
         receiptState = receipts.polled(receiptState, now())
         await markReceipts(record)
@@ -493,16 +512,39 @@ export function createAgentChat(pi, config, {
     // Pi is given the message in this pass, so this is the one place to check the notice again. One older than a cadence is
     // dropped before it is issued: its ids stay unmarked, and a later poll offers them again.
     if (!receipts.showable(receiptState, askedAt, now())) return
-    // Object identity binds the confirmation to this one output, as for a delivery. `triggerTurn: false` never starts a turn:
-    // Pi (1.5.0 and 1.5.2, sendCustomMessage) appends the message once the running turn's tool results are in, or at once when
-    // no turn runs, and emits message_start with this same details object. The state is set before the call because the
-    // idle path emits inside it.
+    // Object identity binds the confirmation to this one output, as for a delivery. `triggerTurn: false` never starts a turn.
+    // Pi (1.7.0, sendCustomMessage) appends the entry at once when no run is active, and otherwise once the running turn's tool
+    // results are in. It emits no message_start for it, so the confirmation is the entry in the session tree, which holds this
+    // same details object (`confirmReceipts`). The one look here finds the entry that was appended at once.
     const marker = Object.freeze({ receipts: notice.ids.length })
     pendingReceipts = { marker, ids: notice.ids }
     receiptState = receipts.issued(receiptState, notice.ids)
     try {
       pi.sendMessage({ customType: RECEIPTS_TYPE, content: notice.text, display: true, details: marker }, { triggerTurn: false })
+      confirmReceipts()
     } catch { dropReceipts() }
+  }
+
+  // Whether Pi's session tree holds this notice. Pi tells extensions nothing of a `triggerTurn: false` message: only the
+  // session's own listeners hear of its entry (1.7.0). So the tree is the evidence: a `custom_message` entry of the receipts type
+  // on the current branch whose `details` is this notice's own marker object. A context or a session manager that throws, or that
+  // has no branch to read, holds nothing: the notice is then not confirmed, and the caller still releases it at the end of the run.
+  function inSession(pending) {
+    try {
+      const branch = context.sessionManager.getBranch()
+      return Array.isArray(branch) && branch.some(entry =>
+        entry?.type === "custom_message" && entry.customType === RECEIPTS_TYPE && entry.details === pending.marker)
+    } catch { return false }
+  }
+
+  // Moves the pending notice to confirmed once the tree holds it: the mark follows at the next receipts pass. It reads the tree
+  // only while a notice is pending, and it never throws.
+  function confirmReceipts() {
+    const pending = pendingReceipts
+    if (!pending || !inSession(pending)) return false
+    pendingReceipts = null
+    receiptState = receipts.confirmed(receiptState, pending.ids)
+    return true
   }
 
   // Output that Pi did not confirm is not marked, and may be offered again: a duplicate notice is data, a lost one is not.
@@ -680,6 +722,8 @@ export function createAgentChat(pi, config, {
   pi.on("session_start", (_event, ctx) => {
     if (closed) return
     stopped = true
+    planContextSeen = false
+    assistantSeen = false
     planSnapshot = null
     bind(ctx)
     // The off latch outlives the extension instance that set it. A replaced runtime (`/new`, `/resume`, `/fork`,
@@ -730,17 +774,24 @@ export function createAgentChat(pi, config, {
     if (pendingNative && message?.role === "custom" && message.customType === "agent-chat" &&
         message.details === pendingNative.marker) finishNative("handed", null)
   })
-  // A receipts message is confirmed by the same event as a delivery, and by its own marker object. A separate listener, so
-  // the delivery's listener above stays as it is. The mark follows at the next receipts pass.
+  // A start with `--plan` leaves no `plan-mode` entry, and Pi starts the run with this message in front of the first prompt (see
+  // `planMode`). It is never unset here: the extension leaves the mode only through an entry, which wins over it. The first
+  // assistant message that is not the end of a failed run says that no such message is due. Neither flag is set by a
+  // message of another kind, and each is only ever set, so the cached state is dropped at the one change.
   pi.on("message_start", event => {
     const message = event?.message
-    const pending = pendingReceipts
-    if (pending && message?.role === "custom" && message.customType === RECEIPTS_TYPE && message.details === pending.marker) {
-      pendingReceipts = null
-      receiptState = receipts.confirmed(receiptState, pending.ids)
+    if (!planContextSeen && message?.role === "custom" && message.customType === PLAN_CONTEXT_TYPE) {
+      planContextSeen = true
+      planSnapshot = null
+    }
+    if (!assistantSeen && message?.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted") {
+      assistantSeen = true
+      planSnapshot = null
     }
   })
-  pi.on("agent_settled", dropReceipts)
+  // Pi appends every message that it held for a run before it emits agent_settled (1.7.0), so a notice that the tree does not hold
+  // now never will be: it is released, and a later poll offers it again.
+  pi.on("agent_settled", () => { if (!confirmReceipts()) dropReceipts() })
   pi.on("before_agent_start", event => {
     const content = bindingText()
     const sections = event?.systemPromptOptions?.sections

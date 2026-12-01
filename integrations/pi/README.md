@@ -79,8 +79,24 @@ Create a private directory and a `0600` JSON file outside the repository:
 ### Plan Mode from other extensions
 
 Without `planEntries`, Plan Mode is the `plan-mode` custom entry of Pi's shipped
-extension (`data.enabled`) or the `--plan` flag, and nothing below applies. An
-extension that records its own planning phase in its own custom entries can be
+extension (`data.enabled`), and nothing below applies. In Pi 1.7.0 a start with
+`--plan` writes no such entry. The shipped extension then puts a `plan-mode-context`
+message in front of each user prompt, and the package reports Plan Mode once this
+runtime has seen one of them. With neither an entry nor that message, Plan Mode is
+known to be off only after the first assistant message of this runtime: a run of
+Pi 1.7.0 emits the messages that it starts with, the context message included,
+before its first assistant message. An assistant message that ends a failed run
+(its stop reason is `error` or `aborted`) does not count, because such a run can
+end before the context message.
+Until then the state is `unknown`, so nothing is claimed or steered, and the
+footer says `paused`. Until the first prompt the
+presence says `stopped`, not Plan Mode. An entry wins over the message and over the
+assistant message, and a `data.enabled` that is not a boolean makes the state
+`unknown`. The package does not read the `--plan` flag: Pi 1.7.0 answers
+`pi.getFlag` only for a flag that the asking extension registered, and this package
+registers none.
+
+An extension that records its own planning phase in its own custom entries can be
 named in `planEntries`, so that a session in that phase is reported as `plan`:
 no claim, no steering, `plan_mode: true` in the heartbeat. The package never
 learns an extension's name or format, only what the file says:
@@ -239,9 +255,15 @@ fits on `cli` fits on every route.
   says the session is not muted: an idle, stopped, Plan Mode, unknown or muted
   session leaves them on the server. An answer that is read more than 5 seconds
   after its request was written, as after a suspend, is dropped before Pi gets
-  it, and a later poll offers its rows again. After Pi's `message_start` carries the
-  message's own marker object, the next pass marks exactly those ids delivered;
-  a refused or failed mark is sent again at the next pass. A pass sends one
+  it, and a later poll offers its rows again. Pi 1.7.0 emits no `message_start` for a
+  `triggerTurn: false` message, so the confirmation is the session tree: a
+  `custom_message` entry of that type on the current branch whose `details` is the
+  message's own marker object. The package looks for it right after the send, at the
+  start of each receipts pass and when the run settles, and the next pass after it
+  finds the entry marks exactly those ids delivered. A notice that the tree does not
+  hold when the run settles, a tree that cannot be read included, is not marked, and
+  a later poll offers its rows again. A refused or failed mark is sent again at the
+  next pass. A pass sends one
   request, the mark that waits or else the poll, so a mark that keeps failing
   holds the poll. The pass runs after the delivery poll, so receipts never
   change the bytes of a delivery, a heartbeat or the binding. It gives way: a
@@ -361,10 +383,25 @@ Limits:
 
 ## Limitations
 
-- Plan Mode detection follows the `plan-mode` state recorded by Pi's shipped
-  example extension, including its startup flag, and the entries that
-  `planEntries` names. A planning extension that does neither is not seen: use
+- Plan Mode detection follows the `plan-mode` entry of Pi's shipped example
+  extension, the `plan-mode-context` message that the extension puts in front of a
+  user prompt after a start with `--plan`, and the entries that `planEntries`
+  names. A planning extension that does none of these is not seen: use
   `/agent-chat-off` for it.
+- A prompt that Pi never starts leaves the session `unknown` until the next run
+  reaches the model. With no `plan-mode` entry and no `plan-mode-context` message,
+  the mode is known only from the first assistant message of the runtime. Pi 1.7.0
+  runs the input handlers of other extensions and its model and credential check
+  before it starts a run, and an input that a handler takes, or a check that throws,
+  starts none. The session then reads `unknown` and nothing is claimed. A new
+  runtime (`/reload`, `/new`, `/resume`, `/fork`) is `unknown` again from its first
+  input until its first assistant message. A `plan-mode` entry, which a toggle of
+  the shipped extension writes, makes the mode known at once.
+- The first assistant message is a weaker sign than the context message. The shipped
+  extension adds that message only to a run that a user prompt starts (its example
+  in Pi 1.7.0), so an assistant message of a run that a custom message starts, before
+  the first prompt of a start with `--plan`, makes Plan Mode look off. The context
+  message of the next prompt corrects the state.
 - A wall clock that is set forward shows `no live instance` early, by as much as it was set
   forward. That error is on the safe side, and the next confirmed heartbeat restores the text.
 - The lease footer, the replacement contract and the tree and compaction events have run only
@@ -372,11 +409,12 @@ Limits:
 - Claims wait during compaction and branch summarization because `ctx.isIdle()` is false then
   in Pi 1.5.2's implementation. Pi's documentation promises it only for agent runs and
   retries, so a contract test with a double pins the behaviour here and Pi does not.
-- Sender receipts have run only against a harness double. The mark waits for
-  `message_start` with the message's marker, as the Pi 1.5.2 source emits it for
-  a `triggerTurn: false` message; no live Pi run has shown it. If a release did
-  not emit it, the receipts would be shown again in each later turn and never
-  marked.
+- The receipts confirmation from the session tree has run only against a harness
+  double. A live run on Pi 1.7.0 showed that the earlier confirmation, a
+  `message_start` for the notice, never came: Pi emits no extension event for a
+  `triggerTurn: false` message, so the notice was never marked and was shown again
+  in each later turn ([issue #210](https://github.com/mikomiel/agent-chat/issues/210)).
+  The tree check follows the Pi 1.7.0 source, and no live Pi run has shown it.
 - A receipts request is the last of the worker's requests: it goes only when
   neither a heartbeat nor a delivery poll is due, and a due heartbeat or a poll
   ends one that is in flight. In any streak of heartbeats or polls that keep
@@ -387,7 +425,7 @@ Limits:
   receipt while its message is retained and the session can still read its room.
 - Pi holds a `triggerTurn: false` message while a run is active and appends it
   at the end of the running turn, after the assistant message and every tool
-  result, or when the run ends if that comes first (the Pi 1.5.0 and 1.5.2
+  result, or when the run ends if that comes first (the Pi 1.5.0, 1.5.2 and 1.7.0
   source). The mute window of a receipts notice therefore extends to the end of
   that turn, tool calls that have not started included: a session muted in that
   time still gets the notice, and the extension cannot withdraw it.
@@ -427,8 +465,14 @@ two turn rules, which are read off the request trace alone), the replacement of 
 for each `session_start` reason (a
 reload during a rejoin, a close that never comes, calls whose waits end at different times,
 a disconnect that no later connect undoes and a delivery whose hand-off is held when the
-instance ends, in the first drive of a join too, included), tree navigation and compaction, and sender
-receipts: the offer rules, the confirmation and the mark,
+instance ends, in the first drive of a join too, included), tree navigation and compaction, Plan Mode (the
+shipped extension's entry, and its `plan-mode-context` message after a start with `--plan`: the sign, an entry that
+wins over it, a new session without it, and no read of `pi.getFlag`; and the mode that is not known until the first
+assistant message: an input that starts no run, every message of a start with `--plan`, a reload, and `stopped` before
+`unknown`), and sender
+receipts: the offer rules, the confirmation from the session tree (an entry appended at once, at the end of
+the turn or just before the run settles, never appended, a tree that cannot be read, another branch, and two runs
+whose markers are equal and not identical) and the mark,
 one request per pass, that a receipts request gives way (to a due heartbeat and to a poll,
 a stop or an abort included, and not to an entry that finds the state confirmed), goes last and does not give back the
 heartbeat's turn, and
