@@ -476,6 +476,8 @@ def answer(value):
     shown = subprocess.run(["jq", "-r", expression], input=json.dumps(value), text=True, capture_output=True)
     sys.stderr.write(shown.stderr)
     sys.stdout.write(shown.stdout)
+    if release:
+        release.update(state["after"].pop(path, {}))
     finish(shown.returncode)
 
 
@@ -568,7 +570,7 @@ class ReleaseRun:
         (directory / "assets" / "unchecked.txt").write_text("x", encoding="utf-8")
         tag = {"type": "commit", "sha": RELEASE_COMMIT}
         self.set(release=DRAFT, tag=tag, rulesets=[RULESET], calls=[])
-        self.set(next_id=100, broken_upload=None, unreadable=[], race={})
+        self.set(next_id=100, broken_upload=None, unreadable=[], race={}, after={})
 
     def state(self) -> dict:
         return read_json(self.bin / "state.json")
@@ -648,6 +650,25 @@ def test_no_step_writes_to_another_release(tmp_path: Path, release: dict | None)
     assert run.run(ATTACH) != 0
     assert run.run(PUBLISH) != 0
     assert run.wrote() == set()
+
+
+@needs_jq
+@pytest.mark.parametrize(
+    ("read", "written"),
+    [("repos/o/r/releases/7/assets?per_page=100", set()), ("repos/o/r/releases/7", {"DELETE", "POST"})],
+    ids=["after the list", "after the check"],
+)
+def test_an_edit_between_the_reads_loses_no_unchecked_asset(tmp_path: Path, read: str, written: set) -> None:
+    """Another writer gives the draft another tag and other assets right after one of the two reads."""
+    run = ReleaseRun(tmp_path)
+    foreign = {"id": 90, "name": "foreign.tgz", "text": "x"}
+    edited = {"tag_name": "v1.2.4", "assets": [*attached({"old.tgz": "x"}), foreign]}
+    run.set(release={**DRAFT, "assets": attached({"old.tgz": "x"})}, after={read: edited})
+    run.run(ATTACH)
+    assert run.wrote() == written
+    assert foreign in run.state()["release"]["assets"]
+    assert run.run(PUBLISH) != 0
+    assert not run.edited()
 
 
 @needs_jq

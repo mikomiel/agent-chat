@@ -113,6 +113,8 @@ jobs:
       # not uploaded. Every write names the release by its checked id, so a
       # draft that another writer puts at the tag receives nothing. The draft is
       # emptied first: a re-run then replaces what a broken upload left behind.
+      # The assets are listed before the draft is checked, so only an asset that
+      # was there when the draft passed is deleted.
       - name: Attach the assets to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -124,9 +126,9 @@ jobs:
           [[ "$RELEASE_ID" =~ ^[0-9]+$ ]] || fail "The release id is not a number."
           repo="repos/$GITHUB_REPOSITORY"
           release="$repo/releases/$RELEASE_ID"
+          old=$(gh api --paginate "$release/assets?per_page=100" --jq '.[].id')
           state=$(gh api "$release" --jq '"\(.draft) \(.tag_name) \(.target_commitish)"')
           [ "$state" = "true $RELEASE_TAG $GITHUB_SHA" ] || fail "Release $RELEASE_ID is not the draft of $RELEASE_TAG at $GITHUB_SHA."
-          old=$(gh api --paginate "$release/assets?per_page=100" --jq '.[].id')
           for id in $old; do
             gh api --method DELETE "$repo/releases/assets/$id" --silent
           done

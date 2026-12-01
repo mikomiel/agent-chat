@@ -197,12 +197,12 @@ cannot pick up a fix from `main`:
   version. The tag stays and its version is not used again.
 - The release is published: it is final, and a re-run of `release-integrations`
   changes nothing. Approve the PyPI upload only after `publish-release` ended. If
-  it failed after the publication, first compare the tag with the release commit
-  and the assets with the `integration-assets` artifact of the run's `pack` job;
-  when one differs, reject the upload and release the next version. If the `build`
-  job of `publish.yml` failed, there is no upload to approve: re-run it when the
-  cause is transient, and release the next version when the fix needs another
-  commit.
+  it failed after the publication, first compare the tag and the target commit of
+  the release with the commit of that run, and the assets with the
+  `integration-assets` artifact of its `pack` job; when one differs, reject the
+  upload and release the next version. If the `build` job of `publish.yml` failed,
+  there is no upload to approve: re-run it when the cause is transient, and release
+  the next version when the fix needs another commit.
 
 Run the script over a `uv build` output directory to check the sdist and the
 wheel as well:
