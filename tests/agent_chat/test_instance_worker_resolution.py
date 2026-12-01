@@ -488,11 +488,13 @@ def test_an_alarm_while_marking_the_record_live_ends_the_join_before_any_request
     origin = f"http://127.0.0.1:{server.port}"
     prepare_instance(directory, "late-native", boot_id, server_origin=origin)
     real = os.utime
+    looked_up: list[Any] = []
 
     def alarm_in_utime(*args: Any, **kwargs: Any) -> None:
         raise client.Interrupted("worker interrupted")
 
     monkeypatch.setattr(os, "utime", alarm_in_utime)
+    monkeypatch.setattr(instance_client, "resolve_origin", lambda *args, **kwargs: looked_up.append(args))
     with pytest.raises(client.Interrupted):
         instance_client.join_instance(
             directory,
@@ -505,7 +507,7 @@ def test_an_alarm_while_marking_the_record_live_ends_the_join_before_any_request
             resolve_by=time.monotonic() + 60,
         )
     monkeypatch.setattr(os, "utime", real)
-    assert server.hosts == []  # no registration was sent
+    assert looked_up == [] and server.hosts == []  # no lookup was started, and no registration was sent
 
 
 def test_an_alarm_in_the_record_step_ends_the_join_and_keeps_the_earlier_record(

@@ -177,13 +177,12 @@ the container exits. A join that sends
 nothing, because the lookup fails or no address accepts a connection, fails
 with `TRANSPORT_UNAVAILABLE`. Its record stays, for a retry of the same boot or
 for the next start's stale sweep. A join that reuses a saved record marks it
-live under a lock, before the lookup. The sweep removes a record only under an
-exclusive lock, after it checked the age and the identity of the file again, so
-a record that a join has just adopted is not removed as an old one. A sweep
-that cannot take the lock, for example on a file system without BSD locks,
-removes nothing there. A process of an earlier release takes no lock, so this
-holds only when every process that uses the directory runs this release. An
-IP-literal origin
+live under a shared lock, before the lookup, and a join that cannot lock or mark
+it fails. The sweep removes a record only under an exclusive lock, after it
+checked the age and the identity of the file again, so a record that a join has
+just adopted is not removed as an old one. A record that the sweep cannot lock
+stays. A process of an earlier release takes no lock, so this holds only when
+every process that uses the directory runs this release. An IP-literal origin
 is not resolved. Every
 later request of that
 binding connects only to the addresses found at join, in the resolver's order,

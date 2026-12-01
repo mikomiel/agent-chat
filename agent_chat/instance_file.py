@@ -1,6 +1,5 @@
 """Persist one process's secret and destination; readers never rotate or discover it."""
 
-import errno
 import fcntl
 import json
 import os
@@ -20,8 +19,6 @@ SWEEP_STALE_SECONDS = 3600
 SWEEP_NAMES = 200
 # A retry whose record a sweep removed while it waited for the lock creates the record again, this many times at most.
 ADOPT_TRIES = 3
-# What flock reports on a file system without BSD locks. The sweep cannot lock a file there either, so it leaves it.
-_NO_LOCKS = frozenset({errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS, errno.EINVAL})
 
 
 @dataclass(frozen=True)
@@ -34,10 +31,13 @@ class InstanceSecret:
 
 def _directory(directory: Path) -> int:
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    info = os.fstat(fd)
-    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ChatError("BINDING_FILE_UNSAFE")
+    except BaseException:
         os.close(fd)
-        raise ChatError("BINDING_FILE_UNSAFE")
+        raise
     return fd
 
 
@@ -138,29 +138,20 @@ def _adopt(directory_fd: int, name: str, native_session_id: str, server_origin: 
     A sweep removes a record only under an exclusive lock, so the shared lock held here keeps it off the record
     while this checks it and marks it. The wait is short: a sweep holds its lock for one stat and one unlink, and
     the worker's alarm bounds it. The record is marked only when this accepts it, so a refused record never looks live.
+    A lock or a mark that fails ends the adoption: without both, a sweep could still remove the record.
     """
     try:
         fd = _open(directory_fd, name)
     except FileNotFoundError:
         return None
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_SH)
-        except OSError as error:
-            if error.errno not in _NO_LOCKS:
-                raise  # the worker's alarm too: it is a TimeoutError without an errno
-            # no locks on this file system: the sweep cannot take one either, so it never removes a record here
+        fcntl.flock(fd, fcntl.LOCK_SH)
         if not _names(directory_fd, name, os.fstat(fd)):
             return None
         record = _record(fd, name, sync=True)
         if record.native_session_id != native_session_id or record.server_origin != server_origin:
             raise ChatError("BINDING_FILE_CONFLICT")
-        try:
-            os.utime(fd)
-        except TimeoutError:
-            raise  # the alarm ends the join: nothing is looked up or registered once the deadline has passed
-        except OSError:
-            pass  # best effort, like `touch_instance`: the next heartbeat marks the record
+        os.utime(fd)
         return record
     finally:
         os.close(fd)
@@ -246,8 +237,8 @@ def sweep_stale(directory: Path, own: UUID) -> int:
     Local only: it reads names and mtimes, never a record's content or token. A live session touches its
     file at every heartbeat without a lock, because one silent for an hour has a lapsed lease and rejoins with
     a new file. A file goes only under an exclusive lock, once its age and its name are checked again under that
-    lock. A join that adopts the record holds the lock shared, so the sweep leaves it, and a file system without
-    locks is never swept.
+    lock. A join that adopts the record holds the lock shared, so the sweep leaves it, as it leaves a file that it
+    cannot lock.
     At most SWEEP_NAMES names are examined; every OSError leaves the file, and a failed listing or close
     ends the sweep with the count so far.
     """
@@ -267,7 +258,7 @@ def sweep_stale(directory: Path, own: UUID) -> int:
                     continue  # a fresh or foreign name is never opened or locked
                 fd = _open(directory_fd, name)
                 try:
-                    # raises while a join holds the record, and where there are no locks: the record stays
+                    # raises while a join holds the record, and when the lock itself fails: the record stays
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     held = os.fstat(fd)
                     if stat.S_ISREG(held.st_mode) and held.st_mtime < cutoff and _names(directory_fd, name, held):

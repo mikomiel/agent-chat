@@ -385,7 +385,7 @@ The adapter MUST join only when `enabled` is true and the harness is `pi`, `code
 - **AND** an earlier binding file stays on disk, and the server's 90-second lease ends any live instance
 
 ### Requirement: A stale sweep removes a record only under an exclusive lock
-A sweep of the binding directory MUST remove a `<boot_id>.json` file of another instance only when nobody has touched it for 3600 seconds, and only under an exclusive lock, after it checked again under that lock that the file is still that old and still has its name. A join that adopts a saved record MUST hold a shared lock on it while it checks the record, where the file system has locks, and MUST mark the record live only when it accepts it.
+A sweep of the binding directory MUST remove a `<boot_id>.json` file of another instance only when nobody has touched it for 3600 seconds, and only under an exclusive lock, after it checked again under that lock that the file is still that old and still has its name. A join that adopts a saved record MUST hold a shared lock on it while it checks the record and marks it live, MUST mark it only when it accepts it, and MUST fail when the lock or the mark fails. A process of an earlier release takes no lock, so the rule holds when every process that uses the directory has it.
 
 #### Scenario: A retry adopts a record that a sweep has checked
 - **WHEN** a sweep has found a record older than 3600 seconds, and a retry of the same boot adopts the record before the sweep locks it
@@ -398,9 +398,12 @@ A sweep of the binding directory MUST remove a `<boot_id>.json` file of another 
 - **AND** it fails with `BINDING_FILE_CONFLICT` if the record is removed or replaced again at each of 3 tries
 
 #### Scenario: A locked record is left
-- **WHEN** another process holds a lock on an old record, or the file system has no locks
+- **WHEN** another process holds a lock on an old record, or the sweep's own lock fails
 - **THEN** the sweep leaves the record
-- **AND** a retry of the same boot on a file system without locks adopts the record without a lock
+
+#### Scenario: A record that cannot be locked or marked is not adopted
+- **WHEN** a retry finds a saved record and its shared lock or the mark fails
+- **THEN** the join fails before it looks the host up or sends a request, and the record stays
 
 #### Scenario: A refused record is not marked live
 - **WHEN** a retry finds a record that names another native session or server origin, or that is unsafe or invalid

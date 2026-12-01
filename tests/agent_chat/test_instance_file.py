@@ -514,60 +514,63 @@ def test_a_refused_adoption_neither_marks_the_record_live_nor_leaves_a_descripto
     assert _descriptors(tmp_path) == before
 
 
-NO_LOCKS = sorted({errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS, errno.EINVAL})
-
-
-@pytest.mark.parametrize("code", NO_LOCKS, ids=errno.errorcode.get)
-def test_a_file_system_without_locks_still_lets_a_retry_adopt_its_record(tmp_path, monkeypatch, code):
-    """Fails on bcbf962 at the mark: the sweep cannot lock such a file either, so the retry goes on without a lock."""
-    boot, path = _stale_record(tmp_path)
-    token, before = _token(path), _descriptors(tmp_path)
-
-    def no_locks(_fd, _operation):
-        raise OSError(code, os.strerror(code))
-
-    monkeypatch.setattr(fcntl, "flock", no_locks)
-    assert prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN).token == token
-    assert _live(path) and _descriptors(tmp_path) == before
-    _age(path, 2 * instance_file.SWEEP_STALE_SECONDS)
-    assert instance_file.sweep_stale(tmp_path, uuid4()) == 0 and path.exists()  # its own lock fails the same way
-
-
+@pytest.mark.parametrize("module", [fcntl, os], ids=["lock", "mark"])
 @pytest.mark.parametrize(
-    ("module", "attribute", "error"),
+    "error",
     [
-        (fcntl, "flock", TimeoutError("worker interrupted")),
-        (fcntl, "flock", OSError(errno.EIO, "synthetic lock failure")),
-        (os, "utime", TimeoutError("worker interrupted")),
+        TimeoutError("worker interrupted"),
+        OSError(errno.ENOLCK, "no memory for a lock"),
+        OSError(errno.EROFS, "read-only file system"),
     ],
-    ids=["alarm-in-the-lock", "another-lock-failure", "alarm-in-the-mark"],
+    ids=["alarm", "ENOLCK", "EROFS"],
 )
-def test_a_lock_failure_or_the_alarm_ends_the_adoption_and_leaves_the_record_as_it_was(
-    tmp_path, monkeypatch, module, attribute, error
+def test_an_adoption_that_cannot_lock_or_mark_the_record_fails_and_leaves_it_as_it_was(
+    tmp_path, monkeypatch, module, error
 ):
-    """Fails on bcbf962: the adoption took no lock and marked nothing, so there was no step for these to end."""
+    """Fails on bcbf962: the adoption took no lock and marked nothing, so there was no step for these to end.
+
+    ENOLCK says that the kernel had no memory for this lock, not that the file system has none: a sweep can take its
+    own a moment later. The alarm is a TimeoutError without an errno.
+    """
     boot, path = _stale_record(tmp_path)
     mtime, before = path.stat().st_mtime_ns, _descriptors(tmp_path)
 
     def fail(*_args, **_kwargs):
         raise error
 
-    monkeypatch.setattr(module, attribute, fail)
-    with pytest.raises(OSError) as raised:
-        prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
-    assert raised.value is error  # nothing wrapped it, and nothing swallowed it as a failed mark
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "flock" if module is fcntl else "utime", fail)
+        with pytest.raises(OSError) as raised:
+            prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    assert raised.value is error  # nothing wrapped it
     assert path.stat().st_mtime_ns == mtime and _descriptors(tmp_path) == before
 
 
-def test_a_failed_mark_does_not_fail_the_adoption(tmp_path, monkeypatch):
-    boot, path = _stale_record(tmp_path)
-    token = _token(path)
+def test_the_sweep_leaves_a_record_that_it_cannot_lock(tmp_path, monkeypatch):
+    _boot, path = _stale_record(tmp_path)
+    before = _descriptors(tmp_path)
 
-    def read_only(*_args, **_kwargs):
-        raise OSError(errno.EROFS, "read-only file system")
+    def fail(_fd, _operation):
+        raise OSError(errno.ENOLCK, "no memory for a lock")
 
-    monkeypatch.setattr(os, "utime", read_only)
-    assert prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN).token == token
+    monkeypatch.setattr(fcntl, "flock", fail)
+    assert instance_file.sweep_stale(tmp_path, uuid4()) == 0 and path.exists()
+    assert _descriptors(tmp_path) == before
+
+
+def test_an_alarm_in_the_directory_check_leaves_no_descriptor(tmp_path, monkeypatch):
+    """Fails on bcbf962: the directory was opened before the check that the alarm interrupts, and stayed open."""
+    boot, _path = _stale_record(tmp_path)
+    before = _descriptors(tmp_path)
+
+    def alarm(_fd):
+        raise TimeoutError("worker interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fstat", alarm)
+        with pytest.raises(TimeoutError):
+            prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    assert _descriptors(tmp_path) == before
 
 
 def test_a_record_that_changes_on_every_try_ends_as_a_conflict(tmp_path, monkeypatch):
