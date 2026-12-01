@@ -208,7 +208,7 @@ cannot pick up a fix from `main`:
   pull request has the label `autorelease: tagged`, and fix them in the next
   version. The tag stays and its version is not used again.
 - The release is published: GitHub locks its tag and its assets, and a re-run of
-  `release-integrations` changes nothing. Approve the PyPI upload when
+  `release-integrations` changes nothing in it. Approve the PyPI upload when
   `publish-release` ended green and that release is still on the releases page. When
   the job failed after the publication, first compare the tag and the target commit
   of the release with the commit of that run, and the assets with the

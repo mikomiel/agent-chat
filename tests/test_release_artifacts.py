@@ -449,7 +449,7 @@ def test_the_job_that_may_write_runs_no_repository_code() -> None:
 
 
 # A stand-in for ``gh``: one release, one tag and the rulesets in a JSON file. It answers only the calls the two
-# scripts make, all bound to that release by id, and evaluates their ``--jq`` expressions with the real ``jq``. Like
+# scripts make, and evaluates their ``--jq`` expressions with the real ``jq``. Like
 # the API it leaves a started asset behind when an upload breaks, refuses a second asset of the same name, and drops
 # the tag of a release when an edit does not name it.
 FAKE_GH = """

@@ -443,7 +443,7 @@ def test_publish_builds_the_release_tag_and_publishes_only_what_was_built() -> N
     ids=["the release commit", "another commit", "a branch", "none"],
 )
 def test_publish_builds_only_the_commit_the_release_was_made_for(target: str, code: int) -> None:
-    """A tag that moved, or a release whose target is a branch, stops before the checkout."""
+    """A release whose target is not the event's commit stops before the checkout."""
     step = workflow("publish.yml")["jobs"]["build"]["steps"][0]
     result = subprocess.run(
         ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],

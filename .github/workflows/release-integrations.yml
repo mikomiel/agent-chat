@@ -124,11 +124,12 @@ jobs:
           path: assets/
       # Only the checked set: the tarballs (each one checked, an unexpected one
       # fails the pack job) and SHA256SUMS. Any other file left in assets/ is
-      # not uploaded. Every write names the release by its checked id, so a
-      # draft that another writer puts at the tag receives nothing. The draft is
-      # emptied first: a re-run then replaces what a broken upload left behind.
-      # The assets are listed before the draft is checked, so only an asset that
-      # was listed before the draft passed is deleted.
+      # not uploaded. An upload names the release by its checked id, so a draft
+      # that another writer puts at the tag receives nothing. The draft is
+      # emptied first: a re-run then replaces what a broken upload left behind. A
+      # delete names only the asset. The assets of the release id are listed
+      # before the draft is checked, so only an asset that was listed before the
+      # draft passed is deleted.
       - name: Attach the assets to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
