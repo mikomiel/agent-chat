@@ -115,14 +115,15 @@ function hookDouble({ events, receipt = "written", answer = true, sendOk = true 
   }
 }
 
-async function rig({ handlers, gate, joinErrors, alive = () => true, startTime = () => null, config = {} } = {}) {
+// `skew` returns milliseconds added to the receiver's clock, so a test can let time pass inside a request.
+async function rig({ handlers, gate, joinErrors, alive = () => true, startTime = () => null, config = {}, skew = () => 0 } = {}) {
   const clock = scheduler()
   const events = []
   const worker = workerDouble({ events, handlers, gate, joinErrors })
   let exitCode
   const receiver = createReceiver({ ...baseConfig, ...config }, { sessionId: "session-1", ownerPid: 4242 }, {
     startProcess: worker.startProcess,
-    now: clock.now,
+    now: () => clock.now() + skew(),
     random: () => 0.5,
     setTimeoutImpl: clock.setTimeoutImpl,
     clearTimeoutImpl: clock.clearTimeoutImpl,
@@ -539,6 +540,34 @@ test("a hook that is gone before the claim, or has too little time left, claims 
   await hurried.begin()
   await hurried.op(turn({ patience_ms: 1000 }))
   assert.deepEqual(hurried.worker.ops("claim"), [])
+})
+
+// The hook waits for one reply, and the state report that comes first spends the same time: the deadline is taken when the
+// request arrives. Before, it was taken after the report, so a hook could be gone by the time of the grant: the batch then
+// settled deferred (offline) and spent a counted attempt.
+test("a slow heartbeat leaves no time for the hook, so no claim starts, and one that leaves time does not stop it", async () => {
+  for (const [took, claims] of [[5500, 0], [3600, 0], [1000, 1]]) {
+    let skewMs = 0
+    const r = await rig({ skew: () => skewMs, handlers: { pending: () => ({ messages: ["m1"] }), heartbeat: () => { skewMs += took; return {} } } })
+    await r.begin()
+    const hook = await r.op(turn({ event: "PostToolUse" }))
+    assert.equal(r.worker.ops("heartbeat").length, 1, `the turn reported its state first (${took} ms)`)
+    assert.equal(r.worker.ops("claim").length, claims, `claims after a ${took} ms heartbeat`)
+    if (!claims) {
+      assert.deepEqual(r.worker.ops("pending"), [], "not even the pending read")
+      assert.deepEqual(r.worker.ops("settle"), [], "nothing to settle")
+      assert.deepEqual(hook.sent, [{ context: null }])
+    }
+  }
+})
+
+// With no time left to claim, the binding still goes: an announcement needs no claim.
+test("a hook whose heartbeat used up its time still announces the binding", async () => {
+  let skewMs = 0
+  const r = await rig({ skew: () => skewMs, handlers: { pending: () => ({ messages: ["m1"] }), heartbeat: () => { skewMs += 5500; return {} } } })
+  const hook = await r.op(turn({ event: "PostToolUse" }))
+  assert.match(hook.sent[0]?.context ?? "", /Agent Chat is available/)
+  assert.deepEqual(r.worker.ops("claim"), [])
 })
 
 test("parallel tool events never stack a second claim behind a slow request", async () => {
