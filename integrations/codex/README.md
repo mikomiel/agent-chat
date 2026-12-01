@@ -169,9 +169,9 @@ batch and sends that binding, so the sentence never makes a batch wait that fit
 before it; that binding counts as shown, and the sentence returns with the next
 announcement, at a session start or a rejoin. When both answers are no, the
 batch is too large to follow the binding: the hook claims nothing, sends the
-binding alone and spends no attempt, and the first hook after the binding is
-confirmed is offered the batch whole. A batch of short bodies can need less than
-that count, so it can wait one hook where it would have fitted. Only a batch
+binding alone and spends no attempt, and the first hook that may claim after the
+binding is confirmed is offered the batch whole. A batch of short bodies can need
+less than that count, so it can wait one hook where it would have fitted. Only a batch
 claimed whole, a stored retry batch for example, can wait for that reason: a
 fresh batch is packed to what fits. How many messages fit depends on the
 binding. The interpreter path, the state directory and the host name are in the

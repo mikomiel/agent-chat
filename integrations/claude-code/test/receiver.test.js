@@ -223,6 +223,30 @@ test("after a start whose announcement is not confirmed a hook does not claim a 
   }
 })
 
+// The claim rule asks about the binding that is due right before the claim. A hook that waits for the candidates while another
+// hook shows the binding has nothing in front of the batch any more: it claims the batch whole, and does not send it again.
+test("a hook that waits for the candidates while another hook confirms the binding claims the batch whole", async () => {
+  const rows = Array.from({ length: 16 }, (_, index) => bodyRow(index, "q"))
+  const handlers = bodiesHandlers(rows, { retry: true })
+  let release
+  const r = await rig({
+    config: { python: `/opt/${"p".repeat(1_500)}`, noticeBodies: true },
+    handlers: { ...handlers, pending: () => new Promise(resolve => { release = () => resolve(handlers.pending()) }) },
+  })
+  await r.op({ op: "start", wait_ms: 5000 }, hookDouble({ events: r.events, answer: false })) // not confirmed: the binding is due
+  const first = hookDouble({ events: r.events })
+  const waiting = r.op(turn({ event: "tool" }), first)
+  await settle()
+  assert.equal(typeof release, "function", "the first hook waits for the candidates")
+  const second = await r.op(turn({ event: "tool" }))
+  assert.match(second.sent[0].context, /Agent Chat is available/, "the second hook shows the binding, and its write is confirmed")
+  release()
+  await waiting
+  assert.deepEqual(r.worker.ops("claim").map(entry => entry.messages), [rows.map(row => row.id)], "the first hook claims the batch whole")
+  assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), [{ outcome: "handed", reason: null }])
+  assert.ok(first.sent[0].context.startsWith(CHAT_PREFIX), "with no binding in front of it")
+})
+
 // A receipt for an announcement sent before a start is not kept: the start dropped the receipts, and a write it confirms may
 // be of text that the start's compaction removed.
 test("a receipt that lands after a start reset does not mark the binding announced", async () => {

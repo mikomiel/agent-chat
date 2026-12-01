@@ -4335,6 +4335,37 @@ for (const toolRoute of ROUTES) {
   })
 }
 
+// The claim rule asks about the binding that is due right before the claim. A hook that waits for the candidates, or for its
+// mode read after them, while another hook shows the binding has nothing in front of the batch any more: it claims the batch
+// whole, and does not send the binding again.
+for (const wait of ["candidates", "mode read"]) {
+  test(`a hook that waits for the ${wait} while another hook confirms the binding claims the batch whole`, async () => {
+    const ids = Array.from({ length: 10 }, (_, index) => uid(index + 1))
+    const answer = { messages: ids, sizes: Object.fromEntries(ids.map(id => [id, 1])), retry: true }
+    let release
+    const held = value => new Promise(resolve => { release = () => resolve(value) })
+    const thread = wait === "mode read" ? threadDouble({ mode: () => (release ? { plan: false } : held({ plan: false })) }) : undefined
+    const r = await rig({ thread, config: { noticeBodies: true }, handlers: deliverable({
+      pending: () => (wait === "candidates" ? held(answer) : answer),
+      claim: fields => ({
+        dispatch: true, attempt_id: "attempt-1", reservation_ms: 30_000, admitted_at: ADMITTED, messages: fields.messages.map(id => validRow(id, { body: "q" })),
+      }),
+    }) })
+    await r.op({ op: "start", wait_ms: 5000 }, hookDouble({ events: r.events, answer: false })) // not confirmed: the binding is due
+    const first = hookDouble({ events: r.events })
+    const waiting = r.op(turn({ event: "tool" }), first)
+    await settle()
+    assert.equal(typeof release, "function", `the first hook waits for the ${wait}`)
+    const second = await r.op(turn({ event: "tool" }))
+    assert.match(second.sent[0].context, /Agent Chat is available/, "the second hook shows the binding, and its write is confirmed")
+    release()
+    await waiting
+    assert.deepEqual(r.worker.ops("claim").map(entry => entry.messages), [ids], "the first hook claims the batch whole")
+    assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), [{ outcome: "handed", reason: null }])
+    assert.ok(first.sent[0].context.startsWith(CHAT_PREFIX), "with no binding in front of it")
+  })
+}
+
 // The first hook after a rejoin shares one 6,000-byte output between the new binding and the notice, and the interpreter path
 // is in both, so each byte of it costs two. A retry batch is claimed whole, and only when it is certain to fit (#172): the
 // notice lines and the widest frame for each message. The messages here are that widest, so on the cli route the bound is the

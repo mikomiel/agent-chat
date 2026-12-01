@@ -863,12 +863,16 @@ A package MUST settle a batch for which the renderer returns nothing as `deferre
 - **THEN** the hook carries that binding and the notice, and the batch settles `handed`
 
 ### Requirement: A hook that still has to show the binding claims only a batch that is certain to fit beside it
-A `claude-code` or `codex` hook that still has to show the binding MUST check, before the claim and in both modes, that the batch is certain to fit beside it, whole or without the receipts sentence. When it is not, the hook MUST claim nothing, settle nothing and output the binding alone, and the first hook after that write is confirmed MUST be offered the batch whole. A hook with no binding to show, the idle-wake waiter and a `codex` wake MUST claim as before.
+A `claude-code` or `codex` hook that still has to show the binding MUST check, before the claim and in both modes, that the batch is certain to fit beside it, whole or without the receipts sentence. The check MUST use the binding that is still to be shown after the last wait before the claim. When the batch is not certain to fit, the hook MUST claim nothing, settle nothing and output the binding alone, and the first hook that is eligible to claim after that write is confirmed MUST be offered the batch whole. A hook with no binding to show, the idle-wake waiter and a `codex` wake MUST claim as before.
 
 #### Scenario: A batch that is not certain to fit beside the binding
 - **WHEN** a hook has a binding still to show and the candidates that it would claim are not certain to fit beside it, whole or without the receipts sentence
 - **THEN** the hook sends no claim request, settles nothing and outputs the binding alone
-- **AND** once that write is confirmed the next hook claims the batch whole, with no binding in front of it, and hands it when its notice fits
+- **AND** once that write is confirmed the next hook that is eligible to claim claims the batch whole, with no binding in front of it, and hands it when its notice fits
+
+#### Scenario: A binding that is confirmed while a hook waits to claim
+- **WHEN** a hook arrived with the binding still to show, and another hook's write of it is confirmed while the first one waits for the candidates or for its mode read
+- **THEN** the first hook claims as a hook with no binding to show, and its output carries no binding
 
 #### Scenario: A batch is counted at its widest
 - **WHEN** a hook asks whether the candidates that it would claim are certain to fit in a bound
@@ -878,12 +882,12 @@ A `claude-code` or `codex` hook that still has to show the binding MUST check, b
 #### Scenario: A batch on its last counted attempt
 - **WHEN** a retry batch has one counted attempt left and is not certain to fit beside the binding that a hook has to show
 - **THEN** the hook does not claim it, so the attempt is not spent
-- **AND** the first hook after a confirmed write of the binding claims it once, and hands it when its notice fits
+- **AND** the first hook that is eligible to claim after a confirmed write of the binding claims it once, and hands it when its notice fits
 
 #### Scenario: A binding write that is not confirmed
 - **WHEN** the write of the binding is not confirmed and the batch is not certain to fit beside it
 - **THEN** the next hook carries the binding again and still claims nothing
-- **AND** the first hook after a confirmed write delivers the batch whole
+- **AND** the first hook that is eligible to claim after a confirmed write delivers the batch whole
 
 #### Scenario: A session start after a confirmed binding
 - **WHEN** a session start follows a confirmed binding and the write of its own binding is not confirmed

@@ -404,10 +404,10 @@ Limits:
   the sentence never makes a batch wait that fit before it. That announcement
   counts as shown, and the sentence returns with the next one, at a session
   start or a rejoin. When both answers are no, the hook claims nothing,
-  announces alone and spends no attempt, and the first hook after the
-  announcement is confirmed is offered the batch whole. A batch of short bodies
-  can need less than that count, so it can wait one hook where it would have
-  fitted. Only a batch claimed whole, a stored retry batch for example, can wait
+  announces alone and spends no attempt, and the first hook that may claim after
+  the announcement is confirmed is offered the batch whole. A batch of short
+  bodies can need less than that count, so it can wait one hook where it would
+  have fitted. Only a batch claimed whole, a stored retry batch for example, can wait
   for that reason: a fresh batch is packed to what fits. A hook with nothing to
   announce, and the idle-wake waiter, claim as before: a notice that does not
   render settles the batch `deferred` (`offline`).

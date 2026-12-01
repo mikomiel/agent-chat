@@ -373,8 +373,9 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     return { result: UNCERTAIN, replied: true }
   }
 
-  // One claim sequence. Resolves true when it sent a context reply on `link`.
-  function deliver({ link, wake, announce = null, deadline = Infinity, holder = null }) {
+  // One claim sequence. Resolves true when it sent a context reply on `link`. `from` is the start generation the hook began
+  // under (see announcement).
+  function deliver({ link, wake, from, deadline = Infinity, holder = null }) {
     // The consumer has left: its socket closed, or the hold it announced has ended. The receiver can see the hold's
     // end before the close event arrives, so it checks both.
     const gone = () => link.closed || (holder?.ends != null && mono() >= holder.ends)
@@ -388,16 +389,19 @@ export function createReceiver(config, { sessionId, ownerPid }, {
       if (holder) holder.delivering = true
       try {
         const bodies = config.noticeBodies === true
+        const candidates = await ask("pending", bodies ? { bodies: true } : {})
+        if (!live || brief(candidates) || check(candidates, "pending")) return false
+        const ids = Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : []
+        if (!ids.length || link.closed || !eligible(wake)) return false
+        // The announcement that is due now, with no await from here to the claim: another hook can confirm the binding while
+        // this one waits for the candidates. An idle-wake waiter shows none.
+        const announce = wake ? null : announcement({ from })
         // The bytes the notice may use: the announcement and the delivery line go first. Known before the claim.
         let prefix = (announce ? `${announce.text}\n\n` : "") + CHAT_PREFIX
         const bound = MAX_OUTPUT_BYTES - bytes(prefix)
         // The binding of an announcement without the receipts sentence (#130), and the notice bytes beside it.
         const bare = announce ? `${announce.bare}\n\n${CHAT_PREFIX}` : null
         const bareBound = bare === null ? bound : MAX_OUTPUT_BYTES - bytes(bare)
-        const candidates = await ask("pending", bodies ? { bodies: true } : {})
-        if (!live || brief(candidates) || check(candidates, "pending")) return false
-        const ids = Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : []
-        if (!ids.length || link.closed || !eligible(wake)) return false
         // Bodies mode claims the longest prefix that one notice is estimated to carry. A retry batch, or a reply
         // without sizes, is claimed whole. The renderer still halves its body cap if a claimed body outgrows the estimate.
         const claimIds = bodies
@@ -607,7 +611,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     else {
       await report({ atOnce: true }) // the head of this hook's claim sequence
       replied = (await guard(deliver({
-        link, wake: false, announce: announcement({ from }), deadline: now() + clamp(request.patience_ms, 30_000),
+        link, wake: false, from, deadline: now() + clamp(request.patience_ms, 30_000),
       }))) === true
     }
     if (replied) return undefined

@@ -335,7 +335,9 @@ A hook that still has to show the binding shares its output cap with it, and the
   without the receipts sentence. When only the second answer is yes, the hook claims the batch and sends that binding
   with it, so the sentence never makes a batch wait that fit before it.
 - When both answers are no, the hook claims nothing and settles nothing: it sends the binding alone and spends no
-  attempt. The first hook after the binding is confirmed has no binding in front of the batch, and is offered it whole.
+  attempt. The first hook that may claim after the binding is confirmed has no binding in front of the batch, and is
+  offered it whole. The binding that counts is the one still to be shown right before the claim: a hook that waits for
+  the candidates while another hook's write of the binding is confirmed claims as a hook with no binding to show.
   A session start drops the earlier confirmation, since a compaction may have removed the text, and a receipt for text
   sent before that start does not count.
 - A hook with no binding to show claims as before. A notice that then does not render settles the batch `deferred`
@@ -345,8 +347,8 @@ A hook that still has to show the binding shares its output cap with it, and the
 A frame whose body is whole has no pointer line, so a batch of short bodies can need less than `batchFits` counts.
 Such a batch can wait one hook for a binding that it would have fitted beside. Only a batch that is claimed whole can
 wait for that reason, a stored retry batch for example. `packCandidates` picks a fresh batch with sizes by the same
-widest frame, so two or more candidates that it picks always pass. No attempt is spent, and the first hook after a
-confirmed write of the binding can deliver the batch. While no write is confirmed, each hook sends the binding alone
+widest frame, so two or more candidates that it picks always pass. No attempt is spent, and the first hook that may
+claim after a confirmed write of the binding can deliver the batch. While no write is confirmed, each hook sends the binding alone
 again and the batch stays offered, until the core no longer offers it because of its age, as for any unclaimed message.
 
 Rule for a future package: read `toolRoute` with the same values and the same strict refusal, copy `shared/notice.js`

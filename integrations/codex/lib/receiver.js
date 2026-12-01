@@ -612,8 +612,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   // goes to the hook consumer on `link`. Resolves true when it sent a context reply on `link`. `deadline` is when the hook
   // stops waiting for its reply: a claim starts only with CLAIM_MARGIN_MS of it left. Every answer belongs to the worker that
   // was live when the sequence started (`record`): a claim can take the whole reservation, and an attempt is never settled
-  // through a replacement.
-  function deliver({ link = null, wake = false, announce = null, deadline = Infinity }) {
+  // through a replacement. `from` is the start generation the hook began under (see announcement).
+  function deliver({ link = null, wake = false, from, deadline = Infinity }) {
     if (!live || !joined || closed || failure || delivering || inflight || !eligible(wake)) return Promise.resolve(false)
     if (deadline - now() < CLAIM_MARGIN_MS) return Promise.resolve(false)
     return exclusive(async () => {
@@ -626,15 +626,6 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         // In bodies mode the pending request asks for the sizes and the retry marker, for a wake too (the flag adds nothing
         // else: the bodies come only with a claim that asks for them, and a wake's claim never does).
         const sizing = config.noticeBodies === true
-        // The bytes a hook's notice may use: the announcement and the delivery line go first. Known before the claim. A wake
-        // is sized for the hook that would arrive now, with the announcement that hook would carry; its own text is
-        // renderWake's, which bounds it whole.
-        const carried = wake ? announcement() : announce
-        let prefix = (carried ? `${carried.text}\n\n` : "") + CHAT_PREFIX
-        const bound = MAX_OUTPUT_BYTES - bytes(prefix)
-        // The binding of a hook's announcement without the receipts sentence (#130), and the notice bytes beside it.
-        const bare = announce ? `${announce.bare}\n\n${CHAT_PREFIX}` : null
-        const bareBound = bare === null ? bound : MAX_OUTPUT_BYTES - bytes(bare)
         const candidates = await ask("pending", sizing ? { bodies: true } : {})
         if (live !== record || brief(candidates) || check(candidates, "pending")) return false
         const ids = Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : []
@@ -643,6 +634,18 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         if (modeSeq === null) return false
         if (wake && (!(await clearToWake(record)) || live !== record)) return false
         const cleared = { epoch, reads } // the hook generation and the read sequence that the wake was cleared at
+        // The announcement that is due now, with no await from here to the claim: another hook can confirm the binding while
+        // this one waits for the candidates or for its mode read. A wake shows none.
+        const carried = announcement({ from })
+        const announce = wake ? null : carried
+        // The bytes a hook's notice may use: the announcement and the delivery line go first. Known before the claim. A wake
+        // is sized for the hook that would arrive now, with the announcement that hook would carry; its own text is
+        // renderWake's, which bounds it whole.
+        let prefix = (carried ? `${carried.text}\n\n` : "") + CHAT_PREFIX
+        const bound = MAX_OUTPUT_BYTES - bytes(prefix)
+        // The binding of a hook's announcement without the receipts sentence (#130), and the notice bytes beside it.
+        const bare = announce ? `${announce.bare}\n\n${CHAT_PREFIX}` : null
+        const bareBound = bare === null ? bound : MAX_OUTPUT_BYTES - bytes(bare)
         // Bodies mode claims only what one notice can carry. A retry batch, or a reply without sizes, is claimed whole.
         // Metadata mode gets no retry marker, so it claims the candidates whole.
         // A hook that still has to announce the binding claims the packed ids only when batchFits says that they are certain to
@@ -955,7 +958,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
       // that may claim takes one before its state report. It authorizes nothing; the claim takes its own (modeAllows).
       if (threadBound && reading?.plan === true && eligible(false)) await readMode(live, deadline)
       await report({ atOnce: true }) // the head of this hook's claim sequence
-      replied = (await guard(deliver({ link, announce: announcement({ from }), deadline }))) === true
+      replied = (await guard(deliver({ link, from, deadline }))) === true
     }
     if (replied) return undefined
     // The state report and the delivery can each end the binding this turn began with,
