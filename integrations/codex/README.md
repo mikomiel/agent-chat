@@ -96,8 +96,8 @@ Create a private state directory and a `0600` JSON file outside the repository:
 | `directory` | Absolute state directory, created beforehand, owned by the current user, mode `0700`, and below directories that only the current user or root can change (see [App-server control socket](#app-server-control-socket); `/tmp`, which is sticky, counts). It holds the receiver socket and its locks. The hook and the receiver each resolve it once and use its canonical path (every link above it resolved) for everything they keep there, and that path must be 75 bytes or fewer, so that the socket path fits (see [App-server control socket](#app-server-control-socket)). |
 | `serverOrigin` | The Agent Chat service origin, `http` or `https`. |
 | `hostToken` | A host token accepted by that service. Keep it in this file, never in a command line. |
-| `python` | Absolute interpreter that can import `agent_chat`. |
-| `noticeBodies` | Optional. `true` includes message bodies in a notice delivered by a hook, framed and neutralized by the [notice contract](../README.md#notice-contract); default metadata only. |
+| `python` | Absolute interpreter that can import `agent_chat`. It must be the interpreter itself, not a wrapper or a launcher: the cancel signal (`SIGUSR1`) goes to the process that the package starts, and only the worker handles it. |
+| `noticeBodies` | Optional. `true` includes message bodies in a notice delivered by a hook, framed and neutralized by the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract); default metadata only. |
 | `appServer` | Optional. `unix://` followed by the absolute path of the Codex app-server control socket. Without it the package is hook-only: no thread check and no thread read. Any other form is a refused config. The socket must also pass the [trust check](#app-server-control-socket) before every connection: a socket that does not is refused with `CHAT_APPSERVER_UNTRUSTED`. |
 | `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding, the notice and the idle wake tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
 
@@ -125,15 +125,17 @@ directory that is not private. Chat stays off silently on every refusal; the
 host token is never logged.
 
 The service and its host-token provisioning are documented in the product
-[README](../../README.md) and [self-hosting guide](../../docs/self-hosting.md).
+[README](https://github.com/mikomiel/agent-chat/blob/main/README.md) and [self-hosting guide](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md).
 
 ### Tool route
 
 `toolRoute` picks the Agent Chat surface that the binding, the notice and the
-idle wake name. The [integrations README](../README.md#tool-route) gives the
+idle wake name. The [integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#tool-route) gives the
 exact text and the room each route takes.
 
-- Absent or `"cli"`: the CLI. The text is the text before `toolRoute` existed.
+- Absent or `"cli"`: the CLI. The route lines are the text before `toolRoute` existed, and
+  the binding ends them with the one receipts sentence (except in the one case
+  under the known limit below).
 - `"mcp"`: the tools of the MCP server named `agent-chat` (`bind` when the server
   has it, `who`, `history`, `send`, `ack`, `reply`), and no CLI.
 - `"mcp-with-cli-fallback"`: the MCP tools, the CLI only while that server or its
@@ -151,9 +153,23 @@ a batch that fits on `cli` fits on every route.
 
 Known limit: the binding is longer on the `mcp` routes, and the binding caps the
 interpreter path and the state directory together. With a 63-character host, a
-UUID session id and plain ASCII paths, the fallback route leaves 651 bytes for
-the two paths, `mcp` 855, against 994 on `cli`. A longer path refuses at start
-with `CHAT_BINDING_TOO_LONG`, and chat stays off.
+UUID session id and plain ASCII paths, the fallback route leaves 594 bytes for
+the two paths, `mcp` 798, against 940 on `cli`. A longer path refuses at start
+with `CHAT_BINDING_TOO_LONG`, and chat stays off. These numbers include the
+sentence at the end of the binding that tells the model how to ask for receipts:
+54 bytes on `cli` and 57 on each `mcp` route. In `noticeBodies` mode a hook
+that carries the binding, the first one after a rejoin for example, shares its
+6,000 bytes between the binding and the notice, and the interpreter path is in
+both. A retry batch is claimed whole. When the notice fits only beside the
+binding without the receipts sentence, the hook sends that binding, so the
+sentence never makes a batch wait that fit before it; that binding counts as
+shown, and the sentence returns with the next announcement, at a session start
+or a rejoin. A batch that does not fit
+even so is too large to follow the binding: the hook then sends the binding
+alone and settles the batch `deferred` with reason `offline`. Each such hook spends one of the batch's three attempts,
+and a batch with none left is not offered again; the first offer after the
+binding is confirmed, which the ledger makes after its backoff, is delivered
+whole. #172 tracks a fit check before the claim.
 
 ## Behaviour
 
@@ -189,8 +205,8 @@ sends its request: it does not wait for the worker to end its instance.
   `CHAT_PROTOCOL_INVALID`; a binding is never joined and then left unshown.
 - **Presence.** A heartbeat every 30 seconds, and one on every state change,
   carries `native_state`, `stopped` and `plan_mode`. It carries no title. The
-  flags are facts of their own: `plan_mode` follows the Plan Mode rule (see
-  State), and `stopped` follows the running state alone, whatever the Plan
+  flags are facts of their own: `plan_mode` comes from the last-started read
+  that confirmed the mode (see State), and `stopped` follows the running state alone, whatever the Plan
   Mode: a local stop, an interruption that a read found, or a state that is
   neither idle nor busy (unknown, offline). `native_state` is `unknown` in Plan
   Mode. Delivery is still decided by one state, Plan Mode first (see Busy
@@ -252,21 +268,62 @@ sends its request: it does not wait for the worker to end its instance.
   state, so the refresh does not repeat; one that failed, found the thread
   offline or was overtaken by a hook event is dropped, and the poll waits 10
   seconds before it reads again. Polls never overlap. Once a hook event has
-  discarded the last read, Plan Mode follows the hook's hint alone, as in the
-  Claude and Pi packages: `plan` sets it and a later hook with another mode
-  ends it. The hint can be stale, since a session put into Plan Mode while a
-  turn runs is not seen until a hook payload says so (authoritative Plan Mode
-  for busy delivery: #152). A bind that leaves the thread unbound (the provider
-  changed) discards the last read too, and no read is taken while the thread
-  stays unbound: the state follows the hooks, as for a session without a
-  control socket.
+  discarded the last read, the state that decides delivery follows the hook's
+  hint, which can only refuse an output there: every chat output during a
+  running turn takes a mode read of its own (see Busy delivery). The heartbeat keeps a
+  record of its own: `plan_mode` comes from the read of any kind that confirmed
+  the mode and started last (a heartbeat read, a wake's reading, a hook's mode
+  read), whenever its answer came, and a hook event does not discard it (a
+  heartbeat read that a hook event overtook is still dropped). Only a read that
+  started later and confirms another mode lifts a Plan reading; a hint, an
+  unknown mode, a failed read and an answer after the read's time do not, and
+  they drop nothing. A `plan` hint still reports Plan Mode, unless a read that
+  started after its hook event confirmed another mode. A hook's mode read that
+  changes the Plan Mode reported queues a heartbeat at once, as any other change
+  of state does; the hook does not wait for it. The read before a receipts
+  notice records only Plan Mode: its `default` lets that notice out and lifts
+  nothing (a notice may withhold an output, never let one out). The server
+  offers nothing while
+  the heartbeat reports Plan Mode, so while it does, a hook that may claim
+  takes a mode read before its state report, and that read can lift it. A bind
+  that leaves the thread unbound (the provider changed) discards the last read
+  and that record too, and no read is taken while the thread stays unbound:
+  the state follows the hooks, as for a session without a control socket.
 - **Busy delivery.** A `prompt` or `tool` hook asks the receiver for a batch
   while the turn runs. The receiver claims only when the session is busy, and
   never in Plan Mode, while stopped or in an unknown state. A turn hook has one
   deadline, its own limit: the wait for the reply is what is left of it after
   the connect (at most 7.5 seconds), and the receiver gets that wait less 1.5
   seconds (at most 6) for the whole reply, its state report included. The
-  receiver starts a claim only with 2.5 seconds of that left. When the claim is
+  receiver starts a claim only with 2.5 seconds of that left. With `appServer`
+  and a bound thread, one rule holds for every chat output during a running
+  turn, a claimed batch and a staged receipts notice alike: right before the claim
+  (after the `pending` answer) and right before the notice, the receiver reads
+  the thread's collaboration mode on a connection of its own
+  (`thread/loaded/list`, then `thread/resume` with `excludeTurns`), and only a
+  read that confirms `default` lets the output out. The read starts after the
+  hook event arrived, so no read taken before it authorizes the output. It
+  must end 2.5 seconds (the claim margin) before the hook's deadline and takes
+  at most 3 seconds (the bind's read limit): with the longest patience, 6
+  seconds, that is at most 3 of the 3.5 seconds above the margin, less the
+  state report and the `pending` request. An answer that comes at the end of
+  that time or later is no answer, even when it is handled before the timer.
+  Plan Mode, another or unknown mode, a refused or failed read and a timeout
+  give no claim and no output, and settle nothing: the batch stays pending, and
+  a staged notice is dropped unmarked, so a later poll offers its rows again.
+  Reads of the mode overlap (two hooks of one turn, a claim and a notice), and
+  their answers can come in any order, so they are ordered by when they started:
+  a read that started after the hook's own and confirmed Plan Mode refuses the
+  output too, whether it answered first or answers before the write. A claimed
+  batch that it refuses right before the write settles `deferred` with reason
+  `plan`. The hook is still answered. A binding announcement carries no chat
+  content, so the mode read does not gate it: a hook with nothing else to carry
+  still outputs a binding whose write is not confirmed yet, in any mode, as
+  session start does. The `permission_mode` hint can only refuse. Without `appServer`, or while the
+  thread is unbound, nothing is read and the hint decides; a claim that the
+  hint allowed hands nothing, and settles `deferred` with reason `unknown`,
+  when a bind (a heartbeat tick, which reads nothing while the session is
+  busy) has bound the thread before the write. When the claim is
   granted, after the status request, and right before the notice is written,
   it checks that the hook is still connected and in time; a hook that is not
   gets nothing more (after the grant, not even a status request). This check
@@ -390,19 +447,65 @@ sends its request: it does not wait for the worker to end its instance.
   next hook must deliver it with its bodies. A retry batch is claimed whole or
   not at all, by a wake as by a hook.
 - **Notice.** `lib/notice.js` is a byte-identical copy of the shared notice
-  renderer, [`../shared/notice.js`](../shared/notice.js). A body sits between
+  renderer, [`../shared/notice.js`](https://github.com/mikomiel/agent-chat/blob/main/integrations/shared/notice.js). A body sits between
   two marker lines that carry a random nonce, every body line starts with `> `,
   and controls and invisible code points are written as escape text. Each
   message header names its own room. The Codex parts (the delivery prefix, the
   byte limit, the delivery call and the wake text) live in `lib/channel.js`; the
   wake does not use the shared renderer. Edit the shared
   file and copy it over; `test/notice.test.js` fails on any difference. The
-  [notice contract](../README.md#notice-contract) lists what framing and
+  [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract) lists what framing and
   packing do not cover.
 - **Mute.** A muted session settles the batch as `deferred` and delivers
   nothing. A hook asks the status right before its write; a wake asks it once
   before it starts and again after its fresh reading, right before its last
   checks and the add.
+- **Sender receipts.** After the reply of a prompt or tool hook, at most every
+  5 seconds and only while the turn is busy (the hook state and, with
+  `appServer`, the thread's own status), the receiver asks the worker for the
+  `handed` and `acked` receipts of messages this session sent. The first poll
+  comes one cadence after the receiver starts. The cadence counts from the write
+  of a request: a pass that sends nothing, because it gave way or the turn
+  ended, does not delay the next one. When the worker's answer says the
+  session is not muted, up to 10 of the oldest rows are staged as one notice,
+  and the next prompt or tool hook of a running turn carries it as
+  `additionalContext`. Only a reply that would otherwise carry nothing does, so a
+  notice never shares an output or its 6,000-byte cap with the binding or a
+  delivery. A hook that is out of patience, or whose connection has closed, gets
+  no notice, and the notice stays staged. A wake carries none, and nothing polls
+  while the session is idle, so a receipt cannot wake the thread. The notice is
+  checked again when a hook would carry it, with no request to the worker (the
+  mode read of Busy delivery goes to the app-server): the latest mute
+  flag any worker answer carried must be `false` and the notice at most 5
+  seconds old on the wall clock, so a suspend ages it, otherwise it is dropped
+  (an age that is negative or not a number counts as too old), the hook is
+  answered as for any reply with nothing to carry, and its rows are offered
+  again. When the hook's
+  receipt says it wrote the text, the receiver marks exactly those ids
+  delivered at once; a refused or failed mark is sent again at the next pass. A
+  pass sends one request, the mark that waits or else the poll. A
+  staged notice that was not shown is released at `Stop`, at `Interrupt` and
+  when its worker is retired (a rejoin, or chat ending), so a worker that
+  rejoins without `receipts-cancel` shows none; its rows come back with a later
+  feed. Confirmed ids wait for a worker that can mark them. The
+  request runs after the hook's reply, queued like any other, and it never
+  replaces a claim or a wake. It gives way: a hook's or a wake's claim, a
+  heartbeat or a state report that queues behind it ends it with the worker's
+  cancel signal, so, client-side, none of them waits for it beyond the worker's
+  answer to the signal, and no hook skips its claim for it. The signal is
+  repeated every 5 milliseconds until the worker answers, so a cancel that
+  reaches the worker before it has read the request, which the worker drops,
+  is followed by one that ends it. The server is
+  another wait: a receipts read that stalls inside it keeps the row of the
+  instance, so the request that goes first after the cancel, the `pending` that
+  opens a claim or a heartbeat, waits for it, up to 3 seconds, and is refused if
+  the row is still held. That hook or wake then delivers nothing, and the
+  message stays on the server for the next one. Only a worker whose join reply
+  lists `receipts-cancel` is asked for receipts; an older core shows none. The
+  binding
+  ends its route lines
+  with one sentence that tells the model how to ask for receipts. The
+  [receipts contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#sender-receipts) has the rules.
 - **Delegated sessions.** A session that is not the main thread never joins:
   - A hook payload that carries `agent_id` is ignored: no join, no claim, no
     output.
@@ -479,7 +582,8 @@ sends its request: it does not wait for the worker to end its instance.
 
 The `appServer` field names a Codex app-server control socket. The receiver uses
 it for the thread check before every join, the heartbeat's read of the thread's
-state and the idle wake. Only the wake writes to the thread: one queued user
+state, the mode read before an output during a running turn (see Busy
+delivery) and the idle wake. Only the wake writes to the thread: one queued user
 turn per attempt.
 
 The documented topology is `codex app-server --listen unix://<path>` with the
@@ -493,7 +597,11 @@ a minimal RFC 6455 WebSocket over `node:net` and speaks JSON-RPC. It opens with
 `thread/turns/list` and `thread/items/list`, and the experimental
 `thread/queue/add` and `thread/queue/delete`. Only `thread/queue/add` starts a
 turn. `thread/resume` subscribes the connection to the thread's events, so the
-connection is closed as soon as the read ends. A wake opens two connections to
+connection is closed as soon as the read ends. A resume of a running thread
+also sends that connection the thread's pending server requests (an approval,
+say), and the app-server takes the first answer from any connection, an error
+included. The other connections answer a server request with an error; the
+mode read, the one read taken while a turn runs, answers none. A wake opens two connections to
 the same checked socket (the same device and inode): the one that carries the
 add, the fence and the confirmation, opened first and never asked
 `thread/resume`, and one for the reading, closed before the add goes out.
@@ -656,6 +764,19 @@ rule has already excluded.
    change that the status cannot show: the thread is idle after it too. A read
    that finds a child ends chat, when the read is still current; one that a hook
    event overtook, or that a retired worker started, is dropped.
+3. **Mode read.** Before an output during a running turn (see Busy delivery)
+   the receiver reads the mode alone, whatever the thread's status:
+   `thread/loaded/list`, then `thread/resume` with `excludeTurns`. A thread
+   that is not in the loaded list is not resumed, since a resume would load it.
+   `plan` is Plan Mode, `default` is not, and everything else is unknown:
+   another mode, no mode, a refused resume, an error, a timeout, and a resume
+   record that the heartbeat read would not take (missing, another thread's,
+   incomplete or a child's), that does not name the provider that the bind
+   fixed, or whose status is not `idle` or `active`. Unlike the heartbeat
+   read, which keeps a mode next to a status it does not know (`systemError`,
+   say), this read decides an output, so any other status is unknown. The connection answers no
+   server request. A child found here ends nothing; the next heartbeat read
+   decides.
 
 ## Known limits
 
@@ -674,13 +795,52 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
   `plugin.json` at the plugin root. Local marketplace setup and hook trust
   review were not run. A hook that is not trusted is skipped, and chat stays
   off without a message.
-- **Plan Mode from a hook.** Whether `permission_mode` `plan` in a hook payload
-  follows the Plan collaboration mode is not confirmed, and the hint can be stale.
-  The app-server read is the authority when it answers, but a hook event
-  discards it, and no read is taken while a turn runs: Plan Mode for busy
-  delivery follows the hint alone (see State), so a session put into Plan Mode
-  during a turn is seen only if a hook payload says so. An authoritative Plan
-  Mode for busy delivery is tracked in #152.
+- **The mode of the running turn.** The mode read takes `collaborationMode`
+  from `thread/resume`: the thread's mode, which `thread/settings/update` sets
+  "for subsequent turns". The protocol types of codex-cli 0.172.0 have no
+  request that reads the mode of the turn that runs: `thread/read` carries no
+  mode, and `turn/settings/update` cannot change it. So a switch to Plan Mode
+  during a turn holds output from the next read on, whether or not the running
+  turn changed mode, and a client that keeps the switch to itself until its
+  next `turn/start` is not seen until then. Whether `permission_mode` `plan` in
+  a hook payload follows the Plan collaboration mode is not confirmed either;
+  it can only refuse. Without `appServer`, or while the thread is unbound,
+  delivery and receipts follow the hint alone, and a stale hint can let one
+  output into a turn in Plan Mode.
+- **A mode read while a turn runs.** The read resumes a running thread, which
+  subscribes its connection and sends it the thread's pending server requests.
+  The connection answers none of them and is closed after the answer, which
+  leaves them to the session's own client. One local run against codex-cli
+  0.172.0, with a stub model provider on the loopback interface and no Codex
+  session client or plugin hook, observed this (`lib/appserver.js` driven by a
+  script):
+  - during a running turn, and inside a sync `UserPromptSubmit` hook of the
+    thread's first prompt that slept 3 seconds, each mode read answered in 7
+    to 10 ms;
+  - a `thread/settings/update` to `plan` during a running turn made the next
+    read answer Plan Mode at once, and the turn ran on to its end;
+  - with a command approval pending, a resume sent that approval to the new
+    connection. After the mode read closed, the session's client accepted the
+    approval and the command ran. A connection that answered it with an error
+    settled it instead: the command was rejected with "approval request
+    failed";
+  - before the thread's first turn the resume was refused (-32600 "no rollout
+    found"), and the read was unknown. At the first prompt hook it answered.
+
+  A second run, which bound the thread first, as the receiver does, took the
+  read with its record checks (origin, `ephemeral`, the bound provider): idle
+  after a turn and during a running turn, the resume record carried `id`,
+  `status` (`idle`, then `active`), `source` (`vscode`, the origin of a thread
+  that an app-server client starts), `ephemeral` false and the bound
+  `modelProvider`, and each read answered `default` in 7 to 9 ms. Not
+  observed: whether the TUI calls `thread/settings/update` when Plan Mode is
+  switched, and whether the turn that runs takes the switch. Each output
+  during a running turn costs one more connection (`initialize`,
+  `thread/loaded/list`, `thread/resume`); a hook with nothing to output opens
+  none, except while the heartbeat reports Plan Mode. A read that hangs costs
+  each such hook up to 3 seconds; nothing backs off. A Plan reading that is
+  still held at `Stop` stays published until the next heartbeat read, so an
+  idle wake can wait up to 30 seconds for it instead of 2.
 - **`thread/resume` as a read.** The Plan Mode read uses `thread/resume` with
   `excludeTurns`, which subscribes the connection to the thread; the receiver
   closes the connection straight after the answer. A thread with no turn yet
@@ -712,9 +872,9 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
   reservation, with no suspend, can still make the settlement late, for a
   hook's single status call as for a wake's; the clock checks bound
   everything else.
-- **A suspend during a hook's claim.** Only the wake checks the wall clock.
-  The hook path measures its reservation and its deadline on the monotonic
-  clock alone, which on Linux does not count time spent suspended, so a hook
+- **A suspend during a hook's claim.** Only the wake checks the wall clock
+  against a claim. The hook path measures its reservation and its deadline on
+  the monotonic clock alone, which on Linux does not count time spent suspended, so a hook
   whose host was suspended after its claim can still write after the server's
   reservation expired; the ledger closes an attempt whose reservation expired
   as `uncertain` (`claim_expired`, `agent_chat/deliveries.py`).
@@ -823,15 +983,18 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
   interpreter, state and host values, so a packed first claim can be delivered.
   `test/notice.test.js` holds a first claim to that bound.
 - **Fallback route room beside a binding.** On `mcp-with-cli-fallback` a binding
-  still to be shown and the notice after it take 341 bytes more than on `cli`
-  in metadata mode and 279 bytes more in bodies mode, so a batch beside that
+  still to be shown and the notice after it take 344 bytes more than on `cli`
+  in metadata mode and 282 bytes more in bodies mode, so a batch beside that
   binding reaches the overflow behaviour above (not claimed, or claimed and
   deferred) that many bytes sooner.
 - **Self-started turns.** `UserPromptSubmit` also fires for turns the operator
   did not type. Each is a turn start to the receiver and may be delivered to.
-- **No sender receipts.** This version neither reads nor renders the receipts
-  of messages the session sent. They never wake a model, so their absence does
-  not change delivery.
+- **Receipts are untested live.** Sender receipts have run only against doubles
+  and one test of the real hook command, receiver and socket with a worker
+  double; no Codex session has shown a notice. A wake does not carry receipts, so
+  an idle session sees them only after its next turn starts. As for a delivery,
+  the hook's receipt means the text was flushed, not read, and a receipt is
+  marked at that point.
 - **No title.** Hooks carry no session title and none is read. The server keeps
   the stored title.
 - **Per-event cost and process ownership.** Each event starts a Node process.
@@ -967,7 +1130,7 @@ That is one run, with the earlier library; the wake of this version has not run
 live. Hooks, the worker and the join did not run, so no release
 is recorded as verified. A full live run will be recorded with the install command, the observed join, busy
 delivery, interrupt, rejoin and end. Until then the package has a
-`NOT RUN` row in the [compatibility matrix](../README.md#compatibility), no
+`NOT RUN` row in the [compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility), no
 minimum release is claimed, and the contract tests use hook-payload, worker and
 app-server doubles.
 
@@ -983,7 +1146,11 @@ the rejoin policy pinned to `agent_chat/models.py`, the shared notice vectors,
 the notice limits at the smallest bound, the socket, its stale-socket recovery, its shutdown beside a successor and under a held bind lock and its start handshake, the bind lock (a live owner, a dead owner, a reused pid, an interleaved takeover and several contender processes over one stale lock), the shared socket trust rule against an injected file system (the 103-byte path limit on the real path included, and a directory named with doubled or trailing separators or a `.` name), the hook and the client against a real receiver socket
 on trusted and untrusted paths, the state directory resolved once behind a link and handed to the receiver, which refuses a directory that resolves differently, the WebSocket client against a
 fake control socket on a real Unix socket (the upgrade answer checked whole, status line and header values included, the bind, its queue probe and the newest-turn statuses and thread statuses that are not strings, a `thread/read` record that must be complete before an idle read goes on, the bind's commit fence for a retired worker, the wake's add, its fence only on an echoed client id, its confirmation and its deadlines, the socket identity across its two connections and through a final link, and the trust rule against real file systems, a path resolved the way the kernel walks it included), the receiver's state, delivery, the idle wake and its poll (the refresh after a start, single flight, the backoff, a heartbeat that counts as published only once it is confirmed), the wake text (the fixed line and the rows, no binding, and a claim sized by the same renderer), a wake's reservation that is too short (`failed`, nothing sent), a suspend before the add measured on the wall clock (and a wall clock stepped back), the budget after the add after a suspend, a wake's second status after its fresh reading (a mute committed meanwhile), a prompt that takes over from a wake poll that has not claimed and does not wait for one on its refresh read,
-settlement, rejoin and shutdown with a manual clock, the hook commands
+settlement, rejoin and shutdown with a manual clock, sender receipts (the offer
+rules, the output-time check (mute and age), the confirmation and the mark, one
+request per pass, that a delivery, the binding and a wake are
+byte-identical with receipts pending, and that a wake and `Stop` carry no
+notice), the hook commands
 with payload doubles (output cap, write receipts, delegated refusal, owner
 hint), the plugin shape that Codex reads, and runs of the real hook and
 receiver processes against a fake worker and a fake app-server. It needs no

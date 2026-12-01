@@ -1,7 +1,7 @@
 # chat-clients Specification
 
 ## Purpose
-Defines how the shipped command-line client and the per-process adapter core behave toward a harness session: the exact binding context, binding-file safety, message and recipient handling, role selectors, one-step replies, the history and roster options of the CLI with the matching arguments of the MCP `history` and `who` tools, the adapter's join, heartbeat and bounded rejoin lifecycle, the notice contract that puts a peer message body into a harness session, and how the OpenCode plugin delivers from the host's idle hook.
+Defines how the shipped command-line client and the per-process adapter core behave toward a harness session: the exact binding context, binding-file safety, message and recipient handling, role selectors, one-step replies, the history and roster options of the CLI with the matching arguments of the MCP `history` and `who` tools, the adapter's join, heartbeat and bounded rejoin lifecycle, the notice contract that puts a peer message body into a harness session, the sender receipts that a harness package shows without waking it, how the `pi` package keeps its footer and its instance true across a lapsed lease, a stopped chat, a replaced runtime and a compaction, and how the OpenCode plugin delivers from the host's idle hook.
 
 ## Requirements
 
@@ -13,6 +13,7 @@ After a successful join the adapter MUST expose `python`, `instance_file`, `room
 - **THEN** the context carries the eight binding fields and the route lines of the configured tool route
 - **AND** on the `cli` route, and in the fallback lines of the `mcp-with-cli-fallback` route, it names the interpreter form and the environment variable the CLI needs
 - **AND** on the `mcp` and `mcp-with-cli-fallback` routes it tells the model to call the agent-chat MCP `bind` tool, when the server exposes one, with exactly the `instance_file` shown, and again whenever a later binding shows a different one
+- **AND** a package that shows sender receipts ends its route lines with one sentence that tells the model how to ask for them: `send/reply --receipts asks for handed/acked receipts.` on the `cli` route, and `send/reply receipts=true asks for handed/acked receipts.` on the `mcp` and `mcp-with-cli-fallback` routes, except in a binding that goes with a notice that fits only without that sentence
 - **AND** it carries no token and no other session's binding
 
 #### Scenario: Tool route
@@ -425,6 +426,323 @@ An episode begins at the first failure that calls for a rejoin and ends at the n
 - **WHEN** a join or heartbeat request fails with `UNAUTHENTICATED` or `INVALID_REQUEST`
 - **THEN** the adapter fails with that code and does not rejoin
 
+### Requirement: A heartbeat reply confirms the stored state or it is invalid
+The instance client MUST treat a heartbeat reply as `INVALID_RESPONSE`, never as a confirmation, when it names another instance, lacks a non-empty `heartbeat_at` string, or does not echo the sent `native_state`, `stopped` and `plan_mode`.
+
+#### Scenario: Incomplete heartbeat reply
+- **WHEN** a heartbeat reply carries only the instance, lacks `heartbeat_at`, or echoes a `native_state`, `stopped` or `plan_mode` other than the one sent
+- **THEN** the call fails with `INVALID_RESPONSE`, so the sender does not treat the reply as a lease renewal or as publication of the state
+
+### Requirement: The instance worker sends a settlement again until its request deadline
+Only a `settle` try that gets no status, because the connection fails before the status line and headers are read or ends before a three-digit status code, or that gets a 5xx reply, MUST be sent again by the instance worker, with the same attempt and result, until 1 second before its 20-second request deadline, when the last failure MUST end the worker. A try the deadline cuts MUST report `REQUEST_UNCERTAIN`. A definite delivery refusal MUST be answered as refused. Any other failure MUST end the worker at once.
+
+#### Scenario: The service answers after a brief outage
+- **WHEN** a `settle` gets no status or a 5xx reply, and a later try before the deadline is answered
+- **THEN** the worker answers its parent with that answer
+- **AND** each try carries the same attempt and the same result
+
+#### Scenario: A definite refusal
+- **WHEN** the service refuses a `settle` with a definite code such as `DELIVERY_CLOSED`
+- **THEN** the worker sends no further try and answers its parent as refused
+
+#### Scenario: A reply that ends in its status code
+- **WHEN** a `settle` reply stops before a three-digit status code, or the connection is reset before its headers are read
+- **THEN** the try counts as one that got no status
+
+#### Scenario: A reply below 500 that cannot be accepted
+- **WHEN** a `settle` gets a reply below 500 that the client cannot accept, such as a redirect, a body that is not the service's or is cut, a code the client does not know or a 200 that names another attempt, or a reply the parser rejects, such as one with too many headers
+- **THEN** the worker sends no further try and ends at once
+- **AND** this holds because the service sends a status below 500 only once a settlement is committed or definitely refused
+
+#### Scenario: The deadline is spent
+- **WHEN** every try gets no status or a 5xx reply until 1 second before the request deadline
+- **THEN** the worker sends no further try, answers its parent with the code of the last failure and ends
+
+#### Scenario: The deadline cuts a try
+- **WHEN** the request deadline cuts a try short
+- **THEN** the worker answers its parent with `REQUEST_UNCERTAIN` and ends
+- **AND** a pause between tries that ends after the deadline starts no try, and the worker answers with the code of the last failure
+
+### Requirement: The `pi` footer reads `no live instance` when the instance lease lapses
+The `pi` package MUST show `Agent Chat: no live instance` once 90 seconds have passed on the monotonic clock or on the wall clock since it sent the last join or heartbeat request that the worker answered without `refused`, and the state text again only at the next such answer, even if the wall clock is set back. This text MUST come before every state text. The lapse itself MUST change the footer only: it MUST NOT begin a rejoin episode, withdraw the binding context or raise a fault.
+
+#### Scenario: A brief outage
+- **WHEN** the worker answers a heartbeat or a pending read `refused` with `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, and the lease has not lapsed
+- **THEN** the adapter keeps its worker and its binding context, begins no rejoin episode and spends none of its rejoin budget
+- **AND** the next heartbeat or poll tick is the retry
+
+#### Scenario: The lease lapses during an outage
+- **WHEN** 90 seconds pass after the send of the last request that was answered without `refused`
+- **THEN** the footer reads `Agent Chat: no live instance` at that deadline, not at the next 30-second heartbeat
+- **AND** the lapse itself begins no rejoin episode, withdraws no binding context and raises no fault
+- **AND** the next heartbeat answered without `refused` shows the state text again
+
+#### Scenario: The lease runs from the send
+- **WHEN** a heartbeat is sent at second 0 and answered without `refused` at second 40
+- **THEN** the lease runs to second 90, not to second 130
+
+#### Scenario: A host suspend
+- **WHEN** the host is suspended for more than 90 seconds after the send of the last request that was answered without `refused`, so that the monotonic clock and its timer stand still and the wall clock runs on
+- **THEN** the footer reads `Agent Chat: no live instance` at the first poll tick after the resume, whatever request is in flight then
+- **AND** the lapse itself begins no rejoin episode, withdraws no binding context and raises no fault
+- **AND** the next heartbeat answered without `refused` shows the state text again
+
+#### Scenario: A wall clock set back after a lapse
+- **WHEN** 90 seconds have passed on either clock since the send of the last request that was answered without `refused`, and the wall clock is then set back to a time before its own deadline, while the monotonic clock may not yet have counted 90 seconds
+- **THEN** the footer keeps reading `Agent Chat: no live instance` at every poll tick and after every heartbeat that the worker answers `refused`
+- **AND** the next heartbeat answered without `refused` shows the state text again
+
+#### Scenario: The lapse comes first
+- **WHEN** the lease lapses while the session is busy, stopped, paused or in Plan Mode
+- **THEN** the footer reads `Agent Chat: no live instance` until a heartbeat is answered without `refused`, and then reads the text of that state
+
+#### Scenario: A rejoin episode
+- **WHEN** the adapter waits to rejoin after a failure that calls for it
+- **THEN** the footer reads `Agent Chat: reconnecting`, never `Agent Chat: no live instance`
+- **AND** the next successful join starts a new lease
+
+#### Scenario: A reply from an ended instance
+- **WHEN** an instance has ended or been replaced and the reply to a request that it sent arrives
+- **THEN** that reply renews no lease
+
+### Requirement: The `pi` footer is never blank after chat stops
+After chat fails closed, after `/agent-chat-off` and in a replacing runtime whose off latch holds, the `pi` footer MUST read `Agent Chat: no live instance`. Only `session_shutdown` MAY clear the footer. A Pi process with no valid chat configuration MUST register nothing and never touch the footer.
+
+#### Scenario: Chat fails closed
+- **WHEN** chat fails closed, for example with `REJOIN_BUDGET`, or the worker exits under a joined session
+- **THEN** the footer reads `Agent Chat: no live instance`
+
+#### Scenario: The operator turns chat off
+- **WHEN** the operator runs `/agent-chat-off`
+- **THEN** the worker ends and the footer reads `Agent Chat: no live instance`
+
+#### Scenario: Shutdown
+- **WHEN** Pi emits `session_shutdown`
+- **THEN** the footer is cleared and the lease timer is cleared
+- **AND** nothing renders afterwards
+
+#### Scenario: No valid chat configuration
+- **WHEN** Pi starts with no configuration, or with one that the config loader refuses, such as a record with chat disabled
+- **THEN** the extension registers no handler and no command, and the footer is never touched
+
+### Requirement: `pi` sends a changed state at the next poll
+At every 2-second poll the `pi` package MUST compare the state that it would heartbeat with the last state that the worker confirmed, and send one heartbeat at once when they differ, not at the next 30-second tick. A changed state that the worker answered `refused` MUST stay unconfirmed and be sent again at the next poll. It MUST send nothing extra while the state holds, and no second heartbeat while one is in flight.
+
+#### Scenario: Idle to busy, and back
+- **WHEN** the session turns busy between two heartbeats, or turns idle again
+- **THEN** the next poll sends one heartbeat that carries the new state
+- **AND** nothing more is sent while the state holds
+
+#### Scenario: The worker refuses the change
+- **WHEN** the worker answers a changed heartbeat `refused`
+- **THEN** the next poll sends the state again, and once the worker confirms it, no more
+
+#### Scenario: A heartbeat is in flight
+- **WHEN** a poll finds a heartbeat in flight
+- **THEN** it sends no second heartbeat
+
+### Requirement: `pi` compares the state again when a slow request is done
+A state change that a poll or event sees during a request other than a receipts request MUST NOT start a second one. When that request is done, `pi` MUST compare the state with the confirmed one once and send a heartbeat if it differs, before a waiting request, not at a later poll, unless that request was a heartbeat sent since the last delivery poll pass: a waiting poll goes first. A refused heartbeat MUST NOT repeat in a loop: at most once for each poll or event that found a request in flight.
+
+#### Scenario: A change during a slow request
+- **WHEN** the session turns busy or enters Plan Mode while a pending read, a claim, a settlement or a heartbeat is in flight, and a poll finds that request in flight
+- **THEN** one heartbeat that carries the new state is sent when that request is done, not at a later poll, unless that request is a heartbeat and a delivery poll waits behind it
+- **AND** nothing is sent if the state has changed back by then
+
+#### Scenario: A poll that waits behind a heartbeat
+- **WHEN** a poll finds a heartbeat in flight and leaves a delivery poll due, and the state changes while that heartbeat is out
+- **THEN** the delivery poll is sent when the first heartbeat is done, before the heartbeat of the new state
+- **AND** the heartbeat of the new state follows the delivery poll
+
+#### Scenario: A refusal is not repeated in a loop
+- **WHEN** the worker answers `refused` to a heartbeat that was sent when a slow request was done, or that was in flight when a poll found it
+- **THEN** that heartbeat is sent again at most once for each such poll or event, and never in a loop
+- **AND** a state that stays unconfirmed is sent again by the next poll that finds no request in flight
+
+### Requirement: `pi` takes turns between a heartbeat and a delivery poll
+In one instance, a heartbeat and a delivery poll MUST take turns, whether the worker confirms or refuses: at most one heartbeat goes between a poll tick and the next delivery poll, and at most one delivery poll pass goes between a heartbeat falling due, by a keep-alive or a changed state, and the next heartbeat. A further pass goes only when the state is the confirmed one as that pass is chosen and no keep-alive asked. A `REQUEST_UNCERTAIN` refusal of a changed state leaves no confirmed state.
+
+#### Scenario: A refusal that outlasts every tick
+- **WHEN** each heartbeat is answered `refused`, and a poll tick comes while each one is out, so that the tick asks for a compare and leaves a delivery poll due
+- **THEN** the delivery poll is sent after each refusal, and the retry that the tick asked for follows it
+- **AND** two heartbeats never follow each other while a poll waits
+
+#### Scenario: Heartbeats that are confirmed take their turn too
+- **WHEN** the title changes during each of several slow heartbeats, a poll tick comes with each change, and the worker confirms every heartbeat
+- **THEN** a delivery poll is sent after each heartbeat, and not after the last one only
+- **AND** at most one heartbeat goes between a poll tick and the next delivery poll
+
+#### Scenario: A delivery poll that is held
+- **WHEN** a heartbeat is refused after a poll tick asked for a compare, so that its retry waits for a delivery poll, and another poll tick comes while that poll is held
+- **THEN** the retry is sent when that poll is done, before the second poll
+
+#### Scenario: A keep-alive and a poll tick come while a delivery is held in its hand-off
+- **WHEN** a heartbeat has gone in the run, a delivery's hand-off is held, and a keep-alive tick and a poll tick come meanwhile
+- **THEN** the held pass settles first, the heartbeat that the keep-alive asked for goes second, and the delivery poll that waited goes third
+
+#### Scenario: The keep-alive asks again
+- **WHEN** a heartbeat is refused while a delivery poll waits, and the 30-second tick came while it was out
+- **THEN** the delivery poll is sent first, and the heartbeat that the tick asked for follows it: heartbeat, delivery poll, heartbeat
+- **AND** an event that asks for a compare of a state that the worker has not confirmed is treated the same way
+
+#### Scenario: A further change
+- **WHEN** a heartbeat is refused or confirmed while a delivery poll waits, and an event or a poll tick finds the state changed again while it was out
+- **THEN** the delivery poll is sent first, and the heartbeat of the new state follows it
+
+#### Scenario: A delivery poll and a receipts request both wait
+- **WHEN** a poll tick finds a change and its heartbeat is refused, and an event came while that heartbeat was out and asked for a compare, so that a delivery poll, a retry and a receipts request all wait
+- **THEN** the delivery poll is sent first, the retry that the event asked for second and the receipts request third
+
+#### Scenario: Nothing waits
+- **WHEN** a heartbeat that an event found in flight is refused and no delivery poll is due
+- **THEN** that state is sent again once, at once, before a receipts request that waits
+
+#### Scenario: A state that has reverted to the confirmed one while a delivery poll is out
+- **WHEN** a poll tick finds a change, its heartbeat is refused as a brief outage that sent nothing, an event that came while it was out asked for a compare, and the state is the confirmed one again while the delivery poll that the tick queued is out
+- **THEN** no heartbeat follows that poll
+
+#### Scenario: A state that has reverted to the confirmed one while a receipts request is out
+- **WHEN** a heartbeat is refused as a brief outage that sent nothing, no entry asks for it again, and only a receipts request is due, so that it goes out, and the state is the confirmed one again while it is out
+- **THEN** an event that finds the state confirmed ends nothing, and no heartbeat follows the request
+
+#### Scenario: A change of the stop state while a receipts request is out
+- **WHEN** a receipts request is out and a stop, an abort of the turn or the user's input that ends a stop changes the state
+- **THEN** that request ends at once when the new state is not the confirmed one, and that state report is the next request unless a delivery poll has the turn
+- **AND** a change that returns the state to the confirmed one ends nothing, and no heartbeat follows the request
+
+#### Scenario: A refusal that may have been applied
+- **WHEN** a heartbeat of a changed state is refused as `REQUEST_UNCERTAIN`, and the state later returns to the one that was confirmed before it
+- **THEN** the next compare sends that state, because the worker may hold the refused one
+- **AND** a refusal that sent nothing, `SERVICE_UNAVAILABLE` or `TRANSPORT_UNAVAILABLE`, leaves the confirmed state as it was and sends nothing for a state that returns to it
+
+#### Scenario: A refusal that may have been applied, of the confirmed state
+- **WHEN** a heartbeat of the state that the worker already confirmed, a keep-alive for example, is refused as `REQUEST_UNCERTAIN`
+- **THEN** that state stays confirmed, because the worker holds it whether or not the request was applied
+- **AND** the next poll tick sends its delivery poll with no heartbeat before it
+
+#### Scenario: Any order of ticks, events and answers
+- **WHEN** poll ticks, keep-alive ticks and events that change busy or idle or the title come in any order, from a confirmed state and from a changed one, while each request is confirmed, refused as a brief outage, refused as `REQUEST_UNCERTAIN`, or held until a later tick
+- **THEN** the loop ends and a later poll tick finds it free
+- **AND** at most one heartbeat goes between a poll tick and the next delivery poll
+- **AND** at most one delivery poll pass goes between a heartbeat falling due and the next heartbeat, and a further pass goes only when the state is the confirmed one as that pass is chosen and no keep-alive asked
+- **AND** a heartbeat of the confirmed state is sent only after an entry that asks for one outright, such as a keep-alive tick, or when a `REQUEST_UNCERTAIN` refusal of a changed state left no confirmed state
+- **AND** no request is sent twice for one due flag
+
+### Requirement: `pi` asks for the end of its instance at `session_shutdown` and starts a replacing runtime stopped
+`session_shutdown` MUST stop the `pi` worker, which requests the instance's end, and return a promise that Pi awaits before a replacing runtime starts. The promise MUST settle when every worker that the package stopped has closed, a rejoin's included, or after 6 seconds. Neither the request nor the close proves that the server accepted the end. No other event MAY end an instance. A replacing runtime MUST start stopped, join with its own native session id and start no worker once chat is off.
+
+#### Scenario: A runtime is replaced
+- **WHEN** Pi emits `session_shutdown` to the old runtime and then `session_start` to a new one, with the reason `reload`, `new`, `resume` or `fork`
+- **THEN** the old worker is closed before the new runtime joins
+- **AND** the new runtime joins with its own binding and starts stopped
+
+#### Scenario: A reload during a rejoin
+- **WHEN** a failure that calls for a rejoin has stopped the worker, that worker has not closed yet, and Pi emits `session_shutdown` for a reload, and that worker closes within 6 seconds
+- **THEN** the promise that the handler returns settles only after that worker has closed
+- **AND** the replacing runtime joins after it, which removes the usual cause of `BINDING_CONFLICT`: an old worker that is still ending its instance
+
+#### Scenario: A worker that closed without ending its instance
+- **WHEN** Pi emits `session_shutdown`, and the worker closes within 6 seconds, but its `end` request failed, so its instance stays until its lease expires
+- **THEN** the promise that the handler returns settles, because a close shows that the process exited and not that the server accepted `end`
+- **AND** a join of the replacing runtime that meets `BINDING_CONFLICT` is retried after a back-off like any other
+
+#### Scenario: A worker that does not close at shutdown
+- **WHEN** Pi emits `session_shutdown` and a worker that the package stopped has not closed 6 seconds later
+- **THEN** the promise that the handler returns settles at that time, with that worker still not closed
+
+#### Scenario: A delivery whose hand-off is held
+- **WHEN** Pi has the message of a claimed delivery and has not reported it, and Pi emits `session_shutdown` or the worker exits
+- **THEN** nothing is settled and no worker starts, whether Pi reports the message later or the hand-off times out
+
+#### Scenario: An event that precedes a switch
+- **WHEN** Pi emits `session_before_switch` or `session_before_fork`
+- **THEN** the package stops no worker and ends no instance, because it listens to neither event
+
+#### Scenario: Chat is off
+- **WHEN** chat was turned off and Pi replaces the runtime
+- **THEN** the new runtime starts no worker, and its footer reads `Agent Chat: no live instance`
+
+### Requirement: A `pi` worker waits for every worker that the package stopped to close, for 6 seconds at most
+`connect` MUST start no worker while another joins or serves, and none until every worker that the package stopped has closed, a rejoin's included. A wait MUST end after 6 seconds at the latest, and the worker then starts. After a wait it MUST check again that its runtime was not shut down and chat was not turned off. A call that comes while another waits MUST wait for that one, so waits that end at different times start one worker. A call that finds a worker joining or serving MUST stop none.
+
+#### Scenario: A rejoin waits for the old worker
+- **WHEN** the rejoin timer fires while the worker that the rejoin stopped has not closed yet, and it closes within 6 seconds
+- **THEN** no worker starts until that one has closed, and then exactly one starts, however many calls waited
+- **AND** none starts if Pi shut the runtime down or the operator turned chat off during the wait
+
+#### Scenario: A worker that does not close before a rejoin
+- **WHEN** a rejoin waits and the worker that it stopped has not closed 6 seconds later
+- **THEN** the wait ends and the rejoin starts one worker
+- **AND** a join that still meets the old instance is refused with `BINDING_CONFLICT`, which the rejoin retries after a back-off
+
+#### Scenario: A worker that closed without ending its instance
+- **WHEN** the worker that a rejoin stopped closes within 6 seconds, but its `end` request failed, so its instance stays until its lease expires
+- **THEN** the rejoin starts one worker, because a close shows that the process exited and not that the server accepted `end`
+- **AND** a join that meets `BINDING_CONFLICT` is retried after a back-off like any other
+
+#### Scenario: Waits that end at different times
+- **WHEN** a second call comes while the first one waits for a worker that has not closed, and the join of the worker that starts after the wait meets `BINDING_CONFLICT`
+- **THEN** the second call starts no worker, and none starts before the back-off is over
+- **AND** the next worker starts after the back-off and once the worker that the failed join stopped has closed, or after 6 seconds
+
+#### Scenario: A second connect
+- **WHEN** `connect` is called while a worker joins or serves
+- **THEN** it starts no second worker and stops none
+
+### Requirement: A `pi` disconnect ends the instance for good
+`disconnect` MUST end the instance as `session_shutdown` and the off latch do: it MUST stop the live worker, and no `connect` after it MAY start a worker, nor MAY the `connect` call that is out, whether it waits for a close, joins or waits for the answer to its first heartbeat.
+
+#### Scenario: A disconnect during a wait
+- **WHEN** `connect` waits for a worker that has not closed, `disconnect` is called, and that worker then closes
+- **THEN** the call that waited starts no worker
+
+#### Scenario: A connect after a disconnect
+- **WHEN** `disconnect` is called and `connect` follows, while the old worker is still closing or after it has closed
+- **THEN** the call that waits for the close starts no worker, and nor does a call after it
+- **AND** no binding is published
+
+### Requirement: Compaction and tree navigation keep the `pi` binding
+Tree navigation and compaction MUST keep the `pi` binding and MUST NOT join again. While Pi is not idle, in a compaction or a tree summary, the package MUST report `busy` and claim nothing. `session_tree`, `session_compact` and `session_compact_failed` MUST make it read the state at once, with the context that the event carries.
+
+#### Scenario: A compaction runs
+- **WHEN** a compaction or a tree summary runs while a message is pending
+- **THEN** the heartbeat says `busy` and no claim is sent
+- **AND** once Pi is idle again the claim is sent
+
+#### Scenario: Compaction or navigation ends
+- **WHEN** `session_tree`, `session_compact` or `session_compact_failed` arrives
+- **THEN** the loop reads the state at once, with the context that the event carries
+- **AND** the binding stays, nothing is joined again and the next turn carries the binding section
+
+#### Scenario: A receipts request is in flight
+- **WHEN** one of the three events arrives while a receipts request is in flight
+- **THEN** the package ends that request only when the state differs from the last confirmed one, and sends that state report in the same pass
+- **AND** an event that finds nothing due ends nothing
+
+### Requirement: `pi` reads Plan Mode from configured custom entries
+With the optional config key `planEntries`, `pi` MUST also report Plan Mode when the newest custom entry of a configured `customType` on the current branch holds a listed value in its named field. No such entry means that item is not planning. When that field is not a string or a boolean, or the branch cannot be read, the state MUST be `unknown` unless the shipped source or another configured entry says planning. An unreadable shipped entry MUST stay `unknown`. A config that is not valid MUST keep chat off. Without the key nothing changes.
+
+#### Scenario: A configured entry says planning
+- **WHEN** the newest entry of a configured type holds a listed value, and the shipped Plan Mode entry, if there is one, can be read
+- **THEN** the state is `plan`, the heartbeat says `plan_mode` true and no claim is sent
+- **AND** this holds when another configured entry cannot be read
+
+#### Scenario: No source says planning
+- **WHEN** the shipped source says not planning, and for each configured type either no entry of that type exists or the newest entry holds a string or a boolean in its field that is not listed
+- **THEN** the state is as it would be without the key, and the heartbeat says `plan_mode` false
+
+#### Scenario: A configured entry cannot be read
+- **WHEN** its field is missing, null, a number, an object or an array, its read fails, or the branch cannot be read, and neither the shipped source nor another configured entry says planning
+- **THEN** the state is `unknown` and no claim is sent
+
+#### Scenario: The shipped entry cannot be read
+- **WHEN** the shipped Plan Mode entry does not hold a boolean
+- **THEN** the state is `unknown` and no claim is sent, whatever the configured entries say
+
+#### Scenario: The branch changes at an equal entry count
+- **WHEN** tree navigation makes a branch current whose newest entry of that type is not planning, the entry count is the same, and no other source says planning
+- **THEN** the next state read says not planning
+
 ### Requirement: A peer message body is framed behind a per-notice nonce
 When a harness package passes message bodies to its session, the notice MUST carry a nonce of at least 64 bits from a cryptographic generator, drawn after the claim and never derived from message data. Each message MUST be a header line, an opening marker `<<<AGENT-CHAT-BODY NONCE`, the body and a closing marker `AGENT-CHAT-BODY NONCE>>>`. Every body line MUST start with `> `, added after the cut.
 
@@ -512,12 +830,16 @@ The caller MUST pass `bound`, the UTF-8 bytes it may send, with its own prefix a
 - **THEN** the renderer returns nothing
 
 ### Requirement: A batch with no notice is deferred, never partly delivered
-A package MUST settle a batch for which the renderer returns nothing as `deferred` with reason `offline`, and MUST NOT send a partial or metadata notice in its place.
+A package MUST settle a batch for which the renderer returns nothing as `deferred` with reason `offline`, and MUST NOT send a partial or metadata notice in its place. When a notice fits only beside a binding without its receipts sentence, the package MUST send that binding with it and MUST NOT defer the batch.
 
 #### Scenario: The renderer returns nothing
 - **WHEN** a claimed batch has a message that fails its pattern, or a batch that does not fit at cap 0
 - **THEN** the package settles the batch as `deferred` with reason `offline`
 - **AND** it sends no text to the session
+
+#### Scenario: A batch that fits only beside the binding without the receipts sentence
+- **WHEN** `claude-code` or `codex` claims a retry batch whose notice does not fit beside the binding still to be shown, and fits beside that binding without the receipts sentence
+- **THEN** the hook carries that binding and the notice, and the batch settles `handed`
 
 ### Requirement: A package claims the longest prefix that one notice is estimated to carry
 Before the claim, the package MUST take the longest prefix of the pending candidates, and at least one, whose estimated rendering fits `bound`. The estimate MUST budget the widest header, markers and pointer for each message and 3 rendered bytes for each stored body byte, up to the body cap. It MUST claim a retry batch, or a batch for which the server reported no sizes, whole. A missing or invalid size MUST count as a full body.
@@ -554,6 +876,185 @@ The Python reference (`agent_chat/notice.py`) and the shared JavaScript renderer
 
 #### Scenario: A package copy drifts
 - **WHEN** a delivering package's `lib/notice.js` differs by one byte from `integrations/shared/notice.js`
+- **THEN** that package's tests fail
+
+### Requirement: A package offers sender receipts only to a busy, unmuted session
+A package that shows sender receipts MUST offer them only while the session is joined, its native state is busy and the worker's `receipts` answer carries `muted` as `false`; an absent or non-boolean `muted` MUST count as muted. It MUST ask for them at most every 5 seconds and only while a turn runs, MUST show at most 10 of the oldest rows in one notice, each row whole or not at all, and MUST NOT show an id again once its output was confirmed.
+
+#### Scenario: A session that cannot show receipts
+- **WHEN** the session is idle, stopped, in Plan Mode, in an unknown state or muted, or the worker's answer carries no boolean `muted`
+- **THEN** the package shows no receipt and no notice is output
+- **AND** the receipts stay pending on the server
+
+### Requirement: A staged sender receipts notice is checked again when it is output
+A package that stages a receipts notice and outputs it at a later boundary MUST check it again at that boundary and MUST NOT ask the worker or the server to do so. It MUST drop the notice unless the latest worker answer's `muted` flag is `false` (a `status` answer without a boolean one makes it unknown) and the request that asked for the notice was written at most 5 seconds before. A dropped notice MUST NOT be marked, and its rows MUST be offered again.
+
+#### Scenario: A mute after the notice was staged
+- **WHEN** a `status` answer says the session is muted, or more than 5 seconds pass after the request that staged a notice was written, and before its output
+- **THEN** no notice is output, and `claude-code` and `codex` answer the hook as for a reply with nothing to carry
+- **AND** the ids are not marked, and a later poll offers the rows again
+
+#### Scenario: An answer read late
+- **WHEN** a package reads a `receipts` answer more than 5 seconds after it wrote the request, for example after the host was suspended
+- **THEN** the notice that answer staged is dropped at its output, because it is as old as its request
+- **AND** the ids are not marked, and a later poll offers the rows again
+
+### Requirement: `pi` checks a receipts notice right before it hands it to Pi
+`pi` hands a receipts notice to Pi in the pass that got the answer, so it has no later boundary. It MUST make the check of a staged notice right before it hands the notice over, and MUST NOT hand over a notice that fails it. A notice it drops MUST NOT be marked, and its rows MUST be offered again.
+
+#### Scenario: A `pi` answer read after a suspend
+- **WHEN** `pi` reads a `receipts` answer more than 5 seconds after it wrote the request
+- **THEN** `pi` hands no notice to Pi and marks no id
+- **AND** a later poll offers the rows again
+
+### Requirement: `deepseek` outputs a staged receipts notice only into a running turn
+`deepseek` MUST also drop a staged receipts notice at output unless its native state, read without side effect, is a running turn outside Plan Mode. A notice it drops MUST NOT be marked, and its rows MUST be offered again.
+
+#### Scenario: Plan Mode after the notice was staged
+- **WHEN** `deepseek` finds its native state idle, stopped, unknown or in Plan Mode at the step that would carry a staged notice
+- **THEN** no message is appended and the ids are not marked
+
+### Requirement: `codex` outputs into a running turn only after a fresh read of the collaboration mode
+While its app-server thread is bound, `codex` MUST read the thread's collaboration mode right before each claim of a prompt or tool hook and before it outputs a staged receipts notice. The read MUST start after that hook event arrived and answer within 3 seconds and at least 2.5 seconds before the hook's deadline. Only such a read that confirms a mode other than `plan` MAY let the output out. The `permission_mode` hint MAY only refuse it. A binding announcement carries no chat content: this read MUST NOT gate it.
+
+#### Scenario: Plan Mode in the app-server while the hook says default
+- **WHEN** the hook's `permission_mode` is `default` and the read finds the mode `plan`
+- **THEN** nothing is claimed, no batch or notice is output and nothing is settled
+- **AND** the hook is answered as for a reply with nothing to carry
+
+#### Scenario: Plan Mode set while the hook's `pending` request is out
+- **WHEN** the mode changes to `plan` after the hook event arrived and before the hook's read
+- **THEN** no batch is claimed, no receipts notice is output and no receipt is marked
+- **AND** a later poll offers the rows of the dropped notice again
+
+#### Scenario: A binding still to be announced in Plan Mode
+- **WHEN** a hook's read confirms `plan` and the binding announcement's write is not confirmed yet
+- **THEN** nothing is claimed or settled, and the hook outputs the binding announcement alone
+
+#### Scenario: A read that fails, times out or is malformed
+- **WHEN** the read is refused, fails, gives an unknown mode, answers in another shape or does not end in its time
+- **THEN** nothing is claimed or output and nothing is settled
+- **AND** the hook is answered and chat stays on
+
+#### Scenario: A read taken before the hook event
+- **WHEN** only a read that started before the hook event confirmed a mode other than `plan`
+- **THEN** that read authorizes no output of that hook
+
+#### Scenario: A later-started read confirms Plan Mode
+- **WHEN** a read that started after the hook's own read confirms `plan`, before or after the hook's read answers, and before the write
+- **THEN** that hook claims nothing, or settles its claimed batch `deferred` with reason `plan`, and outputs nothing
+
+#### Scenario: An answer after the read's time
+- **WHEN** the read's answer comes at the end of its time or later
+- **THEN** it counts as no answer: nothing is output, and the heartbeat does not record it
+
+### Requirement: The `codex` heartbeat reports Plan Mode from the last-started read of the mode
+`codex` MUST report `plan_mode` from the read that confirmed the collaboration mode and started last, and a hook event MUST NOT discard it. A read taken before a receipts notice counts here only when it confirms `plan`. Only a read that started later and confirms a mode other than `plan` MAY lift a Plan reading; a `permission_mode` hint, an unknown mode, a failed read and a late answer MUST NOT. A `plan` hint MUST report Plan Mode unless a read that started after its hook event confirmed another mode.
+
+#### Scenario: A Plan reading during a running turn
+- **WHEN** a hook's read finds the mode `plan` and later hooks say `default`
+- **THEN** the heartbeat reports `plan_mode` true until a read that started later confirms another mode
+
+#### Scenario: A later-started read that cannot tell the mode
+- **WHEN** a read confirms `plan` after a read that started later could not tell the mode
+- **THEN** the heartbeat reports `plan_mode` true
+
+### Requirement: A receipts pass sends one request and reads the native state without side effect
+A package's receipts pass MUST send at most one receipts request: the mark that waits or, when none waits, the feed poll. A mark that is not accepted MUST hold the feed poll until it lands. A pass that sends nothing MUST NOT delay the next one. `deepseek` MUST read its native state for receipts with a read that does not stop chat, log a warning or fence a delivery, and a state that read cannot classify MUST hold receipts for that pass and change nothing else.
+
+#### Scenario: A mark waits
+- **WHEN** a mark is waiting at a pass and the feed poll is due too
+- **THEN** the pass sends only the mark, and the feed poll waits for the next cadence after the mark landed
+
+#### Scenario: A pass that sends nothing
+- **WHEN** a pass gives way to a request queued behind it, or finds the turn over, and sends no receipts request
+- **THEN** the next pass of a running turn may poll at once
+
+#### Scenario: An unreadable native state in a receipts pass
+- **WHEN** `deepseek` cannot read its native state during a receipts pass
+- **THEN** it sends no receipts request and chat stays on
+- **AND** a later delivery is handed with no new Web prompt
+
+### Requirement: `deepseek` counts only a running turn as busy for receipts
+`deepseek`'s native-state read for receipts MUST count the agent as busy only while its status is `running`. An idle agent whose inbox holds a parked item is busy for a delivery, which MUST still start no turn, but runs no turn and MUST NOT be asked for receipts.
+
+#### Scenario: A Web prompt parked while the agent is idle
+- **WHEN** a `deepseek` agent is idle and a Web prompt waits in its inbox, as it does while a maintenance task runs
+- **THEN** the receipts pass sends no `receipts` request and no notice is appended
+- **AND** the delivery still counts the agent as busy and starts no turn
+
+### Requirement: A receipts request gives way to every other request
+A package MUST end a receipts request in flight with the worker's cancel when a heartbeat, a state report, a delivery poll or a claim falls due, MUST repeat the cancel every few milliseconds until that request answers, and MUST send no receipts request while one of them is due. A hook MUST NOT skip its claim because a receipts request is in flight. Client-side only: the first request after a cancel can wait up to 3 s for a server lock and then be refused.
+
+#### Scenario: A request falls due while a receipts request is in flight
+- **WHEN** a heartbeat, a state report, a delivery poll or a claim falls due while a receipts request is in flight and nothing releases that request
+- **THEN** the package cancels the receipts request, and sends the due request when the worker has answered the cancel
+- **AND** the package holds the `refused` answer like any refusal, changes no state for it, and keeps the ids of a mark that was ended
+- **AND** chat stays on, and those ids are marked at a later pass
+
+### Requirement: `receipts-cancel` gates receipts requests and ends only a receipts request
+A package MUST send a receipts request only to a worker whose join reply lists `receipts-cancel` in `capabilities`, and MUST release a notice staged and not yet output when its worker is retired. A worker that lists `receipts-cancel` MUST let a cancel end only the receipts request it was sent for, and MUST still end on its alarm or on `SIGTERM` during a receipts request.
+
+#### Scenario: A worker without the capability
+- **WHEN** a worker's join reply has no `capabilities` list, or the list does not contain `receipts-cancel`
+- **THEN** the package sends no `receipts` and no `receipts_delivered` request to it
+- **AND** every delivery, heartbeat, claim and settle is what it is without receipts
+
+#### Scenario: A rejoin onto another worker
+- **WHEN** a rejoin starts a worker whose join reply differs in `capabilities` from the worker before it
+- **THEN** the package follows the join reply of the worker that serves, and of no other
+- **AND** a notice staged for the worker before it, and not yet output, is not shown, and its rows are offered again by a later feed
+
+#### Scenario: A cancel arrives after the receipts request has its answer
+- **WHEN** the worker receives the cancel signal after a receipts request has its answer and before it reads the next request
+- **THEN** the worker drops the signal
+- **AND** the next request, a retry of the same mark included, is sent to the server and answered
+
+#### Scenario: A cancel lands before the worker reads the receipts request it was sent for
+- **WHEN** a package writes a receipts request right after the answer to another one and cancels it, and the first signal lands before the worker has read that request
+- **THEN** the worker drops that signal, as it does for any cancel in that window, and the package sends it again every few milliseconds until the request answers
+- **AND** the first signal that lands after the worker read the request ends it, so a request queued behind it waits milliseconds, not the 2-second receipt deadline
+- **AND** a repeat that lands after the answer is dropped, and the next request is sent to the server and answered
+
+#### Scenario: The alarm fires during a receipts request
+- **WHEN** the worker's alarm fires while a receipts request runs, also while the HTTP client waits for the answer
+- **THEN** the worker ends with an error frame and does not answer `refused` for that receipts request
+
+### Requirement: Sender receipts never wake and never change delivery
+A package MUST output a receipts notice only at a native boundary of a turn that already runs, and MUST NOT start a turn, claim, settle, steer or wake for it. A pending receipt MUST NOT change the bytes of a claim, a handoff, a settle, a heartbeat, a binding announcement or a wake, and a receipts request MUST NOT sit between a claim and its settle. Only a native mode that `codex` reads before a notice MAY withhold an output and set `plan_mode`; it MUST NOT let one out or lift Plan Mode.
+
+#### Scenario: Receipts pending
+- **WHEN** receipts are pending
+- **THEN** every delivery, binding announcement and wake that the package outputs, and every claim, settle and heartbeat request it makes, is byte-identical to that of a session with no receipts pending, except for what the `codex` mode read before a notice changes (next scenario)
+
+#### Scenario: A `codex` mode read before a notice
+- **WHEN** `codex` reads the collaboration mode before it outputs a staged notice, and the read confirms `plan`
+- **THEN** the notice is not output, a claimed batch whose write follows settles `deferred` with reason `plan`, and the heartbeat reports `plan_mode` true
+- **AND** a read that confirms another mode lets out that notice alone: it does not lift a Plan reading, change `plan_mode` or send a heartbeat
+
+### Requirement: A package marks only the receipts its harness confirmed
+A package MUST send `receipts_delivered` with exactly the ids a notice showed, and only after its harness confirmed the output. A `refused` or malformed answer MUST NOT end chat, and the ids of a mark that was refused or failed MUST be sent again at the next poll.
+
+#### Scenario: A notice that reached the model
+- **WHEN** the harness confirms that a receipts notice was output
+- **THEN** the package sends `receipts_delivered` with exactly the ids in that notice, and never an empty list
+- **AND** a notice that was not confirmed is not marked, and its rows are offered again
+
+#### Scenario: A refusal or a failed mark
+- **WHEN** either receipts operation answers `refused` or something malformed
+- **THEN** chat stays on, heartbeat, claim and settle keep running, and the package asks again at its next poll
+- **AND** the ids of a mark that was refused are kept, and after a rejoin they are marked through the new instance
+
+#### Scenario: A transport failure on a receipts request
+- **WHEN** a receipts request throws a transport error that carries a code, such as `REQUEST_UNCERTAIN`
+- **THEN** the package handles it as it handles that error on any other request: a rejoin within the budget, or fail closed
+- **AND** `CHAT_REQUEST_INVALID` and an error that carries no code are held, and chat stays on
+
+### Requirement: Sender receipts use the shared state machine and renderer unchanged
+A package that shows sender receipts MUST ship `lib/receipts.js` as a byte-identical copy of `integrations/shared/receipts.js`, and its tests MUST fail when the copy differs. Its receipt notice MUST come from `renderReceiptNotice` in its `lib/notice.js` copy, which passes the vectors in `integrations/receipt-vectors.json`.
+
+#### Scenario: A receipts copy drifts
+- **WHEN** a package's `lib/receipts.js` differs by one byte from `integrations/shared/receipts.js`
 - **THEN** that package's tests fail
 
 ### Requirement: The OpenCode plugin delivers only when its config turns delivery on
