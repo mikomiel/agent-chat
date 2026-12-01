@@ -422,7 +422,7 @@ def test_publish_builds_the_release_tag_and_publishes_only_what_was_built() -> N
     (build_step,) = [step for step in build if step.get("run") == "uv build"]
     (upload,) = [step for step in build if step.get("uses", "").startswith("actions/upload-artifact@")]
     assert build.index(build_step) < build.index(upload)
-    assert upload["with"] == {"name": "dist", "path": "dist/", "if-no-files-found": "error"}
+    assert upload["with"] == {"name": "dist", "path": "dist/", "if-no-files-found": "error", "overwrite": True}
     # The job that holds the OIDC token runs no shell and no repository code, and
     # the publisher takes no password: trusted publishing is its only credential.
     assert [step["uses"].split("@")[0] for step in publish] == [

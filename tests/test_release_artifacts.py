@@ -504,7 +504,7 @@ if method == "DELETE" and path.startswith(asset):
     release["assets"] = [a for a in assets if a["id"] != number]
     finish(0)
 if method == "PATCH" and release and path == "repos/o/r/releases/7":
-    fields = dict(a.split("=", 1) for a in args[4 : args.index("--jq")] if "=" in a)
+    fields = dict(a.split("=", 1) for a in args[4:] if "=" in a)
     race = state["race"]
     release.update(race.get("release", {}))
     for name in race.get("assets", []):
@@ -514,7 +514,7 @@ if method == "PATCH" and release and path == "repos/o/r/releases/7":
     release["draft"] = fields["draft"] != "false"
     release["prerelease"] = fields.get("prerelease", str(release["prerelease"])).lower() == "true"
     release["tag_name"] = fields.get("tag_name", "untagged")
-    answer(release)
+    finish(0)
 if method == "GET" and path.startswith(asset) and "Accept: application/octet-stream" in args:
     for found in assets:
         if path == asset + str(found["id"]):
@@ -525,6 +525,9 @@ if method == "GET" and path == "repos/o/r/rulesets?per_page=100" and "--paginate
 if method == "GET" and path.startswith("repos/o/r/rulesets/"):
     answer(state["rulesets"][int(path.rsplit("/", 1)[1])])
 if method == "GET" and release and path == "repos/o/r/releases/7":
+    if not release["draft"]:
+        state["locks_after"] -= 1
+        release["immutable"] = state["locks_after"] < 0
     answer(release)
 if method == "GET" and release and path == "repos/o/r/releases/7/assets?per_page=100" and "--paginate" in args:
     answer(assets)
@@ -540,6 +543,7 @@ PUBLISH = "Verify the draft and publish it"
 DRAFT = {
     "draft": True,
     "prerelease": False,
+    "immutable": False,
     "tag_name": "v1.2.3",
     "target_commitish": RELEASE_COMMIT,
     "assets": [],
@@ -571,13 +575,16 @@ class ReleaseRun:
         gh = self.bin / "gh"
         gh.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{self.bin / "gh.py"}" "$@"\n', encoding="utf-8")
         gh.chmod(0o755)
+        sleep = self.bin / "sleep"
+        sleep.write_text("#!/bin/sh\n", encoding="utf-8")
+        sleep.chmod(0o755)
         (directory / "assets").mkdir()
         for name, text in PACKED.items():
             (directory / "assets" / name).write_text(text, encoding="utf-8")
         (directory / "assets" / "unchecked.txt").write_text("x", encoding="utf-8")
         tag = {"type": "commit", "sha": RELEASE_COMMIT}
         self.set(release=DRAFT, tag=tag, rulesets=[RULESET], calls=[])
-        self.set(next_id=100, broken_upload=None, unreadable=[], race={}, after={})
+        self.set(next_id=100, broken_upload=None, unreadable=[], race={}, after={}, locks_after=0)
 
     def state(self) -> dict:
         return read_json(self.bin / "state.json")
@@ -648,8 +655,9 @@ def test_a_broken_upload_fails_and_a_re_run_replaces_every_asset(tmp_path: Path)
         {**DRAFT, "tag_name": "v1.2.4", "assets": attached(PACKED)},
         {**DRAFT, "target_commitish": OTHER_COMMIT, "assets": attached(PACKED)},
         {**DRAFT, "target_commitish": "main", "assets": attached(PACKED)},
+        {**DRAFT, "prerelease": True, "assets": attached(PACKED)},
     ],
-    ids=["missing", "already published", "another tag", "another commit", "a branch"],
+    ids=["missing", "already published", "another tag", "another commit", "a branch", "a prerelease"],
 )
 def test_no_step_writes_to_another_release(tmp_path: Path, release: dict | None) -> None:
     run = ReleaseRun(tmp_path)
@@ -756,6 +764,16 @@ def test_a_change_during_publication_fails_the_run(tmp_path: Path, race: dict) -
     run.set(race=race)
     assert run.run(ATTACH) == 0
     assert run.run(PUBLISH) != 0
+    assert run.edited()
+
+
+@needs_jq
+@pytest.mark.parametrize(("locks_after", "passes"), [(3, True), (99, False)], ids=["late", "never"])
+def test_the_run_passes_only_when_the_release_is_immutable(tmp_path: Path, locks_after: int, passes: bool) -> None:
+    run = ReleaseRun(tmp_path)
+    run.set(locks_after=locks_after)
+    assert run.run(ATTACH) == 0
+    assert (run.run(PUBLISH) == 0) is passes
     assert run.edited()
 
 

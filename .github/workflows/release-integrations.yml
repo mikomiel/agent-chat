@@ -23,6 +23,16 @@
 # the draft before it publishes. Its last step alone holds the personal access
 # token, because a release that GITHUB_TOKEN publishes does not start publish.yml.
 # Nothing is published to npm: the packages stay `private`.
+#
+# What a green `publish-release` means: at its end the published release was the
+# stable release of the tag at this commit, held exactly the packed bytes, and
+# was immutable, so its tag and its assets cannot change any more. Otherwise the
+# job is red, and the PyPI upload is not approved (CONTRIBUTING.md).
+#
+# What it does not do: keep out another writer. Whoever has Contents write on
+# this repository can edit or publish any release without this workflow, and the
+# REST API has no conditional edit. A change that such a writer makes between a
+# read and a write is detected at the end; it is not prevented.
 name: release-integrations
 
 on:
@@ -130,8 +140,8 @@ jobs:
           repo="repos/$GITHUB_REPOSITORY"
           release="$repo/releases/$RELEASE_ID"
           old=$(gh api --paginate "$release/assets?per_page=100" --jq '.[].id')
-          state=$(gh api "$release" --jq '"\(.draft) \(.tag_name) \(.target_commitish)"')
-          [ "$state" = "true $RELEASE_TAG $GITHUB_SHA" ] || fail "Release $RELEASE_ID is not the draft of $RELEASE_TAG at $GITHUB_SHA."
+          state=$(gh api "$release" --jq '"\(.draft) \(.prerelease) \(.tag_name) \(.target_commitish)"')
+          [ "$state" = "true false $RELEASE_TAG $GITHUB_SHA" ] || fail "Release $RELEASE_ID is not the stable draft of $RELEASE_TAG at $GITHUB_SHA."
           for id in $old; do
             gh api --method DELETE "$repo/releases/assets/$id" --silent
           done
@@ -153,9 +163,10 @@ jobs:
       #   foreign asset would be locked in.
       #
       # The edit names the tag because the API drops the tag of a release when an
-      # edit does not name it. The tag and the assets of a published release no
-      # longer change, so the edit's own answer and the tag after it show whether
-      # another writer came in between. A replaced asset has a new id.
+      # edit does not name it. The tag and the assets of an immutable release no
+      # longer change, so the release and the tag, read once the release is
+      # immutable, show whether another writer came in between. The API replaces
+      # the bytes of an asset only with a new asset, which has a new id.
       - name: Verify the draft and publish it
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
@@ -199,6 +210,13 @@ jobs:
           packed=$(cd assets && sha256sum -- *.tgz SHA256SUMS | LC_ALL=C sort)
           [ "$attached" = "$packed" ] || fail "The draft does not hold exactly the packed assets."
 
-          published=$(gh api --method PATCH "$release" -f tag_name="$RELEASE_TAG" -F draft=false -F prerelease=false --jq "$shape")
+          gh api --method PATCH "$release" -f tag_name="$RELEASE_TAG" -F draft=false -F prerelease=false --silent
+          for _ in 1 2 3 4 5 6; do
+            immutable=$(gh api "$release" --jq .immutable)
+            [ "$immutable" != true ] || break
+            sleep 10
+          done
+          [ "$immutable" = true ] || fail "The published release is not immutable. See CONTRIBUTING.md before you approve the PyPI upload."
+          published=$(gh api "$release" --jq "$shape")
           [ "$published" = "${draft/#true/false}" ] || fail "The published release is not the one that was verified. See CONTRIBUTING.md before you approve the PyPI upload."
           check_tag

@@ -70,6 +70,9 @@ jobs:
           name: dist
           path: dist/
           if-no-files-found: error
+          # A failed attempt can leave its artifact behind, and a name is taken
+          # for the whole run. This job is the only one that writes it.
+          overwrite: true
 
   publish:
     needs: build

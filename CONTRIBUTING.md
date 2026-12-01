@@ -166,10 +166,14 @@ files, reads the draft back from GitHub and publishes it only when:
   prerelease;
 - the draft holds exactly the packed files, by name and SHA-256.
 
-It then compares the published release with what it verified, and fails if another
-writer changed it in between. The last step of that job holds
-`RELEASE_PLEASE_TOKEN`, because a release published with the default
-`GITHUB_TOKEN` starts no workflow. Nothing is published to npm.
+When `publish-release` ended green, the published release was the stable release of
+the tag at the release commit, held exactly the packed bytes and was immutable.
+Otherwise it is red. It does not keep out another writer: whoever has Contents
+write can edit or publish any release without it, and the REST API has no
+conditional edit, so it detects such a change and cannot prevent it.
+
+The last step of that job holds `RELEASE_PLEASE_TOKEN`, because a release published
+with the default `GITHUB_TOKEN` starts no workflow. Nothing is published to npm.
 
 Merge the release pull request alone, wait for its run, and do not edit the draft,
 its assets or the tag until it ends. Only the run of the release commit can
@@ -183,10 +187,12 @@ draft. A re-run uses the workflow and the commit of the original run, so it
 cannot pick up a fix from `main`:
 
 - A job of `release-integrations` failed before publication: correct the setting,
-  the tag or the draft that the failed check names, and re-run the failed jobs. The
-  re-run replaces the packed artifact and every asset of the draft, an unexpected
-  one included. Do not re-run all jobs: release-please then has nothing left to
-  release, so the run passes and the draft stays unpublished.
+  the tag or the draft that the failed check names, and re-run the failed jobs.
+  `pack` then replaces the packed artifact, and `publish-release` replaces every
+  asset of the draft, an unexpected one included. When only `publish-release` failed
+  and the packed artifact is gone, re-run the `pack` job: GitHub also re-runs the
+  jobs that depend on it. Do not re-run all jobs: release-please then has nothing
+  left to release, so the run passes and the draft stays unpublished.
 - The `release-please` job failed and the tag has no draft: re-run that job. It
   keeps the tag and creates the draft.
 - The tag has a draft that no `release-integrations` run can publish, because the
@@ -197,14 +203,16 @@ cannot pick up a fix from `main`:
 - The packages of that commit cannot pass: delete the draft, make sure the release
   pull request has the label `autorelease: tagged`, and fix them in the next
   version. The tag stays and its version is not used again.
-- The release is published: it is final, and a re-run of `release-integrations`
-  changes nothing. Approve the PyPI upload only after `publish-release` ended. If
-  it failed after the publication, first compare the tag and the target commit of
-  the release with the commit of that run, and the assets with the
-  `integration-assets` artifact of its `pack` job; when one differs, reject the
-  upload and release the next version. If the `build` job of `publish.yml` failed,
-  there is no upload to approve: re-run it when the cause is transient, and release
-  the next version when the fix needs another commit.
+- The release is published: its tag and its assets are final, and a re-run of
+  `release-integrations` changes nothing. Approve the PyPI upload when
+  `publish-release` ended green. When it failed after the publication, first compare
+  the tag and the target commit of the release with the commit of that run, and the
+  assets with the `integration-assets` artifact of its `pack` job, and check that
+  the release is immutable and not marked a prerelease. The mark stays editable:
+  when it alone is wrong, clear it. Approve when everything is right; when anything
+  else is wrong, reject the upload and release the next version. If the `build` job
+  of `publish.yml` failed, there is no upload to approve: re-run it when the cause
+  is transient, and release the next version when the fix needs another commit.
 
 Run the script over a `uv build` output directory to check the sdist and the
 wheel as well:
