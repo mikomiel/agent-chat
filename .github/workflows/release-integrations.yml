@@ -31,8 +31,9 @@
 #
 # What it does not do: keep out another writer. Whoever has Contents write on
 # this repository can edit, publish or delete any release without this workflow,
-# and the REST API has no conditional edit. A change before those reads ends the
-# job red and is not prevented; a later one, as a deletion, is not seen.
+# and the REST API has no conditional edit. A wrong value in the fields that those
+# reads check ends the job red; it is not prevented. Other fields, as the notes,
+# and a change after those reads, as a deletion, are not seen.
 name: release-integrations
 
 on:
@@ -127,7 +128,7 @@ jobs:
       # draft that another writer puts at the tag receives nothing. The draft is
       # emptied first: a re-run then replaces what a broken upload left behind.
       # The assets are listed before the draft is checked, so only an asset that
-      # was there when the draft passed is deleted.
+      # was listed before the draft passed is deleted.
       - name: Attach the assets to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -152,7 +153,7 @@ jobs:
       # Publication locks the assets and the tag and starts publish.yml, and it
       # cannot be taken back, so everything is read back from GitHub first:
       #
-      # - an active ruleset refuses to move or delete a release tag, so the tag
+      # - an active ruleset refuses to move or delete a release tag, so that the tag
       #   checked here is the tag that is published. GitHub shows the bypass list
       #   only to a token that may edit the ruleset, and this token must not be
       #   able to turn it off: a visible bypass fails, and keeping the list empty
@@ -165,7 +166,7 @@ jobs:
       # The edit names the tag because the API drops the tag of a release when an
       # edit does not name it. The tag and the assets of an immutable release no
       # longer change, so the release and the tag, read once the release is
-      # immutable, show whether another writer came in between. The API replaces
+      # immutable, show whether they are what was verified here. The API replaces
       # the bytes of an asset only with a new asset, which has a new id.
       - name: Verify the draft and publish it
         env:

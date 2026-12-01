@@ -171,9 +171,10 @@ immutable, not marked a prerelease, at the tag and at the release commit, with
 exactly the packed bytes, and the tag at that commit. GitHub locks the tag and the
 assets of an immutable release; every other field is what that read saw. The job
 does not keep out another writer: whoever has Contents write can edit, publish or
-delete any release without it, and the REST API has no conditional edit. A change
-before those reads ends the job red and is not prevented; a later one, as a
-deletion, is not seen.
+delete any release without it, and the REST API has no conditional edit. A wrong
+value in the fields that those reads check ends the job red; it is not prevented.
+Other fields, as the notes, and a change after those reads, as a deletion, are not
+seen.
 
 The last step of that job holds `RELEASE_PLEASE_TOKEN`, because a release published
 with the default `GITHUB_TOKEN` starts no workflow. Nothing is published to npm.
@@ -229,9 +230,10 @@ Publishing the GitHub Release starts `.github/workflows/publish.yml`, which
 uploads the distribution to PyPI as `sessionyard` through trusted publishing; no
 PyPI token is stored in this repository. Its `build` job checks out the commit
 the release event names (`github.sha`, not the tag name, which a same-named
-branch or a moved tag could redirect), fails unless that is the commit
-release-please released and the tag is `v` plus the version in `pyproject.toml`,
-and runs `uv build`. Its `publish` job holds only
+branch or a moved tag could redirect), fails unless that is the target commit of
+the release, which release-please sets to the commit it released, and the tag is
+`v` plus the version in `pyproject.toml`, and runs `uv build`. It does not check
+who made the release. Its `publish` job holds only
 `id-token: write` and runs in the `pypi` environment, where a required reviewer
 approves each upload. PyPI trusted
 publishing does not support reusable workflows, and `automerge` calls

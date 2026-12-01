@@ -10,9 +10,9 @@
 # this repository, this file name and the `pypi` environment, so renaming any of
 # them needs a matching change on PyPI.
 #
-# `build` is read-only, checks that the commit the release event names is the one
-# release-please released, checks it out, checks that the release tag is `v` plus
-# the project version and builds with the pinned uv. `publish` holds only
+# `build` is read-only, checks that the commit the release event names is the
+# target commit of the release, checks it out, checks that the release tag is `v`
+# plus the project version and builds with the pinned uv. `publish` holds only
 # `id-token: write`, runs no repository code and waits in the `pypi` environment,
 # where a required reviewer is the per-release approval.
 name: publish
@@ -31,7 +31,8 @@ jobs:
       contents: read
     steps:
       # The event's commit is the one the tag names. release-please records the
-      # commit it released as the target of the release.
+      # commit it released as the target of the release. The check is that the two
+      # are equal, not who made the release.
       - name: Release tag names the release commit
         env:
           RELEASE_COMMIT: ${{ github.event.release.target_commitish }}
