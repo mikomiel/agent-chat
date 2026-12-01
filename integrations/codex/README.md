@@ -794,8 +794,9 @@ time, and an outcome is what the package asks the ledger for.
   wake settles `deferred` `busy`.
 - A foreign turn whose default-mode prompt hook arrives after the claim and
   before the last check of the add stops the add. Nothing is queued, and the
-  wake settles `deferred`: `stopped` when the interrupt hook of that turn has
-  arrived by then too, and `busy` otherwise, also when that turn has ended.
+  wake settles `deferred`. The reason is the state that the receiver holds at
+  that check: `busy` while the turn runs, or the state a later hook or read left.
+  When that state is idle again, the reason is `busy`.
 - After either one, a later hook or wake delivers the rows once.
 - A foreign item, in a turn of its own or steered into this package's turn,
   does not confirm the wake. Only the exact client id does.
