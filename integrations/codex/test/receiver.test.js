@@ -455,6 +455,26 @@ test("a slow heartbeat leaves no time for the hook, so no claim starts, and one 
   }
 })
 
+// The margin holds right before the claim, not only when the candidates arrive: time that the mode read and the packing take
+// counts too. The double takes its time when the packing reads the sizes.
+test("a hook whose time runs out while it packs its candidates starts no claim", async () => {
+  for (const [took, claims] of [[4000, 0], [3000, 1]]) {
+    let skewMs = 0
+    const r = await rig({ skew: () => skewMs, config: { noticeBodies: true }, handlers: {
+      pending: () => ({ messages: [uid(1)], retry: false, get sizes() { skewMs = took; return { [uid(1)]: 10 } } }),
+      claim: fields => ({ dispatch: true, attempt_id: "attempt-1", reservation_ms: 30_000, admitted_at: ADMITTED, messages: fields.messages.map(id => validRow(id)) }),
+    } })
+    await r.begin()
+    const hook = await r.op(turn())
+    assert.equal(skewMs, took, "the packing took the time")
+    assert.equal(r.worker.ops("claim").length, claims, `claims after ${took} ms of packing, with 6 s of patience and a 2.5 s margin`)
+    if (!claims) {
+      assert.deepEqual(r.worker.ops("settle"), [], "nothing to settle")
+      assert.deepEqual(hook.sent, [{ context: null }])
+    }
+  }
+})
+
 // What happens to a batch that was claimed and then never sent: the hook was gone, or its time was up, before the write.
 // Nothing reached its output, so the batch is not handed and the ledger can offer it again (failed), never uncertain.
 test("a hook that is gone, or out of time, before the write settles failed and retryable, not uncertain", async () => {
@@ -2990,6 +3010,22 @@ test("in bodies mode a wake offered a retry batch claims it whole, as a hook doe
   await r.clock.advance(WAKE_POLL_MS)
   assert.deepEqual(r.worker.ops("claim")[0].messages, ids)
   assert.equal(thread.adds.length, 1)
+})
+
+// A wake carries no binding, so it does not ask whether a batch is certain to fit beside one.
+test("in bodies mode a wake claims a retry batch that a hook with the binding still to show leaves", async () => {
+  const ids = Array.from({ length: 10 }, (_, index) => uid(index + 1))
+  for (const wake of [false, true]) {
+    const offer = offering()
+    const thread = wakeDouble()
+    const r = await rig({ thread, config: { noticeBodies: true }, handlers: deliverable({ pending: offer.pending }) })
+    await quietIdle(r, true)
+    Object.assign(offer, { ids, size: 1, retry: true })
+    if (wake) await r.clock.advance(WAKE_POLL_MS)
+    else await r.op(turn({ event: "tool" }))
+    assert.deepEqual(r.worker.ops("claim").map(entry => entry.messages), wake ? [ids] : [], `wake: ${wake}`)
+    assert.equal(thread.adds.length, wake ? 1 : 0)
+  }
 })
 
 // A reply without sizes packs whole, so the wake's own bound still decides: over it, nothing is claimed.

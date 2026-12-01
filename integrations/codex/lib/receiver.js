@@ -639,8 +639,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         const carried = announcement({ from })
         const announce = wake ? null : carried
         // The bytes a hook's notice may use: the announcement and the delivery line go first. Known before the claim. A wake
-        // is sized for the hook that would arrive now, with the announcement that hook would carry; its own text is
-        // renderWake's, which bounds it whole.
+        // packs its candidates for the hook that would arrive now, with the announcement that hook would carry; its own text
+        // is renderWake's, which bounds it whole.
         let prefix = (carried ? `${carried.text}\n\n` : "") + CHAT_PREFIX
         const bound = MAX_OUTPUT_BYTES - bytes(prefix)
         // The binding of a hook's announcement without the receipts sentence (#130), and the notice bytes beside it.
@@ -653,9 +653,10 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         // nothing and the binding goes alone (see onTurn); the next hook, with the binding confirmed and more room, is offered
         // the batch whole, so no attempt is spent. A hook with no announcement to show claims as before: in bodies mode always
         // (a notice that then does not fit settles the batch deferred), in metadata mode when the widest rendering fits.
-        // A wake claims what that hook would claim, and only when renderWake fits it at its widest: a batch that a wake
-        // claims and then defers is offered again whole, as a retry, and the next hook must be able to deliver it with
-        // bodies. A retry batch it claims whole or not at all, as a hook does: the server refuses any other set for it.
+        // A wake claims the ids packed for that hook when renderWake fits them at their widest, and it does not ask whether
+        // that hook would claim them beside its announcement: a batch that a wake claims and then defers is offered again
+        // whole, as a retry, and a hook with the binding confirmed must be able to deliver it with bodies. A retry batch it
+        // claims whole or not at all, as a hook does: the server refuses any other set for it.
         const packed = sizing
           ? packCandidates({ messages: ids, sizes: candidates.sizes, retry: candidates.retry }, { joined, python: config.python, bound, route: config.toolRoute })
           : ids
@@ -663,6 +664,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         const claimIds = (wake ? wakeFits(packed.length) : announce ? fits(bound) || fits(bareBound) : bodies || fits(bound)) ? packed : []
         // Only a server that offers more rows than one wake can carry gets here for a wake: the poll waits, not spins.
         if (!claimIds.length) { if (wake) wakeAfter = now() + WAKE_RETRY_MS; return false }
+        // The margin is checked again after the mode read and the packing, with no await before the claim is sent.
+        if (deadline - now() < CLAIM_MARGIN_MS) return false
         const started = now()
         const startedWall = wake ? wall() : null // the claim on the wall clock too, for the wake's check before its add
         if (wake && waking) waking.claimed = true // a hook no longer waits for this wake: it claims now
