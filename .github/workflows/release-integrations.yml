@@ -93,6 +93,9 @@ jobs:
           name: integration-assets
           path: assets/
           if-no-files-found: error
+          # A failed attempt can leave its artifact behind, and a name is taken
+          # for the whole run. This job is the only one that writes it.
+          overwrite: true
 
   publish-release:
     needs: pack
@@ -145,14 +148,14 @@ jobs:
       #   able to turn it off: a visible bypass fails, and keeping the list empty
       #   is part of the one-time setup in CONTRIBUTING.md;
       # - the release, read by its id, is the draft of the tag and of this
-      #   commit, and the tag names this commit;
+      #   commit and no prerelease, and the tag names this commit;
       # - the draft holds exactly the packed files, by the bytes GitHub serves. A
       #   foreign asset would be locked in.
       #
       # The edit names the tag because the API drops the tag of a release when an
-      # edit does not name it. A published release no longer changes, so the edit's
-      # own answer and the tag after it show whether another writer came in
-      # between. A replaced asset has a new id.
+      # edit does not name it. The tag and the assets of a published release no
+      # longer change, so the edit's own answer and the tag after it show whether
+      # another writer came in between. A replaced asset has a new id.
       - name: Verify the draft and publish it
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
@@ -184,9 +187,9 @@ jobs:
             tag=$(gh api "$repo/git/ref/tags/$RELEASE_TAG" --jq '"\(.object.type) \(.object.sha)"')
             [ "$tag" = "commit $GITHUB_SHA" ] || fail "$RELEASE_TAG does not name $GITHUB_SHA."
           }
-          shape='"\(.draft) \(.tag_name) \(.target_commitish)", (.assets | sort_by(.id)[] | "\(.id) \(.name)")'
+          shape='"\(.draft) \(.prerelease) \(.tag_name) \(.target_commitish)", (.assets | sort_by(.id)[] | "\(.id) \(.name)")'
           draft=$(gh api "$release" --jq "$shape")
-          [ "${draft%%$'\n'*}" = "true $RELEASE_TAG $GITHUB_SHA" ] || fail "Release $RELEASE_ID is not the draft of $RELEASE_TAG at $GITHUB_SHA."
+          [ "${draft%%$'\n'*}" = "true false $RELEASE_TAG $GITHUB_SHA" ] || fail "Release $RELEASE_ID is not the stable draft of $RELEASE_TAG at $GITHUB_SHA."
           check_tag
 
           attached=$(tail -n +2 <<< "$draft" | while read -r id name; do
@@ -196,6 +199,6 @@ jobs:
           packed=$(cd assets && sha256sum -- *.tgz SHA256SUMS | LC_ALL=C sort)
           [ "$attached" = "$packed" ] || fail "The draft does not hold exactly the packed assets."
 
-          published=$(gh api --method PATCH "$release" -f tag_name="$RELEASE_TAG" -F draft=false --jq "$shape")
+          published=$(gh api --method PATCH "$release" -f tag_name="$RELEASE_TAG" -F draft=false -F prerelease=false --jq "$shape")
           [ "$published" = "${draft/#true/false}" ] || fail "The published release is not the one that was verified. See CONTRIBUTING.md before you approve the PyPI upload."
           check_tag

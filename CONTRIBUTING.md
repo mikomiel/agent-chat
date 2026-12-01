@@ -162,7 +162,8 @@ nothing out and runs no repository code. It empties the draft, uploads the packe
 files, reads the draft back from GitHub and publishes it only when:
 
 - an active ruleset refuses updates and deletion of `refs/tags/v*`;
-- the draft and the tag name the commit of the run;
+- the draft and the tag name the commit of the run, and the draft is not marked a
+  prerelease;
 - the draft holds exactly the packed files, by name and SHA-256.
 
 It then compares the published release with what it verified, and fails if another
@@ -181,10 +182,11 @@ The tag is public at once; the release and its assets are not while it is a
 draft. A re-run uses the workflow and the commit of the original run, so it
 cannot pick up a fix from `main`:
 
-- A job of `release-integrations` failed before publication: re-run the failed
-  jobs. The re-run replaces every asset of the draft, an unexpected one included.
-  Do not re-run all jobs: release-please then has nothing left to release, so the
-  run passes and the draft stays unpublished.
+- A job of `release-integrations` failed before publication: correct the setting,
+  the tag or the draft that the failed check names, and re-run the failed jobs. The
+  re-run replaces the packed artifact and every asset of the draft, an unexpected
+  one included. Do not re-run all jobs: release-please then has nothing left to
+  release, so the run passes and the draft stays unpublished.
 - The `release-please` job failed and the tag has no draft: re-run that job. It
   keeps the tag and creates the draft.
 - The tag has a draft that no `release-integrations` run can publish, because the

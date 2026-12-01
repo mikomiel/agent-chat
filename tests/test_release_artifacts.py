@@ -512,6 +512,7 @@ if method == "PATCH" and release and path == "repos/o/r/releases/7":
         add(name, name)
     state["tag"] = race.get("tag", state["tag"])
     release["draft"] = fields["draft"] != "false"
+    release["prerelease"] = fields.get("prerelease", str(release["prerelease"])).lower() == "true"
     release["tag_name"] = fields.get("tag_name", "untagged")
     answer(release)
 if method == "GET" and path.startswith(asset) and "Accept: application/octet-stream" in args:
@@ -536,7 +537,13 @@ RELEASE_COMMIT = "a" * 40
 OTHER_COMMIT = "b" * 40
 ATTACH = "Attach the assets to the draft release"
 PUBLISH = "Verify the draft and publish it"
-DRAFT = {"draft": True, "tag_name": "v1.2.3", "target_commitish": RELEASE_COMMIT, "assets": []}
+DRAFT = {
+    "draft": True,
+    "prerelease": False,
+    "tag_name": "v1.2.3",
+    "target_commitish": RELEASE_COMMIT,
+    "assets": [],
+}
 RULESET = {
     "target": "tag",
     "enforcement": "active",
@@ -691,6 +698,24 @@ def test_a_draft_that_changed_after_the_upload_is_not_published(tmp_path: Path, 
 
 
 @needs_jq
+def test_a_draft_that_is_marked_a_prerelease_is_not_published(tmp_path: Path) -> None:
+    run = ReleaseRun(tmp_path)
+    assert run.run(ATTACH) == 0
+    run.set(release={**run.state()["release"], "prerelease": True})
+    assert run.run(PUBLISH) != 0
+    assert not run.edited()
+
+
+@needs_jq
+def test_a_prerelease_mark_that_arrives_during_publication_is_taken_back(tmp_path: Path) -> None:
+    run = ReleaseRun(tmp_path)
+    run.set(race={"release": {"prerelease": True}})
+    assert run.run(ATTACH) == 0
+    assert run.run(PUBLISH) == 0
+    assert run.state()["release"]["prerelease"] is False
+
+
+@needs_jq
 def test_an_asset_whose_download_fails_is_not_published(tmp_path: Path) -> None:
     """The stand-in writes the whole file and then fails, so the digest alone would pass."""
     run = ReleaseRun(tmp_path)
@@ -810,7 +835,12 @@ def test_the_release_packs_every_directory_through_the_checked_command() -> None
     (upload,) = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")]
     # One command packs and verifies: no harness is named, and the directories come from a listing.
     assert pack["run"] == "python scripts/check_release_artifacts.py --pack --integrations-only assets"
-    assert upload["with"] == {"name": "integration-assets", "path": "assets/", "if-no-files-found": "error"}
+    assert upload["with"] == {
+        "name": "integration-assets",
+        "path": "assets/",
+        "if-no-files-found": "error",
+        "overwrite": True,
+    }
     assert steps.index(tag) < steps.index(pack) < steps.index(upload)
     for step in (steps[0], tag, pack):
         assert "if" not in step and "continue-on-error" not in step
