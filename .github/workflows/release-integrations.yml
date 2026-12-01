@@ -11,16 +11,18 @@
 # and from the same default-branch commit. A tag push is not a trigger: it would
 # run the workflow of the tagged commit, with the personal access token, for
 # whoever can push a tag. The caller names the tag, the commit and the release
-# id, and every job works on those values.
+# id. Only the run of the released commit builds and publishes, so nothing here
+# checks out a commit that an input names.
 #
 # This is its own workflow, not a job in publish.yml: that workflow's trust is
 # bound to one file name and the `pypi` environment, and its `build` job is
 # deliberately read-only. For the same reason this one splits like it does:
 # `pack` runs repository code (npm and the check script) with a read-only token.
-# `upload` holds the only write grant of the job token and `publish-release`
-# holds the personal access token, because a release that GITHUB_TOKEN publishes
-# does not start publish.yml. Those two run no repository code and check nothing
-# out. Nothing is published to npm: the packages stay `private`.
+# `publish-release` holds the write grants, runs no repository code and checks
+# nothing out. It is one job so that every attempt, a re-run included, verifies
+# the draft before it publishes. Its last step alone holds the personal access
+# token, because a release that GITHUB_TOKEN publishes does not start publish.yml.
+# Nothing is published to npm: the packages stay `private`.
 name: release-integrations
 
 on:
@@ -48,13 +50,24 @@ jobs:
     permissions:
       contents: read
     steps:
+      # A later run can be the one that finds the merged release pull request.
+      # CONTRIBUTING.md owns the recovery.
+      - name: This run is at the release commit
+        env:
+          RELEASE_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$RELEASE_SHA" != "$GITHUB_SHA" ]; then
+            echo "The release is at $RELEASE_SHA and this run is at $GITHUB_SHA." >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The commit release-please released, never a ref resolved again by
-          # name: a branch named like the tag, or a moved tag, would otherwise
-          # change what is packed.
-          ref: ${{ inputs.sha }}
+          # The commit of this run, never a ref resolved again by name: a branch
+          # named like the tag, or a moved tag, would otherwise change what is
+          # packed.
+          ref: ${{ github.sha }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
@@ -81,10 +94,10 @@ jobs:
           path: assets/
           if-no-files-found: error
 
-  upload:
+  publish-release:
     needs: pack
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -95,8 +108,7 @@ jobs:
       # Only the checked set: the tarballs (each one checked, an unexpected one
       # fails the pack job) and SHA256SUMS. Any other file left in assets/ is
       # not uploaded. --clobber makes a re-run after a partial upload finish the
-      # set. The last check reads the draft by its id: the upload finds it by
-      # tag, and a stale or foreign asset would be locked in by publication.
+      # set while the release is a draft.
       - name: Attach the assets to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -105,53 +117,60 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]
-          release="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
-          state=$(gh api "$release" --jq '"\(.draft) \(.tag_name)"')
+          state=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '"\(.draft) \(.tag_name)"')
           if [ "$state" != "true $RELEASE_TAG" ]; then
             echo "Release $RELEASE_ID is not the draft of $RELEASE_TAG." >&2
             exit 1
           fi
           gh release upload "$RELEASE_TAG" assets/*.tgz assets/SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
-          expected=$(cd assets && sha256sum *.tgz SHA256SUMS | awk '{print $2 " sha256:" $1}' | LC_ALL=C sort)
-          attached=$(gh api "$release" --jq '.assets[] | "\(.name) \(.digest)"' | LC_ALL=C sort)
-          if [ "$attached" != "$expected" ]; then
-            echo "The draft does not hold exactly the packed assets." >&2
-            exit 1
-          fi
-
-  # Runs only after the draft holds exactly the packed assets. Publication locks
-  # the assets and the tag, and starts publish.yml. The tag is read again after
-  # it: publish.yml builds the tagged commit, and a tag that moved in between
-  # must fail here, before a reviewer approves the upload to PyPI.
-  publish-release:
-    needs: upload
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Publish the release
+      # Publication locks the assets and the tag and starts publish.yml, and it
+      # cannot be taken back, so everything is read back from GitHub first:
+      #
+      # - an active ruleset refuses to move or delete a release tag, so the tag
+      #   checked here is the tag that is published;
+      # - the release, read by its id, is the draft of the tag and of this
+      #   commit, and the tag names this commit;
+      # - the draft holds exactly the packed files, by the bytes GitHub serves.
+      #   The upload finds the draft by tag, and a stale or foreign asset would
+      #   be locked in.
+      #
+      # The edit names the tag because the API drops the tag of a release when an
+      # edit does not name it.
+      - name: Verify the draft and publish it
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag }}
-          RELEASE_SHA: ${{ inputs.sha }}
           RELEASE_ID: ${{ inputs.release_id }}
         run: |
           set -euo pipefail
-          [[ "$RELEASE_ID" =~ ^[0-9]+$ && "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          release="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
-          tag_is_release_commit() {
-            local commit
-            commit=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)
-            if [ "$commit" != "$RELEASE_SHA" ]; then
-              echo "$RELEASE_TAG does not name the release commit $RELEASE_SHA." >&2
-              return 1
+          fail() { echo "$1" >&2; exit 1; }
+          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]] || fail "The release id is not a number."
+          repo="repos/$GITHUB_REPOSITORY"
+          release="$repo/releases/$RELEASE_ID"
+
+          rulesets=$(gh api "$repo/rulesets" --jq '.[].id')
+          locked=false
+          for id in $rulesets; do
+            if [ "$locked" != true ]; then
+              locked=$(gh api "$repo/rulesets/$id" --jq '
+                .target == "tag" and .enforcement == "active"
+                and (.current_user_can_bypass // "never") == "never"
+                and .conditions.ref_name == {include: ["refs/tags/v*"], exclude: []}
+                and (["update", "deletion"] - [.rules[].type]) == []')
             fi
-          }
-          state=$(gh api "$release" --jq '"\(.draft) \(.tag_name)"')
-          if [ "$state" != "true $RELEASE_TAG" ]; then
-            echo "Release $RELEASE_ID is not the draft of $RELEASE_TAG." >&2
-            exit 1
-          fi
-          tag_is_release_commit
-          gh api --method PATCH "$release" -F draft=false --silent
-          tag_is_release_commit
+          done
+          [ "$locked" = true ] || fail "No active ruleset refuses updates and deletion of refs/tags/v*."
+
+          state=$(gh api "$release" --jq '"\(.draft) \(.tag_name) \(.target_commitish)"')
+          [ "$state" = "true $RELEASE_TAG $GITHUB_SHA" ] || fail "Release $RELEASE_ID is not the draft of $RELEASE_TAG at $GITHUB_SHA."
+          tag=$(gh api "$repo/git/ref/tags/$RELEASE_TAG" --jq '"\(.object.type) \(.object.sha)"')
+          [ "$tag" = "commit $GITHUB_SHA" ] || fail "$RELEASE_TAG does not name $GITHUB_SHA."
+
+          attached=$(gh api "$release" --jq '.assets[] | "\(.id) \(.name)"' | while read -r id name; do
+            digest=$(gh api -H 'Accept: application/octet-stream' "$repo/releases/assets/$id" | sha256sum) || exit 1
+            echo "${digest%% *}  $name"
+          done | LC_ALL=C sort)
+          packed=$(cd assets && sha256sum -- *.tgz SHA256SUMS | LC_ALL=C sort)
+          [ "$attached" = "$packed" ] || fail "The draft does not hold exactly the packed assets."
+
+          gh api --method PATCH "$release" -f tag_name="$RELEASE_TAG" -F draft=false --silent

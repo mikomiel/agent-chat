@@ -405,76 +405,89 @@ def test_integration_assets_are_attached_only_by_the_release_run() -> None:
     assert document.get("env") is None
     assert document.get("defaults") is None
     jobs = document["jobs"]
-    assert set(jobs) == {"pack", "upload", "publish-release"}
+    assert set(jobs) == {"pack", "publish-release"}
     for job in jobs.values():
         assert job["runs-on"] == DEFAULT_RUNNER
         assert job["timeout-minutes"] <= 10
         for key in ("env", "container", "services", "environment", "if", "continue-on-error"):
             assert key not in job
     assert jobs["pack"]["permissions"] == {"contents": "read"}
-    assert jobs["upload"]["permissions"] == {"contents": "write"}
-    assert jobs["upload"]["needs"] == "pack"
-    assert jobs["publish-release"]["permissions"] == {}
-    assert jobs["publish-release"]["needs"] == "upload"
+    assert jobs["publish-release"]["permissions"] == {"contents": "write"}
+    assert jobs["publish-release"]["needs"] == "pack"
 
 
-def test_the_jobs_that_may_write_run_no_repository_code() -> None:
-    """``pack`` runs npm and the check script with a read-only token and sees no secret.
+def test_the_job_that_may_write_runs_no_repository_code() -> None:
+    """``pack`` runs npm and the check script with a read-only token, sees no secret and checks out its own commit.
 
-    ``publish-release`` holds the personal access token, because a release published with the job token starts no
-    workflow and so no PyPI upload.
+    ``publish-release`` is one job, so a re-run cannot publish what the same attempt did not verify. Only its last
+    step holds the personal access token: a release published with the job token starts no workflow and so no PyPI
+    upload.
     """
     jobs = workflow()["jobs"]
-    checkout = jobs["pack"]["steps"][0]
+    guard, checkout = jobs["pack"]["steps"][:2]
+    assert guard["env"] == {"RELEASE_SHA": "${{ inputs.sha }}"}
     assert checkout["uses"].startswith("actions/checkout@")
-    assert checkout["with"] == {"persist-credentials": False, "ref": "${{ inputs.sha }}"}
-    download, release = jobs["upload"]["steps"]
+    assert checkout["with"] == {"persist-credentials": False, "ref": "${{ github.sha }}"}
+    assert [step["uses"].split("@")[0] for step in jobs["pack"]["steps"] if "uses" in step].count(
+        "actions/checkout"
+    ) == 1
+    download, attach, publish = jobs["publish-release"]["steps"]
     assert download["uses"].startswith("actions/download-artifact@")
     assert download["with"] == {"name": "integration-assets", "path": "assets/"}
-    (publish,) = jobs["publish-release"]["steps"]
-    for step in (release, publish):
+    for step in (guard, attach, publish):
         assert set(step) == {"name", "env", "run"}
         assert "${{" not in step["run"]
         assert step["run"].startswith("set -euo pipefail\n")
-    assert release["env"] == {
-        "GH_TOKEN": "${{ github.token }}",
-        "RELEASE_TAG": "${{ inputs.tag }}",
-        "RELEASE_ID": "${{ inputs.release_id }}",
-    }
-    assert publish["env"] == {
-        "GH_TOKEN": "${{ secrets.RELEASE_PLEASE_TOKEN }}",
-        "RELEASE_TAG": "${{ inputs.tag }}",
-        "RELEASE_SHA": "${{ inputs.sha }}",
-        "RELEASE_ID": "${{ inputs.release_id }}",
-    }
-    for name in ("pack", "upload"):
-        assert "secrets." not in json.dumps(jobs[name])
+    names = {"RELEASE_TAG": "${{ inputs.tag }}", "RELEASE_ID": "${{ inputs.release_id }}"}
+    assert attach["env"] == {"GH_TOKEN": "${{ github.token }}", **names}
+    assert publish["env"] == {"GH_TOKEN": "${{ secrets.RELEASE_PLEASE_TOKEN }}", **names}
+    assert "secrets." not in json.dumps([jobs["pack"], download, attach])
 
 
-# A stand-in for ``gh``: one release and one tag in a JSON file, answering only the calls the two scripts make.
+# A stand-in for ``gh``: one release, one tag and the rulesets in a JSON file. It answers only the calls the two
+# scripts make, evaluates their ``--jq`` expressions with the real ``jq``, and drops the tag of a release that an edit
+# does not name, as the API does.
 FAKE_GH = """
-import hashlib, json, pathlib, sys
+import json, pathlib, subprocess, sys
 store = pathlib.Path(sys.argv[0]).with_name("state.json")
 state = json.loads(store.read_text())
 args = sys.argv[1:]
 state["calls"].append(args)
 code = 0
+release = state["release"]
+
+
+def answer(value):
+    shown = subprocess.run(["jq", "-r", args[3]], input=json.dumps(value), text=True, capture_output=True)
+    sys.stderr.write(shown.stderr)
+    sys.stdout.write(shown.stdout)
+    return shown.returncode
+
+
 if args[:2] == ["release", "upload"]:
     names = [a for a in args[3:] if a.startswith("assets/")]
     for name in names[: state.pop("upload_limit", None)]:
         path = pathlib.Path(name)
-        state["release"]["assets"][path.name] = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
-    code = 0 if len(state["release"]["assets"]) >= len(names) else 1
-elif args == ["api", "--method", "PATCH", "repos/o/r/releases/7", "-F", "draft=false", "--silent"]:
-    state["release"]["draft"] = False
-    state["tag"] = state.get("tag_after", state["tag"])
-elif args[1] == "repos/o/r/releases/7" and state["release"] is not None:
-    if ".assets" in args[3]:
-        print("\\n".join(f"{n} {d}" for n, d in state["release"]["assets"].items()))
-    else:
-        print(("true" if state["release"]["draft"] else "false") + " " + state["release"]["tag"])
-elif args[1] == "repos/o/r/git/ref/tags/v1.2.3" and state["tag"] is not None:
-    print(state["tag"])
+        release["files"][path.name] = path.read_text()
+    code = 0 if len(release["files"]) >= len(names) else 1
+elif args[:4] == ["api", "--method", "PATCH", "repos/o/r/releases/7"] and "--silent" in args:
+    fields = dict(a.split("=", 1) for a in args[4:] if "=" in a)
+    release["draft"] = fields["draft"] != "false"
+    release["tag_name"] = fields.get("tag_name", "untagged")
+elif args[:3] == ["api", "-H", "Accept: application/octet-stream"]:
+    files = list(release["files"].values())
+    index = int(args[3].removeprefix("repos/o/r/releases/assets/")) - 100
+    sys.stdout.write(files[index])
+    code = 1 if args[3] in state["unreadable"] else 0
+elif args[0] == "api" and args[2] == "--jq" and args[1] == "repos/o/r/rulesets":
+    code = answer([{"id": i} for i in range(len(state["rulesets"]))])
+elif args[0] == "api" and args[2] == "--jq" and args[1].startswith("repos/o/r/rulesets/"):
+    code = answer(state["rulesets"][int(args[1].rsplit("/", 1)[1])])
+elif args[:3] == ["api", "repos/o/r/releases/7", "--jq"] and release is not None:
+    assets = [{"id": 100 + i, "name": name} for i, name in enumerate(release["files"])]
+    code = answer({**release, "assets": assets})
+elif args[:3] == ["api", "repos/o/r/git/ref/tags/v1.2.3", "--jq"] and state["tag"] is not None:
+    code = answer({"object": state["tag"]})
 else:
     print("HTTP 404", file=sys.stderr)
     code = 1
@@ -482,10 +495,23 @@ store.write_text(json.dumps(state))
 raise SystemExit(code)
 """
 RELEASE_COMMIT = "a" * 40
+OTHER_COMMIT = "b" * 40
+ATTACH = "Attach the assets to the draft release"
+PUBLISH = "Verify the draft and publish it"
+DRAFT = {"draft": True, "tag_name": "v1.2.3", "target_commitish": RELEASE_COMMIT, "files": {}}
+RULESET = {
+    "target": "tag",
+    "enforcement": "active",
+    "current_user_can_bypass": "never",
+    "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},
+    "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}, {"type": "update"}],
+}
+PACKED = {"agent-chat-pi-1.2.3.tgz", "agent-chat-codex-1.2.3.tgz", "SHA256SUMS"}
+needs_jq = pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
 
 
 class ReleaseRun:
-    """Runs the committed ``upload`` and ``publish-release`` scripts against ``FAKE_GH``."""
+    """Runs the committed steps of ``publish-release`` against ``FAKE_GH``."""
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
@@ -496,10 +522,11 @@ class ReleaseRun:
         gh.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{self.bin / "gh.py"}" "$@"\n', encoding="utf-8")
         gh.chmod(0o755)
         (directory / "assets").mkdir()
-        for name in ("agent-chat-pi-1.2.3.tgz", "agent-chat-codex-1.2.3.tgz", "SHA256SUMS"):
+        for name in PACKED:
             (directory / "assets" / name).write_text(name, encoding="utf-8")
         (directory / "assets" / "unchecked.txt").write_text("x", encoding="utf-8")
-        self.set(release={"draft": True, "tag": "v1.2.3", "assets": {}}, tag=RELEASE_COMMIT, calls=[])
+        tag = {"type": "commit", "sha": RELEASE_COMMIT}
+        self.set(release=DRAFT, tag=tag, rulesets=[RULESET], unreadable=[], calls=[])
 
     def state(self) -> dict:
         return read_json(self.bin / "state.json")
@@ -509,98 +536,176 @@ class ReleaseRun:
         before = read_json(path) if path.exists() else {}
         path.write_text(json.dumps(before | values), encoding="utf-8")
 
-    def run(self, job: str, **env: str) -> int:
-        (step,) = [step for step in workflow()["jobs"][job]["steps"] if "run" in step]
-        values = {"RELEASE_TAG": "v1.2.3", "RELEASE_SHA": RELEASE_COMMIT, "RELEASE_ID": "7"}
+    def run(self, name: str, **env: str) -> int:
+        (step,) = [step for step in workflow()["jobs"]["publish-release"]["steps"] if step.get("name") == name]
+        values = {"RELEASE_TAG": "v1.2.3", "RELEASE_ID": "7", "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": RELEASE_COMMIT}
         return subprocess.run(
             ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
             cwd=self.directory,
-            env={"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r", **values, **env},
+            env={"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", **values, **env},
             capture_output=True,
             text=True,
             timeout=60,
             check=False,
         ).returncode
 
-    def published(self) -> bool:
+    def edited(self) -> bool:
         return any("PATCH" in call for call in self.state()["calls"])
 
 
+@needs_jq
 def test_the_release_is_published_with_exactly_the_packed_assets(tmp_path: Path) -> None:
     run = ReleaseRun(tmp_path)
-    assert run.run("upload") == 0
-    assert set(run.state()["release"]["assets"]) == {
-        "agent-chat-pi-1.2.3.tgz",
-        "agent-chat-codex-1.2.3.tgz",
-        "SHA256SUMS",
-    }
-    assert not run.published()
-    assert run.run("publish-release") == 0
-    assert run.state()["release"]["draft"] is False
+    assert run.run(ATTACH) == 0
+    assert set(run.state()["release"]["files"]) == PACKED
+    assert not run.edited()
+    assert run.run(PUBLISH) == 0
+    release = run.state()["release"]
+    assert release["draft"] is False
+    assert release["tag_name"] == "v1.2.3"
 
 
+@needs_jq
 def test_a_partial_upload_fails_and_a_re_run_finishes_the_draft(tmp_path: Path) -> None:
     run = ReleaseRun(tmp_path)
     run.set(upload_limit=1)
-    assert run.run("upload") != 0
-    assert len(run.state()["release"]["assets"]) == 1
-    assert run.run("upload") == 0
-    assert len(run.state()["release"]["assets"]) == 3
+    assert run.run(ATTACH) != 0
+    assert len(run.state()["release"]["files"]) == 1
+    assert run.run(PUBLISH) != 0
+    assert run.run(ATTACH) == 0
+    assert run.run(PUBLISH) == 0
 
 
+@needs_jq
 @pytest.mark.parametrize(
     "release",
     [
         None,
-        {"draft": False, "tag": "v1.2.3", "assets": {}},
-        {"draft": True, "tag": "v1.2.4", "assets": {}},
+        {**DRAFT, "draft": False},
+        {**DRAFT, "tag_name": "v1.2.4"},
     ],
     ids=["missing", "already published", "another tag"],
 )
-def test_neither_job_acts_on_a_release_that_is_not_the_draft_of_the_tag(tmp_path: Path, release: dict | None) -> None:
+def test_no_step_acts_on_a_release_that_is_not_the_draft_of_the_tag(tmp_path: Path, release: dict | None) -> None:
     run = ReleaseRun(tmp_path)
     run.set(release=release)
-    for job in ("upload", "publish-release"):
-        assert run.run(job) != 0
-    assert not run.published()
+    assert run.run(ATTACH) != 0
+    assert run.run(PUBLISH) != 0
+    assert not run.edited()
     assert not any(call[:2] == ["release", "upload"] for call in run.state()["calls"])
 
 
+@needs_jq
 @pytest.mark.parametrize(
-    "assets",
-    [{"stale.tgz": "sha256:0"}, {"SHA256SUMS": None}],
-    ids=["an extra asset", "an asset with another digest"],
+    "change",
+    [{"stale.tgz": "x"}, {"SHA256SUMS": "other"}, {"SHA256SUMS": None}, {name: None for name in PACKED}],
+    ids=["an extra asset", "another content", "a missing asset", "no asset"],
 )
-def test_the_upload_refuses_a_draft_with_other_assets(tmp_path: Path, assets: dict) -> None:
+def test_a_draft_that_changed_after_the_upload_is_not_published(tmp_path: Path, change: dict) -> None:
     run = ReleaseRun(tmp_path)
-    run.set(release={"draft": True, "tag": "v1.2.3", "assets": assets}, upload_limit=2)
-    if "stale.tgz" in assets:
-        run.set(upload_limit=None)
-    assert run.run("upload") != 0
+    assert run.run(ATTACH) == 0
+    release = run.state()["release"]
+    files = {name: text for name, text in (release["files"] | change).items() if text is not None}
+    run.set(release={**release, "files": files})
+    assert run.run(PUBLISH) != 0
+    assert not run.edited()
 
 
-@pytest.mark.parametrize("tag", [None, "b" * 40], ids=["missing", "moved"])
-def test_a_tag_that_is_not_the_release_commit_is_not_published(tmp_path: Path, tag: str | None) -> None:
+@needs_jq
+def test_an_asset_whose_download_fails_is_not_published(tmp_path: Path) -> None:
+    """The stand-in writes the whole file and then fails, so the digest alone would pass."""
     run = ReleaseRun(tmp_path)
-    run.set(tag=tag)
-    assert run.run("publish-release") != 0
-    assert not run.published()
+    assert run.run(ATTACH) == 0
+    run.set(unreadable=["repos/o/r/releases/assets/102"])
+    assert run.run(PUBLISH) != 0
+    assert not run.edited()
 
 
-def test_a_tag_that_moves_during_publication_fails_the_run(tmp_path: Path) -> None:
-    run = ReleaseRun(tmp_path)
-    run.set(tag_after="b" * 40)
-    assert run.run("publish-release") != 0
-
-
+@needs_jq
 @pytest.mark.parametrize(
-    "env",
-    [{"RELEASE_ID": ""}, {"RELEASE_ID": "7/assets"}, {"RELEASE_SHA": ""}, {"RELEASE_SHA": "main"}],
+    "change",
+    [
+        {"tag": None},
+        {"tag": {"type": "commit", "sha": OTHER_COMMIT}},
+        {"tag": {"type": "tag", "sha": RELEASE_COMMIT}},
+        {"release": {**DRAFT, "target_commitish": OTHER_COMMIT}},
+        {"release": {**DRAFT, "target_commitish": "main"}},
+    ],
+    ids=["no tag", "a moved tag", "an annotated tag", "a draft of another commit", "a draft of a branch"],
 )
-def test_publication_refuses_a_value_release_please_did_not_give(tmp_path: Path, env: dict[str, str]) -> None:
+def test_a_release_that_is_not_of_this_commit_is_not_published(tmp_path: Path, change: dict) -> None:
     run = ReleaseRun(tmp_path)
-    assert run.run("publish-release", **env) != 0
+    run.set(**change)
+    assert run.run(ATTACH) == 0
+    assert run.run(PUBLISH) != 0
+    assert not run.edited()
+
+
+@needs_jq
+@pytest.mark.parametrize(
+    "rulesets",
+    [
+        [],
+        [{**RULESET, "target": "branch"}],
+        [{**RULESET, "enforcement": "evaluate"}],
+        [{**RULESET, "current_user_can_bypass": "always"}],
+        [{**RULESET, "conditions": {"ref_name": {"include": ["refs/tags/w*"], "exclude": []}}}],
+        [{**RULESET, "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": ["refs/tags/v1*"]}}}],
+        [{**RULESET, "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}]}],
+        [{**RULESET, "rules": [{"type": "update"}]}],
+        [{**RULESET, "rules": [{"type": "update_extra"}, {"type": "deletion"}]}],
+        [{**RULESET, "rules": [{"type": "update"}]}, {**RULESET, "rules": [{"type": "deletion"}]}],
+    ],
+    ids=[
+        "none",
+        "for branches",
+        "not enforced",
+        "with a bypass",
+        "for other tags",
+        "with an exclusion",
+        "without updates",
+        "without deletion",
+        "with another rule type",
+        "split over two",
+    ],
+)
+def test_nothing_is_published_while_a_release_tag_can_move(tmp_path: Path, rulesets: list) -> None:
+    run = ReleaseRun(tmp_path)
+    run.set(rulesets=rulesets)
+    assert run.run(ATTACH) == 0
+    assert run.run(PUBLISH) != 0
+    assert not run.edited()
+
+
+@needs_jq
+def test_the_tag_ruleset_is_found_among_others(tmp_path: Path) -> None:
+    run = ReleaseRun(tmp_path)
+    unknown = {key: value for key, value in RULESET.items() if key != "current_user_can_bypass"}
+    run.set(rulesets=[{**RULESET, "target": "branch"}, unknown, {**RULESET, "enforcement": "disabled"}])
+    assert run.run(ATTACH) == 0
+    assert run.run(PUBLISH) == 0
+
+
+@needs_jq
+@pytest.mark.parametrize("value", ["", "7/assets", "x"])
+def test_publication_refuses_a_release_id_that_is_not_a_number(tmp_path: Path, value: str) -> None:
+    run = ReleaseRun(tmp_path)
+    for name in (ATTACH, PUBLISH):
+        assert run.run(name, RELEASE_ID=value) != 0
     assert run.state()["calls"] == []
+
+
+@pytest.mark.parametrize(("sha", "code"), [(RELEASE_COMMIT, 0), (OTHER_COMMIT, 1), ("", 1), ("main", 1)])
+def test_only_the_run_of_the_release_commit_packs(sha: str, code: int) -> None:
+    step = workflow()["jobs"]["pack"]["steps"][0]
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        env={"PATH": os.environ["PATH"], "RELEASE_SHA": sha, "GITHUB_SHA": RELEASE_COMMIT},
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == code
 
 
 def test_the_release_packs_every_directory_through_the_checked_command() -> None:
@@ -612,7 +717,7 @@ def test_the_release_packs_every_directory_through_the_checked_command() -> None
     assert pack["run"] == "python scripts/check_release_artifacts.py --pack --integrations-only assets"
     assert upload["with"] == {"name": "integration-assets", "path": "assets/", "if-no-files-found": "error"}
     assert steps.index(tag) < steps.index(pack) < steps.index(upload)
-    for step in (tag, pack):
+    for step in (steps[0], tag, pack):
         assert "if" not in step and "continue-on-error" not in step
     assert tag["env"] == {"RELEASE_TAG": "${{ inputs.tag }}"}
     assert "${{" not in tag["run"]

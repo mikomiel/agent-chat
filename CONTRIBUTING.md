@@ -155,24 +155,45 @@ it. The order matters: the repository has immutable releases enabled, so a
 published release accepts no asset. `v0.9.0` was published before its assets
 were attached and has none. It is a separate workflow so that `publish.yml` keeps
 its single trust binding, and it has no trigger of its own: a tag push would run
-the workflow of the tagged commit. Its `pack` job runs read-only, checks the tag
-like `publish.yml` does and runs `scripts/check_release_artifacts.py --pack`. Its
-`upload` job holds `contents: write` and passes only when the draft holds exactly
-the packed files, by name and SHA-256. Its `publish-release` job holds
-`RELEASE_PLEASE_TOKEN`, because a release published with the default
-`GITHUB_TOKEN` starts no workflow. It refuses a tag that does not name the
-release commit. Both check nothing out and run no repository code. Nothing is
+the workflow of the tagged commit. Its `pack` job runs read-only and only in the
+run of the release commit, checks the tag like `publish.yml` does and runs
+`scripts/check_release_artifacts.py --pack`. Its `publish-release` job checks
+nothing out and runs no repository code. It uploads the packed files, reads the
+draft back from GitHub and publishes it only when:
+
+- an active ruleset refuses updates and deletion of `refs/tags/v*`;
+- the draft and the tag name the commit of the run;
+- the draft holds exactly the packed files, by name and SHA-256.
+
+The last step of that job holds `RELEASE_PLEASE_TOKEN`, because a release
+published with the default `GITHUB_TOKEN` starts no workflow. Nothing is
 published to npm.
 
-The tag is public at once; the release and its assets are not while it is a draft:
+Merge the release pull request alone and wait for its run. Another run that
+starts release-please first makes the draft from its own commit, which `pack`
+refuses. Once a later commit on `main` changes a workflow file, GitHub may refuse
+the token (HTTP 404), because it has no Workflows permission.
 
-- A job of `release-integrations` failed: re-run the failed jobs. Re-running all
-  jobs starts release-please again, which finds the release already made and
-  skips the rest.
-- The `release-please` job failed after it made the tag and before the draft:
-  re-run that job. It keeps the tag and creates the draft.
-- The packages of that commit cannot pass: delete the draft and fix them in the
-  next version. The tag stays and its version is not used again.
+The tag is public at once; the release and its assets are not while it is a
+draft. A re-run uses the workflow and the commit of the original run, so it
+cannot pick up a fix from `main`:
+
+- A job of `release-integrations` failed before publication: re-run the failed
+  jobs. Do not re-run all jobs: release-please then has nothing left to release,
+  so the run passes and the draft stays unpublished.
+- The `release-please` job failed and the tag has no draft: re-run that job. It
+  keeps the tag and creates the draft.
+- The tag has a draft that no `release-integrations` run can publish, because the
+  `release-please` job failed after it made the draft, or a run at another commit
+  made it: delete every draft of the tag, put the label `autorelease: pending`
+  back on the release pull request in place of `autorelease: tagged`, and re-run
+  all jobs of the `release-please` run of the release commit.
+- The packages of that commit cannot pass: delete the draft, make sure the release
+  pull request has the label `autorelease: tagged`, and fix them in the next
+  version. The tag stays and its version is not used again.
+- The release is published: it is final, and a re-run changes nothing. If the
+  `build` job of `publish.yml` fails, reject the PyPI upload and release the next
+  version.
 
 Run the script over a `uv build` output directory to check the sdist and the
 wheel as well:
@@ -186,8 +207,9 @@ Publishing the GitHub Release starts `.github/workflows/publish.yml`, which
 uploads the distribution to PyPI as `sessionyard` through trusted publishing; no
 PyPI token is stored in this repository. Its `build` job checks out the commit
 the release event names (`github.sha`, not the tag name, which a same-named
-branch or a moved tag could redirect), fails unless the tag is `v` plus the
-version in `pyproject.toml`, and runs `uv build`. Its `publish` job holds only
+branch or a moved tag could redirect), fails unless that is the commit
+release-please released and the tag is `v` plus the version in `pyproject.toml`,
+and runs `uv build`. Its `publish` job holds only
 `id-token: write` and runs in the `pypi` environment, where a required reviewer
 approves each upload. PyPI trusted
 publishing does not support reusable workflows, and `automerge` calls
@@ -207,6 +229,10 @@ One-time setup belongs to the repository and PyPI maintainers.
    for the `sessionyard` project. Use owner `mikomiel`, repository
    `agent-chat`, workflow `publish.yml` and environment `pypi`. Use a
    pending publisher only when bootstrapping a project that does not exist yet.
+3. In the repository settings, enable immutable releases and create an active tag
+   ruleset that includes exactly `refs/tags/v*`, excludes nothing, has no bypass
+   and restricts updates and deletions. `release-integrations.yml` publishes
+   nothing without that ruleset.
 
 [pypi-env]: https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments
 [pypi-trust]: https://docs.pypi.org/trusted-publishers/adding-a-publisher/

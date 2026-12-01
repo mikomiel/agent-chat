@@ -408,7 +408,10 @@ def test_publish_builds_the_release_tag_and_publishes_only_what_was_built() -> N
     document = workflow("publish.yml")
     build = document["jobs"]["build"]["steps"]
     publish = document["jobs"]["publish"]["steps"]
-    checkout = build[0]
+    commit, checkout = build[:2]
+    assert commit["env"] == {"RELEASE_COMMIT": "${{ github.event.release.target_commitish }}"}
+    assert set(commit) == {"name", "env", "run"}
+    assert "${{" not in commit["run"]
     assert checkout["uses"].startswith("actions/checkout@")
     # The release event commit, not the tag name: a same-named branch or a
     # moved tag must not change what is built (review of #86).
@@ -432,6 +435,24 @@ def test_publish_builds_the_release_tag_and_publishes_only_what_was_built() -> N
     for step in (*build, *publish):
         if "uses" in step:
             assert PINNED_ACTION.match(step["uses"]), step["uses"]
+
+
+@pytest.mark.parametrize(
+    ("target", "code"),
+    [("a" * 40, 0), ("b" * 40, 1), ("main", 1), ("", 1)],
+    ids=["the release commit", "another commit", "a branch", "none"],
+)
+def test_publish_builds_only_the_commit_the_release_was_made_for(target: str, code: int) -> None:
+    """A tag that moved, or a release made by hand, stops before the checkout."""
+    step = workflow("publish.yml")["jobs"]["build"]["steps"][0]
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        capture_output=True,
+        timeout=60,
+        check=False,
+        env={"PATH": os.environ["PATH"], "RELEASE_COMMIT": target, "GITHUB_SHA": "a" * 40},
+    )
+    assert result.returncode == code
 
 
 def test_publish_refuses_a_tag_that_is_not_the_project_version() -> None:
