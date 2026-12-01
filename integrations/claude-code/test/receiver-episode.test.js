@@ -438,8 +438,7 @@ test("a waiter whose connection closes mid-hold exits 0 at once, with no output 
 // `deferred`, not `uncertain`: an uncertain batch is excluded from later delivery. A write that was attempted and
 // never confirmed stays uncertain; `receiver.test.js` pins that ("a write that failed or went unconfirmed settles
 // uncertain, never handed", and "a wake whose write failed settles uncertain and leaves no waiter"). The worker
-// double applies no deferral backoff or attempt limit; the ledger owns them (1 s after the first attempt, 5 s after
-// the second, three attempts in all).
+// double applies no deferral backoff or attempt limit; the ledger owns them.
 for (const [later, again] of [
   ["a later turn", async r => {
     const next = await r.op(turn())

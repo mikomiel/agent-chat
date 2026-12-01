@@ -410,7 +410,7 @@ The service MUST offer a batch again, and admit its claim, only after its last a
 
 #### Scenario: Upgrade with batches that deferrals exhausted
 - **WHEN** a database holds a batch, younger than 24 hours, that three `busy` deferrals exhausted before this rule, and the operator migrates
-- **THEN** the batch is offered again
+- **THEN** the batch is offered again once the delay after its last attempt is over
 
 ### Requirement: The delay before the next attempt grows to 15 minutes
 The service MUST offer a batch again, and admit its claim, only once the delay after its last attempt is over. The delay MUST be 1, 5, 30, 120 and 300 seconds after attempt 1, 2, 3, 4 and 5, and 900 seconds after every later attempt, whether the attempts count or not. The pending view, the claim and the pending gauge MUST apply one definition of the delay and of the attempts that count.
@@ -421,9 +421,10 @@ The service MUST offer a batch again, and admit its claim, only once the delay a
 - **AND** the pending view and the pending gauge leave the batch out
 
 #### Scenario: A batch that is always deferred
-- **WHEN** one batch of a session is deferred with reason `busy` each time, as soon as it is offered, for an hour
-- **THEN** it uses 9 of the 20 wake admissions of that hour, and a second such batch 9 more
-- **AND** a new message of the session is still offered
+- **WHEN** one batch that is not from a direct thread is deferred with reason `busy` each time, as soon as it is offered, for an hour
+- **THEN** it uses 9 of the 20 wake admissions that the session has in that hour for threads other than direct ones, and a second such batch 9 more
+- **AND** a new message of such a thread is still offered while one of the 20 is left
+- **AND** the wake admissions for direct threads are not used
 
 ### Requirement: Expired questions, consultations and replies are settled
 The service MUST settle an eligible recipient entry of a retained `question`, `consultation` or `reply` whose body is present and that was stored more than 24 hours ago, has no handed, acknowledged or reply evidence and has no uncertainty reason yet, with uncertainty reason `expired_undelivered` and a receipt event. It MUST NOT settle an entry of another kind, and MUST NOT replace an existing uncertainty reason such as `transport_ambiguous`.

@@ -627,9 +627,11 @@ says what its tests prove and where its limits are: [Claude Code](claude-code/RE
 A race that defers a claim as `busy`, `plan` or `stopped` uses none of the three
 attempts that count. The ledger offers the batch again after a delay that grows to
 15 minutes, until one of its messages is 24 hours old. Each claim uses a wake
-admission of the session. Two batches that lose every race stay below the hourly
-limit; three or more can reach it, and then the session's messages wait until
-admissions are free again. The messages stay readable with `history`.
+admission of the session: one of the 60 an hour for direct threads, or one of the
+20 an hour for all other threads. A batch that loses every race uses at most 9 in
+an hour. Three such batches, or two beside other wakes, can use up the 20. The
+messages of that allowance then wait until admissions are free again; those of the
+other allowance do not. The messages stay readable with `history`.
 
 ## Release rule
 
