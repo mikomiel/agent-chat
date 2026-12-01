@@ -24,15 +24,15 @@
 # token, because a release that GITHUB_TOKEN publishes does not start publish.yml.
 # Nothing is published to npm: the packages stay `private`.
 #
-# What a green `publish-release` means: at its end the published release was the
-# stable release of the tag at this commit, held exactly the packed bytes, and
-# was immutable, so its tag and its assets cannot change any more. Otherwise the
-# job is red, and the PyPI upload is not approved (CONTRIBUTING.md).
+# What a green `publish-release` means: its last reads saw the published release
+# immutable, not marked a prerelease, at the tag and at this commit, with exactly
+# the packed bytes, and the tag at this commit. GitHub locks the tag and the
+# assets of an immutable release; every other field is what that read saw.
 #
 # What it does not do: keep out another writer. Whoever has Contents write on
-# this repository can edit or publish any release without this workflow, and the
-# REST API has no conditional edit. A change that such a writer makes between a
-# read and a write is detected at the end; it is not prevented.
+# this repository can edit, publish or delete any release without this workflow,
+# and the REST API has no conditional edit. A change before those reads ends the
+# job red and is not prevented; a later one, as a deletion, is not seen.
 name: release-integrations
 
 on:
