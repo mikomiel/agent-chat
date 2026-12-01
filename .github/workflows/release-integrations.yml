@@ -1,18 +1,13 @@
-# Attaches one tarball per harness integration, and SHA256SUMS over them, to a
-# draft GitHub Release, and then publishes that release. A consumer who knows
-# only the release tag can then install any one integration at that exact
-# version. The order is fixed: the repository has immutable releases enabled, so
-# a published release accepts no asset (HTTP 422). The packages are released at
-# the product version: release-please bumps every `integrations/*/package.json`
-# with the project version, and the tag check below refuses a release whose tag
-# is not `v` plus that version.
+# Attaches one tarball per harness package, and SHA256SUMS over them, to a draft
+# GitHub Release, and then publishes it. A consumer who knows only the release
+# tag can then install any one package at that exact version. The order is fixed:
+# the repository has immutable releases enabled, so a published release accepts
+# no asset (HTTP 422). CONTRIBUTING.md says what is checked before and after the
+# publication, what is not prevented and how to recover from a failed run.
 #
-# Only release-please.yml calls this workflow, in the run that created the draft
-# and from the same default-branch commit. A tag push is not a trigger: it would
-# run the workflow of the tagged commit, with the personal access token, for
-# whoever can push a tag. The caller names the tag, the commit and the release
-# id. Only the run of the released commit builds and publishes, so nothing here
-# checks out a commit that an input names.
+# Only release-please.yml calls this workflow. A tag push is not a trigger: it
+# would run the workflow of the tagged commit, with the personal access token, for
+# whoever can push a tag.
 #
 # This is its own workflow, not a job in publish.yml: that workflow's trust is
 # bound to one file name and the `pypi` environment, and its `build` job is
@@ -23,17 +18,6 @@
 # the draft before it publishes. Its last step alone holds the personal access
 # token, because a release that GITHUB_TOKEN publishes does not start publish.yml.
 # Nothing is published to npm: the packages stay `private`.
-#
-# What a green `publish-release` means: its last reads saw the published release
-# immutable, not marked a prerelease, at the tag and at this commit, with exactly
-# the packed bytes, and the tag at this commit. GitHub locks the tag and the
-# assets of an immutable release; every other field is what that read saw.
-#
-# What it does not do: keep out another writer. Whoever has Contents write on
-# this repository can edit, publish or delete any release without this workflow,
-# and the REST API has no conditional edit. A wrong value in the fields that those
-# reads check ends the job red; it is not prevented. Other fields, as the notes,
-# and a change after those reads, as a deletion, are not seen.
 name: release-integrations
 
 on:
@@ -92,11 +76,10 @@ jobs:
             echo "The release tag must be v${version}, the version in pyproject.toml." >&2
             exit 1
           fi
-      # Packs every integrations/*/ directory, found by listing, and fails
-      # unless there is one tarball per directory, each at the project
-      # version, with its entry points and the repository LICENSE and without
-      # its tests, and SHA256SUMS is in the GNU text form that the install
-      # block reads.
+      # Packs every harness package, found by listing, and fails unless there is
+      # one tarball per package, each at the project version, with its entry
+      # points and the repository LICENSE and without its tests, and SHA256SUMS is
+      # in the GNU text form that the install block reads.
       - name: Pack and check the integrations
         run: python scripts/check_release_artifacts.py --pack --integrations-only assets
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -122,14 +105,9 @@ jobs:
         with:
           name: integration-assets
           path: assets/
-      # Only the checked set: the tarballs (each one checked, an unexpected one
-      # fails the pack job) and SHA256SUMS. Any other file left in assets/ is
-      # not uploaded. An upload names the release by its checked id, so a draft
-      # that another writer puts at the tag receives nothing. The draft is
-      # emptied first: a re-run then replaces what a broken upload left behind. A
-      # delete names only the asset. The assets of the release id are listed
-      # before the draft is checked, so only an asset that was listed before the
-      # draft passed is deleted.
+      # The draft is emptied first, so that a re-run replaces what a broken upload
+      # left behind. The listing comes before the check, so that nothing added
+      # after the check is deleted.
       - name: Attach the assets to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -151,24 +129,11 @@ jobs:
             gh api --method POST "https://uploads.github.com/$release/assets?name=${file#assets/}" \
               -H 'Content-Type: application/octet-stream' --input "$file" --silent
           done
-      # Publication locks the assets and the tag and starts publish.yml, and it
-      # cannot be taken back, so everything is read back from GitHub first:
-      #
-      # - an active ruleset refuses to move or delete a release tag, so that the tag
-      #   checked here is the tag that is published. GitHub shows the bypass list
-      #   only to a token that may edit the ruleset, and this token must not be
-      #   able to turn it off: a visible bypass fails, and keeping the list empty
-      #   is part of the one-time setup in CONTRIBUTING.md;
-      # - the release, read by its id, is the draft of the tag and of this
-      #   commit and no prerelease, and the tag names this commit;
-      # - the draft holds exactly the packed files, by the bytes GitHub serves. A
-      #   foreign asset would be locked in.
-      #
-      # The edit names the tag because the API drops the tag of a release when an
-      # edit does not name it. The tag and the assets of an immutable release no
-      # longer change, so the release and the tag, read once the release is
-      # immutable, show whether they are what was verified here. The API replaces
-      # the bytes of an asset only with a new asset, which has a new id.
+      # A publication cannot be taken back, so everything is read back first.
+      # GitHub shows the bypass list of a ruleset only to a token that may edit the
+      # ruleset, and this token must not be able to turn it off: a visible bypass
+      # fails. The edit names the tag because the API drops the tag of a release
+      # when an edit does not name it.
       - name: Verify the draft and publish it
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}

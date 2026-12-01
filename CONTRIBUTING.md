@@ -149,52 +149,41 @@ The release pull request always changes a sensitive path, so the merge policy
 never auto-merges it: a maintainer merges it.
 
 The same run then calls `.github/workflows/release-integrations.yml`, which attaches
-`agent-chat-<harness>-<version>.tgz` for every `integrations/*/` directory, each
-with the repository `LICENSE`, and `SHA256SUMS` to the draft and then publishes
-it. The order matters: the repository has immutable releases enabled, so a
-published release accepts no asset. `v0.9.0` was published before its assets
-were attached and has none. It is a separate workflow so that `publish.yml` keeps
-its single trust binding, and it has no trigger of its own: a tag push would run
-the workflow of the tagged commit. Its `pack` job runs read-only and only in the
-run of the release commit, checks the tag like `publish.yml` does and runs
-`scripts/check_release_artifacts.py --pack`. Its `publish-release` job checks
-nothing out and runs no repository code. It empties the draft, uploads the packed
-files, reads the draft back from GitHub and publishes it only when:
+`agent-chat-<harness>-<version>.tgz` for every harness package, each with the
+repository `LICENSE`, and `SHA256SUMS` to the draft and then publishes it. The
+order matters: the repository has immutable releases enabled, so a published
+release accepts no asset. `v0.9.0` was published first and has none. The workflow
+has no trigger of its own: a tag push would run the workflow of the tagged commit.
+
+Its `pack` job runs read-only and only in the run of the release commit, checks the
+tag like `publish.yml` does and runs `scripts/check_release_artifacts.py --pack`. Its
+`publish-release` job checks nothing out and runs no repository code. It empties the
+draft, uploads the packed files and publishes the draft only when:
 
 - an active ruleset refuses updates and deletion of `refs/tags/v*`;
 - the draft and the tag name the commit of the run, and the draft is not marked a
   prerelease;
 - the draft holds exactly the packed files, by name and SHA-256.
 
-When `publish-release` ended green, its last reads saw the published release
-immutable, not marked a prerelease, at the tag and at the release commit, with
-exactly the packed bytes, and the tag at that commit. GitHub locks the tag and the
-assets of an immutable release; every other field is what that read saw. The job
-does not keep out another writer: whoever has Contents write can edit, publish or
-delete any release without it, and the REST API has no conditional edit. A wrong
-value in the fields that those reads check ends the job red; it is not prevented.
-Other fields, as the notes, and a change after those reads, as a deletion, are not
-seen.
-
-The last step of that job holds `RELEASE_PLEASE_TOKEN`, because a release published
-with the default `GITHUB_TOKEN` starts no workflow. Nothing is published to npm.
+After the publication it fails unless the release is immutable, is not marked a
+prerelease and lists the same tag, commit and assets, and the tag names that commit.
+It does not keep out another writer: whoever has Contents write can edit, publish or
+delete a release without it. Its last step holds `RELEASE_PLEASE_TOKEN`, because a
+release published with the default `GITHUB_TOKEN` starts no workflow. Nothing is
+published to npm.
 
 Merge the release pull request alone, wait for its run, and do not edit the draft,
-its assets or the tag until it ends. Only the run of the release commit can
-publish: when the run of another commit is the first to see the merged pull
-request, it makes the draft, and its `pack` job refuses to build the release
-commit from there. Once a later commit on `main` changes a workflow file, GitHub
-may refuse the token (HTTP 404), because it has no Workflows permission.
+its assets or the tag until it ends. Only the run of the release commit can publish:
+when the run of another commit makes the draft, its `pack` job fails. Once a later
+commit on `main` changes a workflow file, GitHub may refuse the token (HTTP 404),
+because it has no Workflows permission.
 
-The tag is public at once; the release and its assets are not while it is a
-draft. A re-run uses the workflow and the commit of the original run, so it
-cannot pick up a fix from `main`:
+A re-run uses the workflow and the commit of the original run, so it cannot pick up
+a fix from `main`:
 
-- A job of `release-integrations` failed before publication: correct the setting,
-  the tag or the draft that the failed check names, and re-run the failed jobs.
-  `pack` then replaces the packed artifact, and `publish-release` replaces every
-  asset of the draft, an unexpected one included. When only `publish-release` failed
-  and the packed artifact is gone, re-run the `pack` job: GitHub also re-runs the
+- A job of `release-integrations` failed before the publication: correct the setting,
+  the tag or the draft that the failed check names, and re-run the failed jobs. When
+  the packed artifact is gone, re-run the `pack` job instead: GitHub also re-runs the
   jobs that depend on it. Do not re-run all jobs: release-please then has nothing
   left to release, so the run passes and the draft stays unpublished.
 - The `release-please` job failed and the tag has no draft: re-run that job. It
@@ -207,16 +196,16 @@ cannot pick up a fix from `main`:
 - The packages of that commit cannot pass: delete the draft, make sure the release
   pull request has the label `autorelease: tagged`, and fix them in the next
   version. The tag stays and its version is not used again.
-- The release is published: GitHub locks its tag and its assets, and a re-run of
-  `release-integrations` changes nothing in it. Approve the PyPI upload when
-  `publish-release` ended green and that release is still on the releases page. When
-  the job failed after the publication, first compare the tag and the target commit
-  of the release with the commit of that run, and the assets with the
-  `integration-assets` artifact of its `pack` job, and check that the release is
-  immutable and not marked a prerelease. When anything is wrong or missing, reject
-  the upload and release the next version. If the `build` job of `publish.yml`
-  failed, there is no upload to approve: re-run it when the cause is transient, and
-  release the next version when the fix needs another commit.
+- `publish-release` failed after the publication: compare the tag and the target
+  commit of the release with the commit of that run, and the assets with the
+  `integration-assets` artifact of that run, and check that the release is immutable
+  and not marked a prerelease. When anything is wrong or missing, reject the PyPI
+  upload and release the next version.
+
+Approve the PyPI upload when `publish-release` ended green, or that comparison found
+nothing wrong, and the release is still on the releases page. When the `build` job
+of `publish.yml` failed there is no upload to approve: re-run it when the cause is
+transient, and release the next version when the fix needs another commit.
 
 Run the script over a `uv build` output directory to check the sdist and the
 wheel as well:
