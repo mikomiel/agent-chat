@@ -239,6 +239,42 @@ fits on `cli` fits on every route.
   frame and a worker exit latch chat off for that agent. A fault in one agent's
   lifecycle is isolated to that agent; CI and other agents are unchanged.
 
+## Running beside other wake producers
+
+Another plugin may wake or steer the same session. The producers are
+independent: there is no priority, no configuration for wake producers and no
+coordination file. The shared rule, with what a lost race costs, is in
+[Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
+
+`test/coexistence.test.js` pins these results, each within the limits of the shared
+rule: a check sees what the harness has reported by then, a proof counts only in
+time, and an outcome is what the package asks the ledger for.
+
+- A foreign turn, steer or parked inbox item that comes while the pending, claim
+  or status request is out, and that the next check still sees, means that
+  nothing is steered beside it. A claim already made settles `deferred` `busy`,
+  and a later poll hands the batch once, with the agent idle and its inbox empty.
+- Plan Mode that turns on while the claim is out, and that the last check sees,
+  settles `deferred` `plan`, and nothing is steered.
+- A foreign claim or discard event, even one with the same source and text,
+  does not settle the delivery. Only the event for this delivery's id does,
+  once.
+- A steer that a foreign turn or a maintenance task holds is taken back. When its
+  removal succeeds the package asks for `deferred`, and a later poll hands the
+  batch once. It asks for `deferred` too when the foreign plugin discards the
+  steer with its event.
+
+Limits:
+
+- **A hand-off waits for its timer.** The timer is 5 seconds, or what is left of
+  the reservation if that is less. When a foreign turn reaches no step before it
+  ends the wait, the steer is removed from the inbox and the package asks for
+  `deferred` `busy`. If the reservation is over by then, the ledger keeps
+  `uncertain`, and the batch is not offered again.
+- **A message taken with no event.** If another plugin removes this package's
+  message without a claim or discard event, the batch settles `uncertain` and
+  is not steered again.
+
 ## Limitations (0.1)
 
 - **Receipts are untested live.** Sender receipts have run only against
@@ -297,5 +333,6 @@ mute, expired reservation, throwing native call and disposal), and sender
 receipts: the offer rules, the `agent/pre-step` append, the output-time check
 (mute, age, Plan Mode), the confirmation and the mark, one request per pass, the
 read of the native state that latches nothing, and that a delivery and the
-binding are byte-identical with receipts pending. It needs no DSH install, no
+binding are byte-identical with receipts pending, and a delivery beside another
+plugin that steers the agent. It needs no DSH install, no
 PostgreSQL, no service and no credential.

@@ -473,6 +473,36 @@ that a later change in this package removes.
 - **The config is read once.** The plugin reads `delivery` when OpenCode loads
   it. Change the key, then restart OpenCode.
 
+## Running beside other wake producers
+
+Another plugin may wake or steer the same session. The producers are
+independent: there is no priority, no configuration for wake producers and no
+coordination file. The shared rule is in
+[Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
+
+`test/coexistence.test.js` pins these results, with `delivery: true` and each within
+the limits of the shared rule: a check sees what the harness has reported by then, a
+proof counts only in time, and an outcome is what the package asks the ledger for.
+
+- Another plugin's inputs that are promoted in the same execution, before or
+  after this package's, prove nothing. Only this package's own inbox id settles
+  its attempt, once.
+- A foreign plugin that extends an execution spends nothing of this package's
+  allowance. The count is of this package's inputs only: the fourth is not
+  claimed. The next `session.execution.started` clears the count; an idle hook
+  after it admits the input, and its promotion settles it `handed`, once.
+- A foreign `session.execution.started`, or an idle hook, while an input waits
+  admits nothing more and ends no attempt.
+
+Limits:
+
+- **The cap is per execution, not per turn of the model.** It bounds this
+  package's own inputs. A foreign plugin that starts new executions clears the
+  count each time.
+- **An execution that reaches no idle hook** admits no new Agent Chat input.
+- **An input that a foreign plugin delays** past its reservation settles
+  `uncertain`, and is not admitted again. Its late promotion changes nothing.
+
 ## Known limits
 
 Nothing here has run on a live OpenCode server. Each item is named as
@@ -722,9 +752,10 @@ join's first heartbeat (a signal or a gap applied when it is received, the
 `receipts` keepalive while the gate is shut, and a proof later than the
 lease), the `unknown` heartbeat state, and the pinned rejoin constants.
 
-The idle delivery has two suites. `test/delivery.test.js` covers the settlement
-(the exact id before the deadline is `handed`, everything else is `uncertain`) and
-the continuation cap. `test/idle.test.js` runs a real owner, manager, lifecycle
+The idle delivery has three suites. `test/coexistence.test.js` runs it beside a
+second plugin that extends the same executions. `test/delivery.test.js` covers
+the settlement (the exact id before the deadline is `handed`, everything else is
+`uncertain`) and the continuation cap. `test/idle.test.js` runs a real owner, manager, lifecycle
 and binding context over a double of the host and a worker double that rejects
 an overlapping request, as the real worker does. It covers the `delivery`
 switch and the hook's registration and disposal; the property that no sequence

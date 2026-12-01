@@ -778,6 +778,46 @@ rule has already excluded.
    server request. A child found here ends nothing; the next heartbeat read
    decides.
 
+## Running beside other wake producers
+
+Another client of the app-server, or another plugin, may wake or steer the same
+session. The producers are independent: there is no priority, no configuration
+for wake producers and no coordination file. The shared rule, with what a lost race costs, is in
+[Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
+
+`test/coexistence.test.js` pins these results, each within the limits of the shared
+rule: a check sees what the harness has reported by then, a proof counts only in
+time, and an outcome is what the package asks the ledger for.
+
+- A foreign turn or queued submission that the add lands behind leaves this
+  package's turn in the queue. The fence deletes it (`deleted: true`), and the
+  wake settles `deferred` `busy`.
+- A foreign turn whose default-mode prompt hook arrives after the claim and
+  before the last check of the add stops the add. Nothing is queued, and the
+  wake settles `deferred`: `busy` in the tested case, where the turn still runs.
+  The reason follows what the receiver knows at that check, so it can be another
+  one, as `stopped` or `unknown`.
+- After either one, a later hook or wake delivers the rows once.
+- A foreign item, in a turn of its own or steered into this package's turn,
+  does not confirm the wake. Only the exact client id does.
+- A foreign turn that ended before the fence ran, with nothing else queued
+  ahead, leaves this package's turn dispatched: it settles `handed`, once, when
+  the confirmation finds a `userMessage` with its exact client id.
+
+Limits:
+
+- **One page of items.** The confirmation polls the newest page of 20 items and
+  follows no cursor. While 20 or more foreign items are newer than this
+  package's, it does not find it, and the wake settles `uncertain` though its
+  turn ran. The turn is not queued again.
+- **The queue drains in the app-server's order.** An active `/goal`
+  continuation or another producer's queue can keep the thread busy. The wake
+  is then deferred or not tried, and the rows wait for a later hook or wake.
+- **An interrupted newest turn.** The package reads it as `stopped` and adds
+  nothing: codex does not drain a queue item added after an interrupt until
+  another turn starts
+  ([openai/codex#58421](https://github.com/openai/codex/issues/58421)).
+
 ## Known limits
 
 Each item is a surface or behaviour that this package relies on and has not
@@ -1153,5 +1193,6 @@ byte-identical with receipts pending, and that a wake and `Stop` carry no
 notice), the hook commands
 with payload doubles (output cap, write receipts, delegated refusal, owner
 hint), the plugin shape that Codex reads, and runs of the real hook and
-receiver processes against a fake worker and a fake app-server. It needs no
+receiver processes against a fake worker and a fake app-server, and the wake
+beside another producer of the same thread. It needs no
 Codex install, no PostgreSQL, no service and no credential.

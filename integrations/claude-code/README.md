@@ -264,6 +264,45 @@ or a stop. Only the idle-wake waiter exits 2.
   happens moves the watch to the new process, so a long tool call cannot end
   the live session's instance.
 
+## Running beside other wake producers
+
+Another plugin or hook may wake or steer the same session. The producers are
+independent: there is no priority, no configuration for wake producers and no
+coordination file. The shared rule, with what a lost race costs, is in
+[Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
+
+`test/coexistence.test.js` pins these results, each within the limits of the shared
+rule: a check sees what the harness has reported by then, a proof counts only in
+time, and an outcome is what the package asks the ledger for.
+
+- A foreign wake starts a turn while a claim for the waiter is out, and the last
+  check before the write sees the session busy or in Plan Mode: the claim settles
+  `deferred` (`busy` or `plan`). The waiter shows nothing, nothing is shown in
+  Plan Mode, and a later hook hands the batch once.
+- A turn that starts after the notice was written to the waiter does not cancel
+  it. With the waiter's receipt in time the package asks for `handed`, once, and
+  no other hook shows the batch.
+- Two `asyncRewake` hooks may exit 2 for the same `Stop`. This package's notice
+  is its own output, and the package asks for one outcome: `handed` with the
+  waiter's receipt in time, `uncertain` without it.
+- Another hook that prints a full `additionalContext` for the same event changes
+  nothing in this package's output, which stays within its own bound.
+
+Limits:
+
+- **Hook output.** Claude Code documents that it runs the hooks of an event in
+  parallel, keeps the `additionalContext` of each one, and caps each string at
+  10,000 characters separately. The package relies on that. The tests run no
+  Claude Code, so they do not show it.
+- **A turn with no hook event yet.** The receiver does not see a foreign turn
+  before one of its hook events arrives. Until then an idle hand-over goes on.
+- **Two wakes may be one turn or two.** Claude Code does not merge the wakes of
+  separate `asyncRewake` hooks. Whether two of them share a turn is its
+  decision.
+- **Plan Mode while idle.** A foreign wake cannot tell the receiver about a
+  mode change that no hook event has reported (see
+  [Limitations](#limitations)).
+
 ## Limitations
 
 - **A local stop is not observable.** An operator interrupt fires no hook, so
@@ -421,6 +460,6 @@ receipts, delegated refusal, idle wake exit code and hold), sender receipts (the
 offer rules, the output-time check (mute and age), the confirmation and the
 mark, one request per pass, that a delivery and the binding are byte-identical
 with receipts pending, and that `Stop` and the waiter carry no notice), the
-plugin shape that Claude Code reads, and runs of the real hook and receiver
-processes against a fake worker. It needs no Claude Code install, no
-PostgreSQL, no service and no credential.
+plugin shape that Claude Code reads, runs of the real hook and receiver
+processes against a fake worker, and runs beside a foreign `asyncRewake` hook.
+It needs no Claude Code install, no PostgreSQL, no service and no credential.

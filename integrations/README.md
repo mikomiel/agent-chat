@@ -604,6 +604,30 @@ Limits that remain:
   `agent_chat/models.py`. The notice's default body cap is pinned the same way
   to `NOTICE_BODY_BYTES` in `agent_chat/instance_client.py`.
 
+## Other wake producers
+
+Another extension, plugin or hook may wake or steer the same session. The
+producers are independent. There is no priority between them, no configuration,
+no shared protocol and no coordination file. A package gives an attempt one
+outcome at most, reports `handed` only on the proof its README names, and delivers
+nothing in a Plan Mode it can see. A deferred batch waits for the backoff of the
+ledger and then for a hook, poll or wake that may deliver.
+
+Three limits hold for every package. A check before a hand-over sees what the harness
+has reported by then, so foreign work that it cannot see changes nothing. A proof
+counts only while the package still waits for it. An outcome that a README names is
+the one the package asks the ledger for: the ledger keeps `uncertain` when the
+reservation is over at its last check of that request. Each package's README
+says what its tests prove and where its limits are: [Claude Code](claude-code/README.md#running-beside-other-wake-producers),
+[Codex](codex/README.md#running-beside-other-wake-producers),
+[Pi](pi/README.md#running-beside-other-wake-producers),
+[DeepSeek](deepseek/README.md#running-beside-other-wake-producers) and
+[OpenCode](opencode/README.md#running-beside-other-wake-producers).
+
+A race that defers a claim spends one of the three attempts the ledger gives a
+batch. A batch that loses three races is not offered again, and its messages stay
+readable with `history`.
+
 ## Release rule
 
 `integrations/<harness>/` is a self-contained package directory with

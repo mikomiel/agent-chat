@@ -328,6 +328,37 @@ fits on `cli` fits on every route.
   session as not idle (which covers compaction and branch summarization), and
   `before_agent_start` sets the binding section at every turn.
 
+## Running beside other wake producers
+
+Another extension may wake or steer the same session. The producers are
+independent: there is no priority, no configuration for wake producers and no
+coordination file. The shared rule, with what a lost race costs, is in
+[Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
+
+`test/coexistence.test.js` pins these results, each within the limits of the shared
+rule: a check sees what the harness has reported by then, a proof counts only in
+time, and an outcome is what the package asks the ledger for.
+
+- A foreign turn or steer that comes while the pending, claim or status request
+  is out, and that the next check still sees, means that nothing is sent into
+  it. A claim already made settles `deferred` `busy`, and a later poll hands the
+  batch once.
+- Plan Mode that turns on while the claim is out, and that the last check sees,
+  settles `deferred` `plan`, and nothing is sent.
+- A foreign custom message of the same type, or with an equal `details` object,
+  does not confirm the delivery. Only the `message_start` that carries this
+  package's own object does, once. Foreign steers taken before or after it in
+  the same turn change nothing.
+
+Limits:
+
+- **A hand-off waits for its timer.** If a foreign turn starts inside the send,
+  Pi takes the message at its next boundary. The timer is 5 seconds, or what is
+  left of the reservation if that is less. When it ends the wait without the
+  `message_start`, the batch settles `uncertain`, and it is not sent again. The
+  message may still arrive; an event after that changes nothing. If the turn is
+  aborted and Pi drops the steer, the model never sees it.
+
 ## Limitations
 
 - Plan Mode detection follows the `plan-mode` state recorded by Pi's shipped
@@ -401,5 +432,6 @@ receipts: the offer rules, the confirmation and the mark,
 one request per pass, that a receipts request gives way (to a due heartbeat and to a poll,
 a stop or an abort included, and not to an entry that finds the state confirmed), goes last and does not give back the
 heartbeat's turn, and
-that a delivery and the binding are byte-identical with receipts pending. It
+that a delivery and the binding are byte-identical with receipts pending, and
+a delivery beside another extension that wakes or steers the session. It
 needs no PostgreSQL, no service and no credential.
