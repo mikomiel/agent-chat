@@ -158,8 +158,8 @@ its single trust binding, and it has no trigger of its own: a tag push would run
 the workflow of the tagged commit. Its `pack` job runs read-only and only in the
 run of the release commit, checks the tag like `publish.yml` does and runs
 `scripts/check_release_artifacts.py --pack`. Its `publish-release` job checks
-nothing out and runs no repository code. It uploads the packed files, reads the
-draft back from GitHub and publishes it only when:
+nothing out and runs no repository code. It empties the draft, uploads the packed
+files, reads the draft back from GitHub and publishes it only when:
 
 - an active ruleset refuses updates and deletion of `refs/tags/v*`;
 - the draft and the tag name the commit of the run;
@@ -182,8 +182,9 @@ draft. A re-run uses the workflow and the commit of the original run, so it
 cannot pick up a fix from `main`:
 
 - A job of `release-integrations` failed before publication: re-run the failed
-  jobs. Do not re-run all jobs: release-please then has nothing left to release,
-  so the run passes and the draft stays unpublished.
+  jobs. The re-run replaces every asset of the draft, an unexpected one included.
+  Do not re-run all jobs: release-please then has nothing left to release, so the
+  run passes and the draft stays unpublished.
 - The `release-please` job failed and the tag has no draft: re-run that job. It
   keeps the tag and creates the draft.
 - The tag has a draft that no `release-integrations` run can publish, because the
@@ -195,11 +196,13 @@ cannot pick up a fix from `main`:
   pull request has the label `autorelease: tagged`, and fix them in the next
   version. The tag stays and its version is not used again.
 - The release is published: it is final, and a re-run of `release-integrations`
-  changes nothing. If `publish-release` failed after the publication, check the
-  tag and the assets of the release; when one is wrong, reject the PyPI upload and
-  release the next version. If the `build` job of `publish.yml` failed, there is
-  no upload to approve: re-run it when the cause is transient, and release the
-  next version when the fix needs another commit.
+  changes nothing. Approve the PyPI upload only after `publish-release` ended. If
+  it failed after the publication, first compare the tag with the release commit
+  and the assets with the `integration-assets` artifact of the run's `pack` job;
+  when one differs, reject the upload and release the next version. If the `build`
+  job of `publish.yml` failed, there is no upload to approve: re-run it when the
+  cause is transient, and release the next version when the fix needs another
+  commit.
 
 Run the script over a `uv build` output directory to check the sdist and the
 wheel as well:

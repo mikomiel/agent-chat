@@ -449,16 +449,26 @@ def test_the_job_that_may_write_runs_no_repository_code() -> None:
 
 
 # A stand-in for ``gh``: one release, one tag and the rulesets in a JSON file. It answers only the calls the two
-# scripts make, evaluates their ``--jq`` expressions with the real ``jq``, and drops the tag of a release that an edit
-# does not name, as the API does.
+# scripts make, all bound to that release by id, and evaluates their ``--jq`` expressions with the real ``jq``. Like
+# the API it leaves a started asset behind when an upload breaks, refuses a second asset of the same name, and drops
+# the tag of a release when an edit does not name it.
 FAKE_GH = """
 import json, pathlib, subprocess, sys
 store = pathlib.Path(sys.argv[0]).with_name("state.json")
 state = json.loads(store.read_text())
 args = sys.argv[1:]
 state["calls"].append(args)
-code = 0
 release = state["release"]
+assets = release["assets"] if release else []
+method = args[args.index("--method") + 1] if "--method" in args else "GET"
+path = next((a for a in args if a.startswith(("repos/o/r/", "https://"))), "")
+upload = "https://uploads.github.com/repos/o/r/releases/7/assets?name="
+asset = "repos/o/r/releases/assets/"
+
+
+def finish(code):
+    store.write_text(json.dumps(state))
+    raise SystemExit(code)
 
 
 def answer(value):
@@ -466,53 +476,65 @@ def answer(value):
     shown = subprocess.run(["jq", "-r", expression], input=json.dumps(value), text=True, capture_output=True)
     sys.stderr.write(shown.stderr)
     sys.stdout.write(shown.stdout)
-    return shown.returncode
+    finish(shown.returncode)
 
 
-def view():
-    assets = [{"id": state["first_id"] + i, "name": name} for i, name in enumerate(release["files"])]
-    return {**release, "assets": assets}
+def add(name, text):
+    state["next_id"] += 1
+    assets.append({"id": state["next_id"], "name": name, "text": text})
 
 
-if args[:2] == ["release", "upload"]:
-    names = [a for a in args[3:] if a.startswith("assets/")]
-    for name in names[: state.pop("upload_limit", None)]:
-        path = pathlib.Path(name)
-        release["files"][path.name] = path.read_text()
-    code = 0 if len(release["files"]) >= len(names) else 1
-elif args[:4] == ["api", "--method", "PATCH", "repos/o/r/releases/7"] and "--jq" in args:
+if args[0] != "api":
+    finish(1)
+if method == "POST" and release and path.startswith(upload):
+    name = path.removeprefix(upload)
+    if any(a["name"] == name for a in assets) or "Content-Type: application/octet-stream" not in args:
+        finish(1)
+    text = pathlib.Path(args[args.index("--input") + 1]).read_text()
+    broken = name == state["broken_upload"]
+    state["broken_upload"] = None if broken else state["broken_upload"]
+    add(name, text[:1] if broken else text)
+    finish(1 if broken else 0)
+if method == "DELETE" and path.startswith(asset):
+    number = int(path.removeprefix(asset))
+    if number not in [a["id"] for a in assets]:
+        finish(1)
+    release["assets"] = [a for a in assets if a["id"] != number]
+    finish(0)
+if method == "PATCH" and release and path == "repos/o/r/releases/7":
     fields = dict(a.split("=", 1) for a in args[4 : args.index("--jq")] if "=" in a)
     race = state["race"]
     release.update(race.get("release", {}))
-    release["files"].update(race.get("files", {}))
-    state.update({key: race[key] for key in ("tag", "first_id") if key in race})
+    for name in race.get("assets", []):
+        assets[:] = [a for a in assets if a["name"] != name]
+        add(name, name)
+    state["tag"] = race.get("tag", state["tag"])
     release["draft"] = fields["draft"] != "false"
     release["tag_name"] = fields.get("tag_name", "untagged")
-    code = answer(view())
-elif args[:3] == ["api", "-H", "Accept: application/octet-stream"]:
-    files = list(release["files"].values())
-    index = int(args[3].removeprefix("repos/o/r/releases/assets/")) - state["first_id"]
-    sys.stdout.write(files[index])
-    code = 1 if args[3] in state["unreadable"] else 0
-elif args[0] == "api" and args[2] == "--jq" and args[1] == "repos/o/r/rulesets":
-    code = answer([{"id": i} for i in range(len(state["rulesets"]))])
-elif args[0] == "api" and args[2] == "--jq" and args[1].startswith("repos/o/r/rulesets/"):
-    code = answer(state["rulesets"][int(args[1].rsplit("/", 1)[1])])
-elif args[:3] == ["api", "repos/o/r/releases/7", "--jq"] and release is not None:
-    code = answer(view())
-elif args[:3] == ["api", "repos/o/r/git/ref/tags/v1.2.3", "--jq"] and state["tag"] is not None:
-    code = answer({"object": state["tag"]})
-else:
-    print("HTTP 404", file=sys.stderr)
-    code = 1
-store.write_text(json.dumps(state))
-raise SystemExit(code)
+    answer(release)
+if method == "GET" and path.startswith(asset) and "Accept: application/octet-stream" in args:
+    for found in assets:
+        if path == asset + str(found["id"]):
+            sys.stdout.write(found["text"])
+            finish(1 if found["name"] in state["unreadable"] else 0)
+if method == "GET" and path == "repos/o/r/rulesets?per_page=100" and "--paginate" in args:
+    answer([{"id": i} for i in range(len(state["rulesets"]))])
+if method == "GET" and path.startswith("repos/o/r/rulesets/"):
+    answer(state["rulesets"][int(path.rsplit("/", 1)[1])])
+if method == "GET" and release and path == "repos/o/r/releases/7":
+    answer(release)
+if method == "GET" and release and path == "repos/o/r/releases/7/assets?per_page=100" and "--paginate" in args:
+    answer(assets)
+if method == "GET" and path == "repos/o/r/git/ref/tags/v1.2.3" and state["tag"] is not None:
+    answer({"object": state["tag"]})
+print("HTTP 404", file=sys.stderr)
+finish(1)
 """
 RELEASE_COMMIT = "a" * 40
 OTHER_COMMIT = "b" * 40
 ATTACH = "Attach the assets to the draft release"
 PUBLISH = "Verify the draft and publish it"
-DRAFT = {"draft": True, "tag_name": "v1.2.3", "target_commitish": RELEASE_COMMIT, "files": {}}
+DRAFT = {"draft": True, "tag_name": "v1.2.3", "target_commitish": RELEASE_COMMIT, "assets": []}
 RULESET = {
     "target": "tag",
     "enforcement": "active",
@@ -521,8 +543,12 @@ RULESET = {
     "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},
     "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}, {"type": "update"}],
 }
-PACKED = {"agent-chat-pi-1.2.3.tgz", "agent-chat-codex-1.2.3.tgz", "SHA256SUMS"}
+PACKED = {name: name for name in ("agent-chat-pi-1.2.3.tgz", "agent-chat-codex-1.2.3.tgz", "SHA256SUMS")}
 needs_jq = pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
+
+
+def attached(files: dict[str, str]) -> list[dict]:
+    return [{"id": 50 + index, "name": name, "text": text} for index, (name, text) in enumerate(files.items())]
 
 
 class ReleaseRun:
@@ -537,11 +563,12 @@ class ReleaseRun:
         gh.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{self.bin / "gh.py"}" "$@"\n', encoding="utf-8")
         gh.chmod(0o755)
         (directory / "assets").mkdir()
-        for name in PACKED:
-            (directory / "assets" / name).write_text(name, encoding="utf-8")
+        for name, text in PACKED.items():
+            (directory / "assets" / name).write_text(text, encoding="utf-8")
         (directory / "assets" / "unchecked.txt").write_text("x", encoding="utf-8")
         tag = {"type": "commit", "sha": RELEASE_COMMIT}
-        self.set(release=DRAFT, tag=tag, rulesets=[RULESET], first_id=100, unreadable=[], race={}, calls=[])
+        self.set(release=DRAFT, tag=tag, rulesets=[RULESET], calls=[])
+        self.set(next_id=100, broken_upload=None, unreadable=[], race={})
 
     def state(self) -> dict:
         return read_json(self.bin / "state.json")
@@ -550,6 +577,9 @@ class ReleaseRun:
         path = self.bin / "state.json"
         before = read_json(path) if path.exists() else {}
         path.write_text(json.dumps(before | values), encoding="utf-8")
+
+    def files(self) -> dict[str, str]:
+        return {asset["name"]: asset["text"] for asset in self.state()["release"]["assets"]}
 
     def run(self, name: str, **env: str) -> int:
         (step,) = [step for step in workflow()["jobs"]["publish-release"]["steps"] if step.get("name") == name]
@@ -564,30 +594,39 @@ class ReleaseRun:
             check=False,
         ).returncode
 
+    def wrote(self) -> set[str]:
+        calls = [call for call in self.state()["calls"] if "--method" in call]
+        return {call[call.index("--method") + 1] for call in calls}
+
     def edited(self) -> bool:
-        return any("PATCH" in call for call in self.state()["calls"])
+        return "PATCH" in self.wrote()
 
 
 @needs_jq
 def test_the_release_is_published_with_exactly_the_packed_assets(tmp_path: Path) -> None:
     run = ReleaseRun(tmp_path)
     assert run.run(ATTACH) == 0
-    assert set(run.state()["release"]["files"]) == PACKED
+    assert run.files() == PACKED
     assert not run.edited()
     assert run.run(PUBLISH) == 0
     release = run.state()["release"]
     assert release["draft"] is False
     assert release["tag_name"] == "v1.2.3"
+    assert run.files() == PACKED
 
 
 @needs_jq
-def test_a_partial_upload_fails_and_a_re_run_finishes_the_draft(tmp_path: Path) -> None:
+def test_a_broken_upload_fails_and_a_re_run_replaces_every_asset(tmp_path: Path) -> None:
+    """A re-run starts from an empty draft, so neither a started nor a foreign asset blocks it."""
     run = ReleaseRun(tmp_path)
-    run.set(upload_limit=1)
+    run.set(broken_upload="agent-chat-pi-1.2.3.tgz")
     assert run.run(ATTACH) != 0
-    assert len(run.state()["release"]["files"]) == 1
+    assert run.files()["agent-chat-pi-1.2.3.tgz"] != PACKED["agent-chat-pi-1.2.3.tgz"]
     assert run.run(PUBLISH) != 0
+    release = run.state()["release"]
+    run.set(release={**release, "assets": [*release["assets"], *attached({"foreign.tgz": "x"})]})
     assert run.run(ATTACH) == 0
+    assert run.files() == PACKED
     assert run.run(PUBLISH) == 0
 
 
@@ -596,32 +635,36 @@ def test_a_partial_upload_fails_and_a_re_run_finishes_the_draft(tmp_path: Path) 
     "release",
     [
         None,
-        {**DRAFT, "draft": False, "files": {name: name for name in PACKED}},
-        {**DRAFT, "tag_name": "v1.2.4", "files": {name: name for name in PACKED}},
+        {**DRAFT, "draft": False, "assets": attached(PACKED)},
+        {**DRAFT, "tag_name": "v1.2.4", "assets": attached(PACKED)},
+        {**DRAFT, "target_commitish": OTHER_COMMIT, "assets": attached(PACKED)},
+        {**DRAFT, "target_commitish": "main", "assets": attached(PACKED)},
     ],
-    ids=["missing", "already published", "another tag"],
+    ids=["missing", "already published", "another tag", "another commit", "a branch"],
 )
-def test_no_step_acts_on_a_release_that_is_not_the_draft_of_the_tag(tmp_path: Path, release: dict | None) -> None:
+def test_no_step_writes_to_another_release(tmp_path: Path, release: dict | None) -> None:
     run = ReleaseRun(tmp_path)
     run.set(release=release)
     assert run.run(ATTACH) != 0
     assert run.run(PUBLISH) != 0
-    assert not run.edited()
-    assert not any(call[:2] == ["release", "upload"] for call in run.state()["calls"])
+    assert run.wrote() == set()
 
 
 @needs_jq
 @pytest.mark.parametrize(
-    "change",
-    [{"stale.tgz": "x"}, {"SHA256SUMS": "other"}, {"SHA256SUMS": None}, {name: None for name in PACKED}],
+    "files",
+    [
+        {**PACKED, "stale.tgz": "x"},
+        {**PACKED, "SHA256SUMS": "other"},
+        {"SHA256SUMS": "SHA256SUMS"},
+        {},
+    ],
     ids=["an extra asset", "another content", "a missing asset", "no asset"],
 )
-def test_a_draft_that_changed_after_the_upload_is_not_published(tmp_path: Path, change: dict) -> None:
+def test_a_draft_that_changed_after_the_upload_is_not_published(tmp_path: Path, files: dict[str, str]) -> None:
     run = ReleaseRun(tmp_path)
     assert run.run(ATTACH) == 0
-    release = run.state()["release"]
-    files = {name: text for name, text in (release["files"] | change).items() if text is not None}
-    run.set(release={**release, "files": files})
+    run.set(release={**DRAFT, "assets": attached(files)})
     assert run.run(PUBLISH) != 0
     assert not run.edited()
 
@@ -631,26 +674,20 @@ def test_an_asset_whose_download_fails_is_not_published(tmp_path: Path) -> None:
     """The stand-in writes the whole file and then fails, so the digest alone would pass."""
     run = ReleaseRun(tmp_path)
     assert run.run(ATTACH) == 0
-    run.set(unreadable=["repos/o/r/releases/assets/102"])
+    run.set(unreadable=["SHA256SUMS"])
     assert run.run(PUBLISH) != 0
     assert not run.edited()
 
 
 @needs_jq
 @pytest.mark.parametrize(
-    "change",
-    [
-        {"tag": None},
-        {"tag": {"type": "commit", "sha": OTHER_COMMIT}},
-        {"tag": {"type": "tag", "sha": RELEASE_COMMIT}},
-        {"release": {**DRAFT, "target_commitish": OTHER_COMMIT}},
-        {"release": {**DRAFT, "target_commitish": "main"}},
-    ],
-    ids=["no tag", "a moved tag", "an annotated tag", "a draft of another commit", "a draft of a branch"],
+    "tag",
+    [None, {"type": "commit", "sha": OTHER_COMMIT}, {"type": "tag", "sha": RELEASE_COMMIT}],
+    ids=["missing", "moved", "annotated"],
 )
-def test_a_release_that_is_not_of_this_commit_is_not_published(tmp_path: Path, change: dict) -> None:
+def test_a_tag_that_is_not_this_commit_is_not_published(tmp_path: Path, tag: dict | None) -> None:
     run = ReleaseRun(tmp_path)
-    run.set(**change)
+    run.set(tag=tag)
     assert run.run(ATTACH) == 0
     assert run.run(PUBLISH) != 0
     assert not run.edited()
@@ -660,8 +697,8 @@ def test_a_release_that_is_not_of_this_commit_is_not_published(tmp_path: Path, c
 @pytest.mark.parametrize(
     "race",
     [
-        {"files": {"late.tgz": "x"}},
-        {"first_id": 200},
+        {"assets": ["late.tgz"]},
+        {"assets": ["SHA256SUMS"]},
         {"tag": {"type": "commit", "sha": OTHER_COMMIT}},
         {"release": {"target_commitish": OTHER_COMMIT}},
     ],

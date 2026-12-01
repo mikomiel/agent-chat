@@ -110,8 +110,9 @@ jobs:
           path: assets/
       # Only the checked set: the tarballs (each one checked, an unexpected one
       # fails the pack job) and SHA256SUMS. Any other file left in assets/ is
-      # not uploaded. --clobber makes a re-run after a partial upload finish the
-      # set while the release is a draft.
+      # not uploaded. Every write names the release by its checked id, so a
+      # draft that another writer puts at the tag receives nothing. The draft is
+      # emptied first: a re-run then replaces what a broken upload left behind.
       - name: Attach the assets to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -119,13 +120,20 @@ jobs:
           RELEASE_ID: ${{ inputs.release_id }}
         run: |
           set -euo pipefail
-          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]
-          state=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '"\(.draft) \(.tag_name)"')
-          if [ "$state" != "true $RELEASE_TAG" ]; then
-            echo "Release $RELEASE_ID is not the draft of $RELEASE_TAG." >&2
-            exit 1
-          fi
-          gh release upload "$RELEASE_TAG" assets/*.tgz assets/SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+          fail() { echo "$1" >&2; exit 1; }
+          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]] || fail "The release id is not a number."
+          repo="repos/$GITHUB_REPOSITORY"
+          release="$repo/releases/$RELEASE_ID"
+          state=$(gh api "$release" --jq '"\(.draft) \(.tag_name) \(.target_commitish)"')
+          [ "$state" = "true $RELEASE_TAG $GITHUB_SHA" ] || fail "Release $RELEASE_ID is not the draft of $RELEASE_TAG at $GITHUB_SHA."
+          old=$(gh api --paginate "$release/assets?per_page=100" --jq '.[].id')
+          for id in $old; do
+            gh api --method DELETE "$repo/releases/assets/$id" --silent
+          done
+          for file in assets/*.tgz assets/SHA256SUMS; do
+            gh api --method POST "https://uploads.github.com/$release/assets?name=${file#assets/}" \
+              -H 'Content-Type: application/octet-stream' --input "$file" --silent
+          done
       # Publication locks the assets and the tag and starts publish.yml, and it
       # cannot be taken back, so everything is read back from GitHub first:
       #
@@ -136,9 +144,8 @@ jobs:
       #   is part of the one-time setup in CONTRIBUTING.md;
       # - the release, read by its id, is the draft of the tag and of this
       #   commit, and the tag names this commit;
-      # - the draft holds exactly the packed files, by the bytes GitHub serves.
-      #   The upload finds the draft by tag, and a stale or foreign asset would
-      #   be locked in.
+      # - the draft holds exactly the packed files, by the bytes GitHub serves. A
+      #   foreign asset would be locked in.
       #
       # The edit names the tag because the API drops the tag of a release when an
       # edit does not name it. A published release no longer changes, so the edit's
@@ -156,7 +163,7 @@ jobs:
           repo="repos/$GITHUB_REPOSITORY"
           release="$repo/releases/$RELEASE_ID"
 
-          rulesets=$(gh api "$repo/rulesets" --jq '.[].id')
+          rulesets=$(gh api --paginate "$repo/rulesets?per_page=100" --jq '.[].id')
           locked=false
           for id in $rulesets; do
             if [ "$locked" != true ]; then
@@ -188,5 +195,5 @@ jobs:
           [ "$attached" = "$packed" ] || fail "The draft does not hold exactly the packed assets."
 
           published=$(gh api --method PATCH "$release" -f tag_name="$RELEASE_TAG" -F draft=false --jq "$shape")
-          [ "$published" = "${draft/#true/false}" ] || fail "The published release is not the one that was verified. Do not approve the PyPI upload."
+          [ "$published" = "${draft/#true/false}" ] || fail "The published release is not the one that was verified. See CONTRIBUTING.md before you approve the PyPI upload."
           check_tag
