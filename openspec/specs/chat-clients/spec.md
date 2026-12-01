@@ -1,7 +1,7 @@
 # chat-clients Specification
 
 ## Purpose
-Defines how the shipped command-line client and the per-process adapter core behave toward a harness session: the exact binding context, binding-file safety, message and recipient handling, role selectors, one-step replies, the history and roster options of the CLI with the matching arguments of the MCP `history` and `who` tools, the adapter's join, heartbeat and bounded rejoin lifecycle, the notice contract that puts a peer message body into a harness session, the sender receipts that a harness package shows without waking it, how the `pi` package keeps its footer and its instance true across a lapsed lease, a stopped chat, a replaced runtime and a compaction, and how the OpenCode plugin delivers from the host's idle hook.
+Defines how the shipped command-line client and the per-process adapter core behave toward a harness session: the exact binding context, binding-file safety, message and recipient handling, role selectors, one-step replies, the history and roster options of the CLI with the matching arguments of the MCP `history` and `who` tools, the adapter's join, heartbeat and bounded rejoin lifecycle, the notice contract that puts a peer message body into a harness session, the sender receipts that a harness package shows without waking it, how the `pi` package keeps its footer and its instance true across a lapsed lease, a stopped chat, a replaced runtime and a compaction, how the OpenCode plugin delivers from the host's idle hook, and how a package behaves beside another producer that wakes or steers the same session.
 
 ## Requirements
 
@@ -1261,3 +1261,38 @@ The README of the OpenCode package MUST state each limit named in the scenario b
 #### Scenario: A live run
 - **WHEN** the compatibility matrix is to record idle delivery as run
 - **THEN** a recorded run against one exact release shows that the hook fires, that the exact inbox id is delivered and settled `handed`, that an idle session gets no claim, that a session in Plan Mode gets no claim, that an Esc in the middle of a turn produces no hook call and no claim, that a forced error in the hook does not fail the turn, and the hook's measured latency
+
+### Requirement: A package keeps its delivery rules beside another wake producer
+Another extension, plugin or hook may wake or steer the same session. The producers are independent: they have no priority, no shared protocol and no coordination file, and a package has no configuration for wake producers. A package MUST settle each attempt once, MUST report `handed` only for its own proof, and MUST deliver nothing while it reports Plan Mode. A wake MAY be deferred to the next hook or turn. The README of each package MUST state the limits of running beside another producer.
+
+#### Scenario: A foreign turn before the hand-over
+- **WHEN** another producer starts a turn or steers the session after the claim of a `claude-code`, `pi` or `deepseek` delivery and before the package has written, sent or steered anything, or has work ahead of the turn that a `codex` wake queued when the fence runs
+- **THEN** the package writes, sends or steers nothing for this claim, or a `codex` fence deletes its queued turn, and the claim settles `deferred`, with reason `busy`
+- **AND** a later hook, poll or wake hands the batch once, while an attempt of the batch is left
+
+#### Scenario: Plan Mode starts while a claim is out
+- **WHEN** Plan Mode starts after the claim of a `claude-code`, `pi` or `deepseek` delivery and before the package has written, sent or steered anything, and the package can see it
+- **THEN** the package settles the claim `deferred`, with reason `plan`, and shows nothing
+
+#### Scenario: A foreign event of a similar shape
+- **WHEN** another producer's item, message event, inbox claim or discard, or promotion carries a similar type, text, source or id
+- **THEN** it does not confirm or settle this package's delivery
+- **AND** this package's own event settles it once
+
+#### Scenario: A late proof
+- **WHEN** another producer's turn delays the proof past the package's own limit, so that delivery is possible but not proved
+- **THEN** `codex`, `pi` and `opencode` settle the attempt `uncertain` and do not send the batch again
+- **AND** `deepseek` removes the steer from the inbox and settles `deferred`, with reason `busy`, or settles `uncertain` when the removal did not succeed
+
+#### Scenario: Two waiters for one Stop
+- **WHEN** this package's `claude-code` waiter and another `asyncRewake` hook both exit 2 for one `Stop`
+- **THEN** this package's notice carries only its own text, and the batch settles `handed` once
+
+#### Scenario: A foreign hook fills its output
+- **WHEN** another hook fills its own `additionalContext` to the cap on an event of `claude-code`
+- **THEN** this package's output is the one it prints alone, within its own cap
+
+#### Scenario: A foreign plugin extends an OpenCode execution
+- **WHEN** another plugin's inputs or idle hooks extend an execution
+- **THEN** they spend nothing of this package's allowance and clear none of it
+- **AND** a message held back by the allowance is admitted once, after the next `session.execution.started`

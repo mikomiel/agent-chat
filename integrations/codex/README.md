@@ -778,6 +778,37 @@ rule has already excluded.
    server request. A child found here ends nothing; the next heartbeat read
    decides.
 
+## Running beside other wake producers
+
+Another client of the app-server, or another plugin, may wake or steer the same
+session. The producers are independent: there is no priority, no configuration
+for wake producers and no coordination file. The shared rule, with what a lost race costs, is in
+[Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
+
+`test/coexistence.test.js` pins these results:
+
+- A foreign turn or queued submission that comes before this package's queued
+  turn has run leaves that turn behind it. The fence deletes it (`deleted:
+  true`), the wake settles `deferred` `busy`, and the next hook or the next
+  wake delivers the rows once.
+- A foreign item, in a turn of its own or steered into this package's turn,
+  does not confirm the wake. Only the exact client id does.
+- A foreign turn that ended before the fence ran leaves this package's turn
+  dispatched: it settles `handed`, once.
+
+Limits:
+
+- **One page of items.** The confirmation reads one page of 20 items. When 20
+  or more foreign items are newer than this package's, the wake settles
+  `uncertain` though its turn ran. The turn is not queued again.
+- **The queue drains in the app-server's order.** An active `/goal`
+  continuation or another producer's queue can keep the thread busy. The wake
+  is then deferred or not tried, and the rows wait for the next hook.
+- **An interrupted newest turn.** The package reads it as `stopped` and adds
+  nothing: codex does not drain a queue item added after an interrupt until
+  another turn starts
+  ([openai/codex#58421](https://github.com/openai/codex/issues/58421)).
+
 ## Known limits
 
 Each item is a surface or behaviour that this package relies on and has not
@@ -1153,5 +1184,6 @@ byte-identical with receipts pending, and that a wake and `Stop` carry no
 notice), the hook commands
 with payload doubles (output cap, write receipts, delegated refusal, owner
 hint), the plugin shape that Codex reads, and runs of the real hook and
-receiver processes against a fake worker and a fake app-server. It needs no
+receiver processes against a fake worker and a fake app-server, and the wake
+beside another producer of the same thread. It needs no
 Codex install, no PostgreSQL, no service and no credential.

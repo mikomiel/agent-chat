@@ -604,6 +604,24 @@ Limits that remain:
   `agent_chat/models.py`. The notice's default body cap is pinned the same way
   to `NOTICE_BODY_BYTES` in `agent_chat/instance_client.py`.
 
+## Other wake producers
+
+Another extension, plugin or hook may wake or steer the same session. The
+producers are independent. There is no priority between them, no configuration,
+no shared protocol and no coordination file. Each package keeps one claim and one
+settlement for an attempt, reports `handed` only on the proof its README names,
+and delivers nothing in a Plan Mode it can see. A wake may be deferred to the next
+hook or turn. Each package's README says what its tests prove and where its
+limits are: [Claude Code](claude-code/README.md#running-beside-other-wake-producers),
+[Codex](codex/README.md#running-beside-other-wake-producers),
+[Pi](pi/README.md#running-beside-other-wake-producers),
+[DeepSeek](deepseek/README.md#running-beside-other-wake-producers) and
+[OpenCode](opencode/README.md#running-beside-other-wake-producers).
+
+A race that defers a claim spends one of the three attempts the ledger gives a
+batch. A batch that loses three races is not offered again, and its messages stay
+readable with `history`.
+
 ## Release rule
 
 `integrations/<harness>/` is a self-contained package directory with

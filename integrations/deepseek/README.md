@@ -239,6 +239,37 @@ fits on `cli` fits on every route.
   frame and a worker exit latch chat off for that agent. A fault in one agent's
   lifecycle is isolated to that agent; CI and other agents are unchanged.
 
+## Running beside other wake producers
+
+Another plugin may wake or steer the same session. The producers are
+independent: there is no priority, no configuration for wake producers and no
+coordination file. The shared rule, with what a lost race costs, is in
+[Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
+
+`test/coexistence.test.js` pins these results:
+
+- A foreign turn, steer or parked inbox item that comes before the steer, while
+  the pending, claim or status request is out, means that nothing is steered
+  beside it. A claim already made settles `deferred` `busy`, and the batch is
+  handed once when the agent is idle and its inbox is empty.
+- Plan Mode that turns on while the claim is out settles `deferred` `plan`, and
+  nothing is steered.
+- A foreign claim or discard event, even one with the same source and text,
+  does not settle the delivery. Only the event for this delivery's id does,
+  once.
+- A steer that a foreign turn or a maintenance task holds is taken back,
+  settles `deferred`, and the batch is handed once afterwards. So is a steer
+  that the foreign plugin discards with its event.
+
+Limits:
+
+- **A hand-off waits 5 seconds.** When a foreign turn reaches no step in that
+  time, the steer is removed from the inbox and the batch settles `deferred`
+  `busy`.
+- **A message taken with no event.** If another plugin removes this package's
+  message without a claim or discard event, the batch settles `uncertain` and
+  is not steered again.
+
 ## Limitations (0.1)
 
 - **Receipts are untested live.** Sender receipts have run only against
@@ -297,5 +328,6 @@ mute, expired reservation, throwing native call and disposal), and sender
 receipts: the offer rules, the `agent/pre-step` append, the output-time check
 (mute, age, Plan Mode), the confirmation and the mark, one request per pass, the
 read of the native state that latches nothing, and that a delivery and the
-binding are byte-identical with receipts pending. It needs no DSH install, no
+binding are byte-identical with receipts pending, and a delivery beside another
+plugin that steers the agent. It needs no DSH install, no
 PostgreSQL, no service and no credential.
