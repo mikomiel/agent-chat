@@ -28,7 +28,7 @@ import pytest
 
 from agent_chat import instance_client, instance_worker
 from agent_chat.instance_file import InstanceSecret
-from agent_chat.models import BACKOFF_SECONDS, HTTP_ERROR_STATUS, ChatError
+from agent_chat.models import BACKOFF_SECONDS, HTTP_ERROR_STATUS, LEASE_SECONDS, ChatError
 from agent_chat.storage import connect
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -116,6 +116,10 @@ def _granting(*, dispatch: bool) -> Step:
         _reply(handler, 200, json.dumps(reply).encode())
 
     return step
+
+
+GRANTED_RESERVATION_MS = 20_000  # what `_granting` counts, from its admission of the try that it answers
+MIN_RESERVATION_MS = 500  # a parent hands a grant on only with more than this left (the constant of each integration)
 
 
 class _Peer:
@@ -259,6 +263,49 @@ def test_a_claim_whose_connection_was_refused_is_sent_again_with_the_same_key_an
     grant = _claim(peer.instance(), key, messages)
     assert grant["dispatch"] is True
     assert [(call.key, call.body) for call in peer.claims] == [(str(key), _body(messages))]
+
+
+def test_a_grant_on_a_repeat_carries_the_reservation_counted_from_the_receipt_of_the_claim(
+    peers: Callable[..., _Peer],
+) -> None:
+    """The peer counts its reservation from its admission of the third try. A parent counts it from before it sent
+    its claim, and would find the reservation shorter by all the time that the first two tries took. The worker adds
+    what went by before the granted try was sent: at least the two pauses, and at most the time until the peer got
+    that try. The peer answers it 0.3 s later, which a count to the answer would add."""
+    granting = _granting(dispatch=True)
+    arrived: list[float] = []
+
+    def slowly(peer: _Peer, handler: BaseHTTPRequestHandler, request: SimpleNamespace) -> None:
+        arrived.append(time.monotonic())
+        time.sleep(0.3)
+        granting(peer, handler, request)
+
+    peer = peers(_cut, _status(503, _envelope("DATABASE_UNAVAILABLE")), slowly)
+    started = time.monotonic()
+    grant = _claim(peer.instance(), uuid4(), [str(uuid4())])
+    assert grant["dispatch"] is True and len(peer.claims) == 3 and len(arrived) == 1
+    added_ms = grant["reservation_ms"] - GRANTED_RESERVATION_MS
+    assert 2 * instance_worker.SETTLE_PAUSE_SECONDS * 1000 <= added_ms <= (arrived[0] - started) * 1000
+
+
+def test_a_grant_on_the_first_try_keeps_the_reservation_that_the_peer_counted(peers: Callable[..., _Peer]) -> None:
+    # The control. Nothing went by before the try that was granted, so nothing is added.
+    peer = peers(_granting(dispatch=True))
+    grant = _claim(peer.instance(), uuid4(), [str(uuid4())])
+    assert (grant["dispatch"], grant["reservation_ms"]) == (True, GRANTED_RESERVATION_MS)
+    assert len(peer.claims) == 1
+
+
+def test_a_replay_that_is_handed_on_keeps_the_reservation_that_the_peer_counted(peers: Callable[..., _Peer]) -> None:
+    # The control. A replay holds no permission to start a turn, and the parent that holds the grant counts its own
+    # reservation. The worker hands the answer on unchanged, after a try with no answer and a pause.
+    peer = peers(_cut, _granting(dispatch=False))
+    frame = {"id": 1, "op": "claim", "key": str(uuid4()), "messages": [str(uuid4())]}
+    answer = instance_worker._delivery(peer.instance(), frame, lambda: False, handed=str(peer.attempt))
+    assert answer == {
+        "dispatch": False, "attempt_id": str(peer.attempt), "reservation_ms": GRANTED_RESERVATION_MS, "messages": [],
+    }
+    assert len(peer.claims) == 2 and peer.settles == []
 
 
 def test_a_replayed_grant_is_settled_deferred_with_the_same_key_and_never_handed_on(
@@ -457,11 +504,13 @@ def boundary(process_api: Any) -> Iterator[SimpleNamespace]:
     It forwards every request as it came, except a claim that `plan` names, by the claim's place in the order of
     arrival. "forward" is the default. "lose" forwards the claim and then drops the answer, so the claim committed and
     its client never learns it. "fail" answers 503 and forwards nothing, so nothing committed. "hold" waits for
-    `release`, then forwards the claim and answers a client that has long gone. `after_commit` runs after a claim that
-    "lose" forwarded. `late` is set once a held claim has its answer from the service.
+    `release`, then forwards the claim and answers a client that has long gone. `before_commit` runs before each claim
+    that is forwarded, and `after_commit` after a claim that "lose" forwarded. `late` is set once a held claim has its
+    answer from the service.
     """
     state = SimpleNamespace(
-        plan=[], claims=[], settles=[], after_commit=None, release=threading.Event(), late=threading.Event()
+        plan=[], claims=[], settles=[], before_commit=None, after_commit=None, release=threading.Event(),
+        late=threading.Event(),
     )
 
     class Handler(BaseHTTPRequestHandler):
@@ -491,6 +540,8 @@ def boundary(process_api: Any) -> Iterator[SimpleNamespace]:
                 return
             if action == "hold":
                 assert state.release.wait(30)
+            if state.before_commit is not None:
+                state.before_commit()
             record.status, record.data = process_api.request("POST", CLAIM, token=token, headers=headers, raw=raw)
             record.forwarded = True
             if action == "lose":
@@ -635,6 +686,50 @@ def test_a_claim_refused_with_a_5xx_before_it_committed_is_granted_and_dispatche
         settled = parent.ask({"op": "settle", "attempt": grant["attempt_id"], "result": handed})["result"]
         assert settled == {"attempt_id": grant["attempt_id"], **handed}
         assert _attempts(db, joined["session_id"])[0]["outcome"] == "handed"
+
+
+@pytest.mark.parametrize("delivery_enabled", [True])
+def test_a_grant_on_a_repeat_leaves_a_parent_the_reservation_that_the_service_counted_from_its_admission(
+    process_api, boundary, credentials, send, db, database, tmp_path
+) -> None:
+    """#184. The lease of the instance is short, and the first three tries of a claim fail before they commit. The
+    service counts the reservation of the fourth from its admission, and the lease ends it 1.8 s later. A parent counts
+    from before it sent the claim, which is 1.5 s earlier at least, and hands a grant on only with more than 500 ms
+    left. It would settle the attempt `uncertain` without a native call, and the messages would never be offered
+    again. The worker adds the time that went by before the granted try, so that the parent has what is left."""
+    left_s = 1.8
+
+    def heartbeat(ago_s: float, instance: str) -> None:
+        with connect(database) as other:
+            other.execute(
+                "UPDATE agent_chat.instances SET heartbeat_at = clock_timestamp() - make_interval(secs => %s) "
+                "WHERE id = %s",
+                (ago_s, instance),
+            )
+
+    boundary.plan = ["fail", "fail", "fail"]
+    with _worker(tmp_path, boundary.origin, credentials) as (parent, joined):
+        message = _offered(parent, joined, process_api, credentials, send)
+        key = str(uuid4())
+        # The lease is cut down just before the granted try is admitted, so that the tries before it cannot outlast it.
+        boundary.before_commit = lambda: heartbeat(LEASE_SECONDS - left_s, joined["instance_id"])
+        started = time.monotonic()
+        grant = parent.ask({"op": "claim", "key": key, "messages": [message]})["result"]
+        took_ms = (time.monotonic() - started) * 1000
+        heartbeat(0, joined["instance_id"])  # a whole lease again, so that the worker can end the instance
+        assert grant["dispatch"] is True and [row["id"] for row in grant["messages"]] == [message]
+        assert [(call.key, call.forwarded) for call in boundary.claims] == [(key, False)] * 3 + [(key, True)]
+        attempt = boundary.claims[-1].data["attempt"]
+        counted_ms = (
+            datetime.fromisoformat(attempt["expires_at"]) - datetime.fromisoformat(attempt["admitted_at"])
+        ).total_seconds() * 1000
+        assert counted_ms < left_s * 1000  # the lease ended the reservation, and not the 30 s of a claim
+        # Counted from the service's admission alone, a parent is left with too little. With the time added, it is not.
+        assert counted_ms - took_ms <= MIN_RESERVATION_MS
+        assert grant["reservation_ms"] - took_ms > MIN_RESERVATION_MS
+        added_ms = grant["reservation_ms"] - counted_ms
+        assert 3 * instance_worker.SETTLE_PAUSE_SECONDS * 1000 <= added_ms <= took_ms
+        assert _attempts(db, joined["session_id"]) == [{"key": key, "ordinal": 1, "outcome": None, "reason": None}]
 
 
 @pytest.mark.parametrize("delivery_enabled", [True])

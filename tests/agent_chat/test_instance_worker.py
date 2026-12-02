@@ -2721,7 +2721,10 @@ def test_a_claim_with_no_answer_is_sent_again_with_the_same_key_and_messages(
     frame = _claim_frame(bodies=True)
     grant = _grant(dispatch=True)
     clock, claims, settles = _scripted_claim(monkeypatch, [_no_answer(code), _no_answer(code), grant], cost=3.0)
-    assert _deliver_claim(frame) == grant  # nothing is known to have committed: an ordinary claim, handed on as is
+    # Nothing is known to have committed, so the grant is handed on. Its reservation grows by the 7 s from the claim's
+    # start to the send of the third try (two 3 s tries, two 0.5 s pauses): the service counted it from that try.
+    assert grant["reservation_ms"] == 20_000.0
+    assert _deliver_claim(frame) == {**grant, "reservation_ms": 27_000.0}
     assert settles == []
     asked = (UUID(frame["key"]), instance_worker.DeliveryClaim(messages=frame["messages"]), True)
     assert [(call.key, call.request, call.bodies) for call in claims] == [asked] * 3

@@ -291,7 +291,7 @@ def _claim(
     The key makes the repeat safe. The server records an attempt under it, so a claim that committed before its
     answer was lost is never created twice: the repeat gets that attempt back with `dispatch` false and no messages. A
     claim that committed nothing is an ordinary claim, and its grant goes to the parent as it would have on the first
-    try. The same objects go out each time, so the bytes and the key are the same.
+    try, except for its reservation (below). The same objects go out each time, so the bytes and the key are the same.
 
     `dispatch` true is the permission to start a native turn, and the server gives it at most once per attempt. A
     repeat that is answered with `dispatch` false after an unanswered try therefore means that the grant was lost
@@ -311,15 +311,33 @@ def _claim(
     answered with `dispatch` true. A new worker process does not know the grants of an earlier one, so it settles such
     an attempt `deferred` as above.
 
+    A grant that a repeat gets carries more `reservation_ms` than the service counted. The service counts the
+    reservation from its admission of the granted try. A parent counts it from before it sent the claim, so the time
+    that the earlier tries took is already gone from what the parent has. With a short lease the parent is left with
+    500 ms or less, settles the attempt `uncertain` without a native call, and the messages are never offered again,
+    where a failure before the commit used to leave no attempt (#184). The worker adds the whole milliseconds from its
+    receipt of the request to the sending of the granted try. That is a lower bound of the time that the parent has
+    used: the parent started no later than the worker received the request, and the service admits a try no earlier
+    than it is sent. The deadline that the parent computes is therefore never later than the end of the reservation.
+    A grant on the first try and a `dispatch` false answer keep the service's value.
+
     The tries end `CLAIM_RESERVE_SECONDS` before a settlement's would, so that one settlement still fits.
     """
+    started = monotonic()
     deadline = _tries_end(SETTLE_MARGIN_SECONDS + CLAIM_RESERVE_SECONDS)
-    grant, repeated = _repeat(
-        lambda: instance_client.claim(instance, key, claim, bodies, deadline=deadline), deadline, stopping
-    )
+    sent = started  # when the try that was answered went out
+
+    def send() -> dict[str, Any]:
+        nonlocal sent
+        sent = monotonic()
+        return instance_client.claim(instance, key, claim, bodies, deadline=deadline)
+
+    grant, repeated = _repeat(send, deadline, stopping)
     if repeated and not grant["dispatch"] and grant["attempt_id"] != handed:
         _settle(instance, UUID(grant["attempt_id"]), DeliveryResult(outcome="deferred", reason="unknown"), stopping)
         return {"refused": "DELIVERY_BACKOFF"}
+    if repeated and grant["dispatch"]:
+        return {**grant, "reservation_ms": grant["reservation_ms"] + int((sent - started) * 1000)}
     return grant
 
 

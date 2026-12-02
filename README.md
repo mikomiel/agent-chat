@@ -217,8 +217,15 @@ the reason `unknown` and answers `{"refused": "DELIVERY_BACKOFF"}`, and the
 messages are offered again once the back-off of the batch is over. A settlement
 that is refused because the reservation lapsed is answered as
 `{"refused": "DELIVERY_CLOSED"}`. When the first try committed nothing, the
-repeat is an ordinary claim and its grant goes to the parent. A `dispatch: false`
-on the first try, from a parent that reused a key, is handed on as before. A
+repeat is an ordinary claim and its grant goes to the parent, with a longer
+reservation. The service counts `reservation_ms` from its admission of the
+granted try. A parent counts it from before it sent the claim, and starts no
+turn with 500 milliseconds or less left. The worker adds the whole milliseconds
+from its receipt of the request to the sending of the granted try, so that a
+short lease does not leave the parent too little. The parent's deadline is never
+later than the end of the reservation. A grant on the first try keeps the
+service's value. A `dispatch: false` on the first try, from a parent that
+reused a key, is handed on as before. A
 grant that the parent holds is the one exception. The worker remembers the
 attempt of the last grant that it answered with `dispatch: true`. When the
 parent sends that grant's key again and the answer to the first try is lost,

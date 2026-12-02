@@ -501,8 +501,14 @@ Only a `claim` try that gets no status or a 5xx reply MUST be sent again by the 
 
 #### Scenario: Nothing had committed
 - **WHEN** a `claim` gets no status, and a later try before the deadline is granted with `dispatch: true`
-- **THEN** the worker answers its parent with that grant, as it does for a claim that was not sent again
+- **THEN** the worker answers its parent with that grant, as it does for a claim that was not sent again, except for `reservation_ms`, as the next scenario says
 - **AND** each try carries the same key and the same messages, with the same bytes
+
+#### Scenario: A grant on a repeat carries the reservation counted from the worker's receipt of the request
+- **WHEN** a `claim` gets no answer, and a later try is granted with `dispatch: true`
+- **THEN** the worker answers its parent with that grant, and its `reservation_ms` is the service's value plus the whole milliseconds from the worker's receipt of the request to the sending of the granted try
+- **AND** a parent that counts the reservation from before it sent the claim computes a deadline no later than the end of the reservation, which the service counts from its admission of the granted try
+- **AND** a grant on the first try and a `dispatch: false` answer keep the service's value
 
 #### Scenario: The first try had committed and its answer was lost
 - **WHEN** a `claim` gets no answer, and a later try is answered with `dispatch: false` and no messages, for an attempt other than the last grant that the worker answered with `dispatch: true`

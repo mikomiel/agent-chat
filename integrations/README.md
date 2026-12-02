@@ -566,8 +566,10 @@ Limits that remain:
   `REQUEST_UNCERTAIN` for a POST. The `pending`, the heartbeat and the `status` of other instances pass. A worker of
   this change sends the refused `claim` again with the same key (#184), until about 16 seconds after it started, and a
   refused `settle` until about 19 seconds (#188). A refused `claim` leaves no row, so the repeat is an ordinary claim
-  and its grant goes to the package. Only a longer stall ends the worker, and a stalled `settle` then leaves the attempt
-  to close as `uncertain` with `claim_expired`, and that message is not offered again (#174). A worker of an earlier
+  and its grant goes to the package. The worker adds the time from its receipt of the request to the sending of the
+  repeat to the `reservation_ms` of that grant. The service counts it from its admission of the repeat, and a package
+  from before it sent the claim. Only a longer stall ends the worker, and a stalled `settle` then leaves the attempt to
+  close as `uncertain` with `claim_expired`, and that message is not offered again (#174). A worker of an earlier
   release exits on the first refused `claim`, and its package rejoins; the message is offered again after the rejoin.
   The in-process `Adapter` (`agent_chat/adapter.py`) sends a settlement once, so for it a refusal after 3 seconds
   already does that. It claims once, so it rejoins on the first refused claim. This exists without receipts. Measured
@@ -614,9 +616,11 @@ Limits that remain:
   the worker. The repeat has limits. It costs one wake admission and one counted attempt, and three counted attempts end
   the offers of a batch. An answer that is lost after the last try, once the service committed it, is not asked for
   again, so nobody settles that attempt and it closes as `uncertain` with `claim_expired`, and that message is not
-  offered again (#174). A worker of an earlier release sends no claim again, and the in-process `Adapter` claims once,
-  so both still end that way at the first lost answer. A `settle` has no such bound: a late one commits the outcome the
-  worker reported. Issue #177 stays open.
+  offered again (#174). So does an attempt whose reservation lapsed before a repeat was answered: the service has
+  closed it itself, the settlement that the worker sends for the repeat is refused `DELIVERY_CLOSED`, and that message
+  is not offered again either. A worker of an earlier release sends no claim again, and the in-process `Adapter`
+  claims once, so both still end that way at the first lost answer. A `settle` has no such bound: a late one commits
+  the outcome the worker reported. Issue #177 stays open.
 - A receipt that waits while the session is muted, idle, stopped or in Plan Mode is not lost: it stays on the server until
   a later poll finds the session able to show it, or the message expires.
 - `codex` reads Plan Mode from its app-server, and only with `appServer` and a bound thread. That read gives the thread's
