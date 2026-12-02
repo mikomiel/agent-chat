@@ -426,7 +426,7 @@ The process that owns a `<boot_id>.json` record MUST hold a shared lock on it fr
 
 #### Scenario: A sweep holds a record that is being created
 - **WHEN** a sweep has opened and locked a new record before the join that creates it takes its shared lock
-- **THEN** the join waits until the sweep gives its lock up after its age check, and then holds the record
+- **THEN** the join waits until the sweep gives its lock up after its age check, and then holds the file that it created
 
 #### Scenario: A locked record is left
 - **WHEN** another process holds a lock on an old record, or the sweep's own lock fails

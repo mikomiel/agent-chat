@@ -184,7 +184,9 @@ up, or exits; the system releases the lock when the process ends, killed or not.
 The sweep removes a record only under an exclusive lock, which it cannot take
 while an owner holds the record. A record that a process holds stays however
 old it is, and a record that nobody holds goes at a sweep once it is an hour
-old. A record that the sweep cannot lock stays. A worker that ends removes its
+old. A record that the sweep cannot lock stays: on an NFS mount, where an
+exclusive lock needs a descriptor opened for writing, the sweep's read-only one
+fails, so it removes nothing there (#224). A worker that ends removes its
 record only when it can lock it exclusively, so a retry of the same boot that
 adopted the record keeps its file, and so does any record whose exclusive lock
 fails. That does not change the end request: it can
