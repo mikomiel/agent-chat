@@ -1,16 +1,24 @@
 // The DSH native half of one Agent Chat lifecycle: eligibility, the stop latch,
 // Plan Mode, the optional native title and the delivery fence.
 //
-// THE FENCE. JavaScript is single-threaded and `steer` flips the agent to
-// `running` and claims the inbox before it returns, so one synchronous block
-// can check, steer and re-check:
-//   1. refused states clear, status idle, nextStep and nextTurn both empty;
-//   2. agent.steer with source `plugin:agent-chat` and a metadata-only payload;
+// THE FENCE. JavaScript is single-threaded, so one synchronous block can check
+// and steer:
+//   1. refused states clear, status idle, nextTurn empty, nextStep empty or holding
+//      only DSH's own Plan Mode notices (`isPlanModeNotice`);
+//   2. agent.runMaintenance takes DSH's true idle phase (`admit`), and inside it
+//      agent.steer parks one message with source `plugin:agent-chat` and a
+//      metadata-only payload. The task ends at once, and DSH then runs the turn
+//      that claims it;
 //   3. post-check: status running, or the claim event for that id has fired;
 //   4. otherwise agent.inbox.remove(id) and report deferred.
 // `handed` comes only from the `agent/inbox/claimed` event for that message id.
-// Idle status alone is not enough: `runMaintenance` reads `idle`, so a steer
-// then parks and starts a surprise run after maintenance.
+// Idle status alone is not enough: another maintenance task reads `idle` too. A
+// steer made then is only parked, and it leaves the task a wake that no removal
+// withdraws, so DSH would run a turn for a parked notice alone. `runMaintenance`
+// throws before anything is parked while a turn or another task owns the agent.
+// A harness that calls a task late, or that still holds the phase after the call,
+// would open the same gap, so an empty task goes first and such a harness is
+// refused before anything is parked.
 //
 // Plan Mode is read from the client-visible `plan` projection, never from the
 // `planMode` service: the Standard preset mounts that service in an isolated
@@ -21,6 +29,7 @@ import { CHAT_PREFIX, MAX_CONTEXT_BYTES } from "./channel.js"
 
 export const CHAT_SOURCE_KIND = "plugin:agent-chat"
 const HANDOFF_TIMEOUT_MS = 5000
+const RELEASED = new Error("the admission is over") // ends the task of `admit`; nothing failed
 const MAX_ATTEMPTS = 128
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const BIDI = /[\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
@@ -39,6 +48,36 @@ export function normalizeTitle(value) {
     characters += 1
   }
   return out.trim() || undefined
+}
+
+// DSH's own Plan Mode notice: "The user switched this session to plan mode." or "... back to the default mode.". The plan-mode
+// service parks it in the next-step inbox with `agent.inject`, which starts no turn, for a Plan Mode switch that the operator
+// makes while the agent is idle. The turn that a delivery's `agent.steer` starts claims it together with the message, so the
+// model reads both, and the notice is not work: it does not make an idle agent busy. `form: "notice"` alone proves nothing,
+// because other DSH services park notices of their own kind. Only this exact source pair counts, and an item that cannot be
+// read is not one. DSH parks plain, deep-frozen data, so each value is read as an own data property: an accessor is not such a
+// notice, and it is never called, since it could change a slot that was checked before it.
+const own = (object, key) => (object !== null && typeof object === "object" ? Object.getOwnPropertyDescriptor(object, key)?.value : undefined)
+function isPlanModeNotice(list, index) {
+  try {
+    const source = own(own(list, index), "source")
+    return own(source, "kind") === "plan-mode" && own(source, "form") === "notice"
+  } catch { return false }
+}
+
+// Whether nothing but such notices is parked in `list`, the message with the id `skip` aside. Each slot is read by its index: a
+// hole, an accessor, a slot that cannot be read and an item that the list's iterator would leave out are items that are not
+// notices. The id is read as an own data property too, so no getter runs between the status check and the cancel.
+function onlyPlanModeNotices(list, skip) {
+  for (let index = 0; index < list.length; index += 1) {
+    if (skip !== undefined) {
+      let id
+      try { id = own(own(list, index), "id") } catch { id = undefined }
+      if (id === skip) continue
+    }
+    if (!isPlanModeNotice(list, index)) return false
+  }
+  return true
 }
 
 export function createDelivery(ctx, agent, {
@@ -138,7 +177,8 @@ export function createDelivery(ctx, agent, {
       if (!["idle", "running"].includes(status) || !Array.isArray(nextStep) || !Array.isArray(nextTurn)) {
         throw new Error("agent state unclassifiable")
       }
-      if (status === "running" || pending || nextStep.length > 0 || nextTurn.length > 0) return { reason: "busy" }
+      if (typeof agent.runMaintenance !== "function") throw new Error("agent.runMaintenance unavailable")
+      if (status === "running" || pending || nextTurn.length > 0 || !onlyPlanModeNotices(nextStep)) return { reason: "busy" }
       return { reason: null }
     } catch (error) {
       return { reason: "unknown", failed: { error } }
@@ -160,8 +200,9 @@ export function createDelivery(ctx, agent, {
   // warns and never fences. A state it cannot read is `unknown`, and nothing else changes: whether the agent may
   // receive a delivery stays the delivery's own decision, made by `state` at its own question.
   // `running` asks whether a turn runs now, which is narrower than `busy`. The delivery counts an idle agent with a parked
-  // inbox item or a steer in flight as busy, so that it starts no second turn; such an agent runs no turn. With `running`,
-  // `busy` is answered only while `agent.status` is `running`, and an idle agent is answered null, whatever is parked.
+  // inbox item (but not DSH's own Plan Mode notice) or a steer in flight as busy, so that it starts no second turn; such an
+  // agent runs no turn. With `running`, `busy` is answered only while `agent.status` is `running`, and an idle agent is
+  // answered null, whatever is parked.
   function peek({ running = false } = {}) {
     const reason = classify(capture()).reason
     if (!running || reason !== "busy") return reason
@@ -220,6 +261,40 @@ export function createDelivery(ctx, agent, {
     if (pending && message?.id === pending.id) finish("deferred", "stopped")
   }
 
+  // Run `step` in DSH's true idle phase. `entered`: it ran. `refused`: a turn or another maintenance task owns the agent, and
+  // nothing ran. `late`: DSH did not call it, against its contract. A synchronous throw ends the task in this block: DSH
+  // releases the phase, and starts the turn that `step` asked for, before `runMaintenance` returns.
+  function admit(step) {
+    let entered = false
+    let task
+    try {
+      task = agent.runMaintenance(() => {
+        entered = true
+        step()
+        throw RELEASED
+      })
+    } catch { return entered ? "entered" : "refused" }
+    Promise.resolve(task).catch(() => {}) // RELEASED
+    return entered ? "entered" : "late"
+  }
+
+  // Called while this package's task can own the phase, before another plugin can start one: inside the task of `admit`, after
+  // every steer, and right after the call for an agent that stayed idle, with `own` still parked. Inside the task the message is
+  // not skipped: while it is parked it is no notice, and nothing is cancelled. Once it has left the inbox (another plugin took it
+  // out in its `agent/inbox/inserted` listener, with or without a discard event, or the steer threw), DSH keeps the wake, and
+  // would run a turn for a parked notice alone.
+  // A cancel with the cause `disposed` ends this package's own task without the wake and leaves the inbox as it is. Anything
+  // else that is parked has its own claim on that turn. DSH keeps the first cause of a cancel: after one that the listener made
+  // itself with another cause, the wake stays and the turn runs. With no activity the cancel does nothing.
+  function dropWake(own) {
+    try {
+      const { nextStep, nextTurn } = agent.inbox
+      if (agent.status === "idle" && nextTurn.length === 0 && onlyPlanModeNotices(nextStep, own)) {
+        agent.cancel({ kind: "disposed" }, { keepInbox: true })
+      }
+    } catch { /* DSH runs the turn */ }
+  }
+
   function sendChat(token, { content, attemptId, deadline, muted } = {}) {
     const settled = (outcome, reason) => Promise.resolve({ outcome, reason })
     if (disabled || closed) return settled("failed", "native_unavailable")
@@ -239,30 +314,44 @@ export function createDelivery(ctx, agent, {
     attempts.set(attemptId, deadline)
 
     // From here to the end of the executor nothing awaits. `state` above is the
-    // pre-check; the post-check below shares this synchronous block.
+    // pre-check, and the steer and the post-check share its synchronous block.
+    // The empty task shows that the phase is free and that DSH calls a task at once.
+    const phase = admit(() => {})
+    if (phase !== "entered") return phase === "refused" ? settled("deferred", "busy") : settled("failed", "native_unavailable")
     return new Promise(resolve => {
       const record = { id: randomUUID(), resolve, timer: null }
-      // Armed BEFORE steer: the claim event fires inside the call.
+      // Set BEFORE the steer: the claim event fires inside the call.
       pending = record
-      let threw = false
-      try {
-        agent.steer({
-          id: record.id,
-          role: "user",
-          source: { kind: CHAT_SOURCE_KIND },
-          content: [{ type: "text", text: CHAT_PREFIX + content }],
-        })
-      } catch { threw = true }
-      if (pending !== record) return // claimed (handed) or discarded inside the call
-      // A steer that throws is not a session that is busy: the server counts `failed`,
-      // so a harness that always refuses ends the batch's attempts.
-      if (threw) { retract("native_unavailable", "failed"); return }
+      const steered = admit(() => {
+        if (pending !== record) return // called late: the attempt is settled
+        try {
+          agent.steer({
+            id: record.id,
+            role: "user",
+            source: { kind: CHAT_SOURCE_KIND },
+            content: [{ type: "text", text: CHAT_PREFIX + content }],
+          })
+        } catch {
+          // A steer that throws is not a session that is busy: the server counts `failed`,
+          // so a harness that always refuses ends the batch's attempts.
+          if (pending === record) retract("native_unavailable", "failed")
+        }
+        dropWake() // a message that is still parked keeps the wake: it is no notice
+      })
+      if (pending !== record) return // claimed (handed), discarded or taken back inside the call
+      // The empty task still holds the phase, so a wake could come after a removal: nothing was parked.
+      if (steered !== "entered") { finish("failed", "native_unavailable"); return }
       let status = null
       try { status = agent.status } catch { /* unreadable, so not a state this package knows */ }
-      if (status !== "running") { // `idle` is a maintenance task or any other non-start
-        retract(status === "idle" ? "busy" : "unknown")
+      if (status === "idle") {
+        // The steer asked for a turn and none started: DSH still holds the phase of this task, against its contract, or another
+        // plugin's cancel dropped the wake. It counts, like the timings that the empty task finds. The wake goes before the
+        // message: the discard event of the removal is the first moment at which another plugin can own the phase.
+        dropWake(record.id)
+        retract("native_unavailable", "failed")
         return
       }
+      if (status !== "running") { retract("unknown"); return }
       // Running but not yet claimed: wait for the claim event, bounded.
       record.timer = setTimeoutImpl(() => { if (pending === record) retract("busy") },
         Math.max(0, Math.min(HANDOFF_TIMEOUT_MS, deadline - now())))
