@@ -849,6 +849,30 @@ def test_a_record_created_where_locks_fail_still_joins_without_a_lock_and_stays_
     assert path.exists()  # no lock proves that nobody else holds it
 
 
+def test_a_creation_that_meets_a_sweeps_lock_waits_for_it_and_holds_the_record(tmp_path, monkeypatch):
+    """Fails on 682102b: the creation's lock did not wait for the sweep's, so a live join held no lock on its record,
+    and a later sweep removed the record once it was old."""
+    boot = uuid4()
+    path = tmp_path / f"{boot}.json"
+    real_flock, sweep = fcntl.flock, []
+
+    def flock(fd, operation):
+        if operation & fcntl.LOCK_SH and not sweep:  # a sweep opened the new file first and holds it for its check
+            sweep.append(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
+            real_flock(sweep[0], fcntl.LOCK_EX | fcntl.LOCK_NB)
+            threading.Timer(0.2, os.close, (sweep[0],)).start()  # it finds the record new and gives the lock up
+        return real_flock(fd, operation)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fcntl, "flock", flock)
+        with _bounded():
+            secret = prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    assert sweep and secret.lock is not None
+    _age(path, 2 * instance_file.SWEEP_STALE_SECONDS)
+    assert instance_file.sweep_stale(tmp_path, uuid4()) == 0 and path.exists()
+    instance_file.release_instance(secret)
+
+
 def test_an_alarm_after_the_creation_lock_closes_the_descriptor_once(tmp_path, monkeypatch):
     """Fails on 093740a: the dropped wrapper closed the descriptor, and the handler's second close raised EBADF over
     the alarm (or, later, could close a number that another descriptor had taken)."""

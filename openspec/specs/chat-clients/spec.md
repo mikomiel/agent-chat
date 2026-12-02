@@ -424,6 +424,10 @@ The process that owns a `<boot_id>.json` record MUST hold a shared lock on it fr
 - **THEN** the retry creates the record again, and returns the secret that the new record holds
 - **AND** it fails with `BINDING_FILE_CONFLICT` if the record is removed or replaced again at each of 3 tries
 
+#### Scenario: A sweep holds a record that is being created
+- **WHEN** a sweep has opened and locked a new record before the join that creates it takes its shared lock
+- **THEN** the join waits for the sweep, which leaves the new record and gives its lock up, and then holds the record
+
 #### Scenario: A locked record is left
 - **WHEN** another process holds a lock on an old record, or the sweep's own lock fails
 - **THEN** the sweep leaves the record

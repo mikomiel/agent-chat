@@ -182,16 +182,18 @@ def _adopt(directory_fd: int, name: str, native_session_id: str, server_origin: 
 def _create(fd: int, secret: InstanceSecret) -> InstanceSecret:
     """Write the record into the new file behind `fd`, which this owns, and hold it shared from before its first byte.
 
-    A record that nobody else has opened yet cannot be taken by a sweep, so a lock that fails here does not fail the
-    join: the first join on a file system without locks must work. The secret then holds no lock. The worker's alarm
-    is no such failure and ends the call. Any failure gives the descriptor up and leaves the file as it is: an empty
-    or partial file fails closed for a retry, which does not overwrite it, and the sweep removes it once it is old.
+    A sweep can open the new file before this locks it, and then holds it exclusively for one check of its age, so the
+    lock waits for it, as an adoption does. A sweep never removes a new record, so a lock call that fails does not fail
+    the join: the first join on a file system without locks must work. The secret then holds no lock. The worker's
+    alarm is no such failure and ends the call. Any failure gives the descriptor up and leaves the file as it is: an
+    empty or partial file fails closed for a retry, which does not overwrite it, and the sweep removes it once it is
+    old.
     """
     owner = io.FileIO(fd, "w")  # the one owner of the descriptor from here, so no path closes it twice
     try:
         os.fchmod(fd, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_SH)
         except TimeoutError:
             raise
         except OSError:
