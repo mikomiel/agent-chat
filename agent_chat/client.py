@@ -418,9 +418,10 @@ def server_time_at(origin: str, moment: float) -> int | None:
     The estimate uses the sample with the shortest round trip among the kept ones received in the last
     `SAMPLE_SECONDS`. The server read its clock at some point between the sample's send and its receipt, and the
     estimate counts from the receipt, so it lacks the response's one-way delay and is never later than the server's
-    clock: a deadline written with it falls before the client's true one. A step of the server's wall clock after the
-    sample is not seen; a step backwards loosens the bound by the size of the step. So does a server process whose
-    clock runs behind that of the process that gave the sample, when several answer behind one origin.
+    clock: a deadline written with it falls before the client's true one. The time since the sample is counted on the
+    client's monotonic clock: a server wall clock that falls behind it after the sample, by a step back or a slower
+    rate, loosens the bound by the difference. So does a server process whose clock runs behind that of the process
+    that gave the sample, when several answer behind one origin.
     """
     now = time.monotonic()
     fresh = [sample for sample in _clock_samples.get(origin, ()) if now - sample.received <= SAMPLE_SECONDS]

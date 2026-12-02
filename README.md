@@ -226,9 +226,10 @@ is never later than the server's clock. Its limits:
   new sample.
 - The estimate is early by up to the round trip of the sample it uses, so a
   slow path to the server shortens the claim's budget by that much.
-- A backward step of the server's wall clock after a sample loosens the bound
-  by the size of the step. A forward step can refuse a claim that the client
-  still waits for.
+- The time since a sample is counted on the client's monotonic clock. A
+  server wall clock that falls behind it after the sample, by a backward step
+  or by running slower (a slew), loosens the bound by the difference. One that
+  gets ahead of it can refuse a claim that the client still waits for.
 - Every server process behind one origin must keep one time base:
   synchronized clocks, as with NTP. The process that receives a claim reads
   its expiry on its own clock, but the client estimated that expiry from a

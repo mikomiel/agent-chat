@@ -58,7 +58,8 @@ made.
   `Agent-Chat-Server-Time` (a response that the HTTP listener sends itself for
   a request it cannot parse has none), also to a caller that is not
   authenticated, as the standard `Date` header is in seconds. A backward step
-  of that clock loosens a caller's expiry by the size of the step. So does a
+  of that clock, or a slower rate than the caller's clock since its sample,
+  loosens a caller's expiry by the difference. So does a
   server process whose clock runs behind that of the process that gave the
   caller's sample, so every server process behind one origin must keep one
   time base, such as synchronized clocks.

@@ -636,9 +636,9 @@ def proxy(process_api: Any) -> Iterator[SimpleNamespace]:
                 record = SimpleNamespace(headers=headers, status=None, data=None)
                 state.claims.append(record)
                 assert state.release_claims.wait(60)
-                record.status, _, raw = forward(self.command, self.path, headers, body)
-                record.data = json.loads(raw)
+                status, _, raw = forward(self.command, self.path, headers, body)
                 with state.forwarded:
+                    record.status, record.data = status, json.loads(raw)
                     state.forwarded.notify_all()
                 return  # its client gave it up long ago
             if self.command == "POST" and self.path == "/v1/instance/end":
