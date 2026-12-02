@@ -30,7 +30,8 @@ def cursor(value: str) -> int:
 
 
 #: The response header that carries the server's wall clock when it starts the response, and the claim request header
-#: that carries the instant, on that clock, when the caller stops waiting for the answer. Both hold `epoch_ms` text.
+#: that carries the instant, on that clock, until which the caller waits for the answer at least. Both hold `epoch_ms`
+#: text.
 SERVER_TIME_HEADER = "Agent-Chat-Server-Time"
 EXPIRES_HEADER = "Agent-Chat-Expires-At"
 

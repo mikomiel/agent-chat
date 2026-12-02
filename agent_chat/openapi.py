@@ -331,9 +331,10 @@ def build_openapi() -> dict:
                         "required": False,
                         "schema": {"type": "string", "pattern": EPOCH_MS_PATTERN},
                         "description": (
-                            "When the caller stops waiting for the answer, in integer Unix epoch milliseconds below "
-                            "2^53 on the server's clock, as an earlier response's Agent-Chat-Server-Time gives it. "
-                            "The claim is refused, and records nothing, once this instant less 0.75 s has passed."
+                            "The moment until which the caller waits for the answer at least, in integer Unix epoch "
+                            "milliseconds below 2^53 on the server's clock, as an earlier response's "
+                            "Agent-Chat-Server-Time gives it. The caller can wait longer. The claim is refused, and "
+                            "records nothing, once this instant less 0.75 s has passed."
                         ),
                     }
                 )

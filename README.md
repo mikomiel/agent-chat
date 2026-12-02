@@ -207,17 +207,23 @@ clock in integer Unix epoch milliseconds. A response that the HTTP listener
 sends itself for a request it cannot parse never reaches the application and
 has none. The client keeps samples of that clock per server, those of the
 last 300 seconds, at most 16 per server and for at most 64 servers. A claim
-carries `Agent-Chat-Expires-At`: the server time at which the client stops
-waiting for the answer, estimated from the kept sample with the shortest
-round trip. The service
+carries `Agent-Chat-Expires-At`: the server time until which the client waits
+for the answer at least, estimated from the kept sample with the shortest
+round trip. The client's first read timeout, or its deadline, ends the wait no
+earlier than that, and the client can wait longer: a peer that sends a byte
+inside every read timeout keeps it waiting. The service
 takes the earlier of that moment and its own budget, less 0.75 s, and refuses
 a claim that arrives after it without recording anything. A proxy that holds
-a claim until the client gave it up therefore cannot make it commit (#177).
+a claim past that moment therefore cannot make it commit (#177).
 The estimate counts from the moment the sample's response was received, so it
 is never later than the server's clock. Its limits:
 
 - A claim with no sample from the last 300 seconds carries no expiry, and the
   service uses only its own budget.
+- With more than 64 servers in one process, a server whose newest sample is
+  older than those of 64 others loses its samples. Its next claim carries no
+  expiry, and has only the service's own budget, until a response gives it a
+  new sample.
 - The estimate is early by up to the round trip of the sample it uses, so a
   slow path to the server shortens the claim's budget by that much.
 - A backward step of the server's wall clock after a sample loosens the bound

@@ -64,9 +64,9 @@ class BoundedConnection(psycopg.Connection[dict[str, Any]]):
         """Carry a deadline in this block: the earlier of `accepted` plus the session's lock limit and `caller`, less
         `REQUEST_MARGIN_SECONDS`.
 
-        Both are `time.monotonic()` readings: `accepted` taken when the request arrived, and `caller` the moment its
-        client stops waiting, or None when the client did not say (#177). A lock limit of 0 (none) bounds nothing, so
-        with no `caller` either the block has no deadline.
+        Both are `time.monotonic()` readings: `accepted` taken when the request arrived, and `caller` the moment until
+        which its client waits at least, or None when the client did not say (#177). A lock limit of 0 (none) bounds
+        nothing, so with no `caller` either the block has no deadline.
         """
         bounds = [accepted + self._lock_ms / 1000] if self._lock_ms else []
         if caller is not None:

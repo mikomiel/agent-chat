@@ -160,12 +160,13 @@ def create_app(
             yield db
 
     async def accepted(request: Request) -> tuple[float, float | None]:
-        """When the request reached its route, and when its caller stops waiting for it, both on `time.monotonic()`.
+        """When the request reached its route, and until when its caller waits at least, both on `time.monotonic()`.
 
         Read on the event loop, before a threadpool queue, connect or auth. The caller's instant is its
-        `Agent-Chat-Expires-At` (#177), absent as None. It is written on the server's wall clock, so the wall clock is
-        read here too, and the difference is carried onto the monotonic clock. A value that is not `epoch_ms` text, or
-        a repeated header, is refused before any database work.
+        `Agent-Chat-Expires-At` (#177), absent as None: the moment until which it waits for the answer at least. It is
+        written on the server's wall clock, so the wall clock is read here too, and the difference is carried onto the
+        monotonic clock. A value that is not `epoch_ms` text, or a repeated header, is refused before any database
+        work.
         """
         arrived, wall = time.monotonic(), time.time()
         values = request.headers.getlist(EXPIRES_HEADER)
@@ -345,10 +346,11 @@ def create_app(
             raise ChatError("DELIVERY_DISABLED")
         return deliveries.pending(db, actor)
 
-    # A claim the client gives up as uncertain must not record its attempt (issue #177): the claim carries one deadline
-    # from `accepted`, declared first so it is read before the connection is made, and `deliveries.claim` refuses a
-    # claim whose deadline is spent before its admission or when its admission ends. A result is not bounded so: a late
-    # settle commits the outcome the worker reported, and `/end` then finds it settled.
+    # A claim must not record its attempt once its client may have given it up as uncertain (issue #177): the claim
+    # carries one deadline from `accepted`, declared first so it is read before the connection is made, and
+    # `deliveries.claim` refuses a claim whose deadline is spent before its admission or when its admission ends. A
+    # result is not bounded so: a late settle commits the outcome the worker reported, and `/end` then finds it
+    # settled.
     @app.post("/v1/instance/deliveries/claim")
     def claim_delivery(
         started: Annotated[tuple[float, float | None], Depends(accepted)],

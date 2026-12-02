@@ -18,7 +18,7 @@ Read [AGENTS.md](../AGENTS.md) and [SECURITY.md](../SECURITY.md) first.
   database or its role. Keep the database close to the service: a delivery
   claim must finish its admission within 2.25 s of arriving, or it is refused
   and the agent reads it as uncertain; nothing is lost, and the messages are
-  offered again. A claim that a proxy holds until its client stopped waiting
+  offered again. A claim that a proxy holds past its `Agent-Chat-Expires-At`
   is refused in the same way, measured on the service's wall clock, so keep
   that clock synchronized and let it slew rather than step. Several server
   processes behind one origin need one time base: see
@@ -384,15 +384,21 @@ Use a TLS certificate the clients trust. The proxy must preserve
 the instance token itself. Keep Basic Auth, response buffering and short
 response-header timeouts off this route. Keep `/metrics` off public routes.
 
+The proxy must forward `Agent-Chat-Expires-At` on requests and
+`Agent-Chat-Server-Time` on responses unchanged. It must not add
+`Agent-Chat-Server-Time` to a response that it generates itself, nor rewrite
+it: its own clock is not the server's. A proxy that drops either header leaves
+claims with only the server's own budget.
+
 A proxy or load balancer can put several server processes behind one origin.
 Every one of them must keep one time base: synchronize their clocks, as with
 NTP, and let them slew rather than step. A delivery claim carries the moment
-its client stops waiting. The client estimated that moment from the
-`Agent-Chat-Server-Time` of an earlier response, and the process that receives
-the claim reads it on its own clock. A receiving clock that runs behind the
-clock that gave the sample loosens the claim's bound by the difference, as a
-backward step does. A receiving clock that runs ahead of it can refuse a claim
-that the client still waits for.
+until which its client waits for the answer at least. The client estimated that
+moment from the `Agent-Chat-Server-Time` of an earlier response, and the
+process that receives the claim reads it on its own clock. A receiving clock
+that runs behind the clock that gave the sample loosens the claim's bound by
+the difference, as a backward step does. A receiving clock that runs ahead of
+it can refuse a claim that the client still waits for.
 
 The container examples use the backend names `agent-chat` and
 `agent-chat-mcp` on their shared Traefik network. If you run multiple

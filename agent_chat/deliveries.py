@@ -499,8 +499,8 @@ class _LateAdmission(Exception):
 
 
 def claim(db: Connection[dict[str, Any]], actor: Actor, key: UUID, request: DeliveryClaim) -> dict[str, Any]:
-    # Issue #177: a claim whose deadline is spent before its admission starts, such as one that a proxy held past the
-    # moment its client stopped waiting, asks nothing of the database and records nothing. The same refusal as below.
+    # Issue #177: a claim whose deadline is spent before its admission starts, such as one that a proxy held past its
+    # `Agent-Chat-Expires-At`, asks nothing of the database and records nothing. The same refusal as below.
     if deadline_spent(db):
         raise ChatError("DATABASE_UNAVAILABLE")
     with db.transaction():

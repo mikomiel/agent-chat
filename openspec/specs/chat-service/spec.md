@@ -597,8 +597,8 @@ The service MUST check a claim's deadline before the admission starts, with no q
 - **WHEN** a claim's deadline is already spent when its admission would start
 - **THEN** the claim is refused and sends no query for its admission, reconciliation or expiry
 
-### Requirement: A claim can carry the moment its caller stops waiting
-A delivery claim MAY carry one `Agent-Chat-Expires-At` header: when its caller stops waiting, as integer Unix epoch milliseconds on the service's wall clock. At arrival the service MUST read its wall and monotonic clocks and carry the expiry onto the monotonic clock. A value that is not plain ASCII digits below 2^53, or a repeated header, MUST be refused with 422 `INVALID_REQUEST` before any database work or credential check. A claim without the header keeps the service's own budget.
+### Requirement: A claim can carry when its caller may first stop waiting
+A delivery claim MAY carry one `Agent-Chat-Expires-At` header: when its caller may first stop waiting, as integer Unix epoch milliseconds on the service's wall clock. At arrival the service MUST read its wall and monotonic clocks and carry the expiry onto the monotonic clock. A value that is not plain ASCII digits below 2^53, or a repeated header, MUST be refused with 422 `INVALID_REQUEST` before any database work or credential check. A claim without the header keeps the service's own budget.
 
 #### Scenario: A malformed expiry
 - **WHEN** a claim carries an expiry that is negative, signed, fractional, in exponent form, empty, 2^53 or larger, or given twice

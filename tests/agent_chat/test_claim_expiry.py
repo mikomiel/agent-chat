@@ -1,9 +1,10 @@
-"""Issue #177: a claim carries the moment its caller stops waiting, and the service records nothing after it.
+"""Issue #177: a claim says until when its caller waits at least, and the service records nothing after that.
 
 A proxy can hold a valid claim until the client has given it up and forward it while the binding is still live. The
 service then accepted it with a fresh budget. Now every response of the application carries `Agent-Chat-Server-Time`,
-the client keeps samples of that clock, and a claim sends `Agent-Chat-Expires-At` on it: the moment the client stops
-waiting. The service takes the earlier of its own budget and that moment.
+the client keeps samples of that clock, and a claim sends `Agent-Chat-Expires-At` on it: the moment until which the
+client waits for the answer at least, because its own timeouts end the wait no earlier and it can wait longer. The
+service takes the earlier of its own budget and that moment.
 
 The unit tests at the top need no database. The others run against a real PostgreSQL, and the last one puts a real
 instance worker behind a proxy in front of the real service.
@@ -158,11 +159,11 @@ def test_a_sample_makes_the_claim_say_when_its_client_stops_waiting_and_no_other
     (sample,) = client_module._clock_samples[peer.origin]
     assert sample.server_ms == 1_700_000_000_000 and sample.sent <= sample.received
     peer.stamp = None  # the one sample stays the only one, so each value below is known
-    # With a deadline sooner than the 3 s step, the client stops waiting at the deadline: the value is exact.
+    # With a deadline sooner than the 3 s step, the claim says the deadline: the value is exact.
     deadline = time.monotonic() + 1.0
     claim(peer.origin, deadline)
     assert peer.expiry() == str(1_700_000_000_000 + math.floor((deadline - sample.received) * 1000))
-    # Without one, it stops 3 s after the send.
+    # Without one, it says 3 s after the send.
     before = time.monotonic()
     claim(peer.origin)
     after = time.monotonic()
@@ -285,6 +286,68 @@ def test_more_than_sixty_four_origins_keep_the_ones_with_the_newest_samples():
     assert set(client_module._clock_samples) == {origins[0], *origins[2:65]}
     client_module._record_sample(origins[65], "65", 66.0, 66.5)
     assert set(client_module._clock_samples) == {origins[0], *origins[3:66]}
+
+
+def test_two_overlapping_writers_each_leave_their_sample(monkeypatch):
+    """A writer overtaken after it read the store must not replace the store with one that lacks the other's sample.
+
+    The first writer stops while it builds its sample, which is after it read the store, and starts the second writer.
+    A writer that nothing holds up is done within the wait; one that waits for the first writer is not.
+    """
+    first, second = "http://127.0.0.1:8080", "http://127.0.0.1:8081"
+    other = threading.Thread(target=client_module._record_sample, args=(second, "6", 2.0, 3.0), daemon=True)
+    stopped: list[bool] = []
+
+    def stopping(*args: Any) -> ClockSample:
+        if not stopped:  # only the first writer's sample, not the second writer's
+            stopped.append(True)
+            other.start()
+            other.join(timeout=0.2)
+        return ClockSample(*args)
+
+    monkeypatch.setattr(client_module, "ClockSample", stopping)
+    client_module._record_sample(first, "5", 0.0, 1.0)
+    assert stopped, "the first writer never built its sample"
+    other.join(timeout=10)
+    assert not other.is_alive()
+    store = client_module._clock_samples
+    assert {origin: [sample.server_ms for sample in samples] for origin, samples in store.items()} == {
+        first: [5],
+        second: [6],
+    }
+
+
+@pytest.mark.parametrize("newer_first", [False, True], ids=["in order", "out of order"])
+def test_a_newer_sample_stays_beside_an_older_one_with_a_shorter_round_trip_in_any_recording_order(newer_first):
+    """The older sample is the closer one while it lasts, and the newer one outlives it: neither is dropped."""
+    origin = "http://127.0.0.1:8080"
+    older, newer = ("5", 100.5, 101.0), ("6", 100.0, 102.0)  # round trips of 0.5 s and 2 s
+    for header, sent, received in (newer, older) if newer_first else (older, newer):
+        client_module._record_sample(origin, header, sent, received)
+    assert [sample.server_ms for sample in client_module._clock_samples[origin]] == [5, 6]
+
+
+@pytest.mark.parametrize("older_round_trip", [1.0, 0.5], ids=["longer", "equal"])
+@pytest.mark.parametrize("newer_first", [False, True], ids=["in order", "out of order"])
+def test_an_older_sample_with_a_round_trip_that_is_not_shorter_is_dropped_in_any_recording_order(
+    older_round_trip, newer_first
+):
+    """It leaves the window first and is no closer, so only the newer sample stays."""
+    origin = "http://127.0.0.1:8080"
+    older, newer = ("5", 101.0 - older_round_trip, 101.0), ("6", 101.5, 102.0)  # the newer one's round trip is 0.5 s
+    for header, sent, received in (newer, older) if newer_first else (older, newer):
+        client_module._record_sample(origin, header, sent, received)
+    assert [sample.server_ms for sample in client_module._clock_samples[origin]] == [6]
+
+
+@pytest.mark.parametrize("longer_first", [False, True], ids=["shorter first", "longer first"])
+def test_of_two_samples_received_at_one_instant_the_shorter_round_trip_stays_in_any_recording_order(longer_first):
+    """Neither is newer, so the shorter round trip decides, not the order in which they were recorded."""
+    origin = "http://127.0.0.1:8080"
+    longer, shorter = ("5", 100.0, 101.0), ("6", 100.5, 101.0)  # round trips of 1 s and 0.5 s
+    for header, sent, received in (longer, shorter) if longer_first else (shorter, longer):
+        client_module._record_sample(origin, header, sent, received)
+    assert [sample.server_ms for sample in client_module._clock_samples[origin]] == [6]
 
 
 def test_the_estimate_is_never_later_than_the_server_clock_in_a_scripted_sequence(monkeypatch):

@@ -228,8 +228,13 @@ The client MUST keep, per server origin, samples of the responses that carry a v
 - **WHEN** a response carries no `Agent-Chat-Server-Time`, a malformed one, or two of them
 - **THEN** the client keeps the samples it had, and adds none
 
-### Requirement: A claim says when its client stops waiting
-With a sample received in the last 300 seconds, a delivery claim MUST carry `Agent-Chat-Expires-At`: the server time when the client stops waiting, 3 seconds after the send or at the request's deadline when that comes first. The client MUST estimate it from the sample with the shortest round trip, counted from that sample's receipt, so that it is never later than the server's clock. Without such a sample a claim MUST carry no expiry. No other request carries it.
+#### Scenario: More than 64 origins
+- **WHEN** one process holds samples of 64 origins and a response of another origin arrives
+- **THEN** the client drops the origin whose newest sample is the oldest, with all its samples
+- **AND** the next claim to that origin carries no expiry, and the server keeps its own budget, until a response gives it a new sample
+
+### Requirement: A claim says when its client may first stop waiting
+With a sample received in the last 300 seconds, a delivery claim MUST carry `Agent-Chat-Expires-At`: the server time 3 seconds after the send, or at the request's deadline if earlier. No timeout of the client MAY end its wait for the answer before then. The client MUST estimate it from the sample with the shortest round trip, counted from that sample's receipt, so that it is never later than the server's clock. Without such a sample a claim MUST carry no expiry. No other request carries it.
 
 #### Scenario: No sample
 - **WHEN** the client has no sample of the server's clock from the last 300 seconds, because this is its first request or the server does not send its clock
