@@ -121,7 +121,8 @@ def _granting(*, dispatch: bool) -> Step:
 class _Peer:
     """A synthetic HTTP peer. `steps` answer the claim POSTs in order, and the last answers every later one.
 
-    With `listening` false the port is bound and nothing listens, so a connection is refused until `listen`.
+    With `listening` false the port is bound and nothing listens, so a connection is refused until `listen`. `refuse`
+    does the same to a peer that listens: it is the server that goes away between two tries.
     """
 
     def __init__(self, steps: list[Step], *, listening: bool = True) -> None:
@@ -129,6 +130,7 @@ class _Peer:
         self.instance_id, self.attempt = uuid4(), uuid4()
         self.requests: list[SimpleNamespace] = []
         self.release = threading.Event()
+        self.holder: socket.socket | None = None
         peer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -166,12 +168,22 @@ class _Peer:
             self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02})
             self.thread.start()
 
+    def refuse(self) -> None:
+        """Stop serving and keep the port bound, so that a connection is refused from now on, and no other listener
+        can take the port while a test runs."""
+        self.close()
+        self.holder = socket.socket()
+        self.holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.holder.bind(("127.0.0.1", self.port))
+
     def close(self) -> None:
         self.release.set()
         if self.thread is not None:
             self.server.shutdown()
             self.thread.join(timeout=3)
         self.server.server_close()
+        if self.holder is not None:
+            self.holder.close()
 
     def instance(self) -> instance_client.JoinedInstance:
         """A joined instance the way the worker holds one: its client connects only to the pinned address."""
@@ -356,6 +368,81 @@ def test_a_claim_is_not_sent_again_once_the_worker_is_stopping(peers: Callable[.
         _claim(peer.instance(), uuid4(), [str(uuid4())], stopping.is_set)
     assert (caught.value.code, caught.value.unanswered) == ("REQUEST_UNCERTAIN", True)
     assert len(peer.claims) == 2  # the first failure was sent again, and the second one, with a stop, was not
+
+
+# A try that ended `REQUEST_UNCERTAIN` may have committed. When the server is gone at a later try, the refused
+# connection fails before anything is sent and reports `TRANSPORT_UNAVAILABLE`, which says that nothing was sent. That
+# is no longer known, so the worker reports `REQUEST_UNCERTAIN`, whichever way its tries end.
+
+
+def test_a_stop_after_a_try_with_no_answer_ends_as_request_uncertain_when_the_last_try_never_connected(
+    peers: Callable[..., _Peer], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    peer = peers(_cut)  # the first try is cut after the request was sent, so the claim may have committed
+    stopping = threading.Event()
+
+    def pause(_seconds: float) -> None:
+        peer.refuse()  # the server is gone, and SIGTERM has come: the second try is refused before it sends
+        stopping.set()
+
+    monkeypatch.setattr(instance_worker, "sleep", pause)
+    with pytest.raises(ChatError) as caught:
+        _claim(peer.instance(), uuid4(), [str(uuid4())], stopping.is_set)
+    assert (caught.value.code, caught.value.unanswered) == ("REQUEST_UNCERTAIN", True)
+    assert len(peer.claims) == 1  # the refused second try never reached the peer
+
+
+def test_the_deadline_after_a_try_with_no_answer_ends_as_request_uncertain_when_the_last_try_never_connected(
+    peers: Callable[..., _Peer], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(instance_worker, "REQUEST_SECONDS", 5)  # the tries end 1 s from now, well before the alarm
+    peer = peers(_cut)
+    real_sleep = instance_worker.sleep
+
+    def pause(seconds: float) -> None:
+        peer.refuse()  # the server is gone from the second try on
+        real_sleep(seconds)
+
+    monkeypatch.setattr(instance_worker, "sleep", pause)
+    with pytest.raises(ChatError) as caught:
+        _claim(peer.instance(), uuid4(), [str(uuid4())])
+    # After the pause the second try is refused with less than one more pause left before the deadline: it is the last.
+    assert (caught.value.code, caught.value.unanswered) == ("REQUEST_UNCERTAIN", True)
+    assert len(peer.claims) == 1
+
+
+def test_a_pause_that_ends_after_the_deadline_keeps_request_uncertain_when_the_last_try_never_connected(
+    peers: Callable[..., _Peer], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(instance_worker, "REQUEST_SECONDS", 5)  # the tries end 1 s from now, well before the alarm
+    monkeypatch.setattr(instance_worker, "SETTLE_PAUSE_SECONDS", 0.05)  # so the refused second try is not the last
+    peer = peers(_cut)
+    real_sleep = instance_worker.sleep
+    pauses: list[float] = []
+
+    def pause(seconds: float) -> None:
+        pauses.append(seconds)
+        if len(pauses) == 1:
+            peer.refuse()  # the server is gone from the second try on
+        else:
+            real_sleep(1.1)  # this pause ends after the deadline, so no third try begins
+
+    monkeypatch.setattr(instance_worker, "sleep", pause)
+    with pytest.raises(ChatError) as caught:
+        _claim(peer.instance(), uuid4(), [str(uuid4())])
+    assert (caught.value.code, caught.value.unanswered) == ("REQUEST_UNCERTAIN", True)
+    assert len(pauses) == 2 and len(peer.claims) == 1
+
+
+def test_a_connection_refused_on_the_first_try_still_ends_as_transport_unavailable(
+    peers: Callable[..., _Peer],
+) -> None:
+    # The control. No earlier try sent anything, so nothing can have committed, and the refusal says so.
+    peer = peers(listening=False)
+    with pytest.raises(ChatError) as caught:
+        _claim(peer.instance(), uuid4(), [str(uuid4())], lambda: True)  # the worker is stopping
+    assert (caught.value.code, caught.value.unanswered) == ("TRANSPORT_UNAVAILABLE", True)
+    assert peer.requests == []
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -605,3 +692,68 @@ def test_the_settlement_of_a_replayed_attempt_whose_reservation_lapsed_is_refuse
             {"key": key, "ordinal": 1, "outcome": "uncertain", "reason": "claim_expired"}
         ]
         assert parent.ask({"op": "status"})["result"]["instance_id"] == joined["instance_id"]  # the worker serves on
+
+
+@pytest.mark.parametrize("delivery_enabled", [True])
+def test_a_reused_key_whose_grant_this_worker_handed_is_answered_as_recorded_and_settled_by_nobody(
+    process_api, boundary, credentials, send, db, tmp_path
+) -> None:
+    """The worker hands a grant to its parent. The parent then sends the same key again, and the answer to the first
+    try is lost. The service replays the recorded attempt to the repeat, `dispatch` false and no messages. The parent
+    holds that grant and may be running its turn, so the worker hands the replay on and settles nothing. It used to
+    settle the attempt `deferred` under the parent."""
+    boundary.plan = ["forward", "lose"]
+    with _worker(tmp_path, boundary.origin, credentials) as (parent, joined):
+        message = _offered(parent, joined, process_api, credentials, send)
+        key = str(uuid4())
+        grant = parent.ask({"op": "claim", "key": key, "messages": [message]})["result"]
+        assert grant["dispatch"] is True
+        answer = parent.ask({"op": "claim", "key": key, "messages": [message]})["result"]
+        # The answer of a first try that reused a key: the recorded attempt, with no messages and no permission.
+        assert answer == {**grant, "dispatch": False, "messages": []}
+        assert [(call.key, call.forwarded) for call in boundary.claims] == [(key, True)] * 3
+        assert [call.data["dispatch"] for call in boundary.claims] == [True, False, False]
+        assert boundary.settles == []
+        assert _attempts(db, joined["session_id"]) == [{"key": key, "ordinal": 1, "outcome": None, "reason": None}]
+        # The grant is intact: the parent settles it as usual.
+        handed = {"outcome": "handed", "reason": None}
+        settled = parent.ask({"op": "settle", "attempt": grant["attempt_id"], "result": handed})["result"]
+        assert settled == {"attempt_id": grant["attempt_id"], **handed}
+
+
+@pytest.mark.parametrize("delivery_enabled", [True])
+def test_a_replayed_attempt_other_than_the_last_one_handed_is_still_settled_deferred(
+    process_api, boundary, credentials, send, db, tmp_path
+) -> None:
+    """The worker remembers the last grant that it handed, not every attempt that it has seen. The first grant is
+    handed and settled. The next claim, for another message, commits and loses its answer: the replay names an
+    attempt that the worker never handed, so it is settled `deferred` and not handed on."""
+    boundary.plan = ["forward", "lose"]
+    with _worker(tmp_path, boundary.origin, credentials) as (parent, joined):
+        first = _offered(parent, joined, process_api, credentials, send)
+        first_key = str(uuid4())
+        grant = parent.ask({"op": "claim", "key": first_key, "messages": [first]})["result"]
+        handed = {"outcome": "handed", "reason": None}
+        assert parent.ask({"op": "settle", "attempt": grant["attempt_id"], "result": handed})["result"]["outcome"] == (
+            "handed"
+        )
+        second = send(
+            process_api, credentials, "synthetic coordination", kind="question", recipients=[joined["session_id"]]
+        )["id"]
+        assert parent.ask({"op": "pending"})["result"] == {"messages": [second]}
+        key = str(uuid4())
+        assert parent.ask({"op": "claim", "key": key, "messages": [second]})["result"] == {
+            "refused": "DELIVERY_BACKOFF"
+        }
+        _, lost, repeat = boundary.claims
+        replayed = lost.data["attempt"]["id"]  # committed by the claim whose answer was lost
+        assert replayed != grant["attempt_id"] and repeat.data["attempt"]["id"] == replayed
+        assert repeat.data["dispatch"] is False and repeat.data["messages"] == []
+        assert [(call.path.split("/")[-2], json.loads(call.body)) for call in boundary.settles] == [
+            (grant["attempt_id"], handed),
+            (replayed, DEFERRED),
+        ]
+        assert {row["key"]: (row["outcome"], row["reason"]) for row in _attempts(db, joined["session_id"])} == {
+            first_key: ("handed", None),
+            key: ("deferred", "unknown"),
+        }

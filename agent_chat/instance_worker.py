@@ -228,18 +228,29 @@ def _repeat(
     `REQUEST_UNCERTAIN`, the code of a request that may have been sent (`Adapter._failed_operation` maps it the same
     way).
 
+    Once a try has ended `REQUEST_UNCERTAIN`, the request may have committed. A later failure whose code is in
+    `PENDING_OUTAGE` (a connection that was refused, a stop during the connect) would say that nothing was sent, which
+    is no longer known. It becomes `REQUEST_UNCERTAIN` before the stop, answer and deadline rules apply, so that every
+    exit carries it: a stop, the deadline and a pause that ends after it. A definite refusal and a reply below 500
+    keep their code, because the server answered. Each call tracks its own tries, so the tries of a claim say nothing
+    about the settlement that follows it.
+
     `send` must be safe to send twice, and send the same bytes each time. `_settle` and `_claim` say why theirs is.
     """
     repeated = False
+    uncertain = False  # a try of this call ended `REQUEST_UNCERTAIN`
     while True:
         try:
             return send(), repeated
         except ChatError as error:
             if error.code == "CLI_INTERRUPTED":
                 raise ChatError("REQUEST_UNCERTAIN") from None
+            if uncertain and error.code in PENDING_OUTAGE:
+                error = ChatError("REQUEST_UNCERTAIN", unanswered=error.unanswered)
+            uncertain = uncertain or error.code == "REQUEST_UNCERTAIN"
             no_answer = error.unanswered and error.code in HEARTBEAT_OUTAGE
             if stopping() or not no_answer or monotonic() + SETTLE_PAUSE_SECONDS >= deadline:
-                raise
+                raise error
             last = error
         repeated = True
         # SIGTERM's handler raises, so a stop ends the pause at once and leaves as `REQUEST_UNCERTAIN` (`main`).
@@ -272,6 +283,8 @@ def _claim(
     claim: DeliveryClaim,
     bodies: bool,
     stopping: Callable[[], bool],
+    *,
+    handed: str | None = None,
 ) -> dict[str, Any]:
     """Claim, and send the same key and messages again while the request has no answer and has time left (#184).
 
@@ -289,20 +302,33 @@ def _claim(
     settlement does. A `dispatch` false on the first try is a parent that reused a key, and is handed on as it always
     was.
 
+    The exception is a grant that the parent holds. `handed` is the attempt of the last grant that this worker
+    answered with `dispatch` true (`main` keeps it). When the parent sends a key again and the answer to the first
+    try is lost, the repeat is answered with `dispatch` false for that same attempt, and the parent may be running
+    its turn. The worker then hands the answer on unchanged and settles nothing, as for a first try. The last grant is
+    enough, because the server refuses a new claim (`DELIVERY_IN_FLIGHT`) while the session has an attempt with no
+    outcome: at most one attempt is open, and the only open attempt that a parent can hold is the last one this worker
+    answered with `dispatch` true. A new worker process does not know the grants of an earlier one, so it settles such
+    an attempt `deferred` as above.
+
     The tries end `CLAIM_RESERVE_SECONDS` before a settlement's would, so that one settlement still fits.
     """
     deadline = _tries_end(SETTLE_MARGIN_SECONDS + CLAIM_RESERVE_SECONDS)
     grant, repeated = _repeat(
         lambda: instance_client.claim(instance, key, claim, bodies, deadline=deadline), deadline, stopping
     )
-    if repeated and not grant["dispatch"]:
+    if repeated and not grant["dispatch"] and grant["attempt_id"] != handed:
         _settle(instance, UUID(grant["attempt_id"]), DeliveryResult(outcome="deferred", reason="unknown"), stopping)
         return {"refused": "DELIVERY_BACKOFF"}
     return grant
 
 
 def _delivery(
-    instance: instance_client.JoinedInstance, request: dict[str, Any], stopping: Callable[[], bool] = lambda: False
+    instance: instance_client.JoinedInstance,
+    request: dict[str, Any],
+    stopping: Callable[[], bool] = lambda: False,
+    *,
+    handed: str | None = None,
 ) -> dict[str, Any]:
     operation = request.get("op")
     try:
@@ -321,6 +347,7 @@ def _delivery(
                 DeliveryClaim(messages=request["messages"]),
                 _asks_bodies(request),
                 stopping,
+                handed=handed,
             )
         if operation == "settle" and set(request) == {"id", "op", "attempt", "result"}:
             return _settle(
@@ -363,6 +390,8 @@ def main() -> int:
     pending_delay = 2.0
     published_state: Heartbeat | None = None
     failing_since: dict[str, float] = {}
+    # The attempt of the last grant that was answered with `dispatch` true. `_claim` says why one is enough.
+    handed: str | None = None
     terminated = False
     alarmed = False  # the alarm fired in the receipts request that runs; the client reports it as a failed transport
     # What CANCEL_SIGNAL does now. "open": a receipts request runs, and the signal ends it. "answered": a receipts
@@ -518,7 +547,10 @@ def main() -> int:
                 result = _end(instance, directory)
                 ended = True
             else:
-                result = _delivery(instance, request, lambda: terminated)
+                result = _delivery(instance, request, lambda: terminated, handed=handed)
+                # A refusal and a settlement carry no `dispatch`; only a grant that gives the permission is remembered.
+                if operation == "claim" and result.get("dispatch") is True:
+                    handed = result["attempt_id"]
             _write({"id": sequence, "result": result}, credentials)
             if ended:
                 break
