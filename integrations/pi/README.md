@@ -83,11 +83,17 @@ extension (`data.enabled`), and nothing below applies. In Pi 1.7.0 a start with
 `--plan` writes no such entry. The shipped extension then puts a `plan-mode-context`
 message in front of each user prompt, and the package reports Plan Mode once this
 runtime has seen one of them. With neither an entry nor that message, Plan Mode is
-known to be off only after the first assistant message of this runtime: a run of
-Pi 1.7.0 emits the messages that it starts with, the context message included,
-before its first assistant message. An assistant message that ends a failed run
-(its stop reason is `error` or `aborted`) does not count, because such a run can
-end before the context message.
+known to be off only after the first assistant message of a run that a user prompt
+started: a run of Pi 1.7.0 emits the messages that it starts with, the context
+message included, before its first assistant message. The shipped extension adds the
+context message only to a run that a user prompt starts, so the assistant message of
+a run that a custom message starts says nothing. The package takes the kind of run
+from the `messageType` of the last `before_agent_start`: `user` is a user prompt's,
+and anything else, a missing type included, is not. A run that Pi continues, as an
+automatic retry, a steering message or a follow-up, has no `before_agent_start` of its
+own and keeps the kind of the run before it. An assistant message that ends a failed
+run (its stop reason is `error` or `aborted`) does not count either, because such a
+run can end before the context message.
 Until then the state is `unknown`, so nothing is claimed or steered, and the
 footer says `paused`. Until the first prompt the
 presence says `stopped`, not Plan Mode. An entry wins over the message and over the
@@ -251,16 +257,18 @@ fits on `cli` fits on every route.
   asks the worker for the `handed` and `acked` receipts of messages this session
   sent, and shows up to 10 of the oldest as one `agent-chat-receipts` custom
   message with `triggerTurn: false`, so they never start a turn. It asks only
-  while Pi's native state is busy and shows rows only when the worker's answer
-  says the session is not muted: an idle, stopped, Plan Mode, unknown or muted
-  session leaves them on the server. An answer that is read more than 5 seconds
+  while Pi's native state is busy and an agent run is active (`ctx.signal` is the
+  run's abort signal, and Pi sets none during a compaction), and shows rows only
+  when the worker's answer says the session is not muted: an idle, stopped, Plan
+  Mode, unknown or muted session, or one that compacts, leaves them on the
+  server. An answer that is read more than 5 seconds
   after its request was written, as after a suspend, is dropped before Pi gets
   it, and a later poll offers its rows again. Pi 1.7.0 emits no `message_start` for a
   `triggerTurn: false` message, so the confirmation is the session tree: a
   `custom_message` entry of that type on the current branch whose `details` is the
-  message's own marker object. The package looks for it right after the send, at the
-  start of each receipts pass and when the run settles, and the next pass after it
-  finds the entry marks exactly those ids delivered. A notice that the tree does not
+  message's own marker object. The package looks for it at the start of each receipts
+  pass and when the run settles, and a pass that has found the entry marks exactly
+  those ids delivered. A notice that the tree does not
   hold when the run settles, a tree that cannot be read included, is not marked, and
   a later poll offers its rows again. A refused or failed mark is sent again at the
   next pass. A pass sends one
@@ -390,18 +398,17 @@ Limits:
   `/agent-chat-off` for it.
 - A prompt that Pi never starts leaves the session `unknown` until the next run
   reaches the model. With no `plan-mode` entry and no `plan-mode-context` message,
-  the mode is known only from the first assistant message of the runtime. Pi 1.7.0
+  the mode is known only from the first assistant message of a run that a user prompt
+  started. Pi 1.7.0
   runs the input handlers of other extensions and its model and credential check
   before it starts a run, and an input that a handler takes, or a check that throws,
   starts none. The session then reads `unknown` and nothing is claimed. A new
   runtime (`/reload`, `/new`, `/resume`, `/fork`) is `unknown` again from its first
-  input until its first assistant message. A `plan-mode` entry, which a toggle of
-  the shipped extension writes, makes the mode known at once.
-- The first assistant message is a weaker sign than the context message. The shipped
-  extension adds that message only to a run that a user prompt starts (its example
-  in Pi 1.7.0), so an assistant message of a run that a custom message starts, before
-  the first prompt of a start with `--plan`, makes Plan Mode look off. The context
-  message of the next prompt corrects the state.
+  input until the first assistant message of a user prompt's run. A `plan-mode`
+  entry, which a toggle of the shipped extension writes, makes the mode known at once.
+- The kind of run is the `messageType` of `before_agent_start`, which Pi has carried
+  since 1.2.0. On a Pi whose event has none, no assistant message counts, and a
+  session with no `plan-mode` entry and no `plan-mode-context` message stays `unknown`.
 - A wall clock that is set forward shows `no live instance` early, by as much as it was set
   forward. That error is on the safe side, and the next confirmed heartbeat restores the text.
 - The lease footer, the replacement contract and the tree and compaction events have run only
@@ -468,11 +475,13 @@ a disconnect that no later connect undoes and a delivery whose hand-off is held 
 instance ends, in the first drive of a join too, included), tree navigation and compaction, Plan Mode (the
 shipped extension's entry, and its `plan-mode-context` message after a start with `--plan`: the sign, an entry that
 wins over it, a new session without it, and no read of `pi.getFlag`; and the mode that is not known until the first
-assistant message: an input that starts no run, every message of a start with `--plan`, a reload, and `stopped` before
+assistant message of a user prompt's run: an input that starts no run, every message of a start with `--plan`, a run that
+a custom message starts, a run that Pi continues, a reload, and `stopped` before
 `unknown`), and sender
-receipts: the offer rules, the confirmation from the session tree (an entry appended at once, at the end of
-the turn or just before the run settles, never appended, a tree that cannot be read, another branch, and two runs
-whose markers are equal and not identical) and the mark,
+receipts: the offer rules (a run that holds an abort signal, and none during a compaction), the confirmation from the session
+tree (an entry appended at the end of
+the turn or just before the run settles, never appended, a tree that cannot be read, also after the entry was found,
+another branch, and two runs whose markers are equal and not identical) and the mark,
 one request per pass, that a receipts request gives way (to a due heartbeat and to a poll,
 a stop or an abort included, and not to an entry that finds the state confirmed), goes last and does not give back the
 heartbeat's turn, and

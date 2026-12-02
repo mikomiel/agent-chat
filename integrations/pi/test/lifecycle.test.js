@@ -30,9 +30,10 @@ const attempt = "44444444-4444-4444-8444-444444444444"
 const message = { id: "55555555-5555-4555-8555-555555555555", kind: "message", sender: { session_id: "peer-1" }, created_at: "2026-01-01T00:00:00Z" }
 
 // `holdSend` leaves a delivery unreported until the test emits `message_start` for it, as Pi does while it is busy. A prompt that
-// the user types reaches the model: `reply` is the message_start of the assistant's message, which the double emits after each
-// interactive input, so that a session has run, and its Plan Mode is known not to be on, unless an entry or the context message
-// of the shipped extension says otherwise. `answers: false` is a session that no run has reached the model in: a test drives it.
+// the user types reaches the model: `reply` is the run that Pi starts for it, before_agent_start with the message type "user" and
+// then the message_start of the assistant's message, which the double emits after each interactive input, so that a session has
+// run, and its Plan Mode is known not to be on, unless an entry or the context message of the shipped extension says otherwise.
+// `answers: false` is a session that no run has reached the model in: a test drives it.
 function fakePi({ throwOnSend = false, holdSend = false, answers = true } = {}) {
   const handlers = new Map()
   const sent = []
@@ -54,7 +55,10 @@ function fakePi({ throwOnSend = false, holdSend = false, answers = true } = {}) 
     if (answers && name === "input" && args[0]?.source === "interactive") reply()
     return results
   }
-  const reply = () => emit("message_start", { message: { role: "assistant", content: [] } })
+  const reply = () => {
+    emit("before_agent_start", { messageType: "user" })
+    return emit("message_start", { message: { role: "assistant", content: [] } })
+  }
   const ctx = {
     mode: "tui", signal: undefined, isIdle: () => true,
     sessionManager: { getSessionId: () => "native-1", getSessionName: () => "synthetic" },
@@ -422,6 +426,8 @@ test("the public Pi plan-mode entry updates presence and prevents a claim", asyn
 // `pi.getFlag("plan")` is no source: Pi answers it only for a flag that the asking extension registered itself.
 const PLAN_CONTEXT = { role: "custom", customType: "plan-mode-context", content: "[PLAN MODE ACTIVE]", display: false }
 const USER_PROMPT = { role: "user", content: "synthetic prompt" }
+const ASSISTANT_MESSAGE = { role: "assistant", content: [] }
+const CUSTOM_MESSAGE = { role: "custom", customType: "synthetic-extension", content: "x", display: true }
 
 // `entries` is the session's plan-mode entries (an array that the test may push to), or none. The user's prompt is the input event,
 // then a run, in which the session is not idle and Pi starts with the messages of the prompt; `settle` ends the run. As in every
@@ -564,9 +570,10 @@ test("pi.getFlag is no source of Plan Mode: it is not asked, and an answer of tr
 })
 
 // The window from the input event to the first message of a run. With no `plan-mode` entry and no sign, the shipped extension's mode
-// is known not to be on only once an assistant message has started: a run of Pi 1.7.0 emits the message_start of each message that
-// it begins with, the context message included, before that of its first assistant message (a run that fails while Pi handles an
-// earlier message is the exception; no test pins it). Until then the state is unknown, which claims nothing, unless the session has
+// is known not to be on only once an assistant message has started in a run that a user prompt started: a run of Pi 1.7.0 emits the
+// message_start of each message that it begins with, the context message included, before that of its first assistant message (a run
+// that fails while Pi handles an earlier message ends with an assistant message whose stop reason is `error` or `aborted`, which says
+// nothing; the test of the assistant message pins it). Until then the state is unknown, which claims nothing, unless the session has
 // not started (stopped) or a plan entry says planning (plan).
 // An input that starts no run: another extension handles it, or Pi throws before the run for want of a model or credentials. The
 // lifecycle hears of neither. The session stays idle, so the mode rule alone keeps the claim back.
@@ -624,6 +631,7 @@ test("a start with --plan is never claimable from the input to the end of its fi
 test("only an assistant message makes the mode known, and it does so at an unchanged entry count", async () => {
   const s = await planStartSession({ entries: [], answers: false })
   s.emit("input", { source: "interactive" }, s.ctx)
+  s.emit("before_agent_start", { messageType: "user" }) // the run of a user prompt: the stop reason, and not the kind of run, is what the two failed ends below test
   for (const event of [
     { message: USER_PROMPT },
     { message: { role: "custom", customType: "agent-chat", content: "x" } },
@@ -641,6 +649,122 @@ test("only an assistant message makes the mode known, and it does so at an uncha
   }
   s.emit("message_start", { message: { role: "assistant", content: [], stopReason: "stop" } })
   assert.equal(s.lifecycle.state(), null, "the cached answer of the same entry count does not outlast the assistant's message")
+})
+
+// The shipped extension adds its context message only to a run that a user prompt starts: its before_agent_start handler checks the
+// message type "user". A run that a custom message starts, as an extension's message that wakes the session does, carries no context
+// message whatever the mode is, so the assistant message of such a run says nothing of the mode. The kind of run is the last
+// before_agent_start that the lifecycle saw. A run that Pi continues has none of its own: it keeps the kind of the run before it.
+test("the assistant message of a run that a custom message started says nothing of Plan Mode: a start with --plan stays unknown until a user prompt runs", async () => {
+  const s = await planStartSession({ entries: [], answers: false })
+  s.emit("before_agent_start", { messageType: "custom" })
+  s.emit("message_start", { message: CUSTOM_MESSAGE })
+  s.emit("message_start", { message: ASSISTANT_MESSAGE })
+  s.emit("agent_settled", { aborted: false })
+  assert.equal(s.lifecycle.state(), "stopped", "the user has not typed yet")
+  s.emit("input", { source: "interactive" }, s.ctx) // another extension handles it: no run follows
+  for (let polls = 0; polls < 3; polls += 1) {
+    assert.equal(s.lifecycle.state(), "unknown", "the custom run's assistant message is no answer to this prompt")
+    await s.lifecycle.poll()
+  }
+  assert.equal(s.claims(), 0, "no poll claimed anything")
+  assert.equal(s.statuses.at(-1), "Agent Chat: paused")
+  assert.equal(s.beats().at(-1).fields.state.native_state, "unknown")
+  // The user's prompt runs, and the extension, which is on, puts its context message in front of it.
+  s.prompt(USER_PROMPT, PLAN_CONTEXT)
+  s.reply()
+  s.settle()
+  assert.equal(s.lifecycle.state(), "plan")
+  await s.lifecycle.poll()
+  assert.equal(s.claims(), 0)
+  assert.equal(s.statuses.at(-1), "Agent Chat: plan mode")
+  assert.equal(s.beats().at(-1).fields.state.plan_mode, true)
+})
+
+test("a user prompt's run with no context message makes the mode known not to be on, and a custom run after a known mode changes nothing", async () => {
+  const off = await planStartSession({ entries: [], answers: false })
+  off.prompt(USER_PROMPT)
+  assert.equal(off.lifecycle.state(), "unknown", "the run has started, and the model has not answered")
+  off.reply()
+  off.settle()
+  assert.equal(off.lifecycle.state(), null)
+  await off.lifecycle.poll()
+  assert.equal(off.claims(), 1, "the idle session is claimed")
+  off.emit("before_agent_start", { messageType: "custom" })
+  off.emit("message_start", { message: CUSTOM_MESSAGE })
+  off.emit("message_start", { message: ASSISTANT_MESSAGE })
+  off.emit("agent_settled", { aborted: false })
+  assert.equal(off.lifecycle.state(), null, "a custom run does not take away what is known")
+
+  const on = await planStartSession({ entries: [], answers: false })
+  on.prompt(USER_PROMPT, PLAN_CONTEXT)
+  on.reply()
+  on.settle()
+  assert.equal(on.lifecycle.state(), "plan")
+  on.emit("before_agent_start", { messageType: "custom" })
+  on.emit("message_start", { message: CUSTOM_MESSAGE })
+  on.emit("message_start", { message: ASSISTANT_MESSAGE })
+  on.emit("agent_settled", { aborted: false })
+  assert.equal(on.lifecycle.state(), "plan", "nor does it end Plan Mode")
+  await on.lifecycle.poll()
+  assert.equal(on.claims(), 0)
+})
+
+test("a before_agent_start that does not name a user prompt does not make the mode known, a missing message type included", async () => {
+  const s = await planStartSession({ entries: [], answers: false })
+  s.emit("input", { source: "interactive" }, s.ctx)
+  for (const event of [{}, { messageType: undefined }, { messageType: null }, { messageType: "custom" }, { messageType: "User" }, { messageType: "assistant" }, null, undefined]) {
+    s.emit("before_agent_start", event)
+    s.emit("message_start", { message: ASSISTANT_MESSAGE })
+    assert.equal(s.lifecycle.state(), "unknown", `before_agent_start with ${JSON.stringify(event)}`)
+  }
+  s.reply()
+  assert.equal(s.lifecycle.state(), null, "a user prompt's run, with its message type, does")
+})
+
+test("a run that Pi continues keeps the kind of the last before_agent_start: a retry of a user prompt's run counts, and a follow-up of a custom run does not", async () => {
+  const retried = await planStartSession({ entries: [], answers: false })
+  retried.emit("input", { source: "interactive" }, retried.ctx)
+  retried.emit("before_agent_start", { messageType: "user" })
+  retried.emit("message_start", { message: USER_PROMPT })
+  retried.emit("message_start", { message: { role: "assistant", content: [], stopReason: "error", errorMessage: "x" } }) // the request fails
+  assert.equal(retried.lifecycle.state(), "unknown", "the failed end of the run says nothing")
+  retried.emit("message_start", { message: ASSISTANT_MESSAGE }) // Pi's automatic retry continues the run, and emits no before_agent_start
+  assert.equal(retried.lifecycle.state(), null, "the retry is the answer to the user's prompt")
+
+  const followed = await planStartSession({ entries: [], answers: false })
+  followed.emit("input", { source: "interactive" }, followed.ctx)
+  followed.emit("before_agent_start", { messageType: "custom" })
+  followed.emit("message_start", { message: CUSTOM_MESSAGE })
+  followed.emit("message_start", { message: ASSISTANT_MESSAGE })
+  followed.emit("message_start", { message: ASSISTANT_MESSAGE }) // a follow-up that Pi continues with, and emits no before_agent_start
+  assert.equal(followed.lifecycle.state(), "unknown", "the custom run's kind holds for what continues it")
+})
+
+test("the last before_agent_start is the one that counts: a custom run after the failed run of a user prompt takes its kind over", async () => {
+  const s = await planStartSession({ entries: [], answers: false })
+  s.emit("input", { source: "interactive" }, s.ctx)
+  s.emit("before_agent_start", { messageType: "user" })
+  s.emit("message_start", { message: { role: "assistant", content: [], stopReason: "error", errorMessage: "x" } }) // the user prompt's run failed
+  s.emit("before_agent_start", { messageType: "custom" })
+  s.emit("message_start", { message: ASSISTANT_MESSAGE })
+  assert.equal(s.lifecycle.state(), "unknown", "the custom run's assistant message is no answer to the user's prompt")
+  s.reply()
+  assert.equal(s.lifecycle.state(), null, "the next user prompt's run is")
+})
+
+test("the kind of run is recorded before the handler reads the binding: a before_agent_start that throws still records it", async () => {
+  let armed = false
+  const unstable = { ...joined, get harness() { if (armed) throw new Error("synthetic failure"); return joined.harness } }
+  const { pi, emit, ctx } = fakePi({ answers: false })
+  const lifecycle = createAgentChat(pi, config, { ...timers, startProcess: () => fakeWorker({ ready: Promise.resolve(unstable) }), now: () => 1000 })
+  emit("session_start", {}, ctx)
+  await flush()
+  emit("input", { source: "interactive" }, ctx)
+  armed = true
+  assert.throws(() => emit("before_agent_start", { messageType: "user", systemPromptOptions: { sections: {} } }), /synthetic failure/)
+  emit("message_start", { message: ASSISTANT_MESSAGE })
+  assert.equal(lifecycle.state(), null, "Pi goes on with the run when a handler throws, and the run is a user prompt's")
 })
 
 test("a plan-mode entry makes the mode known without a run, and an assistant message changes nothing that it says", async () => {
@@ -690,6 +814,21 @@ test("a reload, /new, /resume or /fork starts a runtime that does not know the m
   assert.equal(s.lifecycle.state(), null)
   await s.lifecycle.poll()
   assert.equal(s.claims(), 1)
+})
+
+test("a reload, /new, /resume or /fork forgets the kind of run: an assistant message with no before_agent_start of the new runtime says nothing", async () => {
+  const s = await planStartSession({ entries: [], answers: false })
+  s.prompt(USER_PROMPT)
+  s.reply()
+  s.settle()
+  assert.equal(s.lifecycle.state(), null, "a user prompt's run has reached the model")
+  s.emit("session_start", {}, s.ctx)
+  await flush()
+  s.emit("input", { source: "interactive" }, s.ctx)
+  s.emit("message_start", { message: ASSISTANT_MESSAGE }) // a run that Pi continues in this runtime, with no before_agent_start of it
+  assert.equal(s.lifecycle.state(), "unknown", "the kind of run before the new session is not this runtime's")
+  s.reply()
+  assert.equal(s.lifecycle.state(), null)
 })
 
 test("planEntries: a planning entry is plan while the mode of the shipped extension is not known, and no entry is unknown", async () => {

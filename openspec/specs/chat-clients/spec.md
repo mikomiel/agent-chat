@@ -744,7 +744,7 @@ With the optional config key `planEntries`, `pi` MUST also report Plan Mode when
 - **THEN** the next state read says not planning
 
 ### Requirement: `pi` reads Plan Mode of a start with `--plan` from the context message of the shipped extension
-With no `plan-mode` entry in the session, `pi` MUST report Plan Mode once this runtime has seen a `message_start` of a custom message of type `plan-mode-context`, which the Plan Mode extension shipped with Pi 1.7.0 adds before each user prompt while the mode is on. Until it has seen that message or a `message_start` of an assistant message, the state MUST be `unknown`, and `stopped` MUST still come first. A `plan-mode` entry MUST win over both. A new session MUST start without them.
+With no `plan-mode` entry, `pi` MUST report Plan Mode once this runtime has seen a `message_start` of a `plan-mode-context` custom message, which the Plan Mode extension shipped with Pi 1.7.0 adds before each user prompt while the mode is on. Until that message or the assistant message of a user prompt's run starts, the state MUST be `unknown`. `stopped` MUST come first only over an `unknown` that has no evidence. A `plan-mode` entry MUST win over both. A new session MUST start without them.
 
 #### Scenario: A start with `--plan`
 - **WHEN** Pi starts with `--plan`, which writes no `plan-mode` entry, and the run of the first user prompt emits the `plan-mode-context` message
@@ -753,13 +753,24 @@ With no `plan-mode` entry in the session, `pi` MUST report Plan Mode once this r
 - **AND** the assistant message that follows does not end Plan Mode
 
 #### Scenario: The mode is not known yet
-- **WHEN** the user has typed, no `plan-mode` entry exists, and neither the context message nor an assistant message has started in this runtime
+- **WHEN** the user has typed, no `plan-mode` entry exists, and neither the context message nor an assistant message of a user prompt's run has started in this runtime
 - **THEN** the state is `unknown` and no claim is sent, in an idle session and in a run
-- **AND** a `message_start` of an assistant message then makes the state the one of a session whose mode is off, unless its stop reason is `error` or `aborted`, as of the message that ends a failed run
+- **AND** a `message_start` of an assistant message then makes the state the one of a session whose mode is off, when the last `before_agent_start` has the `messageType` `user` and the message's stop reason is not `error` or `aborted`, as of the message that ends a failed run
+
+#### Scenario: A run that a custom message started
+- **WHEN** the last `before_agent_start` has the `messageType` `custom`, or none, and an assistant message starts
+- **THEN** the message does not make the mode known, and a session whose mode is not known stays `unknown`, also after an interactive input that starts no run
+- **AND** a mode that is known does not change: Plan Mode does not end, and a mode that is off does not become `unknown`
+- **AND** a run that Pi continues has no `before_agent_start` of its own, so its assistant message counts as that of the last run did
+
+#### Scenario: A stopped session
+- **WHEN** the session is stopped and the mode has no evidence
+- **THEN** the state is `stopped`
+- **AND** a `plan-mode` entry that says `enabled` is true makes it `plan`, and a `plan-mode` entry that cannot be read makes it `unknown`
 
 #### Scenario: An input that starts no run
 - **WHEN** another extension handles the input, or Pi throws before it starts the run
-- **THEN** the state stays `unknown` and no poll sends a claim, until a run starts an assistant message
+- **THEN** the state stays `unknown` and no poll sends a claim, until an assistant message starts in a run that a user prompt started
 
 #### Scenario: An entry wins over the sign
 - **WHEN** the sign was seen and a `plan-mode` entry says `enabled` is false, as after the toggle or after the choice to execute the plan
@@ -772,7 +783,7 @@ With no `plan-mode` entry in the session, `pi` MUST report Plan Mode once this r
 
 #### Scenario: A new session
 - **WHEN** Pi emits `session_start` after a session that had seen the sign or an assistant message
-- **THEN** the new session has seen neither, and its state is `stopped`, and `unknown` after its next input until it sees one
+- **THEN** the new session has seen neither and knows no kind of run, and its state is `stopped`, and `unknown` after its next input until it sees one
 
 #### Scenario: A message that is not the context message
 - **WHEN** a message of another custom type, or a message that is not a custom message, starts
@@ -925,6 +936,11 @@ A package that shows sender receipts MUST offer them only while the session is j
 - **THEN** the package shows no receipt and no notice is output
 - **AND** the receipts stay pending on the server
 
+#### Scenario: `pi` during a compaction
+- **WHEN** Pi is not idle because it compacts, and no agent run holds an abort signal (`ctx.signal` is not an object, or cannot be read)
+- **THEN** `pi` asks for no receipts and shows none, an answer that arrives during the compaction included, because Pi would append the message at once
+- **AND** the rows stay pending, and the run that follows is offered them
+
 ### Requirement: A staged sender receipts notice is checked again when it is output
 A package that stages a receipts notice and outputs it at a later boundary MUST check it again at that boundary and MUST NOT ask the worker or the server to do so. It MUST drop the notice unless the latest worker answer's `muted` flag is `false` (a `status` answer without a boolean one makes it unknown) and the request that asked for the notice was written at most 5 seconds before. A dropped notice MUST NOT be marked, and its rows MUST be offered again.
 
@@ -947,16 +963,12 @@ A package that stages a receipts notice and outputs it at a later boundary MUST 
 - **AND** a later poll offers the rows again
 
 ### Requirement: `pi` confirms a receipts notice from the session tree
-`pi` MUST confirm a receipts notice from the session tree and MUST NOT wait for a `message_start` of it, which Pi 1.7.0 does not send for a message with `triggerTurn: false`. The notice is confirmed when a `custom_message` entry of the receipts type on the current branch holds, as its `details`, the same object that `pi` sent. `pi` MUST look right after the send, before a receipts pass acts on a pending notice, and when the run settles, and MUST NOT read the session while no notice is pending.
+`pi` MUST confirm a receipts notice from the session tree and MUST NOT wait for a `message_start` of it, which Pi 1.7.0 does not send for a message with `triggerTurn: false`. The notice is confirmed when a `custom_message` entry of the receipts type on the current branch holds, as its `details`, the same object that `pi` sent. `pi` MUST look before a receipts pass acts on a pending notice, and when the run settles, and MUST NOT read the session for this while no notice is pending.
 
 #### Scenario: Pi appends the notice at the end of the turn
 - **WHEN** `pi` sends a notice while a run is active, and Pi appends the entry when the turn ends
 - **THEN** the next receipts pass marks exactly the ids of the notice, once
 - **AND** no second notice shows those ids
-
-#### Scenario: Pi appends the notice at once
-- **WHEN** `pi` sends a notice while no run is active, as during a compaction, and Pi appends the entry inside the call
-- **THEN** the notice is confirmed when the call returns, and the next receipts pass marks its ids
 
 #### Scenario: The tree never holds the notice
 - **WHEN** the run settles and the tree has no entry that holds the notice's own object

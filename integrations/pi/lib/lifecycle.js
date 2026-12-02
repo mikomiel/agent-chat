@@ -104,7 +104,8 @@ export function createAgentChat(pi, config, {
   let displayedStatus
   let planSnapshot = null
   let planContextSeen = false // this runtime saw a message_start of the shipped Plan Mode extension's context message
-  let assistantSeen = false // this runtime saw a message_start of an assistant message that is not the end of a failed run
+  let assistantSeen = false // this runtime saw a message_start of an assistant message that says no context message is due (`planMode`)
+  let userRun = false // the last before_agent_start that this runtime saw was a user prompt's. A run that Pi continues has none of its own
   const attempts = new Map()
   // The close of every worker that this instance stopped and whose exit has not been seen yet. A replacement joins with the
   // native session id of the instance before it, so no worker starts, and no shutdown returns, while one of them is still
@@ -250,11 +251,13 @@ export function createAgentChat(pi, config, {
     // then injects a `plan-mode-context` message before each user prompt while the mode is on, and the first one that this runtime
     // sees (the message_start listener below) is the sign. `pi.getFlag("plan")` is no source: Pi answers it only for a flag that
     // the same extension registered, and this package registers none. An entry wins over the sign, whichever way it says.
-    // With neither, the mode is known not to be on only once an assistant message has started. Until then the answer is null,
-    // not false, and chatState says unknown: a prompt that Pi never starts leaves the mode unknown. A run of Pi 1.7.0 emits the
-    // message_start of each message that it begins with, the context message included, before that of its first assistant message.
-    // A run that fails while Pi handles an event of an earlier message (a failed write of the user's message) ends with an
-    // assistant message that can come before the context message. Its stop reason is `error` or `aborted`, so it says nothing.
+    // With neither, the mode is known not to be on only once an assistant message has started in a run that a user prompt started.
+    // The extension adds its context message only to such a run (`before_agent_start` with the message type "user"), so the
+    // assistant message of a run that a custom message started says nothing. Until then the answer is null, not false, and
+    // chatState says unknown: a prompt that Pi never starts leaves the mode unknown. A run of Pi 1.7.0 emits the message_start
+    // of each message that it begins with, the context message included, before that of its first assistant message. A run that
+    // fails while Pi handles an event of an earlier message (a failed write of the user's message) ends with an assistant message
+    // that can come before the context message. Its stop reason is `error` or `aborted`, so it says nothing either.
     let enabled
     if (entry) {
       enabled = entry.data?.enabled
@@ -477,8 +480,14 @@ export function createAgentChat(pi, config, {
     }
   }
 
-  // Receipts are shown only inside a turn that already runs, and one output at a time.
-  function offerable() { return !pendingReceipts && chatState() === "busy" }
+  // Receipts are shown only inside a turn that already runs, and one output at a time. A turn runs while Pi holds the abort signal
+  // of its agent run (`ctx.signal`, 1.7.0), and `isIdle()` is false during a compaction, which no turn is in: a message sent then
+  // would be appended at once. A signal that cannot be read is no run: chatState has read it a moment before, and says unknown.
+  function offerable() {
+    if (pendingReceipts || chatState() !== "busy") return false
+    const signal = context.signal
+    return typeof signal === "object" && signal !== null
+  }
 
   // `reading` names the record from the write until the answer, so a heartbeat or a poll that falls due meanwhile ends the
   // request, as `endReceiptsUnlessNext` decides with `nextRequest`.
@@ -513,15 +522,14 @@ export function createAgentChat(pi, config, {
     // dropped before it is issued: its ids stay unmarked, and a later poll offers them again.
     if (!receipts.showable(receiptState, askedAt, now())) return
     // Object identity binds the confirmation to this one output, as for a delivery. `triggerTurn: false` never starts a turn.
-    // Pi (1.7.0, sendCustomMessage) appends the entry at once when no run is active, and otherwise once the running turn's tool
-    // results are in. It emits no message_start for it, so the confirmation is the entry in the session tree, which holds this
-    // same details object (`confirmReceipts`). The one look here finds the entry that was appended at once.
+    // A run is active here (`offerable`), so Pi (1.7.0, sendCustomMessage) holds the message and appends the entry once the running
+    // turn's tool results are in. It emits no message_start for it, so the confirmation is the entry in the session tree, which
+    // holds this same details object (`confirmReceipts`): the next receipts pass and the end of the run look for it.
     const marker = Object.freeze({ receipts: notice.ids.length })
     pendingReceipts = { marker, ids: notice.ids }
     receiptState = receipts.issued(receiptState, notice.ids)
     try {
       pi.sendMessage({ customType: RECEIPTS_TYPE, content: notice.text, display: true, details: marker }, { triggerTurn: false })
-      confirmReceipts()
     } catch { dropReceipts() }
   }
 
@@ -724,6 +732,7 @@ export function createAgentChat(pi, config, {
     stopped = true
     planContextSeen = false
     assistantSeen = false
+    userRun = false
     planSnapshot = null
     bind(ctx)
     // The off latch outlives the extension instance that set it. A replaced runtime (`/new`, `/resume`, `/fork`,
@@ -776,15 +785,16 @@ export function createAgentChat(pi, config, {
   })
   // A start with `--plan` leaves no `plan-mode` entry, and Pi starts the run with this message in front of the first prompt (see
   // `planMode`). It is never unset here: the extension leaves the mode only through an entry, which wins over it. The first
-  // assistant message that is not the end of a failed run says that no such message is due. Neither flag is set by a
-  // message of another kind, and each is only ever set, so the cached state is dropped at the one change.
+  // assistant message that is not the end of a failed run, in a run that a user prompt started (`before_agent_start`, below),
+  // says that no such message is due. Neither flag is set by a message of another kind, and each is only ever set, so the cached
+  // state is dropped at the one change.
   pi.on("message_start", event => {
     const message = event?.message
     if (!planContextSeen && message?.role === "custom" && message.customType === PLAN_CONTEXT_TYPE) {
       planContextSeen = true
       planSnapshot = null
     }
-    if (!assistantSeen && message?.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted") {
+    if (!assistantSeen && userRun && message?.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted") {
       assistantSeen = true
       planSnapshot = null
     }
@@ -792,7 +802,10 @@ export function createAgentChat(pi, config, {
   // Pi appends every message that it held for a run before it emits agent_settled (1.7.0), so a notice that the tree does not hold
   // now never will be: it is released, and a later poll offers it again.
   pi.on("agent_settled", () => { if (!confirmReceipts()) dropReceipts() })
+  // The kind of run is recorded first, so that nothing below can keep it from being recorded (`planMode` reads it). Pi gives a
+  // run that a user prompt starts the message type "user", and one that a custom message starts "custom": a missing type is neither.
   pi.on("before_agent_start", event => {
+    userRun = event?.messageType === "user"
     const content = bindingText()
     const sections = event?.systemPromptOptions?.sections
     if (!sections || typeof sections !== "object") return

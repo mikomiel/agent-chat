@@ -64,8 +64,10 @@ function fakeTree() {
 // A Pi that records every send, and answers a `triggerTurn: false` message as Pi 1.7.0 does (AgentSession.sendCustomMessage). While
 // a run is active (`streaming()`) the message is held: Pi appends it when the turn ends, after the turn_end handlers have run
 // (`turnEnd`), and at the latest just before it emits agent_settled. When no run is active it is appended at once, inside the
-// call. That is the case with the session idle, and also during a compaction, where `isIdle()` is false all the same. Either way
-// no extension event is emitted for it: only the session's own listeners hear of the new entry, so the tree is the only evidence.
+// call. That is the case with the session idle, and also during a compaction, where `isIdle()` is false all the same. The lifecycle
+// sends only while a run is active, so a test that finds an entry in the tree at once has found a send that it should not make.
+// Either way no extension event is emitted for it: only the session's own listeners hear of the new entry, so the tree is the only
+// evidence.
 // `append` decides what the tree gets: "state" (all of the above), "never" (Pi takes the message and the entry never lands) or
 // "throw" (the send itself throws). A delivery wakes a run, and Pi's message_start for it reaches the extension on the next
 // microtask, as in lifecycle.test.js.
@@ -104,7 +106,7 @@ function fakePi({ append, streaming, tree }) {
 // then answers `refused: CLI_INTERRUPTED` as the worker's does on the signal; `cancels` records every call and what was held.
 // `lease` is the lease tracker's options, and `statuses` every footer text that was set. `append`, `tree` and `turnEnd()` are the
 // session tree of the Pi double (see `fakePi`); a session starts mid-run (`native.idle` is false), so a receipts message waits for
-// `turnEnd()`, and a test that wants the other path sets `native.compacting` first.
+// `turnEnd()`. A test that wants `isIdle()` false with no run in it sets `native.compacting`.
 const RECEIPTS_OPS = new Set(["receipts", "receipts_delivered"])
 async function session({ append = "state", rows = [], toolRoute, capabilities = ["receipts-cancel"], rejoinedCapabilities = capabilities, lease } = {}) {
   // A run is active while the session is not idle and not compacting: Pi's `isIdle()` is `!isStreaming && !isCompacting`.
@@ -122,8 +124,14 @@ async function session({ append = "state", rows = [], toolRoute, capabilities = 
   const notices = []
   const statuses = []
   const workers = []
+  // Pi's `ctx.signal` is the abort signal of the agent run: an object while a run is active, and undefined while the session is idle
+  // or compacting (1.7.0, `agent.signal`). A test that sets `ctx.signal` replaces it, whatever it sets.
+  const runSignal = new AbortController().signal
+  const overridden = { is: false, value: undefined }
   const ctx = {
-    mode: "tui", signal: undefined, isIdle: () => native.idle,
+    mode: "tui", isIdle: () => native.idle,
+    get signal() { return overridden.is ? overridden.value : !native.idle && !native.compacting ? runSignal : undefined },
+    set signal(value) { overridden.is = true; overridden.value = value },
     sessionManager: {
       getSessionId: () => "native-1", getSessionName: () => "synthetic",
       getEntries: () => [{ type: "custom", customType: "plan-mode", data: { enabled: native.plan } }, ...tree.rows],
@@ -387,22 +395,53 @@ test("a notice that Pi appends when the turn ends is found in the session tree, 
   assert.equal(s.receiptSends().length, 1, "and shown once")
 })
 
-// `isIdle()` is false while a session compacts, but no run is active, so Pi appends the message inside the call. The look that
-// the lifecycle takes right after the send finds it, and what it found stays found: a session that cannot be read afterwards does
-// not take the confirmation back.
-test("a notice that Pi appends at once, as during a compaction, is confirmed when the send returns, and stays confirmed", async () => {
+// `isIdle()` is false while a session compacts, but no run is active: Pi holds no abort signal, and a message that it is sent now
+// is appended inside the call. So nothing is asked for and nothing is shown then. The run that follows is offered the row, and the
+// notice is confirmed and marked as in any run.
+test("during a compaction no receipts request is made and nothing is shown; the run that follows is offered the row once, and it is confirmed and marked once", async () => {
   const feed = [row(1)]
   const s = await session({ rows: feed })
   s.native.compacting = true
+  assert.equal(s.ctx.isIdle(), false, "the session is not idle")
+  assert.equal(s.ctx.signal, undefined, "and no run holds an abort signal")
+  assert.equal(s.lifecycle.state(), "busy", "so the state is busy all the same")
   await s.tick(0)
+  await s.tick()
+  assert.equal(s.count("receipts"), 0, "no request while the session compacts")
+  assert.deepEqual(s.sent, [], "nothing is shown")
+  assert.deepEqual(s.tree.rows, [], "so nothing was appended at once")
+  s.native.compacting = false // the compaction ends, and a run goes on
+  await s.tick(0)
+  assert.equal(s.count("receipts"), 1)
   assert.equal(s.receiptSends().length, 1)
-  assert.equal(s.tree.rows.length, 1, "the entry is in the tree when the call returns")
+  assert.deepEqual(s.tree.rows, [], "Pi holds the message for the run")
+  s.turnEnd()
+  assert.equal(s.tree.rows.length, 1)
   assert.equal(s.tree.rows[0].details, s.receiptSends()[0].payload.details)
-  s.ctx.sessionManager.getBranch = () => { throw new Error("unreadable") }
   await s.tick()
   assert.deepEqual(marksOf(s), [{ receipts: ids(feed) }])
-  assert.equal(s.receiptSends().length, 1)
+  await s.tick()
+  await s.tick()
+  assert.equal(marksOf(s).length, 1, "marked once")
+  assert.equal(s.receiptSends().length, 1, "and shown once")
 })
+
+// A turn runs while Pi holds the abort signal of its agent run, and only then is a notice offered. A session that is not idle with
+// no such signal, whatever the reason, is in no run. A signal that cannot be read is no run either, and nothing throws.
+for (const [name, spoil] of [
+  ["no signal", s => { s.ctx.signal = undefined }],
+  ["a null signal", s => { s.ctx.signal = null }],
+  ["a signal that cannot be read", s => { Object.defineProperty(s.ctx, "signal", { configurable: true, get() { throw new Error("stale context") } }) }],
+]) {
+  test(`a session that is not idle and has ${name} is in no run: no receipts request is made, and nothing is shown`, async () => {
+    const s = await session({ rows: [row(1)] })
+    spoil(s)
+    await assert.doesNotReject(s.tick(0))
+    await assert.doesNotReject(s.tick())
+    assert.equal(s.count("receipts"), 0)
+    assert.deepEqual(s.sent, [])
+  })
+}
 
 test("a notice that Pi appended just before the run settled is confirmed there: it is marked, and not offered again", async () => {
   const feed = [row(1)]
@@ -419,6 +458,28 @@ test("a notice that Pi appended just before the run settled is confirmed there: 
   await s.tick()
   assert.equal(s.receiptSends().length, 1, "the row was not released at the end of the run, so it is not offered again")
   assert.equal(marksOf(s).length, 1)
+})
+
+// What a look found stays found. The tree is read only while a notice is pending (`confirmReceipts`), so a session that cannot be
+// read after the look takes nothing back: not at the end of another run, and not at the pass that marks the notice.
+test("a notice that was found in the session tree stays confirmed: a session that cannot be read afterwards does not take it back", async () => {
+  const feed = [row(1)]
+  const s = await session({ rows: feed })
+  await s.tick(0)
+  s.emit("agent_settled", { aborted: false }) // Pi appends what it held, and the look at the end of the run finds it
+  assert.equal(s.tree.rows.length, 1)
+  let reads = 0
+  s.ctx.sessionManager.getBranch = () => { reads += 1; throw new Error("unreadable") }
+  s.emit("agent_settled", { aborted: false }) // the end of another run, before the pass that marks the notice
+  s.native.idle = true
+  await s.tick()
+  assert.deepEqual(marksOf(s), [{ receipts: ids(feed) }], "a mark is not a poll: it goes while idle, for the notice that was found")
+  assert.equal(reads, 0, "nothing was pending, so nothing was read")
+  s.native.idle = false // the next run
+  await s.tick()
+  await s.tick()
+  assert.equal(s.receiptSends().length, 1, "the row is not offered again")
+  assert.equal(marksOf(s).length, 1, "and marked once")
 })
 
 // A session that cannot be read confirms nothing, and nothing throws out of a handler. Each case also has its other leg: once the
@@ -538,8 +599,8 @@ test("the session is read only while a notice is pending", async () => {
 })
 
 // The offer is made into a turn that runs, and it is checked once more when the answer is in. A session that went idle while the
-// request was in flight gets no notice, so Pi never appends one into an idle session. The one append that Pi makes at once is the
-// one while `isIdle()` is false and no run is active, as during a compaction (see above).
+// request was in flight gets no notice, so Pi never appends one into an idle session, and one that began to compact gets none
+// either: `isIdle()` is false there, but no run holds the message.
 test("an answer that comes after the run ended sends no notice: nothing is appended into an idle session", async () => {
   const s = await session({ rows: [row(1)] })
   let release
@@ -553,6 +614,38 @@ test("an answer that comes after the run ended sends no notice: nothing is appen
   assert.deepEqual(s.receiptSends(), [], "no notice was sent")
   assert.deepEqual(s.tree.rows, [], "so nothing was appended")
   assert.deepEqual(marksOf(s), [])
+})
+
+// An aborted signal is still an object, so it is `chatState` that keeps an aborted run from being a run that holds a message.
+test("a run whose signal is aborted is unknown, and no receipts request is made", async () => {
+  const s = await session({ rows: [row(1)] })
+  const controller = new AbortController()
+  controller.abort()
+  s.ctx.signal = controller.signal
+  assert.equal(s.lifecycle.state(), "unknown")
+  await s.tick(0)
+  await s.tick()
+  assert.equal(s.count("receipts"), 0)
+  assert.deepEqual(s.sent, [])
+})
+
+test("an answer that comes during a compaction sends no notice: no run holds the message, so Pi would append it at once", async () => {
+  const s = await session({ rows: [row(1)] })
+  let release
+  s.server.gates.receipts = new Promise(resolve => { release = resolve })
+  const poll = s.tick(0)
+  await flush()
+  assert.equal(s.count("receipts"), 1, "the read is in flight")
+  s.native.compacting = true // the run ends and the session compacts while the answer is on its way: it is still not idle
+  assert.equal(s.lifecycle.state(), "busy")
+  release()
+  await poll
+  assert.deepEqual(s.receiptSends(), [], "no notice was sent")
+  assert.deepEqual(s.tree.rows, [], "so nothing was appended")
+  assert.deepEqual(marksOf(s), [])
+  s.native.compacting = false // the next run: the row is offered again
+  await s.tick()
+  assert.equal(s.receiptSends().length, 1)
 })
 
 test("a mark that did not land keeps its ids and is sent again at the next poll", async () => {
