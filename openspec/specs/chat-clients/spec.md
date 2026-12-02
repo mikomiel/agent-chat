@@ -463,6 +463,53 @@ Only a `settle` try that gets no status, because the connection fails before the
 - **THEN** the worker answers its parent with `REQUEST_UNCERTAIN` and ends
 - **AND** a pause between tries that ends after the deadline starts no try, and the worker answers with the code of the last failure
 
+### Requirement: The instance worker sends a claim again until its reserved deadline
+Only a `claim` try that gets no status or a 5xx reply MUST be sent again by the instance worker, with the same key and the same messages, until 4 seconds before its 20-second request deadline, so that one settlement still fits. The last failure MUST then end the worker. A `dispatch: false` reply to a repeat MUST NOT go to the parent. The worker MUST settle that attempt `deferred` with the reason `unknown` and answer `{"refused": "DELIVERY_BACKOFF"}`.
+
+#### Scenario: A try that got no status
+- **WHEN** a `claim` connection fails before the status line and headers are read, or ends before a three-digit status code, or the reply is a 5xx
+- **THEN** the try counts as one that got no status, as it does for a settlement
+
+#### Scenario: Nothing had committed
+- **WHEN** a `claim` gets no status, and a later try before the deadline is granted with `dispatch: true`
+- **THEN** the worker answers its parent with that grant, as it does for a claim that was not sent again
+- **AND** each try carries the same key and the same messages, with the same bytes
+
+#### Scenario: The first try had committed and its answer was lost
+- **WHEN** a `claim` gets no answer, and a later try is answered with `dispatch: false` and no messages
+- **THEN** the worker does not hand that answer to its parent
+- **AND** it settles the attempt `deferred` with the reason `unknown` and answers its parent `{"refused": "DELIVERY_BACKOFF"}`
+- **AND** this holds because the service gives the permission to start a native turn, `dispatch: true`, at most once per attempt, so it was in the answer that got lost
+- **AND** the service offers the messages again once the back-off of their batch is over, after one counted attempt
+
+#### Scenario: The settlement of the replayed attempt is refused or gets no answer
+- **WHEN** the service refuses that settlement with `DELIVERY_CLOSED`, because the reservation lapsed
+- **THEN** the worker answers its parent `{"refused": "DELIVERY_CLOSED"}` and sends no further try
+- **AND** a settlement that gets no answer before its own deadline ends the worker, as any settlement does
+
+#### Scenario: A first try that reports `dispatch: false`
+- **WHEN** the first try of a `claim` is answered with `dispatch: false`, because the parent reused a key
+- **THEN** the worker hands that answer on, as it does for a claim that is not sent again
+
+#### Scenario: A reply below 500 or a definite refusal
+- **WHEN** a `claim` gets a reply below 500 that the client cannot accept, or a definite refusal, whether or not an earlier try got no answer
+- **THEN** the worker sends no further try
+- **AND** it answers a definite delivery refusal as refused, and any other failure ends the worker at once
+
+#### Scenario: The deadline is spent
+- **WHEN** every try gets no status or a 5xx reply until 4 seconds before the request deadline
+- **THEN** the worker sends no further try, answers its parent with the code of the last failure and ends
+- **AND** an attempt that the first try committed closes `uncertain` when its reservation lapses, and its messages are not offered again
+
+#### Scenario: The deadline cuts a try
+- **WHEN** the request deadline cuts a try short
+- **THEN** the worker answers its parent with `REQUEST_UNCERTAIN` and ends
+
+#### Scenario: A first request that a proxy delivers late
+- **WHEN** a proxy delivers the first try after a repeat of the same key was granted
+- **THEN** the service finds the recorded key and answers `dispatch: false` with no messages
+- **AND** the key keeps its one attempt
+
 ### Requirement: The `pi` footer reads `no live instance` when the instance lease lapses
 The `pi` package MUST show `Agent Chat: no live instance` once 90 seconds have passed on the monotonic clock or on the wall clock since it sent the last join or heartbeat request that the worker answered without `refused`, and the state text again only at the next such answer, even if the wall clock is set back. This text MUST come before every state text. The lapse itself MUST change the footer only: it MUST NOT begin a rejoin episode, withdraw the binding context or raise a fault.
 

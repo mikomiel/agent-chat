@@ -187,20 +187,37 @@ and performs no name resolution. TLS still verifies the server's host name,
 and the `Host` header still carries it. When none of the addresses accepts a
 connection, the request fails with `TRANSPORT_UNAVAILABLE`. A heartbeat or
 pending request answers it as a tolerated outage for less than the server
-lease; a status or claim request still ends the worker. A settle request that
+lease; a status request still ends the worker. A settle or claim request that
 gets no status, because the connection fails before the status line and headers
 are read or ends before a three-digit status code, or that gets a 5xx reply, is
-sent again, with the same attempt and
-result, until 1 second before the request's deadline (#176); the last failure
-then ends the worker, and a try the deadline cuts reports `REQUEST_UNCERTAIN`.
-The service sends a status below 500 only once a settlement is committed or
-definitely refused, so a definite delivery refusal is answered as refused, and
-any other reply below 500 that the client cannot accept, such as a redirect, a
-reply that is not the service's or is cut, or a reply the parser rejects, ends
-the worker at once. SIGTERM during a pause between tries ends the worker with
-`REQUEST_UNCERTAIN`. The worker never resolves again inside a request: an
-address change reaches a binding at its next join, which the rejoin below
-performs.
+sent again, with the same attempt and result (a claim: with the same key and the
+same messages), until 1 second before the request's deadline (#176, #184). A
+claim's tries end 3 seconds earlier, so that one settlement still fits. The last
+failure then ends the worker, and a try the deadline cuts reports
+`REQUEST_UNCERTAIN`. The service sends a status below 500 only once a request is
+committed or definitely refused, so a definite delivery refusal is answered as
+refused, and any other reply below 500 that the client cannot accept, such as a
+redirect, a reply that is not the service's or is cut, or a reply the parser
+rejects, ends the worker at once. SIGTERM during a pause between tries ends the
+worker with `REQUEST_UNCERTAIN`. The worker never resolves again inside a
+request: an address change reaches a binding at its next join, which the rejoin
+below performs.
+
+A claim that is sent again can find that its first try had committed. The
+service records an attempt under the key, so it answers the repeat with that
+attempt, `dispatch: false` and no messages: the permission to start a native
+turn was in the answer that got lost. The worker does not hand that answer on,
+because nobody would send the messages. It settles the attempt `deferred` with
+the reason `unknown` and answers `{"refused": "DELIVERY_BACKOFF"}`, and the
+messages are offered again once the back-off of the batch is over. A settlement
+that is refused because the reservation lapsed is answered as
+`{"refused": "DELIVERY_CLOSED"}`. When the first try committed nothing, the
+repeat is an ordinary claim and its grant goes to the parent. A `dispatch: false`
+on the first try, from a parent that reused a key, is handed on as before. The
+repeat has limits. It costs one wake admission and one counted attempt. An
+answer that is lost after the last try, once the service committed it, still
+leaves the attempt to close `uncertain`. A worker of an earlier release does not
+send a claim again, and the in-process `Adapter` claims once.
 
 A worker failure with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`,
 `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN` starts a bounded rejoin with
