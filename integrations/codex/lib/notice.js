@@ -372,6 +372,38 @@ export function packCandidates(pending, { joined, python, bound, cap = NOTICE_BO
   return chosen
 }
 
+/**
+ * A message row with every field a metadata notice or a wake writes at its widest: UUID identifiers, the longest kind and
+ * a 19-digit cursor. A package passes it to the renderer to ask whether a claim could be shown at all.
+ */
+export const WIDEST_METADATA_ROW = Object.freeze({
+  id: "00000000-0000-4000-8000-000000000000",
+  kind: "consultation",
+  room_id: "00000000-0000-4000-8000-000000000000",
+  history_after: "9".repeat(19),
+})
+
+/**
+ * Whether `count` claimed messages are certain to render within `bound` bytes of notice, asked before the claim: when it
+ * says yes, renderNotice with any `count` strictly valid rows (and a valid `admittedAt` with bodies) does not return null
+ * for that bound. A no can still be wrong, since the rows are not known yet. `bound` counts only the notice, as it does
+ * for renderNotice; `route` is a TOOL_ROUTES value (default "cli"), and `joined` and `python` are the binding's.
+ *
+ * Without bodies the answer is the renderer's own, for rows at their widest, so it is exact. With bodies a batch renders
+ * at body cap 0 at the latest, so the answer is the notice lines before the first frame plus `count` times
+ * WORST_FRAME_BYTES, whatever the sizes of the bodies are. That is the real size of the widest frames at cap 0 on the "cli"
+ * route, whose pointer line is the longest, and a few bytes a frame too high on the others. A frame whose body is whole has
+ * no pointer line, so a batch of short bodies can render in less than that: the answer is then a no for a batch that would
+ * have fitted. Fewer than one message never fits.
+ */
+export function batchFits(count, { joined, python, bound, bodies = false, route = "cli" }) {
+  checkBound(bound)
+  const text = routeOf(route).notice
+  if (!Number.isInteger(count) || count < 1) return false
+  if (!bodies) return renderNotice(joined, python, Array(count).fill(WIDEST_METADATA_ROW), { bound, route }) !== null
+  return byteLength([...preamble(joined, python, true, text), FRAMES].join("\n")) + count * WORST_FRAME_BYTES <= bound
+}
+
 /** The most rows one receipt notice shows: the oldest first, whole or not at all. */
 export const MAX_RECEIPT_ROWS = 10
 

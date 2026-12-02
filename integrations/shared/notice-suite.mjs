@@ -165,13 +165,13 @@ function textBody(rng, size) {
 /**
  * Register the notice tests for one package.
  * @param {string} label the package name, for test titles
- * @param {{renderNotice: Function, packCandidates: Function, ESCAPED_RANGES: number[][], NOTICE_BODY_BYTES: number, WORST_FRAME_BYTES: number}} notice the package's lib/notice.js
+ * @param {{renderNotice: Function, packCandidates: Function, batchFits: Function, ESCAPED_RANGES: number[][], NOTICE_BODY_BYTES: number, WORST_FRAME_BYTES: number}} notice the package's lib/notice.js
  * @param {URL} copy the package's lib/notice.js, to compare with the shared source
  * @param {{noticeBound?: number}} [limits] the package's NOTICE_BOUND from lib/channel.js, when it has a fixed one
  */
 export function runNoticeSuite(label, notice, copy, { noticeBound } = {}) {
   const {
-    renderNotice, packCandidates, ESCAPED_RANGES, WORST_FRAME_BYTES, TOOL_ROUTES, bindingRouteLines, wakeInstructions,
+    renderNotice, packCandidates, batchFits, ESCAPED_RANGES, WORST_FRAME_BYTES, TOOL_ROUTES, bindingRouteLines, wakeInstructions,
     renderReceiptNotice, receiptsHint, MAX_RECEIPT_ROWS,
   } = notice
   const render = (rows, options = {}) => renderNotice(JOINED, PYTHON, rows, { bodies: true, admittedAt: ADMITTED, nonce: NONCE, ...options })
@@ -543,6 +543,112 @@ export function runNoticeSuite(label, notice, copy, { noticeBound } = {}) {
         assert.ok(bytes(text) <= bound)
       }
     }
+  })
+
+  // ----- the fit of a claimed batch, asked before the claim -----
+
+  const widestRows = count => Array.from({ length: count }, (_, index) => widest(index + 1))
+  const metadataOf = rows => rows.map(({ id, kind, room_id, history_after }) => ({ id, kind, room_id, history_after }))
+  const fitting = (bodies, route, bound) => ({ joined: JOINED, python: PYTHON, bound, bodies, route })
+  // The size of the notice for `count` widest messages as the renderer writes it, at body cap 0 in bodies mode: the least
+  // bound at which renderNotice returns a notice for them. A real render, so no test below reads the helper's own formula.
+  const rendered = (count, bodies, route) => {
+    const rows = widestRows(count)
+    return bytes(renderNotice(JOINED, PYTHON, bodies ? rows : metadataOf(rows), {
+      bodies, bound: 1e9, cap: 0, admittedAt: WIDEST_ADMITTED, nonce: NONCE, route,
+    }))
+  }
+
+  test(`${label}: batchFits: without bodies it is the renderer on the widest rows, so yes at the exact bound and no one byte below`, () => {
+    for (const route of ROUTES) {
+      for (let count = 1; count <= 16; count++) {
+        const size = rendered(count, false, route)
+        assert.equal(batchFits(count, fitting(false, route, size)), true, `${route}: ${count} rows at ${size} bytes`)
+        assert.equal(batchFits(count, fitting(false, route, size - 1)), false, `${route}: ${count} rows at ${size - 1} bytes`)
+      }
+    }
+  })
+
+  test(`${label}: batchFits: with bodies it is the lines before the first frame and a worst frame each, exact on cli and never under a real render`, () => {
+    for (const route of ROUTES) {
+      const frame = rendered(2, true, route) - rendered(1, true, route)
+      assert.ok(frame <= WORST_FRAME_BYTES, `${route}: a frame takes ${frame} bytes, over the worst frame of ${WORST_FRAME_BYTES}`)
+      for (let count = 1; count <= 16; count++) {
+        const size = rendered(count, true, route)
+        const exact = size + count * (WORST_FRAME_BYTES - frame) // the real notice, with each frame as wide as the worst one
+        assert.equal(batchFits(count, fitting(true, route, exact)), true, `${route}: ${count} rows at ${exact} bytes`)
+        assert.equal(batchFits(count, fitting(true, route, exact - 1)), false, `${route}: ${count} rows at ${exact - 1} bytes`)
+        assert.equal(batchFits(count, fitting(true, route, size - 1)), false, `${route}: ${count} rows under a real render of ${size} bytes`)
+      }
+    }
+    // The cli route has the longest pointer line (a test above), so there the worst frame is the frame and the answer is exact.
+    assert.equal(rendered(2, true, "cli") - rendered(1, true, "cli"), WORST_FRAME_BYTES)
+    for (let count = 1; count <= 16; count++) {
+      const size = rendered(count, true, "cli")
+      assert.equal(batchFits(count, fitting(true, "cli", size)), true, `cli: ${count} rows at ${size} bytes`)
+    }
+  })
+
+  test(`${label}: batchFits: property: yes means renderNotice returns a notice, for 1 to 16 rows of any valid shape`, () => {
+    const rng = seeded(172)
+    let yes = 0
+    for (let round = 0; round < 400; round++) {
+      const route = pick(rng, ROUTES)
+      const bodies = rng() < 0.5
+      const count = between(rng, 1, 16)
+      const rows = Array.from({ length: count }, (_, index) => row(index + 1, hostileBody(rng, pick(rng, [0, 5, 600, 5000, 16384])), {
+        kind: pick(rng, ["question", "consultation", "reply"]),
+        history_after: "9".repeat(between(rng, 1, 19)),
+        sender_session_id: pick(rng, [null, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"]),
+        created_at: pick(rng, ["0001-01-01T00:00:00.000000+00:00", "2026-01-01T00:00:00+00:00"]),
+        body_truncated: rng() < 0.5,
+      }))
+      const admittedAt = pick(rng, [ADMITTED, WIDEST_ADMITTED])
+      const size = rendered(count, bodies, route)
+      for (const bound of [size - 1, size, size + 1, size + 400, between(rng, 0, 12000)]) {
+        if (!batchFits(count, fitting(bodies, route, bound))) continue
+        yes += 1
+        const text = renderNotice(JOINED, PYTHON, bodies ? rows : metadataOf(rows), { bodies, bound, admittedAt, route })
+        assert.ok(text, `${route}${bodies ? " with bodies" : ""}: ${count} rows were said to fit ${bound} bytes and did not`)
+        assert.ok(bytes(text) <= bound)
+      }
+    }
+    assert.ok(yes >= 400, `the property saw ${yes} batches that fit`)
+  })
+
+  test(`${label}: batchFits: no message never fits, a bound that is not above zero never fits, and a caller error is the renderer's`, () => {
+    for (const bodies of [false, true]) {
+      for (const count of [0, -1, 1.5, Number.NaN, undefined, "1"]) {
+        assert.equal(batchFits(count, fitting(bodies, "cli", 1e9)), false, String(count))
+      }
+      for (const bound of [0, -1]) assert.equal(batchFits(1, fitting(bodies, "cli", bound)), false, String(bound))
+      for (const bound of [undefined, null, "8", 1.5, Infinity]) assert.throws(() => batchFits(1, fitting(bodies, "cli", bound)), TypeError)
+      for (const route of BAD_ROUTES) assert.throws(() => batchFits(1, fitting(bodies, route, 1e9)), RangeError, JSON.stringify(route))
+      assert.equal(batchFits(3, { joined: JOINED, python: PYTHON, bound: 1e9, bodies, route: undefined }), true)
+      assert.equal(batchFits(3, { joined: JOINED, python: PYTHON, bound: 1e9, bodies }), batchFits(3, fitting(bodies, "cli", 1e9)))
+    }
+  })
+
+  // A receiver claims the candidates that packCandidates picks for a fresh batch, and asks batchFits about them first. The pack
+  // adds a worst frame for each candidate to the lines before the first frame, so two or more candidates that it picks always
+  // fit the bound that it was given. Only a single candidate, which is picked whatever the bound, or a batch claimed whole
+  // (a retry batch, or a reply without sizes) can be refused: a fresh batch with sizes is never held back by the check.
+  test(`${label}: batchFits: two or more candidates that packCandidates picks fit the bound that it was given`, () => {
+    const rng = seeded(167)
+    const ids = widestRows(16).map(({ id }) => id)
+    let packs = 0
+    for (const route of ROUTES) {
+      for (let round = 0; round < 30; round++) {
+        const sizes = Object.fromEntries(ids.map(id => [id, pick(rng, [0, 1, 40, 700, 4096, 16384])]))
+        for (let bound = 0; bound <= 12000; bound += 53) {
+          const picked = packCandidates({ messages: ids, sizes, retry: false }, { joined: JOINED, python: PYTHON, bound, route })
+          if (picked.length < 2) continue
+          packs += 1
+          assert.equal(batchFits(picked.length, fitting(true, route, bound)), true, `${route}: ${picked.length} picked for ${bound} bytes`)
+        }
+      }
+    }
+    assert.ok(packs > 1000, `the test saw ${packs} packs of two or more`)
   })
 
   // ----- sender receipts -----
