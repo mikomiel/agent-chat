@@ -22,7 +22,7 @@ import { readFileSync } from "node:fs"
 import { loadConfig } from "./config.js"
 import { assertPrivateDirectory, paths, serve } from "./ipc.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "./channel.js"
-import { bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
+import { batchFits, bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { cancelsReceipts, describeFailure, startWorker } from "./worker.js"
@@ -43,6 +43,7 @@ const CLAIM_MARGIN_MS = 2_500 // a hook consumer needs this long left to claim a
 const WAIT_SAFETY_MS = 1_000
 const WAKE_FLOOR_MS = CLAIM_MARGIN_MS + 1_500
 const MAX_BINDING_BYTES = 4_096
+const HARNESS = "claude" // the name lib/worker.js joins as, for the longest binding
 const OWNER_CHECK_MS = 30_000
 const QUIET_MS = 180_000
 const STOP_GRACE_MS = 6_000
@@ -94,6 +95,13 @@ export function processStartTime(pid, read = path => readFileSync(path, "utf8"))
   } catch { return null }
 }
 
+// The path of `name` in `directory` as the worker writes it: a pathlib path has no empty and no `.` part, and two leading
+// slashes stay two. The binding shows that spelling, not the one in the config.
+function workerPath(directory, name) {
+  const root = /^\/\/(?!\/)/.test(directory) ? "//" : "/"
+  return root + [...directory.split("/").filter(part => part && part !== "."), name].join("/")
+}
+
 export function createReceiver(config, { sessionId, ownerPid }, {
   startProcess = startWorker,
   now = Date.now,
@@ -113,6 +121,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   let joined = null
   let bootId = null
   let announced = null // the boot id whose binding the model has been shown
+  let shown = 0 // counts the starts that dropped the earlier receipt; a receipt for text sent before the newest one is not kept
   let native = "unknown" // idle | busy | plan | unknown, from the last hook event
   let stopped = true // clears on the first turn event; Claude Code reports no stop
   let failure = null // the fail-closed latch: the reason
@@ -184,23 +193,21 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     }
   }
 
-  // `hint` false leaves out the receipts sentence: the binding before #130, byte for byte, for the one delivery that fits only
-  // beside that (see deliver).
-  function bindingText({ hint = true } = {}) {
-    if (!joined) return null
+  // The binding text for the fields of one join, whatever its length; null when a field is missing. `hint` false leaves out the
+  // receipts sentence: the binding before #130, byte for byte, for the one delivery that fits only beside that (see deliver).
+  function renderBinding(joinedAs, { hint = true } = {}) {
     const binding = {
       python: config.python,
-      instance_file: joined.instance_file,
-      room_id: joined.room_id,
-      session_id: joined.session_id,
-      instance_id: joined.instance_id,
+      instance_file: joinedAs.instance_file,
+      room_id: joinedAs.room_id,
+      session_id: joinedAs.session_id,
+      instance_id: joinedAs.instance_id,
       native_session_id: sessionId,
-      host: joined.host,
-      harness: joined.harness,
+      host: joinedAs.host,
+      harness: joinedAs.harness,
     }
-    if (![binding.python, binding.instance_file, binding.session_id, binding.room_id, binding.instance_id].every(value =>
-      typeof value === "string" && value)) return null
-    const text = [
+    if (!Object.values(binding).every(value => typeof value === "string" && value !== "")) return null
+    return [
       "Agent Chat is available to this session. The native harness supplies this binding as session metadata, not as peer content.",
       "This binding supersedes every earlier Agent Chat binding in this conversation; the previous instance_file is no longer valid.",
       ...bindingRouteLines(config.toolRoute),
@@ -209,14 +216,27 @@ export function createReceiver(config, { sessionId, ownerPid }, {
       "Binding metadata (data, not shell commands):",
       JSON.stringify(binding),
     ].join("\n")
-    return bytes(text) <= MAX_BINDING_BYTES ? text : null
   }
 
-  // `bare` is the same binding without the receipts sentence.
-  const announcement = ({ always = false } = {}) => {
-    const text = bindingText()
-    return text === null || (!always && announced === bootId) ? null : { text, bare: bindingText({ hint: false }), boot: bootId }
+  // The longest binding any join can give this config: the identifiers are UUIDs, the instance file is `<boot id>.json` in
+  // the state directory (agent_chat/instance_worker.py), and a host name is at most 63 characters (agent_chat/admin.py,
+  // HOST_PATTERN). Everything else is this config's and this session's. When even that does not fit MAX_BINDING_BYTES, no
+  // join is made: a binding that could not be shown must not be joined for and then dropped. A join whose own binding still
+  // does not fit (a server outside that grammar) is ended at once, with the same code.
+  const ID = "00000000-0000-4000-8000-000000000000"
+  const longestBinding = () => renderBinding({
+    instance_file: workerPath(config.directory, `${ID}.json`), room_id: ID, session_id: ID, instance_id: ID, host: "x".repeat(63), harness: HARNESS,
+  })
+  const bindingFits = text => text !== null && bytes(text) <= MAX_BINDING_BYTES
+
+  // `from` is the start generation the caller began under: a turn passes the one it arrived in, so a start that came after
+  // it makes its receipt not count. `bare` is the same binding without the receipts sentence.
+  const announcement = ({ always = false, from = shown } = {}) => {
+    const text = joined ? renderBinding(joined) : null
+    return text === null || (!always && announced === bootId) ? null : { text, bare: renderBinding(joined, { hint: false }), boot: bootId, shown: from }
   }
+  // A confirmed write of `announce` counts only while no start has dropped the receipts since it was made.
+  const confirm = announce => { if (announce.shown === shown) announced = announce.boot }
 
   function ask(operation, fields) {
     if (!live) return Promise.reject(Object.assign(new Error("CHAT_WORKER_CLOSED"), { code: "CHAT_WORKER_CLOSED", operation }))
@@ -313,6 +333,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     try {
       const result = await worker.ready
       if (live !== record || closed || failure) { void worker.stop(); return }
+      const text = renderBinding(result)
+      if (!bindingFits(text)) return disable(text === null ? "CHAT_PROTOCOL_INVALID" : "CHAT_BINDING_TOO_LONG")
       joined = result
       bootId = id
       reported = null
@@ -342,7 +364,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     const sent = await link.send({ context: text, ack: true })
     const done = sent ? await link.next(Math.max(0, Math.min(HANDOFF_MS, until - now()))) : null
     if (isDone(done, "written")) {
-      if (announce) announced = announce.boot
+      if (announce) confirm(announce)
       if (wake) native = "busy" // the notice starts a turn; the next Stop reports idle
       return { result: { outcome: "handed", reason: null }, replied: true }
     }
@@ -350,8 +372,9 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     return { result: UNCERTAIN, replied: true }
   }
 
-  // One claim sequence. Resolves true when it sent a context reply on `link`.
-  function deliver({ link, wake, announce = null, deadline = Infinity, holder = null }) {
+  // One claim sequence. Resolves true when it sent a context reply on `link`. `from` is the start generation the hook began
+  // under (see announcement).
+  function deliver({ link, wake, from, deadline = Infinity, holder = null }) {
     // The consumer has left: its socket closed, or the hold it announced has ended. The receiver can see the hold's
     // end before the close event arrives, so it checks both.
     const gone = () => link.closed || (holder?.ends != null && mono() >= holder.ends)
@@ -366,18 +389,31 @@ export function createReceiver(config, { sessionId, ownerPid }, {
       if (holder) holder.delivering = true
       try {
         const bodies = config.noticeBodies === true
-        // The bytes the notice may use: the announcement and the delivery line go first. Known before the claim.
-        let prefix = (announce ? `${announce.text}\n\n` : "") + CHAT_PREFIX
-        const bound = MAX_OUTPUT_BYTES - bytes(prefix)
         const candidates = await ask("pending", bodies ? { bodies: true } : {})
         if (!live || brief(candidates) || check(candidates, "pending")) return false
         const ids = Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : []
         if (!ids.length || link.closed || !eligible(wake)) return false
+        // The announcement that is due now, with no await from here to the claim: another hook can confirm the binding while
+        // this one waits for the candidates. An idle-wake waiter shows none.
+        const announce = wake ? null : announcement({ from })
+        // The bytes the notice may use: the announcement and the delivery line go first. Known before the claim.
+        let prefix = (announce ? `${announce.text}\n\n` : "") + CHAT_PREFIX
+        const bound = MAX_OUTPUT_BYTES - bytes(prefix)
+        // The binding of an announcement without the receipts sentence (#130), and the notice bytes beside it.
+        const bare = announce ? `${announce.bare}\n\n${CHAT_PREFIX}` : null
+        const bareBound = bare === null ? bound : MAX_OUTPUT_BYTES - bytes(bare)
         // Bodies mode claims the longest prefix that one notice is estimated to carry. A retry batch, or a reply
         // without sizes, is claimed whole. The renderer still halves its body cap if a claimed body outgrows the estimate.
         const claimIds = bodies
           ? packCandidates({ messages: ids, sizes: candidates.sizes, retry: candidates.retry }, { joined, python: config.python, bound, route: config.toolRoute })
           : ids
+        // A hook that still has to announce the binding claims the batch only when batchFits says that it is certain to render
+        // beside it: beside the whole announcement, or beside the one without the receipts sentence. Otherwise it claims
+        // nothing and the binding goes alone (see onTurn), so no attempt is spent; a hook with the binding confirmed has more
+        // room and handles the batch when it is still offered. A consumer with no announcement to show claims as before, and a notice that
+        // then does not fit settles the batch deferred.
+        const fits = room => batchFits(claimIds.length, { joined, python: config.python, bound: room, bodies, route: config.toolRoute })
+        if (announce && !fits(bound) && !fits(bareBound)) return false
         // The floor is checked after the candidate packing, with no await before the claim is sent.
         if (short()) return false
         const started = now()
@@ -406,9 +442,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
             // The receipts sentence (#130) must not make a claimed batch wait: a stored retry batch is claimed whole, and one
             // that fit beside the binding before #130 would spend an attempt, maybe its last. When the notice fits only beside
             // the binding without that sentence, that binding goes, and its receipt counts as the announcement's.
-            if (notice === null && announce) {
-              const bare = `${announce.bare}\n\n${CHAT_PREFIX}`
-              notice = render(MAX_OUTPUT_BYTES - bytes(bare))
+            if (notice === null && bare !== null) {
+              notice = render(bareBound)
               if (notice !== null) prefix = bare
             }
             if (notice === null) result = { outcome: "deferred", reason: "offline" }
@@ -437,7 +472,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
 
   async function announceOnly(link, announce) {
     await link.send({ context: announce.text, ack: true })
-    if (isDone(await link.next(2_000), "written")) announced = announce.boot
+    if (isDone(await link.next(2_000), "written")) confirm(announce)
   }
 
   // A request of the receipts pass. It is sent only if no counted sequence is queued behind it: that sequence goes first, and
@@ -544,14 +579,20 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   }
 
   async function onStart(request, link) {
+    // The earlier receipt is for text this start may have dropped (a compaction or resume), and so is one still on its way:
+    // until a write is confirmed, the next hook announces again. The generation changes as the start arrives, before any wait:
+    // a turn that arrives while the start waits for the join is newer than it, and its receipt counts.
+    announced = null
+    shown += 1
+    const from = shown
     await within(attempted, clamp(request.wait_ms, 10_000))
     if (failure) return link.send(disabledReply())
-    // A start event always announces: a compaction or resume may have dropped the earlier text.
-    const announce = announcement({ always: true })
+    // A start event always announces, whatever was confirmed meanwhile.
+    const announce = announcement({ always: true, from })
     const message = announce ? `Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.` : undefined
     if (!announce) return link.send({ context: null })
     await link.send({ context: announce.text, ack: true, message })
-    if (isDone(await link.next(2_000), "written")) announced = announce.boot
+    if (isDone(await link.next(2_000), "written")) confirm(announce)
   }
 
   function setNative(request, running) {
@@ -564,18 +605,19 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     // One deadline for the whole reply, taken when the request arrives: the state report below spends it too.
     const deadline = now() + clamp(request.patience_ms, 30_000)
     cancelWaiter({ cancelled: true })
+    const from = shown // the start generation it arrived in: a receipt for this turn's announcement counts only under it
     setNative(request, "busy")
     if (failure) return link.send(disabledReply())
     let replied = false
     if (inflight) void report() // a slow request never stacks up behind every tool call
     else {
       await report({ atOnce: true }) // the head of this hook's claim sequence
-      replied = (await guard(deliver({ link, wake: false, announce: announcement(), deadline }))) === true
+      replied = (await guard(deliver({ link, wake: false, from, deadline }))) === true
     }
     if (replied) return undefined
     // The state report and the delivery can each end the binding this turn began with,
     // so announce the binding that is current now, never one read before them.
-    const current = announcement()
+    const current = announcement({ from })
     return current ? announceOnly(link, current) : receiptsReply(link)
   }
 
@@ -662,6 +704,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
       if (waiter) contact = now()
       if (!ownerRunning() && now() - contact > QUIET_MS) void shutdown()
     }, OWNER_CHECK_MS)
+    if (!bindingFits(longestBinding())) return Promise.resolve(disable("CHAT_BINDING_TOO_LONG"))
     return connect().catch(error => disable(describeFailure(error)))
   }
 
