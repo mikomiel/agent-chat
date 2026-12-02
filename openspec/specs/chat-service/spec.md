@@ -494,6 +494,10 @@ The service MUST record a sender receipt, at most once per message, recipient an
 - **WHEN** the sender's instance posts receipt ids to the mark route of the feed, and posts them again
 - **THEN** each answer lists the ids as `delivered`, and ids that are not the instance's own are ignored without disclosure
 
+#### Scenario: One mark under two names
+- **WHEN** the same caller posts the same body to either mark route
+- **THEN** both routes answer with the same status and the same body, and a mark through one is repeated, unchanged, through the other
+
 #### Scenario: The released mark route keeps its answer
 - **WHEN** the sender's instance marks a receipt at `POST /v1/instance/receipts/delivered`
 - **THEN** the receipt is marked and the answer has the shape it always had
@@ -543,7 +547,7 @@ The service MUST answer every refusal made before a response starts with `{"erro
 - **THEN** the HTTP status is 503
 
 ### Requirement: A claim records no attempt after its deadline
-The service MUST take one deadline per delivery claim when the request reaches its route, before connecting: the configured lock limit (3 s, the client's socket step) less 0.75 s for the commit, response and transit, read without a query. A claim whose admission ends past it MUST be refused with 503 `DATABASE_UNAVAILABLE` and MUST NOT record its attempt; reconciliation and expiry done before the admission still commit. A delivery result is not bounded by it.
+The service MUST take one deadline per delivery claim when the request reaches its route, before connecting: the earlier of the configured lock limit (3 s, the client's socket step) and the caller's expiry, when the claim carries one, less 0.75 s for the commit, response and transit, read without a query. A claim whose deadline is spent MUST be refused with 503 `DATABASE_UNAVAILABLE` and MUST NOT record its attempt. A delivery result is not bounded by it.
 
 #### Scenario: Lock released after the deadline
 - **WHEN** another transaction holds a lock that a claim waits on until after the claim's deadline
@@ -577,9 +581,47 @@ The service MUST take one deadline per delivery claim when the request reaches i
 - **THEN** the claim is refused, and the client reads it as uncertain
 - **AND** nothing is lost: no attempt is recorded, and the pending view offers the messages again
 
+#### Scenario: A proxy holds a claim past its caller's expiry
+- **WHEN** a proxy holds a claim that carries an expiry until its client has given the claim up, and then forwards it while the binding is still live
+- **THEN** the service refuses the claim with 503 `DATABASE_UNAVAILABLE` before its admission starts
+- **AND** it records no attempt, no batch assignment, no wake admission and no admission event, and the pending view offers the messages again
+
 #### Scenario: A result waits past the claim deadline
 - **WHEN** a delivery result waits on a lock that is released after the claim deadline and before the client's step ends
 - **THEN** the service records the result and answers 200, as it did before the deadline existed
+
+### Requirement: A claim checks its deadline before and after its admission
+The service MUST check a claim's deadline before the admission starts, with no query, and again when the admission's last statement ends, before the commit. Reconciliation and expiry done before an admission that is refused at the second check still commit. An answer that is lost after the commit stays uncertain.
+
+#### Scenario: Spent before the admission
+- **WHEN** a claim's deadline is already spent when its admission would start
+- **THEN** the claim is refused and sends no query for its admission, reconciliation or expiry
+
+### Requirement: A claim can carry the moment its caller stops waiting
+A delivery claim MAY carry one `Agent-Chat-Expires-At` header: when its caller stops waiting, as integer Unix epoch milliseconds on the service's wall clock. At arrival the service MUST read its wall and monotonic clocks and carry the expiry onto the monotonic clock. A value that is not plain ASCII digits below 2^53, or a repeated header, MUST be refused with 422 `INVALID_REQUEST` before any database work or credential check. A claim without the header keeps the service's own budget.
+
+#### Scenario: A malformed expiry
+- **WHEN** a claim carries an expiry that is negative, signed, fractional, in exponent form, empty, 2^53 or larger, or given twice
+- **THEN** the service answers 422 `INVALID_REQUEST` and opens no database connection, also for a credential that it would refuse
+
+#### Scenario: An expiry that has passed
+- **WHEN** a claim carries an expiry that is earlier than its arrival
+- **THEN** the service refuses it with 503 `DATABASE_UNAVAILABLE` and records nothing for it
+
+#### Scenario: An expiry far in the future
+- **WHEN** a claim carries an expiry later than the end of the service's own budget
+- **THEN** the service's own budget bounds the claim, and an uncontended claim is granted
+
+#### Scenario: A client of an earlier release
+- **WHEN** a claim carries no expiry
+- **THEN** the deadline is the lock limit less 0.75 s, as before
+
+### Requirement: Every response carries the service's clock
+Every HTTP response of the service MUST carry exactly one `Agent-Chat-Server-Time` header: the service's wall clock when the response starts, as integer Unix epoch milliseconds rounded down. A refusal before routing, an unrouted path and an unexpected failure carry it too.
+
+#### Scenario: Responses of every kind
+- **WHEN** a caller gets a success, a refusal from a route, a refusal before routing, an unrouted answer or an unexpected failure
+- **THEN** the response carries one `Agent-Chat-Server-Time` whose value lies between the wall clock before the request and after the answer
 
 ### Requirement: The claim deadline adds no round trip
 Taking and checking the claim deadline MUST NOT add a round trip to the database: a claim makes as many round trips with the deadline as without it.

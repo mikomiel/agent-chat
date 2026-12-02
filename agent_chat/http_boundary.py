@@ -3,11 +3,14 @@
 import asyncio
 import logging
 import re
+import time
 from collections.abc import Mapping
 from urllib.parse import parse_qsl
 
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from .protocol import SERVER_TIME_HEADER
 
 SECURITY_HEADERS = {
     "cache-control": "no-store",
@@ -19,6 +22,14 @@ SECURITY_HEADERS = {
     "referrer-policy": "no-referrer",
     "x-frame-options": "DENY",
 }
+
+
+def response_headers() -> dict[str, str]:
+    """The headers every response carries: `SECURITY_HEADERS`, and the server's wall clock now, in whole epoch
+    milliseconds rounded down. A client reads the clock to state, on it, when it stops waiting for a claim (#177).
+    Rounding down keeps the value at or before the true time, which keeps the client's estimate early.
+    """
+    return {**SECURITY_HEADERS, SERVER_TIME_HEADER.lower(): str(time.time_ns() // 1_000_000)}
 
 
 LOG = logging.getLogger("agent_chat.api")
@@ -36,7 +47,9 @@ def log_error(level: int, code: str, route: str, status: int, exc: str, *, mid_s
 
 def error_response(code: str, status: int, headers: Mapping[str, str] | None = None) -> JSONResponse:
     return JSONResponse(
-        {"error": {"code": code, "message": code}}, status_code=status, headers={**(headers or {}), **SECURITY_HEADERS}
+        {"error": {"code": code, "message": code}},
+        status_code=status,
+        headers={**(headers or {}), **response_headers()},
     )
 
 
@@ -147,11 +160,14 @@ class RequestBoundary:
 
         async def private_send(message: Message) -> None:
             if message["type"] == "http.response.start":
+                # Stamped as the response starts, the latest moment before it leaves; an earlier stamp of
+                # `error_response` is replaced, so the response carries one.
+                added = response_headers()
                 message["headers"] = [
                     (name, value)
                     for name, value in message["headers"]
-                    if name.decode("latin-1").lower() not in SECURITY_HEADERS
-                ] + [(name.encode("ascii"), value.encode("ascii")) for name, value in SECURITY_HEADERS.items()]
+                    if name.decode("latin-1").lower() not in added
+                ] + [(name.encode("ascii"), value.encode("ascii")) for name, value in added.items()]
             await send(message)
 
         await self.app(scope, buffered_receive, private_send)

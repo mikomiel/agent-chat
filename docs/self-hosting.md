@@ -18,7 +18,9 @@ Read [AGENTS.md](../AGENTS.md) and [SECURITY.md](../SECURITY.md) first.
   database or its role. Keep the database close to the service: a delivery
   claim must finish its admission within 2.25 s of arriving, or it is refused
   and the agent reads it as uncertain; nothing is lost, and the messages are
-  offered again. Measured with no contention, a full batch of 16 messages makes
+  offered again. A claim that a proxy holds until its client stopped waiting
+  is refused in the same way, measured on the service's wall clock, so keep
+  that clock synchronized and let it slew rather than step. Measured with no contention, a full batch of 16 messages makes
   48 round trips to the database when they come from one room and 138 when
   they come from 16 rooms, plus expiry work when a backlog of old messages is
   due.

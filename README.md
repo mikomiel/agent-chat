@@ -202,6 +202,29 @@ the worker at once. SIGTERM during a pause between tries ends the worker with
 address change reaches a binding at its next join, which the rejoin below
 performs.
 
+Every response of the service carries `Agent-Chat-Server-Time`, its wall
+clock in integer Unix epoch milliseconds. The client keeps samples of that
+clock per server for the life of its process. A claim carries
+`Agent-Chat-Expires-At`: the server time at which the client stops waiting
+for the answer, estimated from the sample with the shortest round trip among
+those of the last 300 seconds. The service takes the earlier of that moment
+and its own budget, less 0.75 s, and refuses a claim that arrives after it
+without recording anything. A proxy that holds a claim until the client gave
+it up therefore cannot make it commit (#177). The estimate counts from the
+moment the sample's response was received, so it is never later than the
+server's clock. Its limits:
+
+- A claim with no sample from the last 300 seconds carries no expiry, and the
+  service uses only its own budget.
+- The estimate is early by up to the round trip of the sample it uses, so a
+  slow path to the server shortens the claim's budget by that much.
+- A backward step of the server's wall clock after a sample loosens the bound
+  by the size of the step. A forward step can refuse a claim that the client
+  still waits for.
+- A server of an earlier release ignores the header, and a client of an
+  earlier release sends none. Either way the claim has only the service's own
+  budget.
+
 A worker failure with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`,
 `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN` starts a bounded rejoin with
 growing jittered waits, a two-hour episode window and three completed rejoins

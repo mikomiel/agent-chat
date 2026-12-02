@@ -199,6 +199,32 @@ The CLI MUST time out each socket connect, send and receive step of a request af
 - **WHEN** the service accepts a connection and then sends nothing during the TLS handshake for 3 seconds
 - **THEN** the step times out, and the CLI fails with `TRANSPORT_UNAVAILABLE` and exits with 1, for a POST too
 
+### Requirement: The client keeps samples of the server's clock
+The client MUST keep, for its whole process and per server origin, a sample of every response that carries a valid `Agent-Chat-Server-Time`: the value, the monotonic time just before the request was sent, and the monotonic time when the status line and headers were read. A response with no value, or with a value that is not plain ASCII digits below 2^53, MUST leave the samples unchanged.
+
+#### Scenario: A response without a valid clock
+- **WHEN** a response carries no `Agent-Chat-Server-Time`, a malformed one, or two of them
+- **THEN** the client keeps the samples it had, and adds none
+
+### Requirement: A claim says when its client stops waiting
+With a sample received in the last 300 seconds, a delivery claim MUST carry `Agent-Chat-Expires-At`: the server time when the client stops waiting, 3 seconds after the send or at the request's deadline when that comes first. The client MUST estimate it from the sample with the shortest round trip, counted from that sample's receipt, so that it is never later than the server's clock. Without such a sample a claim MUST carry no expiry. No other request carries it.
+
+#### Scenario: No sample
+- **WHEN** the client has no sample of the server's clock from the last 300 seconds, because this is its first request or the server does not send its clock
+- **THEN** the claim carries no expiry, and the server keeps its own budget
+
+#### Scenario: The shortest round trip
+- **WHEN** several samples from the last 300 seconds exist
+- **THEN** the client uses the one with the shortest round trip, and a sample received more than 300 seconds ago is not used
+
+#### Scenario: The estimate is early
+- **WHEN** the server's clock is ahead of or behind the client's, and each request has a different delay in each direction
+- **THEN** the estimate at any later moment is at or before the server's clock, and at most the sample's round trip before it
+
+#### Scenario: Other requests
+- **WHEN** the client sends a settlement, an end, a heartbeat or a read
+- **THEN** the request carries no expiry, so a late one is still recorded
+
 ### Requirement: Recipients resolve to concrete sessions
 The CLI MUST resolve each `--to` selector, a session UUID, a label, `harness@host` or `harness@host/native-id`, to a concrete session UUID wherever it knows the room; in a one-step reply only a session UUID resolves. It MUST refuse a selector that matches several sessions, online or offline, with `AMBIGUOUS_RECIPIENT` and the candidates, and MUST NOT choose one. It MUST refuse more than 16 selectors.
 

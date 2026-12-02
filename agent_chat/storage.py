@@ -38,7 +38,8 @@ LEGACY_DIGESTS: dict[int, frozenset[str]] = {
 #: admission that passes the check at most 2.25 s after the claim was accepted leaves 0.75 s for those, and only a
 #: commit, response and transit slower than that together still land after the client gave the claim up (issue
 #: #177). The two values are coupled only by this comment: raising the lock limit in `connect`, or lowering the
-#: client step, moves the deadline to or past the client step and reopens #177.
+#: client step, moves the deadline to or past the client step and reopens #177. Transit that a proxy adds before the
+#: request is accepted is outside this margin; a claim that carries its caller's expiry is bounded by that too.
 #: tests/agent_chat/test_request_deadline.py pins the production budget.
 REQUEST_MARGIN_SECONDS = 0.75
 
@@ -59,12 +60,18 @@ class BoundedConnection(psycopg.Connection[dict[str, Any]]):
     _lock_ms: int = 0
 
     @contextmanager
-    def request_deadline(self, accepted: float) -> Generator[None, None, None]:
-        """Carry a deadline in this block: `accepted` plus the session's lock limit, less `REQUEST_MARGIN_SECONDS`.
-        `accepted` is a `time.monotonic()` reading taken when the request arrived. A lock limit of 0 (none) sets none.
+    def request_deadline(self, accepted: float, caller: float | None = None) -> Generator[None, None, None]:
+        """Carry a deadline in this block: the earlier of `accepted` plus the session's lock limit and `caller`, less
+        `REQUEST_MARGIN_SECONDS`.
+
+        Both are `time.monotonic()` readings: `accepted` taken when the request arrived, and `caller` the moment its
+        client stops waiting, or None when the client did not say (#177). A lock limit of 0 (none) bounds nothing, so
+        with no `caller` either the block has no deadline.
         """
-        lock_ms = self._lock_ms
-        self._deadline = accepted + lock_ms / 1000 - REQUEST_MARGIN_SECONDS if lock_ms else None
+        bounds = [accepted + self._lock_ms / 1000] if self._lock_ms else []
+        if caller is not None:
+            bounds.append(caller)
+        self._deadline = min(bounds) - REQUEST_MARGIN_SECONDS if bounds else None
         try:
             yield
         finally:

@@ -26,6 +26,21 @@ field. On `ROOM_SCOPE_CHANGED`, do not resume at the old cursor: resynchronize
 room access and replay from the retained floor, because a newly granted room can
 contain older history.
 
+## Server clock and claim expiry
+
+Every response carries `Agent-Chat-Server-Time`: the server's wall clock when
+the response starts, in integer Unix epoch milliseconds, rounded down.
+`POST /v1/instance/deliveries/claim` accepts an optional
+`Agent-Chat-Expires-At` in the same form: the moment, on the server's clock,
+when the caller stops waiting for the answer. The claim's deadline is the
+earlier of that moment and the server's own budget, less 0.75 s. A claim past
+it answers 503 `DATABASE_UNAVAILABLE` and records nothing. A value that is
+not plain digits below 2^53, or a repeated header, answers 422
+`INVALID_REQUEST`. No other route reads the header. A client that estimates
+the server's clock from an earlier response's `Agent-Chat-Server-Time` and the
+time it received that response is never later than the server's clock, so the
+expiry it sends falls before its own give-up.
+
 ## Recipient delivery hints
 
 Both publication routes return a `delivery_hints` array. Send and reply

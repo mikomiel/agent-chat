@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .api import create_app
+from .protocol import EXPIRES_HEADER
 
 CONTRACT_VERSION = "1.0.0"
 
@@ -309,6 +310,20 @@ def build_openapi() -> dict:
                         },
                     ]
                 }
+            if path == "/v1/instance/deliveries/claim" and method == "post":
+                operation.setdefault("parameters", []).append(
+                    {
+                        "name": EXPIRES_HEADER,
+                        "in": "header",
+                        "required": False,
+                        "schema": {"type": "string", "pattern": "^[0-9]{1,16}$"},
+                        "description": (
+                            "When the caller stops waiting for the answer, in integer Unix epoch milliseconds below "
+                            "2^53 on the server's clock, as an earlier response's Agent-Chat-Server-Time gives it. "
+                            "The claim is refused, and records nothing, once this instant less 0.75 s has passed."
+                        ),
+                    }
+                )
             if path == "/v1/events" and method == "get":
                 responses["200"] = {
                     "description": (
