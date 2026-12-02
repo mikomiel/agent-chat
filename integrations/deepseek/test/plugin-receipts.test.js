@@ -69,6 +69,7 @@ function nativeAgent(id = "native-1") {
   return {
     id, session: { id, header: {} }, status: "running",
     steer: (...args) => { steers.push(args) },
+    runMaintenance: async task => await task(),
     inbox: { remove: (...args) => { removed.push(args); return true }, nextStep: [], nextTurn: [] },
     steers, removed,
   }

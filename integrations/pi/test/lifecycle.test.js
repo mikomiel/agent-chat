@@ -29,8 +29,12 @@ const joined = {
 const attempt = "44444444-4444-4444-8444-444444444444"
 const message = { id: "55555555-5555-4555-8555-555555555555", kind: "message", sender: { session_id: "peer-1" }, created_at: "2026-01-01T00:00:00Z" }
 
-// `holdSend` leaves a delivery unreported until the test emits `message_start` for it, as Pi does while it is busy.
-function fakePi({ throwOnSend = false, holdSend = false } = {}) {
+// `holdSend` leaves a delivery unreported until the test emits `message_start` for it, as Pi does while it is busy. A prompt that
+// the user types reaches the model: `reply` is the run that Pi starts for it, before_agent_start with the message type "user" and
+// then the message_start of the assistant's message, which the double emits after each interactive input, so that a session has
+// run, and its Plan Mode is known not to be on, unless an entry or the context message of the shipped extension says otherwise.
+// `answers: false` is a session that no run has reached the model in: a test drives it.
+function fakePi({ throwOnSend = false, holdSend = false, answers = true } = {}) {
   const handlers = new Map()
   const sent = []
   const notices = []
@@ -46,13 +50,21 @@ function fakePi({ throwOnSend = false, holdSend = false } = {}) {
     },
   }
   // Returns what the handlers returned, as Pi awaits them: a test that needs the result of a shutdown awaits it.
-  function emit(name, ...args) { return (handlers.get(name) ?? []).map(fn => fn(...args)) }
+  function emit(name, ...args) {
+    const results = (handlers.get(name) ?? []).map(fn => fn(...args))
+    if (answers && name === "input" && args[0]?.source === "interactive") reply()
+    return results
+  }
+  const reply = () => {
+    emit("before_agent_start", { messageType: "user" })
+    return emit("message_start", { message: { role: "assistant", content: [] } })
+  }
   const ctx = {
     mode: "tui", signal: undefined, isIdle: () => true,
     sessionManager: { getSessionId: () => "native-1", getSessionName: () => "synthetic" },
     ui: { notify: text => notices.push(text), setStatus: (_name, text) => statuses.push(text) },
   }
-  return { pi, emit, ctx, sent, notices, statuses, commands, handlers }
+  return { pi, emit, ctx, sent, notices, statuses, commands, handlers, reply }
 }
 
 // `holdClose` keeps `closed` pending after stop() until the test calls release(), as a worker that takes time to exit. As the
@@ -406,6 +418,433 @@ test("the public Pi plan-mode entry updates presence and prevents a claim", asyn
   assert.equal(statuses.at(-1), "Agent Chat: ready")
   assert.equal(worker.requests.at(-1).fields.state.plan_mode, false)
   emit("session_shutdown")
+})
+
+// #211: a start with `--plan` leaves no `plan-mode` entry. The shipped Plan Mode extension writes one only when the mode is toggled
+// or a plan is executed, and its restore on session start writes none. While the mode is on, it injects a `plan-mode-context`
+// message in front of each user prompt, and the lifecycle takes the first message_start of that message in a runtime as the sign.
+// `pi.getFlag("plan")` is no source: Pi answers it only for a flag that the asking extension registered itself.
+const PLAN_CONTEXT = { role: "custom", customType: "plan-mode-context", content: "[PLAN MODE ACTIVE]", display: false }
+const USER_PROMPT = { role: "user", content: "synthetic prompt" }
+const ASSISTANT_MESSAGE = { role: "assistant", content: [] }
+const CUSTOM_MESSAGE = { role: "custom", customType: "synthetic-extension", content: "x", display: true }
+
+// `entries` is the session's plan-mode entries (an array that the test may push to), or none. The user's prompt is the input event,
+// then a run, in which the session is not idle and Pi starts with the messages of the prompt; `settle` ends the run. As in every
+// session of `fakePi`, each interactive input is answered with the assistant's message_start unless `answers` is false. Then the test
+// drives the order of Pi 1.7.0: the input, the messages of the prompt (the user's, and the context message of the shipped
+// extension while its mode is on), and then `reply`, the first assistant message.
+async function planStartSession({ entries, getFlag, answers } = {}) {
+  const { pi, emit, ctx, statuses, reply } = fakePi({ answers })
+  let idle = true
+  ctx.isIdle = () => idle
+  if (entries) {
+    ctx.sessionManager.getEntryCount = () => entries.length
+    ctx.sessionManager.getEntries = () => entries
+  }
+  if (getFlag) pi.getFlag = getFlag
+  const worker = fakeWorker({ answer: op => op === "pending" ? { messages: [message.id] } : {} })
+  const lifecycle = createAgentChat(pi, config, { ...timers, startProcess: () => worker })
+  emit("session_start", {}, ctx)
+  await flush()
+  return {
+    lifecycle, emit, ctx, statuses, reply,
+    claims: () => worker.requests.filter(row => row.op === "claim").length,
+    beats: () => worker.requests.filter(row => row.op === "heartbeat"),
+    prompt: (...messages) => {
+      emit("input", { source: "interactive" }, ctx)
+      idle = false
+      for (const next of messages) emit("message_start", { message: next })
+    },
+    settle: () => { idle = true; emit("agent_settled", { aborted: false }) },
+  }
+}
+
+// From the input event to the first message of the run the session is idle, and the sign has not come yet: the window tests after
+// the `pi.getFlag` test pin that. Here the run has started, and the mode is not known until the sign or an assistant message.
+test("Pi started with --plan: the context message of the first prompt is the sign; after that run nothing is claimed and the footer says plan mode", async () => {
+  const s = await planStartSession({ answers: false })
+  assert.equal(s.lifecycle.state(), "stopped", "before the user's first input")
+  s.prompt(USER_PROMPT)
+  assert.equal(s.lifecycle.state(), "unknown", "the run has started, and neither the sign nor an assistant message has come yet")
+  await s.lifecycle.poll()
+  assert.equal(s.claims(), 0, "a poll in the run claims nothing")
+  s.emit("message_start", { message: PLAN_CONTEXT })
+  s.settle()
+  await s.lifecycle.poll()
+  assert.equal(s.lifecycle.state(), "plan")
+  assert.equal(s.claims(), 0, "the session is idle after the run, and Plan Mode keeps it from being claimed")
+  assert.equal(s.statuses.at(-1), "Agent Chat: plan mode")
+  assert.equal(s.beats().at(-1).fields.state.plan_mode, true)
+  assert.equal(s.beats().at(-1).fields.state.native_state, "unknown")
+
+  // The control: the same prompt, run and idle session with no context message in the run is claimed for.
+  const control = await planStartSession()
+  control.prompt(USER_PROMPT)
+  control.settle()
+  await control.lifecycle.poll()
+  assert.equal(control.lifecycle.state(), null)
+  assert.equal(control.claims(), 1)
+  assert.equal(control.beats().at(-1).fields.state.plan_mode, false)
+})
+
+test("a plan-mode entry wins over the context message: the toggle and 'execute the plan' end Plan Mode, and a value that is not a boolean is unknown", async () => {
+  const entries = []
+  const s = await planStartSession({ entries })
+  s.prompt(USER_PROMPT, PLAN_CONTEXT)
+  s.settle()
+  assert.equal(s.lifecycle.state(), "plan", "no entry: the sign says planning")
+  // Both the /plan toggle and 'execute the plan' persist the new state as an entry with `enabled: false`.
+  entries.push({ type: "custom", customType: "plan-mode", data: { enabled: false } })
+  assert.equal(s.lifecycle.state(), null, "the entry says that the mode is off, and it wins")
+  await s.lifecycle.poll()
+  assert.equal(s.claims(), 1, "the session is claimed for again")
+  assert.equal(s.beats().at(-1).fields.state.plan_mode, false)
+  entries.push({ type: "custom", customType: "plan-mode", data: { enabled: "yes" } })
+  assert.equal(s.lifecycle.state(), "unknown", "an entry whose value is not a boolean is unknown, whatever the sign says")
+  entries.push({ type: "custom", customType: "plan-mode", data: { enabled: true } })
+  assert.equal(s.lifecycle.state(), "plan", "and a later toggle on is planning again")
+})
+
+test("a plan-mode entry that says off is not outweighed by a sign that came earlier, and one that says on needs no sign", async () => {
+  const off = await planStartSession({ entries: [{ type: "custom", customType: "plan-mode", data: { enabled: false } }] })
+  off.prompt(USER_PROMPT, PLAN_CONTEXT)
+  off.settle()
+  assert.equal(off.lifecycle.state(), null, "the restore of the shipped extension takes the entry over the flag")
+  const on = await planStartSession({ entries: [{ type: "custom", customType: "plan-mode", data: { enabled: true } }] })
+  on.prompt(USER_PROMPT)
+  on.settle()
+  assert.equal(on.lifecycle.state(), "plan")
+})
+
+test("the sign changes the state at an unchanged entry count: it invalidates the cached state", async () => {
+  const s = await planStartSession({ entries: [] })
+  s.emit("input", { source: "interactive" }, s.ctx)
+  assert.equal(s.lifecycle.state(), null, "cached for this entry count")
+  s.emit("message_start", { message: PLAN_CONTEXT })
+  assert.equal(s.lifecycle.state(), "plan")
+})
+
+test("the sign belongs to one session: a new session starts without it, and stopped", async () => {
+  const s = await planStartSession({ entries: [] })
+  s.prompt(USER_PROMPT, PLAN_CONTEXT)
+  s.settle()
+  assert.equal(s.lifecycle.state(), "plan")
+  s.emit("session_start", {}, s.ctx)
+  await flush()
+  assert.equal(s.lifecycle.state(), "stopped", "a new session says nothing of Plan Mode until the user types")
+  s.emit("input", { source: "interactive" }, s.ctx)
+  assert.equal(s.lifecycle.state(), null, "and the sign of the session before is not Plan Mode of this one")
+})
+
+test("only the context message of the shipped extension is a sign", async () => {
+  const s = await planStartSession({ entries: [] })
+  s.emit("input", { source: "interactive" }, s.ctx)
+  for (const event of [
+    { message: { role: "custom", customType: "plan-mode-execute", content: "x", display: true } },
+    { message: { role: "custom", customType: "plan-todo-list", content: "x", display: true } },
+    { message: { role: "custom", customType: "plan-execution-context", content: "x", display: false } },
+    { message: { role: "custom", customType: "agent-chat", content: "plan-mode-context" } },
+    { message: { role: "user", customType: "plan-mode-context", content: "x" } },
+    { message: { role: "assistant", content: [{ type: "text", text: "[PLAN MODE ACTIVE]" }] } },
+    { message: null },
+    {},
+    undefined,
+  ]) {
+    assert.doesNotThrow(() => s.emit("message_start", event))
+    assert.equal(s.lifecycle.state(), null)
+  }
+  s.emit("message_start", { message: PLAN_CONTEXT })
+  assert.equal(s.lifecycle.state(), "plan", "the context message itself is")
+})
+
+test("pi.getFlag is no source of Plan Mode: it is not asked, and an answer of true changes nothing", async () => {
+  const asked = []
+  const s = await planStartSession({ entries: [], getFlag: name => { asked.push(name); return true } })
+  s.prompt(USER_PROMPT)
+  s.settle()
+  assert.equal(s.lifecycle.state(), null)
+  await s.lifecycle.poll()
+  assert.equal(s.claims(), 1)
+  assert.deepEqual(asked, [])
+})
+
+// The window from the input event to the first message of a run. With no `plan-mode` entry and no sign, the shipped extension's mode
+// is known not to be on only once an assistant message has started in a run that a user prompt started: a run of Pi 1.7.0 emits the
+// message_start of each message that it begins with, the context message included, before that of its first assistant message (a run
+// that fails while Pi handles an earlier message ends with an assistant message whose stop reason is `error` or `aborted`, which says
+// nothing; the test of the assistant message pins it). Until then the state is unknown, which claims nothing, unless the session has
+// not started (stopped) or a plan entry says planning (plan).
+// An input that starts no run: another extension handles it, or Pi throws before the run for want of a model or credentials. The
+// lifecycle hears of neither. The session stays idle, so the mode rule alone keeps the claim back.
+test("an input that starts no run leaves the mode unknown: nothing is claimed over several polls, and a run that reaches the model ends it", async () => {
+  const s = await planStartSession({ entries: [], answers: false })
+  assert.equal(s.lifecycle.state(), "stopped", "before the user's first input")
+  s.emit("input", { source: "interactive" }, s.ctx)
+  for (let polls = 0; polls < 3; polls += 1) {
+    assert.equal(s.lifecycle.state(), "unknown", "the session is idle, and no message has said what its mode is")
+    await s.lifecycle.poll()
+  }
+  assert.equal(s.claims(), 0)
+  assert.equal(s.statuses.at(-1), "Agent Chat: paused")
+  s.prompt(USER_PROMPT) // the user types again, and this one runs
+  assert.equal(s.lifecycle.state(), "unknown", "the run has started, and the model has not answered")
+  s.reply()
+  s.settle()
+  assert.equal(s.lifecycle.state(), null)
+  await s.lifecycle.poll()
+  assert.equal(s.claims(), 1, "the assistant's message makes the mode known, and the idle session is claimed")
+  assert.equal(s.beats().at(-1).fields.state.native_state, "idle")
+  assert.equal(s.beats().at(-1).fields.state.plan_mode, false)
+})
+
+test("a start with --plan is never claimable from the input to the end of its first run, whichever message a poll falls after", async () => {
+  const s = await planStartSession({ entries: [], answers: false })
+  // The extension is on, and Pi 1.7.0 emits: the input, the user's message, the context message, the assistant's message. The
+  // double stays idle throughout (no `prompt`), so only the mode rule holds a claim back.
+  s.emit("input", { source: "interactive" }, s.ctx)
+  await s.lifecycle.poll()
+  assert.equal(s.lifecycle.state(), "unknown", "after the input")
+  s.emit("message_start", { message: USER_PROMPT })
+  await s.lifecycle.poll()
+  assert.equal(s.lifecycle.state(), "unknown", "after the user's message, before the context message")
+  s.emit("message_start", { message: PLAN_CONTEXT })
+  await s.lifecycle.poll()
+  assert.equal(s.lifecycle.state(), "plan", "after the context message")
+  s.reply()
+  await s.lifecycle.poll()
+  assert.equal(s.lifecycle.state(), "plan", "after the assistant's message: it does not end Plan Mode")
+  s.settle()
+  await s.lifecycle.poll()
+  assert.equal(s.lifecycle.state(), "plan", "after the run")
+  assert.equal(s.claims(), 0, "no poll claimed anything")
+  assert.equal(s.beats().at(-1).fields.state.plan_mode, true)
+  // The same session, with the user's second prompt: the extension is still on, so the context message comes before the reply again.
+  s.prompt(USER_PROMPT, PLAN_CONTEXT)
+  s.reply()
+  s.settle()
+  await s.lifecycle.poll()
+  assert.equal(s.lifecycle.state(), "plan")
+  assert.equal(s.claims(), 0)
+})
+
+test("only an assistant message makes the mode known, and it does so at an unchanged entry count", async () => {
+  const s = await planStartSession({ entries: [], answers: false })
+  s.emit("input", { source: "interactive" }, s.ctx)
+  s.emit("before_agent_start", { messageType: "user" }) // the run of a user prompt: the stop reason, and not the kind of run, is what the two failed ends below test
+  for (const event of [
+    { message: USER_PROMPT },
+    { message: { role: "custom", customType: "agent-chat", content: "x" } },
+    { message: { role: "custom", customType: "plan-mode-execute", content: "x", display: true } },
+    { message: { role: "toolResult", content: [] } },
+    { message: { role: "system", content: "x" } },
+    { message: { role: "assistant", content: [{ type: "text", text: "" }], stopReason: "error", errorMessage: "x" } },
+    { message: { role: "assistant", content: [{ type: "text", text: "" }], stopReason: "aborted", errorMessage: "x" } },
+    { message: null },
+    {},
+    undefined,
+  ]) {
+    assert.doesNotThrow(() => s.emit("message_start", event))
+    assert.equal(s.lifecycle.state(), "unknown")
+  }
+  s.emit("message_start", { message: { role: "assistant", content: [], stopReason: "stop" } })
+  assert.equal(s.lifecycle.state(), null, "the cached answer of the same entry count does not outlast the assistant's message")
+})
+
+// The shipped extension adds its context message only to a run that a user prompt starts: its before_agent_start handler checks the
+// message type "user". A run that a custom message starts, as an extension's message that wakes the session does, carries no context
+// message whatever the mode is, so the assistant message of such a run says nothing of the mode. The kind of run is the last
+// before_agent_start that the lifecycle saw. A run that Pi continues has none of its own: it keeps the kind of the run before it.
+test("the assistant message of a run that a custom message started says nothing of Plan Mode: a start with --plan stays unknown until a user prompt runs", async () => {
+  const s = await planStartSession({ entries: [], answers: false })
+  s.emit("before_agent_start", { messageType: "custom" })
+  s.emit("message_start", { message: CUSTOM_MESSAGE })
+  s.emit("message_start", { message: ASSISTANT_MESSAGE })
+  s.emit("agent_settled", { aborted: false })
+  assert.equal(s.lifecycle.state(), "stopped", "the user has not typed yet")
+  s.emit("input", { source: "interactive" }, s.ctx) // another extension handles it: no run follows
+  for (let polls = 0; polls < 3; polls += 1) {
+    assert.equal(s.lifecycle.state(), "unknown", "the custom run's assistant message is no answer to this prompt")
+    await s.lifecycle.poll()
+  }
+  assert.equal(s.claims(), 0, "no poll claimed anything")
+  assert.equal(s.statuses.at(-1), "Agent Chat: paused")
+  assert.equal(s.beats().at(-1).fields.state.native_state, "unknown")
+  // The user's prompt runs, and the extension, which is on, puts its context message in front of it.
+  s.prompt(USER_PROMPT, PLAN_CONTEXT)
+  s.reply()
+  s.settle()
+  assert.equal(s.lifecycle.state(), "plan")
+  await s.lifecycle.poll()
+  assert.equal(s.claims(), 0)
+  assert.equal(s.statuses.at(-1), "Agent Chat: plan mode")
+  assert.equal(s.beats().at(-1).fields.state.plan_mode, true)
+})
+
+test("a user prompt's run with no context message makes the mode known not to be on, and a custom run after a known mode changes nothing", async () => {
+  const off = await planStartSession({ entries: [], answers: false })
+  off.prompt(USER_PROMPT)
+  assert.equal(off.lifecycle.state(), "unknown", "the run has started, and the model has not answered")
+  off.reply()
+  off.settle()
+  assert.equal(off.lifecycle.state(), null)
+  await off.lifecycle.poll()
+  assert.equal(off.claims(), 1, "the idle session is claimed")
+  off.emit("before_agent_start", { messageType: "custom" })
+  off.emit("message_start", { message: CUSTOM_MESSAGE })
+  off.emit("message_start", { message: ASSISTANT_MESSAGE })
+  off.emit("agent_settled", { aborted: false })
+  assert.equal(off.lifecycle.state(), null, "a custom run does not take away what is known")
+
+  const on = await planStartSession({ entries: [], answers: false })
+  on.prompt(USER_PROMPT, PLAN_CONTEXT)
+  on.reply()
+  on.settle()
+  assert.equal(on.lifecycle.state(), "plan")
+  on.emit("before_agent_start", { messageType: "custom" })
+  on.emit("message_start", { message: CUSTOM_MESSAGE })
+  on.emit("message_start", { message: ASSISTANT_MESSAGE })
+  on.emit("agent_settled", { aborted: false })
+  assert.equal(on.lifecycle.state(), "plan", "nor does it end Plan Mode")
+  await on.lifecycle.poll()
+  assert.equal(on.claims(), 0)
+})
+
+test("a before_agent_start that does not name a user prompt does not make the mode known, a missing message type included", async () => {
+  const s = await planStartSession({ entries: [], answers: false })
+  s.emit("input", { source: "interactive" }, s.ctx)
+  for (const event of [{}, { messageType: undefined }, { messageType: null }, { messageType: "custom" }, { messageType: "User" }, { messageType: "assistant" }, null, undefined]) {
+    s.emit("before_agent_start", event)
+    s.emit("message_start", { message: ASSISTANT_MESSAGE })
+    assert.equal(s.lifecycle.state(), "unknown", `before_agent_start with ${JSON.stringify(event)}`)
+  }
+  s.reply()
+  assert.equal(s.lifecycle.state(), null, "a user prompt's run, with its message type, does")
+})
+
+test("a run that Pi continues keeps the kind of the last before_agent_start: a retry of a user prompt's run counts, and a follow-up of a custom run does not", async () => {
+  const retried = await planStartSession({ entries: [], answers: false })
+  retried.emit("input", { source: "interactive" }, retried.ctx)
+  retried.emit("before_agent_start", { messageType: "user" })
+  retried.emit("message_start", { message: USER_PROMPT })
+  retried.emit("message_start", { message: { role: "assistant", content: [], stopReason: "error", errorMessage: "x" } }) // the request fails
+  assert.equal(retried.lifecycle.state(), "unknown", "the failed end of the run says nothing")
+  retried.emit("message_start", { message: ASSISTANT_MESSAGE }) // Pi's automatic retry continues the run, and emits no before_agent_start
+  assert.equal(retried.lifecycle.state(), null, "the retry is the answer to the user's prompt")
+
+  const followed = await planStartSession({ entries: [], answers: false })
+  followed.emit("input", { source: "interactive" }, followed.ctx)
+  followed.emit("before_agent_start", { messageType: "custom" })
+  followed.emit("message_start", { message: CUSTOM_MESSAGE })
+  followed.emit("message_start", { message: ASSISTANT_MESSAGE })
+  followed.emit("message_start", { message: ASSISTANT_MESSAGE }) // a follow-up that Pi continues with, and emits no before_agent_start
+  assert.equal(followed.lifecycle.state(), "unknown", "the custom run's kind holds for what continues it")
+})
+
+test("the last before_agent_start is the one that counts: a custom run after the failed run of a user prompt takes its kind over", async () => {
+  const s = await planStartSession({ entries: [], answers: false })
+  s.emit("input", { source: "interactive" }, s.ctx)
+  s.emit("before_agent_start", { messageType: "user" })
+  s.emit("message_start", { message: { role: "assistant", content: [], stopReason: "error", errorMessage: "x" } }) // the user prompt's run failed
+  s.emit("before_agent_start", { messageType: "custom" })
+  s.emit("message_start", { message: ASSISTANT_MESSAGE })
+  assert.equal(s.lifecycle.state(), "unknown", "the custom run's assistant message is no answer to the user's prompt")
+  s.reply()
+  assert.equal(s.lifecycle.state(), null, "the next user prompt's run is")
+})
+
+test("the kind of run is recorded before the handler reads the binding: a before_agent_start that throws still records it", async () => {
+  let armed = false
+  const unstable = { ...joined, get harness() { if (armed) throw new Error("synthetic failure"); return joined.harness } }
+  const { pi, emit, ctx } = fakePi({ answers: false })
+  const lifecycle = createAgentChat(pi, config, { ...timers, startProcess: () => fakeWorker({ ready: Promise.resolve(unstable) }), now: () => 1000 })
+  emit("session_start", {}, ctx)
+  await flush()
+  emit("input", { source: "interactive" }, ctx)
+  armed = true
+  assert.throws(() => emit("before_agent_start", { messageType: "user", systemPromptOptions: { sections: {} } }), /synthetic failure/)
+  emit("message_start", { message: ASSISTANT_MESSAGE })
+  assert.equal(lifecycle.state(), null, "Pi goes on with the run when a handler throws, and the run is a user prompt's")
+})
+
+test("a plan-mode entry makes the mode known without a run, and an assistant message changes nothing that it says", async () => {
+  const off = await planStartSession({ entries: [{ type: "custom", customType: "plan-mode", data: { enabled: false } }], answers: false })
+  off.emit("input", { source: "interactive" }, off.ctx)
+  assert.equal(off.lifecycle.state(), null, "off, and no assistant message has come")
+  await off.lifecycle.poll()
+  assert.equal(off.claims(), 1)
+  const on = await planStartSession({ entries: [{ type: "custom", customType: "plan-mode", data: { enabled: true } }], answers: false })
+  assert.equal(on.lifecycle.state(), "plan", "on, before the first input")
+  on.emit("input", { source: "interactive" }, on.ctx)
+  on.reply()
+  assert.equal(on.lifecycle.state(), "plan", "an assistant message does not outweigh an entry that says on")
+  const odd = await planStartSession({ entries: [{ type: "custom", customType: "plan-mode", data: { enabled: "yes" } }], answers: false })
+  assert.equal(odd.lifecycle.state(), "unknown", "a value that is not a boolean is unknown even before the first input")
+  odd.emit("input", { source: "interactive" }, odd.ctx)
+  odd.reply()
+  assert.equal(odd.lifecycle.state(), "unknown", "nor does it make a value that is not a boolean known")
+})
+
+test("a stopped session says stopped while its mode is not known, and unknown once it is typed to again", async () => {
+  const s = await planStartSession({ entries: [], answers: false })
+  assert.equal(s.lifecycle.state(), "stopped", "before the first input")
+  s.emit("input", { source: "rpc" }, s.ctx)
+  assert.equal(s.lifecycle.state(), "stopped", "input that is not the user's keeps the stop")
+  s.emit("input", { source: "interactive" }, s.ctx)
+  assert.equal(s.lifecycle.state(), "unknown")
+  s.emit("agent_settled", { aborted: true })
+  assert.equal(s.lifecycle.state(), "stopped", "an abort stops the session again, whatever is known of its mode")
+  assert.equal(s.statuses.at(-1), "Agent Chat: stopped (type to resume)")
+})
+
+test("a reload, /new, /resume or /fork starts a runtime that does not know the mode: unknown after the next input, until its first assistant message", async () => {
+  const s = await planStartSession({ entries: [], answers: false })
+  s.prompt(USER_PROMPT)
+  s.reply()
+  s.settle()
+  assert.equal(s.lifecycle.state(), null, "a run has reached the model")
+  s.emit("session_start", {}, s.ctx) // the new runtime's extension instance hears this first
+  await flush()
+  assert.equal(s.lifecycle.state(), "stopped")
+  s.emit("input", { source: "interactive" }, s.ctx)
+  assert.equal(s.lifecycle.state(), "unknown", "the assistant message of the runtime before is no proof for this one")
+  await s.lifecycle.poll()
+  assert.equal(s.claims(), 0)
+  s.reply()
+  assert.equal(s.lifecycle.state(), null)
+  await s.lifecycle.poll()
+  assert.equal(s.claims(), 1)
+})
+
+test("a reload, /new, /resume or /fork forgets the kind of run: an assistant message with no before_agent_start of the new runtime says nothing", async () => {
+  const s = await planStartSession({ entries: [], answers: false })
+  s.prompt(USER_PROMPT)
+  s.reply()
+  s.settle()
+  assert.equal(s.lifecycle.state(), null, "a user prompt's run has reached the model")
+  s.emit("session_start", {}, s.ctx)
+  await flush()
+  s.emit("input", { source: "interactive" }, s.ctx)
+  s.emit("message_start", { message: ASSISTANT_MESSAGE }) // a run that Pi continues in this runtime, with no before_agent_start of it
+  assert.equal(s.lifecycle.state(), "unknown", "the kind of run before the new session is not this runtime's")
+  s.reply()
+  assert.equal(s.lifecycle.state(), null)
+})
+
+test("planEntries: a planning entry is plan while the mode of the shipped extension is not known, and no entry is unknown", async () => {
+  const planning = await planEntriesSession({ rows: [phase("a", null, "planning")], answers: false })
+  assert.equal(planning.lifecycle.state(), "plan", "the entry says planning: that outweighs a mode that is not known")
+  assert.equal(planning.beats().at(-1).fields.state.plan_mode, true)
+  assert.equal(planning.claims().length, 0)
+  planning.emit("session_shutdown")
+  const executing = await planEntriesSession({ rows: [phase("a", null, "executing")], answers: false })
+  assert.equal(executing.lifecycle.state(), "unknown", "an entry that does not say planning knows nothing of the mode")
+  assert.equal(executing.claims().length, 0)
+  executing.reply()
+  assert.equal(executing.lifecycle.state(), null)
+  await executing.lifecycle.poll()
+  assert.equal(executing.claims().length, 1)
+  executing.emit("session_shutdown")
 })
 
 test("an unusable title never invalidates the heartbeat", async () => {
@@ -2692,8 +3131,8 @@ function fakeTree(rows, leaf = rows.at(-1)?.id ?? null) {
   return tree
 }
 
-async function planEntriesSession({ rows = [], manager, planEntries = [PLAN_ITEM], answer } = {}) {
-  const { pi, emit, ctx, sent, statuses } = fakePi()
+async function planEntriesSession({ rows = [], manager, planEntries = [PLAN_ITEM], answer, answers } = {}) {
+  const { pi, emit, ctx, sent, statuses, reply } = fakePi({ answers })
   const tree = fakeTree(rows)
   Object.assign(ctx.sessionManager, manager ?? tree.manager)
   const worker = fakeWorker({ answer: answer ?? (op => (op === "pending" ? { messages: [message.id] } : {})) })
@@ -2706,7 +3145,7 @@ async function planEntriesSession({ rows = [], manager, planEntries = [PLAN_ITEM
   await flush()
   const beats = () => worker.requests.filter(row => row.op === "heartbeat")
   const claims = () => worker.requests.filter(row => row.op === "claim")
-  return { emit, ctx, sent, statuses, lifecycle, worker, tree, beats, claims }
+  return { emit, ctx, sent, statuses, lifecycle, worker, tree, beats, claims, reply }
 }
 
 test("planEntries: a second extension's planning entry is state plan, claims nothing and sets plan_mode", async () => {
