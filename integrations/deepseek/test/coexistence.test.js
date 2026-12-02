@@ -7,7 +7,9 @@ import { CHAT_PREFIX } from "../lib/channel.js"
 // Issue #164: another plugin steers the same DSH agent and starts its turns. The producers are independent: they share no
 // protocol and have no priority. The real lifecycle and the real native half run over a double that models one agent with two
 // producers: a steer enters the inbox, an idle agent starts a turn and claims the inbox before `steer` returns, and a running
-// one claims it at its next step. The worker double keeps the ledger's rule (agent_chat/deliveries.py).
+// one claims it at its next step. A maintenance task refuses another one, and a steer inside it wakes the agent when it ends,
+// unless the task was cancelled with the cause `disposed`.
+// The worker double keeps the ledger's rule (agent_chat/deliveries.py).
 const config = {
   chatEnabled: true, directory: "/tmp/agent-chat-state", serverOrigin: "https://chat.example",
   hostToken: "synthetic-host-token", python: "/usr/bin/python3",
@@ -16,6 +18,8 @@ const ROOM = "33333333-3333-4333-8333-333333333333"
 const HANDED = { outcome: "handed", reason: null }
 const UNCERTAIN = { outcome: "uncertain", reason: "transport_ambiguous" }
 const HANDOFF_MS = 5_000
+const POLL_MS = 2_000
+const HEARTBEAT_MS = 30_000
 const uid = number => `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`
 const flush = async () => { for (let index = 0; index < 4; index += 1) await new Promise(resolve => setImmediate(resolve)) }
 // A delivery that never settles fails its test instead of holding the run.
@@ -23,24 +27,29 @@ const test = (name, fn) => nodeTest(name, { timeout: 10_000 }, fn)
 
 // A batch is offered again only after `failed` or `deferred`, until three of its attempts count (a `busy`, `plan`, `stopped`
 // or `muted` deferral does not), never after `handed` or `uncertain`, and never while an attempt is open. `violations` lists
-// every request that breaks the rule. The backoff between attempts is not modelled. `on` runs when an operation is asked,
-// before its answer.
+// every request that breaks the rule. The backoff between attempts is not modelled. With `gated` set, nothing is offered
+// while the last heartbeat reported a state that blocks delivery, as in the core. `on` runs when an operation is asked, before
+// its answer.
 function ledger(ids, on) {
   const done = new Set()
   const violations = []
   const claims = []
   const settled = []
+  const beats = [] // the state of each heartbeat, as the package reports it to the server
   let batch = null // { ids, counted, open }: the newest batch while it can still be offered or settled
   let attempts = 0
   const offer = () => {
     if (batch) return batch.open || batch.counted >= 3 ? [] : batch.ids
     return ids.filter(id => !done.has(id))
   }
-  return {
-    violations, claims, settled,
+  const books = {
+    violations, claims, settled, beats, gated: false,
     answer(op, fields) {
       on(op)
-      if (op === "pending") return { messages: offer() }
+      if (op === "heartbeat") beats.push(fields.state)
+      const last = beats.at(-1)
+      const blocked = books.gated && (!last || last.stopped || last.plan_mode || last.native_state === "unknown")
+      if (op === "pending") return { messages: blocked ? [] : offer() }
       if (op === "claim") {
         const offered = offer()
         claims.push(fields.messages)
@@ -71,6 +80,7 @@ function ledger(ids, on) {
       return op === "status" ? { muted: false } : {}
     },
   }
+  return books
 }
 
 // A joined agent after a Web prompt, idle, with one message waiting. `on[op]` runs once, when that operation is asked.
@@ -82,9 +92,11 @@ async function session(on = {}) {
   const steered = [] // this package's steers
   const state = { plan: false, now: 1_000 }
   const timers = []
+  const intervals = [] // the lifecycle's own timers: the heartbeat and the delivery poll
   const inserted = [] // a foreign plugin's listeners on agent/inbox/inserted
   let delivery = null
   let claimed = 0
+  let task = null // the maintenance task that owns the agent: { wake, disposed }
   const agent = {
     id: "native-1", status: "idle", session: { id: "native-1", header: {} },
     inbox: {
@@ -102,14 +114,31 @@ async function session(on = {}) {
       agent.inbox.nextStep.push(message)
       delivery.onInserted(message)
       for (const fn of inserted.splice(0)) fn(message)
-      if (agent.status === "idle") { agent.status = "running"; native.step() }
+      if (task) task.wake = true
+      else if (agent.status === "idle") { agent.status = "running"; native.step() }
+    },
+    runMaintenance(job) {
+      if (task || agent.status !== "idle") throw new Error("the agent already has active work")
+      task = { wake: false, disposed: false }
+      return (async () => { try { return await job() } finally { native.endMaintenance() } })()
+    },
+    cancel(cause, { keepInbox }) {
+      assert.equal(keepInbox, true, "nothing that is parked is dropped")
+      if (task && cause.kind === "disposed") task.disposed = true
     },
   }
   const native = {
     agent,
     foreign: (extra = {}) => ({ id: `foreign-${transcript.length}`, role: "user", source: { kind: "plugin:foreign" }, content: [{ type: "text", text: "foreign" }], ...extra }),
     limit: Infinity, // how many inputs one step claims
+    // DSH's `agent.inject`: the item waits for the next step of a turn that something else starts, and nothing wakes the agent.
+    park(message) { agent.inbox.nextStep.push(message); delivery.onInserted(message) },
     start() { agent.status = "running" },
+    endMaintenance() {
+      const { wake, disposed } = task
+      task = null
+      if (wake && !disposed && agent.status === "idle" && agent.inbox.nextStep.length) { native.start(); native.step() }
+    },
     // The running agent's next step claims the inbox.
     step() {
       for (const message of agent.inbox.nextStep.splice(0, native.limit)) { claimed += 1; transcript.push(message); delivery.onClaimed(message) }
@@ -145,7 +174,8 @@ async function session(on = {}) {
   delete on.pending
   const lifecycle = createLifecycle(bus, delivery, config, {
     startProcess: () => worker, now: clock.now, random: () => 0,
-    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {}, setIntervalImpl: () => 0, clearIntervalImpl: () => {},
+    setTimeoutImpl: () => 0, clearTimeoutImpl: () => {}, setIntervalImpl: (fn, ms) => { intervals.push({ fn, ms }); return 0 },
+    clearIntervalImpl: () => {},
   })
   fire("session_start", { nativeSessionId: "native-1" })
   await flush()
@@ -154,7 +184,7 @@ async function session(on = {}) {
   fire("input", { source: "local" })
   const ours = () => transcript.filter(message => message.content[0].text.startsWith(CHAT_PREFIX) && message.source.kind === CHAT_SOURCE_KIND)
   return {
-    lifecycle, delivery, native, state, steered, books, transcript, ours,
+    lifecycle, delivery, native, state, steered, books, transcript, ours, intervals,
     advance(ms) {
       state.now += ms
       for (const timer of timers.filter(item => item.live && item.at <= state.now)) { timer.live = false; timer.fn() }
@@ -322,13 +352,88 @@ test("the foreign plugin takes this package's message out of the inbox with no e
   await s.quiet()
 })
 
-test("maintenance that another plugin runs parks the steer: it is taken back at once, deferred busy, and the batch is handed once afterwards", async () => {
+test("maintenance that another plugin runs refuses the steer: nothing enters the inbox, deferred busy, and the batch is handed once afterwards", async () => {
   const s = await session()
-  const steer = s.native.agent.steer
-  s.native.agent.steer = message => { s.native.agent.steer = steer; s.steered.push(message); s.native.agent.inbox.nextStep.push(message) } // idle still
+  let end
+  const maintenance = s.native.agent.runMaintenance(() => new Promise(resolve => { end = resolve }))
   await s.lifecycle.poll()
   assert.deepEqual(s.books.settled, [{ outcome: "deferred", reason: "busy" }])
-  assert.deepEqual(s.native.agent.inbox.nextStep, [], "nothing is left to start a run after the maintenance")
+  assert.deepEqual(s.steered, [], "nothing was steered into the task")
+  assert.deepEqual(s.native.agent.inbox.nextStep, [])
+  end()
+  await maintenance
+  assert.equal(s.native.agent.status, "idle", "no turn follows the task")
+  await s.lifecycle.poll()
+  assert.deepEqual(s.books.settled, [{ outcome: "deferred", reason: "busy" }, HANDED])
+  assert.equal(s.ours().length, 1)
+  await s.quiet()
+})
+
+// ---- DSH's own Plan Mode notice, parked while the agent is idle (#208) ------------------------------------------------------
+// DSH's plan-mode service parks it with `agent.inject` when Plan Mode is switched between turns and the last request described
+// the other mode: it waits for the next step of a turn that something else starts, and no turn starts for it. The rig's steer
+// claims every item of nextStep in order, as the first step of a DSH turn does. Nothing here is a prompt: the lifecycle's own
+// timers are the only thing that asks again.
+const LEFT = "The user switched this session back to the default mode."
+const planNotice = (id, text) => ({ id, role: "user", source: { kind: "plan-mode", form: "notice", summary: text }, content: [{ type: "text", text }] })
+const operatorPrompt = native => native.foreign({ id: "prompt-1", source: { kind: "user", rpcId: "rpc-9" } })
+const tick = async (s, ms) => { s.intervals.find(timer => timer.ms === ms).fn(); await flush() }
+
+test("another plugin removes this package's message in its inserted listener with the notice parked: deferred, no turn for the notice alone, and the batch is handed once afterwards", async () => {
+  const s = await session()
+  s.native.park(planNotice("notice-off", LEFT))
+  s.native.onInserted(own => { assert.equal(s.native.agent.inbox.remove(own.id), true) })
+  await s.lifecycle.poll()
+  assert.deepEqual(s.books.settled, [{ outcome: "deferred", reason: "stopped" }])
+  assert.equal(s.native.agent.status, "idle")
+  assert.deepEqual(s.transcript, [], "nothing ran")
+  await s.lifecycle.poll()
+  assert.deepEqual(s.books.settled, [{ outcome: "deferred", reason: "stopped" }, HANDED])
+  assert.deepEqual(s.transcript.map(message => message.id), ["notice-off", s.steered[1].id])
+  await s.quiet()
+})
+
+test("Plan Mode and then `/plan off` with the notice parked: no claim in Plan Mode, and the first poll after the next heartbeat hands the batch, with no prompt", async () => {
+  const s = await session()
+  await tick(s, HEARTBEAT_MS) // the state after the Web prompt is published
+  s.books.gated = true
+  s.state.plan = true // Plan Mode is on, and an earlier turn has already told the model
+  for (let count = 0; count < 3; count += 1) await tick(s, POLL_MS)
+  assert.deepEqual(s.books.claims, [], "the question is offered at every poll and never claimed in Plan Mode")
+  await tick(s, HEARTBEAT_MS) // the server learns of Plan Mode and offers nothing
+  s.state.plan = false // `/plan off`: the logged change, then the notice, with no input and no agent event
+  s.native.park(planNotice("notice-off", LEFT))
+  await tick(s, POLL_MS)
+  assert.deepEqual(s.steered, [], "the server still holds Plan Mode")
+  await tick(s, HEARTBEAT_MS)
+  await tick(s, POLL_MS)
+  assert.deepEqual(s.books.settled, [HANDED])
+  assert.deepEqual(s.transcript.map(message => message.id), ["notice-off", s.steered[0].id], "one step: the notice, then the message")
+  assert.deepEqual(s.native.agent.inbox.nextStep, [])
+  assert.equal(s.ours().length, 1)
+  await s.quiet()
+})
+
+test("a parked notice is reported to peers as idle, not busy; another parked item is busy, and Plan Mode is plan_mode", async () => {
+  const s = await session()
+  const beat = async () => { await tick(s, HEARTBEAT_MS); return s.books.beats.at(-1) }
+  s.native.park(planNotice("notice-off", LEFT))
+  assert.deepEqual(await beat(), { native_state: "idle", stopped: false, plan_mode: false })
+  s.native.agent.inbox.nextTurn.push(operatorPrompt(s.native))
+  assert.deepEqual(await beat(), { native_state: "busy", stopped: false, plan_mode: false })
+  s.native.agent.inbox.nextTurn.length = 0
+  s.state.plan = true
+  assert.deepEqual(await beat(), { native_state: "unknown", stopped: false, plan_mode: true })
+})
+
+test("a notice is parked and an operator prompt arrives while the claim request is out: nothing is steered into it, and the batch is handed once after its turn", async () => {
+  const s = await session({ claim: native => native.agent.inbox.nextTurn.push(operatorPrompt(native)) })
+  s.native.park(planNotice("notice-off", LEFT))
+  await s.lifecycle.poll()
+  assert.equal(s.books.claims.length, 1, "the notice alone did not hold the claim")
+  assert.deepEqual(s.steered, [], "the check right before the steer saw the prompt")
+  assert.deepEqual(s.books.settled, [{ outcome: "deferred", reason: "busy" }])
+  s.native.end()
   await s.lifecycle.poll()
   assert.deepEqual(s.books.settled, [{ outcome: "deferred", reason: "busy" }, HANDED])
   assert.equal(s.ours().length, 1)

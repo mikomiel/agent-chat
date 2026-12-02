@@ -30,6 +30,28 @@ After a successful join the adapter MUST expose `python`, `instance_file`, `room
 - **WHEN** the adapter stops, or fails terminally
 - **THEN** it withdraws the context and reports no binding
 
+### Requirement: `claude-code` and `codex` refuse a binding that they could not show
+`claude-code` and `codex` MUST NOT join for a binding that they could not show within their hook-context cap, 4,096 and 2,048 bytes. Before the first join each MUST render the longest binding its config can get and refuse to join when that exceeds the cap. A join whose worker reply gives a binding that exceeds the cap, or lacks a field of it, MUST end at once. Chat MUST then stay off with `CHAT_BINDING_TOO_LONG`, or `CHAT_PROTOCOL_INVALID` for a missing field, and the harness session MUST stay unchanged.
+
+#### Scenario: The longest binding does not fit
+- **WHEN** the interpreter path and the state directory are so long that the longest binding of the config exceeds the cap of the package, with UUID identifiers, the instance file `<boot id>.json` in the state directory and a host name of 63 characters
+- **THEN** no worker starts and no join is made
+- **AND** chat stays off with `CHAT_BINDING_TOO_LONG`, and the first hook says so once
+
+#### Scenario: A join whose own binding does not fit
+- **WHEN** the worker's join reply gives a binding that exceeds the cap, as a host name outside the core's grammar does
+- **THEN** the package stops the worker, which ends the instance, and chat stays off with `CHAT_BINDING_TOO_LONG`
+
+#### Scenario: A join that lacks a field
+- **WHEN** the worker's join reply lacks `instance_file`, `room_id`, `session_id`, `instance_id`, `host` or `harness`, or one of them is not a non-empty string
+- **THEN** the package stops the worker and chat stays off with `CHAT_PROTOCOL_INVALID`
+- **AND** a malformed success answer to the registration is no join reply: the worker reports `REQUEST_UNCERTAIN`, and the bounded rejoin applies. A refusal code that the client knows and that comes with its own HTTP status, such as `INSTANCE_LIMIT` with 429, is reported unchanged and keeps its own rule
+
+#### Scenario: A waiter when chat is refused
+- **WHEN** a `claude-code` idle-wake waiter is held while the join is open and the join gives a binding that cannot be shown, or registers after chat was refused
+- **THEN** it is answered as disabled at once
+- **AND** nothing is polled or claimed
+
 ### Requirement: The CLI reads exactly one binding file
 For every command except `produce`, the CLI MUST take its identity only from the file named by `AGENT_CHAT_INSTANCE_FILE`. It MUST NOT scan a directory, choose the latest file, register by itself, or fall back to an agent credential. The file MUST be named `<boot_id>.json`, hold exactly the keys `native_session_id`, `boot_id`, `token` and `server_origin`, and be a regular single-link file of at most 4096 bytes with mode 0600 in a real directory with mode 0700 owned by the effective user.
 
@@ -751,7 +773,7 @@ With the optional config key `planEntries`, `pi` MUST also report Plan Mode when
 #### Scenario: A configured entry says planning
 - **WHEN** the newest entry of a configured type holds a listed value, and the shipped Plan Mode entry, if there is one, can be read
 - **THEN** the state is `plan`, the heartbeat says `plan_mode` true and no claim is sent
-- **AND** this holds when another configured entry cannot be read
+- **AND** this holds when another configured entry cannot be read, and before any message has said what the shipped mode is
 
 #### Scenario: No source says planning
 - **WHEN** the shipped source says not planning, and for each configured type either no entry of that type exists or the newest entry holds a string or a boolean in its field that is not listed
@@ -768,6 +790,56 @@ With the optional config key `planEntries`, `pi` MUST also report Plan Mode when
 #### Scenario: The branch changes at an equal entry count
 - **WHEN** tree navigation makes a branch current whose newest entry of that type is not planning, the entry count is the same, and no other source says planning
 - **THEN** the next state read says not planning
+
+### Requirement: `pi` reads Plan Mode of a start with `--plan` from the context message of the shipped extension
+With no `plan-mode` entry, `pi` MUST report Plan Mode once this runtime has seen a `message_start` of a `plan-mode-context` custom message, which the Plan Mode extension shipped with Pi 1.7.0 adds before each user prompt while the mode is on. Until that message or the assistant message of a user prompt's run starts, the state MUST be `unknown`. `stopped` MUST come first only over an `unknown` that has no evidence. A `plan-mode` entry MUST win over both. A new session MUST start without them.
+
+#### Scenario: A start with `--plan`
+- **WHEN** Pi starts with `--plan`, which writes no `plan-mode` entry, and the run of the first user prompt emits the `plan-mode-context` message
+- **THEN** from then on the state is `plan`, no claim is sent and the heartbeat says `plan_mode` true
+- **AND** before that prompt the state is `stopped`, and from the input to that message it is `unknown`
+- **AND** the assistant message that follows does not end Plan Mode
+
+#### Scenario: The mode is not known yet
+- **WHEN** the user has typed, no `plan-mode` entry exists, and neither the context message nor an assistant message of a user prompt's run has started in this runtime
+- **THEN** the state is `unknown` and no claim is sent, in an idle session and in a run
+- **AND** a `message_start` of an assistant message then makes the state the one of a session whose mode is off, when the last `before_agent_start` has the `messageType` `user` and the message's stop reason is not `error` or `aborted`, as of the message that ends a failed run
+
+#### Scenario: A run that a custom message started
+- **WHEN** the last `before_agent_start` has the `messageType` `custom`, or none, and an assistant message starts
+- **THEN** the message does not make the mode known, and a session whose mode is not known stays `unknown`, also after an interactive input that starts no run
+- **AND** a mode that is known does not change: Plan Mode does not end, and a mode that is off does not become `unknown`
+- **AND** a run that Pi continues has no `before_agent_start` of its own, so its assistant message counts as that of the last run did
+
+#### Scenario: A stopped session
+- **WHEN** the session is stopped and the mode has no evidence
+- **THEN** the state is `stopped`
+- **AND** a `plan-mode` entry that says `enabled` is true makes it `plan`, and a `plan-mode` entry that cannot be read makes it `unknown`
+
+#### Scenario: An input that starts no run
+- **WHEN** another extension handles the input, or Pi throws before it starts the run
+- **THEN** the state stays `unknown` and no poll sends a claim, until an assistant message starts in a run that a user prompt started
+
+#### Scenario: An entry wins over the sign
+- **WHEN** the sign was seen and a `plan-mode` entry says `enabled` is false, as after the toggle or after the choice to execute the plan
+- **THEN** the state is not `plan`
+- **AND** an entry that says `enabled` is true needs no sign
+
+#### Scenario: The entry does not hold a boolean
+- **WHEN** the `data.enabled` of the `plan-mode` entry is not a boolean, whatever the sign says
+- **THEN** the state is `unknown` and no claim is sent
+
+#### Scenario: A new session
+- **WHEN** Pi emits `session_start` after a session that had seen the sign or an assistant message
+- **THEN** the new session has seen neither and knows no kind of run, and its state is `stopped`, and `unknown` after its next input until it sees one
+
+#### Scenario: A message that is not the context message
+- **WHEN** a message of another custom type, or a message that is not a custom message, starts
+- **THEN** it is no sign of Plan Mode
+
+#### Scenario: The flag is not read
+- **WHEN** `pi.getFlag("plan")` would answer true
+- **THEN** `pi` does not ask it and takes no state from it, because Pi 1.7.0 answers `pi.getFlag` only for a flag that the asking extension registered
 
 ### Requirement: A peer message body is framed behind a per-notice nonce
 When a harness package passes message bodies to its session, the notice MUST carry a nonce of at least 64 bits from a cryptographic generator, drawn after the claim and never derived from message data. Each message MUST be a header line, an opening marker `<<<AGENT-CHAT-BODY NONCE`, the body and a closing marker `AGENT-CHAT-BODY NONCE>>>`. Every body line MUST start with `> `, added after the cut.
@@ -856,7 +928,7 @@ The caller MUST pass `bound`, the UTF-8 bytes it may send, with its own prefix a
 - **THEN** the renderer returns nothing
 
 ### Requirement: A batch with no notice is deferred, never partly delivered
-A package MUST settle a batch for which the renderer returns nothing as `deferred` with reason `offline`, and MUST NOT send a partial or metadata notice in its place. When a notice fits only beside a binding without its receipts sentence, the package MUST send that binding with it and MUST NOT defer the batch.
+A package MUST settle a batch for which the renderer returns nothing as `deferred` with reason `offline`, and MUST NOT send a partial or metadata notice in its place. When the notice of a claimed batch fits only beside a binding without its receipts sentence, the package MUST send that binding with it and MUST NOT defer the batch. A hook that still has to show the binding MUST NOT claim a batch that is not certain to fit beside it (see the next requirement).
 
 #### Scenario: The renderer returns nothing
 - **WHEN** a claimed batch has a message that fails its pattern, or a batch that does not fit at cap 0
@@ -864,11 +936,49 @@ A package MUST settle a batch for which the renderer returns nothing as `deferre
 - **AND** it sends no text to the session
 
 #### Scenario: A batch that fits only beside the binding without the receipts sentence
-- **WHEN** `claude-code` or `codex` claims a retry batch whose notice does not fit beside the binding still to be shown, and fits beside that binding without the receipts sentence
-- **THEN** the hook carries that binding and the notice, and the batch settles `handed`
+- **WHEN** `claude-code` or `codex` claims a batch whose notice does not fit beside the binding still to be shown, and fits beside that binding without the receipts sentence
+- **THEN** the hook carries that binding and the notice, and the batch settles `handed` once the hook confirms the write
+
+### Requirement: A hook that still has to show the binding claims only a batch that is certain to fit beside it
+A `claude-code` or `codex` hook that still has to show the binding MUST check, before the claim and in both modes, that the batch is certain to fit beside it, whole or without the receipts sentence. The check MUST use the binding that is still to be shown after the last wait before the claim. When the batch is not certain to fit, the hook MUST claim nothing, settle nothing and output the binding alone, so the skipped claim spends no attempt. While the batch is still offered after that write is confirmed, the first hook that is eligible to claim MUST treat it as a hook with no binding to show does, and MUST hand it only when its notice fits. A hook with no binding to show, the idle-wake waiter and a `codex` wake MUST claim as before.
+
+#### Scenario: A batch that is not certain to fit beside the binding
+- **WHEN** a hook has a binding still to show and the candidates that it would claim are not certain to fit beside it, whole or without the receipts sentence
+- **THEN** the hook sends no claim request, settles nothing and outputs the binding alone
+- **AND** once that write is confirmed, and while the batch is still offered, the next hook that is eligible to claim handles it with no binding in front of it, and hands it only when its notice fits
+- **AND** a delivery without a hook, such as a `codex` wake, may hand the batch before that hook
+
+#### Scenario: A binding that is confirmed while a hook waits to claim
+- **WHEN** a hook arrived with the binding still to show, and another hook's write of it is confirmed while the first one waits for the candidates or for its mode read
+- **THEN** the first hook claims as a hook with no binding to show, and its output carries no binding
+
+#### Scenario: A batch is counted at its widest
+- **WHEN** a hook asks whether the candidates that it would claim are certain to fit in a bound
+- **THEN** `batchFits` in `integrations/shared/notice.js` answers: in metadata mode it renders that many rows at their widest, and in bodies mode it adds the widest frame at body cap 0 for each message to the notice lines before the first frame
+- **AND** a yes holds for any valid messages, and a no can be wrong, since the messages are not known before the claim
+
+#### Scenario: A batch on its last counted attempt
+- **WHEN** a retry batch has one counted attempt left and is not certain to fit beside the binding that a hook has to show
+- **THEN** the hook does not claim it, so the attempt is not spent
+- **AND** while the batch is still offered, the first hook that is eligible to claim after a confirmed write of the binding handles it with no binding in front of it, and hands it only when its notice fits
+
+#### Scenario: A binding write that is not confirmed
+- **WHEN** the write of the binding is not confirmed and the batch is not certain to fit beside it
+- **THEN** a later hook that still has the binding to show carries it again, and claims nothing when its candidates are not certain to fit beside it
+- **AND** a later hook whose candidates are certain to fit beside it, because the offer changed, claims them, and one whose binding another hook's write has confirmed claims as a hook with no binding to show
+- **AND** while the batch is still offered, the first hook that is eligible to claim after a confirmed write handles it with no binding in front of it
+
+#### Scenario: A session start after a confirmed binding
+- **WHEN** a session start follows a confirmed binding and the write of its own binding is not confirmed
+- **THEN** a later hook carries the binding again, and checks the fit again before a claim, unless a write by a hook that arrived after that start has confirmed it
+- **AND** a receipt for a binding sent by a hook that arrived before that start does not count, and one for a hook that arrived after it does, also while the start still waits for the join
+
+#### Scenario: A hook with no binding to show
+- **WHEN** a hook has no binding to show and a claimed batch does not render
+- **THEN** the package settles the batch as `deferred` with reason `offline`, as before
 
 ### Requirement: A package claims the longest prefix that one notice is estimated to carry
-Before the claim, the package MUST take the longest prefix of the pending candidates, and at least one, whose estimated rendering fits `bound`. The estimate MUST budget the widest header, markers and pointer for each message and 3 rendered bytes for each stored body byte, up to the body cap. It MUST claim a retry batch, or a batch for which the server reported no sizes, whole. A missing or invalid size MUST count as a full body.
+Before the claim, the package MUST take the longest prefix of the pending candidates, and at least one, whose estimated rendering fits `bound`. The estimate MUST budget the widest header, markers and pointer for each message and 3 rendered bytes for each stored body byte, up to the body cap. If it claims a retry batch, or a batch for which the server reported no sizes, it MUST claim the whole batch. A check that refuses a claim because the batch is not certain to fit takes precedence. A missing or invalid size MUST count as a full body.
 
 #### Scenario: More candidates than one notice is estimated to carry
 - **WHEN** `pending` reports more candidates, with sizes, than the estimate says fit `bound`
@@ -876,7 +986,7 @@ Before the claim, the package MUST take the longest prefix of the pending candid
 - **AND** when the selected prefix fits the estimate and every claimed body renders within 3 bytes for each stored byte, the halving step cuts none of them
 
 #### Scenario: A retry batch or a reply without sizes
-- **WHEN** `pending` marks the batch as a retry, or reports no sizes
+- **WHEN** `pending` marks the batch as a retry, or reports no sizes, and no check before the claim refuses it
 - **THEN** the package claims every candidate, because the server refuses any other set for a stored batch
 - **AND** the renderer cuts bodies as far as `bound` needs
 
@@ -912,6 +1022,11 @@ A package that shows sender receipts MUST offer them only while the session is j
 - **THEN** the package shows no receipt and no notice is output
 - **AND** the receipts stay pending on the server
 
+#### Scenario: `pi` during a compaction
+- **WHEN** Pi is not idle because it compacts, and no agent run holds an abort signal (`ctx.signal` is not an object, or cannot be read)
+- **THEN** `pi` asks for no receipts and shows none, an answer that arrives during the compaction included, because Pi would append the message at once
+- **AND** the rows stay pending, and the run that follows is offered them
+
 ### Requirement: A staged sender receipts notice is checked again when it is output
 A package that stages a receipts notice and outputs it at a later boundary MUST check it again at that boundary and MUST NOT ask the worker or the server to do so. It MUST drop the notice unless the latest worker answer's `muted` flag is `false` (a `status` answer without a boolean one makes it unknown) and the request that asked for the notice was written at most 5 seconds before. A dropped notice MUST NOT be marked, and its rows MUST be offered again.
 
@@ -932,6 +1047,27 @@ A package that stages a receipts notice and outputs it at a later boundary MUST 
 - **WHEN** `pi` reads a `receipts` answer more than 5 seconds after it wrote the request
 - **THEN** `pi` hands no notice to Pi and marks no id
 - **AND** a later poll offers the rows again
+
+### Requirement: `pi` confirms a receipts notice from the session tree
+`pi` MUST confirm a receipts notice from the session tree and MUST NOT wait for a `message_start` of it, which Pi 1.7.0 does not send for a message with `triggerTurn: false`. The notice is confirmed when a `custom_message` entry of the receipts type on the current branch holds, as its `details`, the same object that `pi` sent. `pi` MUST look before a receipts pass acts on a pending notice, and when the run settles, and MUST NOT read the session for this while no notice is pending.
+
+#### Scenario: Pi appends the notice at the end of the turn
+- **WHEN** `pi` sends a notice while a run is active, and Pi appends the entry when the turn ends
+- **THEN** the next receipts pass marks exactly the ids of the notice, once
+- **AND** no second notice shows those ids
+
+#### Scenario: The tree never holds the notice
+- **WHEN** the run settles and the tree has no entry that holds the notice's own object
+- **THEN** the notice is dropped and its ids are not marked
+- **AND** a later poll offers its rows again
+
+#### Scenario: An entry that is not the notice
+- **WHEN** the tree holds an entry of the receipts type whose `details` is an equal object that is not the notice's own, or an entry of another type or kind that holds the notice's own object, or the entry is not on the current branch
+- **THEN** none of them confirms the notice
+
+#### Scenario: The session cannot be read
+- **WHEN** the session manager throws, has no branch to read, or answers with something that is not a list
+- **THEN** nothing is confirmed, no error leaves the event handler, and the notice is dropped when the run settles
 
 ### Requirement: `deepseek` outputs a staged receipts notice only into a running turn
 `deepseek` MUST also drop a staged receipts notice at output unless its native state, read without side effect, is a running turn outside Plan Mode. A notice it drops MUST NOT be marked, and its rows MUST be offered again.
@@ -1002,12 +1138,64 @@ A package's receipts pass MUST send at most one receipts request: the mark that 
 - **AND** a later delivery is handed with no new Web prompt
 
 ### Requirement: `deepseek` counts only a running turn as busy for receipts
-`deepseek`'s native-state read for receipts MUST count the agent as busy only while its status is `running`. An idle agent whose inbox holds a parked item is busy for a delivery, which MUST still start no turn, but runs no turn and MUST NOT be asked for receipts.
+`deepseek`'s native-state read for receipts MUST count the agent as busy only while its status is `running`. An idle agent whose inbox holds a parked item other than DSH's own Plan Mode notice is busy for a delivery, which MUST still start no turn, but runs no turn and MUST NOT be asked for receipts.
 
 #### Scenario: A Web prompt parked while the agent is idle
 - **WHEN** a `deepseek` agent is idle and a Web prompt waits in its inbox, as it does while a maintenance task runs
 - **THEN** the receipts pass sends no `receipts` request and no notice is appended
 - **AND** the delivery still counts the agent as busy and starts no turn
+
+### Requirement: `deepseek` does not count DSH's own Plan Mode notice as work
+`deepseek` MUST count an idle agent outside Plan Mode as ready for a delivery when its `nextTurn` inbox is empty and its `nextStep` inbox holds nothing but DSH's own Plan Mode notices: items whose `source.kind` is `plan-mode` and whose `source.form` is `notice`. Every other item, and an item that cannot be read, MUST keep the agent busy. A refused state such as Plan Mode MUST still be answered first, and the check MUST run again right before the steer.
+
+#### Scenario: A notice parked after Plan Mode is switched
+- **WHEN** a `deepseek` agent is idle outside Plan Mode, its `nextStep` inbox holds one or more Plan Mode notices that DSH parked with `agent.inject`, and a poll finds a pending message
+- **THEN** the heartbeat reports the agent idle, not busy, while only the notices are parked
+- **AND** the package claims the batch and steers it
+- **AND** the turn that the steer starts claims the notices and the message in one step, the notices first, and the claim event of the message settles the attempt `handed`
+- **AND** no prompt is needed after Plan Mode is switched off, once a heartbeat has reported it
+
+#### Scenario: Another item is parked beside the notice
+- **WHEN** the inbox also holds an operator prompt, a `notice` item that another service parked, an item with only one of the two values, a hole, an accessor, a slot or an item that cannot be read, or any `nextTurn` item
+- **THEN** the agent is busy, and the package claims nothing and steers nothing
+- **AND** an item or a slot whose read throws makes the agent busy, not unknown, and latches nothing
+- **AND** the package reads each slot of the list by its index and as an own data property, so an iterator that leaves an item out does not make the agent ready, and no accessor is called
+
+#### Scenario: Plan Mode is on with a notice parked
+- **WHEN** the plan projection reports Plan Mode, or a selection that waits, and a notice is parked
+- **THEN** the state is `plan`, and the package claims nothing and steers nothing
+
+#### Scenario: A steer is taken back while a notice is parked
+- **WHEN** the package takes back its steer, because the steer threw or the agent did not run
+- **THEN** only the steer is removed, by its own message id, and the notice stays in the inbox
+
+### Requirement: `deepseek` steers only from DSH's true idle phase
+`deepseek` MUST make the steer of a delivery inside `agent.runMaintenance`, and MUST end that task in the same synchronous block, so that the turn of the steer starts before the call returns. An empty task MUST go first. When `runMaintenance` throws before it calls that task, the package MUST steer nothing and MUST ask for `deferred`, with reason `busy`. When it returns before it calls a task, or refuses the task of the steer, the package MUST steer nothing and MUST ask for `failed`. When the agent is still idle after the steer, the package MUST take the message back and MUST ask for `failed`. An agent that has no `runMaintenance` MUST be an agent whose state cannot be classified.
+
+#### Scenario: A maintenance task of another plugin runs
+- **WHEN** a delivery is claimed for an agent whose status reads idle while a maintenance task of another plugin owns it, with or without a Plan Mode notice parked before or after the attempt
+- **THEN** nothing enters the inbox and no wake is left to the task, so no turn runs for a parked notice alone when the task ends
+- **AND** the attempt settles `deferred`, with reason `busy`, and a later poll can hand the batch while the ledger still offers it
+
+#### Scenario: A stop, a disposal or a fence beside a steer
+- **WHEN** chat is stopped, disabled or disposed right after the package called `runMaintenance` for an idle agent
+- **THEN** the turn has already claimed the message and the notices parked before it, and the attempt settles `handed`
+
+#### Scenario: The message leaves the inbox inside the call
+- **WHEN** another plugin removes the message in its `agent/inbox/inserted` listener, with or without a discard event, or chat is stopped, disabled or disposed there, and nothing but Plan Mode notices is left in the inbox
+- **THEN** the package ends its own task with a cancel of the cause `disposed` that keeps the inbox, so no turn runs for the notices
+- **AND** a message that left with no discard event settles `uncertain`, as a removal that failed
+- **AND** when any other item is left, the package cancels nothing, and DSH runs the turn that was asked for
+- **AND** when that listener cancels the task itself with another cause before the message leaves, DSH keeps that cause and the wake, and the package does not prevent a turn for the notices
+
+#### Scenario: A harness with another timing
+- **WHEN** `runMaintenance` returns before it calls a task, or still holds the phase after the empty task
+- **THEN** the attempt settles `failed`, nothing is parked, and a task that is called later steers nothing
+
+#### Scenario: The agent is still idle after the steer
+- **WHEN** no turn started for the steer, because DSH still holds the phase of its task or another plugin's cancel dropped the wake, and nothing but Plan Mode notices is parked beside the message
+- **THEN** the package first makes a cancel of the cause `disposed` that keeps the inbox, so a task that DSH still holds leaves no turn for the notices, and then takes the message back, and the attempt settles `failed`
+- **AND** a maintenance task that another plugin starts when the message is discarded is not cancelled
 
 ### Requirement: A receipts request gives way to every other request
 A package MUST end a receipts request in flight with the worker's cancel when a heartbeat, a state report, a delivery poll or a claim falls due, MUST repeat the cancel every few milliseconds until that request answers, and MUST send no receipts request while one of them is due. A hook MUST NOT skip its claim because a receipts request is in flight. Client-side only: the first request after a cancel can wait up to 3 s for a server lock and then be refused.

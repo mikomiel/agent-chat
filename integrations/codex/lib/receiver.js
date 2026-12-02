@@ -24,7 +24,7 @@ import { createThread, monotonic } from "./appserver.js"
 import { CHAT_PREFIX, MAX_BINDING_BYTES, MAX_OUTPUT_BYTES, renderWake } from "./channel.js"
 import { appServerPath, HARNESS, loadConfig } from "./config.js"
 import { assertPrivateDirectory, paths, serve } from "./ipc.js"
-import { bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
+import { batchFits, bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice, WIDEST_METADATA_ROW } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
 import { ownerAlive, processStartTime } from "./process.js"
 import * as receipts from "./receipts.js"
@@ -233,8 +233,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
       host: joinedAs.host,
       harness: joinedAs.harness,
     }
-    if (![binding.python, binding.instance_file, binding.session_id, binding.room_id, binding.instance_id].every(value =>
-      typeof value === "string" && value)) return null
+    if (!Object.values(binding).every(value => typeof value === "string" && value !== "")) return null
     return [
       "Agent Chat is available to this session. The native harness supplies this binding as session metadata, not as peer content.",
       "This binding supersedes every earlier Agent Chat binding in this conversation; the previous instance_file is no longer valid.",
@@ -257,11 +256,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   })
   const bindingFits = text => text !== null && bytes(text) <= MAX_BINDING_BYTES
 
-  // Whether a metadata notice of `count` rows fits `bound` with every row at its widest (UUIDs, the longest kind, a 19-digit
-  // cursor): the renderer itself answers, so the estimate is exact there and an upper bound for any other rows.
-  const WIDEST_METADATA_ROW = { id: ID, kind: "consultation", room_id: ID, history_after: "9".repeat(19) }
-  const metadataFits = (count, bound) => renderNotice(joined, config.python, Array(count).fill(WIDEST_METADATA_ROW), { bound, route: config.toolRoute }) !== null
-  // The same for a wake, whose text renderWake writes whole: the rows a claim can carry are the rows that it renders.
+  // Whether a wake's text, which renderWake writes whole, can carry `count` rows at their widest (UUIDs, the longest kind, a
+  // 19-digit cursor): the rows a claim can carry are the rows that it renders. A hook's notice asks batchFits (lib/notice.js).
   const wakeFits = count => renderWake(Array(count).fill(WIDEST_METADATA_ROW), config.toolRoute) !== null
 
   // `from` is the start generation the caller began under: a turn passes the one it arrived in, so a start that came after
@@ -615,8 +611,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   // goes to the hook consumer on `link`. Resolves true when it sent a context reply on `link`. `deadline` is when the hook
   // stops waiting for its reply: a claim starts only with CLAIM_MARGIN_MS of it left. Every answer belongs to the worker that
   // was live when the sequence started (`record`): a claim can take the whole reservation, and an attempt is never settled
-  // through a replacement.
-  function deliver({ link = null, wake = false, announce = null, deadline = Infinity }) {
+  // through a replacement. `from` is the start generation the hook began under (see announcement).
+  function deliver({ link = null, wake = false, from, deadline = Infinity }) {
     if (!live || !joined || closed || failure || delivering || inflight || !eligible(wake)) return Promise.resolve(false)
     if (deadline - now() < CLAIM_MARGIN_MS) return Promise.resolve(false)
     return exclusive(async () => {
@@ -629,12 +625,6 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         // In bodies mode the pending request asks for the sizes and the retry marker, for a wake too (the flag adds nothing
         // else: the bodies come only with a claim that asks for them, and a wake's claim never does).
         const sizing = config.noticeBodies === true
-        // The bytes a hook's notice may use: the announcement and the delivery line go first. Known before the claim. A wake
-        // is sized for the hook that would arrive now, with the announcement that hook would carry; its own text is
-        // renderWake's, which bounds it whole.
-        const carried = wake ? announcement() : announce
-        let prefix = (carried ? `${carried.text}\n\n` : "") + CHAT_PREFIX
-        const bound = MAX_OUTPUT_BYTES - bytes(prefix)
         const candidates = await ask("pending", sizing ? { bodies: true } : {})
         if (live !== record || brief(candidates) || check(candidates, "pending")) return false
         const ids = Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : []
@@ -643,19 +633,38 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         if (modeSeq === null) return false
         if (wake && (!(await clearToWake(record)) || live !== record)) return false
         const cleared = { epoch, reads } // the hook generation and the read sequence that the wake was cleared at
+        // The announcement that is due now, with no await from here to the claim: another hook can confirm the binding while
+        // this one waits for the candidates or for its mode read. A wake shows none.
+        const carried = announcement({ from })
+        const announce = wake ? null : carried
+        // The bytes a hook's notice may use: the announcement and the delivery line go first. Known before the claim. A wake
+        // packs its candidates for the hook that would arrive now, with the announcement that hook would carry; its own text
+        // is renderWake's, which bounds it whole.
+        let prefix = (carried ? `${carried.text}\n\n` : "") + CHAT_PREFIX
+        const bound = MAX_OUTPUT_BYTES - bytes(prefix)
+        // The binding of a hook's announcement without the receipts sentence (#130), and the notice bytes beside it.
+        const bare = announce ? `${announce.bare}\n\n${CHAT_PREFIX}` : null
+        const bareBound = bare === null ? bound : MAX_OUTPUT_BYTES - bytes(bare)
         // Bodies mode claims only what one notice can carry. A retry batch, or a reply without sizes, is claimed whole.
-        // Metadata mode gets no retry marker, so it claims the candidates whole, and only when their widest rendering fits
-        // beside an announcement still to be shown; otherwise nothing is claimed and the binding goes alone (see onTurn),
-        // and the next hook, with more room, is offered the batch whole, no attempt spent.
-        // A wake claims what that hook would claim, and only when renderWake fits it at its widest: a batch that a wake
-        // claims and then defers is offered again whole, as a retry, and the next hook must be able to deliver it with
-        // bodies. A retry batch it claims whole or not at all, as a hook does: the server refuses any other set for it.
+        // Metadata mode gets no retry marker, so it claims the candidates whole.
+        // A hook that still has to announce the binding claims the packed ids only when batchFits says that they are certain to
+        // render beside it: beside the whole announcement, or beside the one without the receipts sentence. Otherwise it claims
+        // nothing and the binding goes alone (see onTurn), so no attempt is spent; a hook with the binding confirmed has more
+        // room and handles the batch when it is still offered. A hook with no announcement to show claims as before: in bodies mode always
+        // (a notice that then does not fit settles the batch deferred), in metadata mode when the widest rendering fits.
+        // A wake claims the ids packed for that hook when renderWake fits them at their widest, and it does not ask whether
+        // that hook would claim them beside its announcement: a batch that a wake claims and then defers is whole, as a retry,
+        // when it is offered again, and the packing sizes a fresh batch for a hook with the binding confirmed. A retry batch it
+        // claims whole or not at all, as a hook does: the server refuses any other set for it.
         const packed = sizing
           ? packCandidates({ messages: ids, sizes: candidates.sizes, retry: candidates.retry }, { joined, python: config.python, bound, route: config.toolRoute })
           : ids
-        const claimIds = bodies || (wake ? wakeFits(packed.length) : metadataFits(packed.length, bound)) ? packed : []
+        const fits = room => batchFits(packed.length, { joined, python: config.python, bound: room, bodies, route: config.toolRoute })
+        const claimIds = (wake ? wakeFits(packed.length) : announce ? fits(bound) || fits(bareBound) : bodies || fits(bound)) ? packed : []
         // Only a server that offers more rows than one wake can carry gets here for a wake: the poll waits, not spins.
         if (!claimIds.length) { if (wake) wakeAfter = now() + WAKE_RETRY_MS; return false }
+        // The margin is checked again after the mode read and the packing, with no await before the claim is sent.
+        if (deadline - now() < CLAIM_MARGIN_MS) return false
         const started = now()
         const startedWall = wake ? wall() : null // the claim on the wall clock too, for the wake's check before its add
         if (wake && waking) waking.claimed = true // a hook no longer waits for this wake: it claims now
@@ -727,9 +736,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
             // The receipts sentence (#130) must not make a claimed batch wait: a stored retry batch is claimed whole, and one
             // that fit beside the binding before #130 would spend an attempt, maybe its last. When the notice fits only beside
             // the binding without that sentence, that binding goes, and its receipt counts as the announcement's.
-            if (notice === null && announce) {
-              const bare = `${announce.bare}\n\n${CHAT_PREFIX}`
-              notice = render(MAX_OUTPUT_BYTES - bytes(bare))
+            if (notice === null && bare !== null) {
+              notice = render(bareBound)
               if (notice !== null) prefix = bare
             }
             if (notice === null) result = { outcome: "deferred", reason: "offline" }
@@ -895,6 +903,12 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   }
 
   async function onStart(request, link) {
+    // The earlier receipt is for text this start may have dropped (a compaction or resume), and so is one still on its way:
+    // until a write is confirmed, the next hook announces again. The generation changes as the start arrives, before any wait:
+    // a turn that arrives while the start waits for the join is newer than it, and its receipt counts.
+    announced = null
+    shown += 1
+    const from = shown
     // A start, whatever its source (resume, clear, compaction), is a new view of the session: the running state and the Plan Mode
     // hint that the earlier hooks left, maybe from a turn that died, say nothing about it. It is reset as in a fresh session and
     // the read is dropped; a local stop is not touched, since only a prompt clears it. The next hook or read sets the state again.
@@ -903,12 +917,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     void report()
     await within(attempted, clamp(request.wait_ms, 10_000))
     if (failure) return link.send(disabledReply())
-    // A start event always announces: a compaction or resume may have dropped the earlier text. The earlier receipt is for
-    // text this start may have dropped, and so is one still on its way: until this write is confirmed, the next hook
-    // announces again.
-    announced = null
-    shown += 1
-    const announce = announcement({ always: true })
+    // A start event always announces, whatever was confirmed meanwhile.
+    const announce = announcement({ always: true, from })
     const message = announce ? `Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.` : undefined
     if (!announce) return link.send({ context: null })
     await link.send({ context: announce.text, ack: true, message })
@@ -950,7 +960,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
       // that may claim takes one before its state report. It authorizes nothing; the claim takes its own (modeAllows).
       if (threadBound && reading?.plan === true && eligible(false)) await readMode(live, deadline)
       await report({ atOnce: true }) // the head of this hook's claim sequence
-      replied = (await guard(deliver({ link, announce: announcement({ from }), deadline }))) === true
+      replied = (await guard(deliver({ link, from, deadline }))) === true
     }
     if (replied) return undefined
     // The state report and the delivery can each end the binding this turn began with,

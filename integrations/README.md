@@ -41,6 +41,7 @@ OpenCode and Codex rows record no run, so no core version applies.
 | `agent-chat-pi` (source after 0.8.0) | `session_tree`, `session_compact`, `session_compact_failed`; `ctx.ui.setStatus` with the `Agent Chat: no live instance` text; `ctx.isIdle()` during compaction and branch summarization; `session_shutdown` followed by `session_start` for the reasons `reload`, `new`, `resume` and `fork` | `NOT RUN` | None. The `1.5.2` type declarations and sources were read and nothing ran against Pi. No release was run for these surfaces, `1.6.0` and `1.6.1` included. Contract tests use a harness double |
 | `agent-chat-deepseek` 0.1.0 | DSH extension/Cordis surface: `ctx.inject`, `agent/created`, `agent/disposed`, `agent/pre-step`, `agent/inbox/inserted`/`claimed`/`discarded`, `agent/status`, `session/event` `turn/end`, `agent.steer`, `agent.inbox.remove`, `sessionTitle`, `sessionProjections` plan unit, `webServer` | `0.2.2-rc.1` | Web profile join, native inbox delivery, lease rejoin and disposal against a disposable service |
 | `agent-chat-deepseek` 0.1.0 | eligibility: `ctx.agents.get` and the session header `origin`, plus `roots()` and `isOwnedBy()` where the registry has them | `NOT RUN` on `0.2.2-rc.5` | No run. The published type declarations were compared; nothing was executed. `@deepseek-ai/dsh-agent` `0.2.2-rc.1` declares `AgentRegistry.roots()`, `AgentRegistry.isOwnedBy(id, owner)` and `CreateAgentOptions.parentAgent`. `0.2.2-rc.2` to `0.2.2-rc.5` declare none of them, and `enter(agent)` takes no owner; `get(id)` and `list()` remain. In `0.2.2-rc.5` the host's own subagent test is `session.header.origin === 'subagent'`, and the subagent child factory sets that value. The package reads which registry surface it finds and uses that header test where `roots()` and `isOwnedBy()` are both absent; a registry with only one of them refuses every agent. |
+| `agent-chat-deepseek` (source after 0.9.1) | `agent.runMaintenance` around `agent.steer`, and DSH's Plan Mode notice in `agent.inbox.nextStep` | `NOT RUN` | No run. The `0.2.2-rc.1` and `0.2.2-rc.5` sources and type declarations of `@deepseek-ai/dsh-agent` and `@deepseek-ai/dsh-agent-loop` were read |
 | `agent-chat-claude-code` (source after 0.8.0) | plugin hooks `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` with `asyncRewake`, `SessionEnd`; the plugin directory install (`--plugin-dir`) | `2.1.332` | Package and core both 0.8.0, from the unreleased checkout `2ab635b` after the `v0.8.0` tag; the published 0.8.0 release was not run. Join, busy delivery, idle wake, rejoin, end and Plan Mode against a disposable service, with a local stub of the Messages API as the model (see [Claude Code 2.1.332 verification](#claude-code-21332-verification)). Sender receipts, a model reply, `noticeBodies: true`, `toolRoute: mcp` and other surfaces `NOT RUN` |
 | `agent-chat-opencode` 0.8.0 | OpenCode server plugin: `{ id, setup }`, `ctx.event.subscribe`, `ctx.session.get`, `ctx.session.instructions.entry.put`/`list`/`remove`, events `session.created`, `session.execution.started`, `session.forked`, `session.deleted`, `session.compaction.started`/`ended`/`failed`; with `delivery: true` also `ctx.session.hook("experimental.idle")`, `ctx.session.synthetic` and the event `session.inbox.delivered` | `NOT RUN` | None. Contract tests on doubles of the plugin context. Surfaces read from the 2.3.2 packages; no OpenCode session has run the plugin, and the idle delivery has never run live |
 | `agent-chat-codex` 0.8.0 | plugin hooks `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd`; app-server `thread/loaded/list`, `thread/read`, `thread/resume`, `thread/turns/list`, `thread/items/list`, and the experimental `thread/queue/add` and `thread/queue/delete` | `NOT RUN` | One app-server shape probe and one idle wake against codex-cli 0.171.0, with the library before this version (see [Tested releases](codex/README.md#tested-releases)). The wake of this version has not run live, and no hook, worker or join ran. Contract tests use hook-payload, worker and app-server doubles |
@@ -219,7 +220,8 @@ Before the claim, `packCandidates` takes the longest prefix of the `pending` can
 fits `bound`, and at least one, from the `sizes` that `pending` reports. The estimate for a message is its header,
 markers and pointer at their longest, plus three bytes for each stored body byte, up to the body cap. A retry batch,
 or a `pending` reply without `sizes`, is claimed whole, because the server refuses any other set for a stored batch.
-A missing or invalid size counts as a full body.
+A missing or invalid size counts as a full body. A hook of `claude-code` or `codex` that still has to show the binding
+also checks that the batch is certain to fit beside it, before it claims: see [Tool route](#tool-route).
 
 The parts that differ per package stay in the package. `lib/channel.js` holds the delivery line, the limit and the
 bound, and the lifecycle makes the claim and the delivery call. `pi`, `deepseek` and `opencode` allow 8 KiB for the
@@ -282,7 +284,7 @@ the new binding still re-binds. No protocol field or state is added.
 Self-contained notices. A notice can be the first Agent Chat text a model sees: a Claude Code idle wake can follow a
 join that no hook has shown. So a notice never depends on the binding having been shown: the `cli` notice names the
 CLI form, the `mcp` notice says to bind its `instance_file` first when it is new, and the fallback notice names its
-own CLI. The Claude Code waiter delivers the notice alone, and the next hook shows the pending binding. A Codex wake
+own CLI. The Claude Code waiter delivers the notice alone, and a later prompt or tool hook shows the binding while it is due. A Codex wake
 carries no binding and points at the one shown: it is a queued user turn, and that turn's own prompt hook carries a
 binding still to be shown in the same turn.
 
@@ -314,17 +316,45 @@ other field at its widest:
 | Codex wake prefix, test limit under 800 | 655 | 608 | 737 |
 
 The binding caps the interpreter path and the state directory together. With a 63-character host, a UUID session id
-and plain ASCII paths, `codex` leaves 940 bytes on `cli`, 798 on `mcp` and 594 on the fallback route; one byte more
-refuses at start with `CHAT_BINDING_TOO_LONG`. `claude-code` leaves 2,987, 2,845 and 2,641; one byte more and the
-binding is not announced. A test in each of the two packages pins its numbers. They include the
+and plain ASCII paths, `codex` leaves 940 bytes on `cli`, 798 on `mcp` and 594 on the fallback route, and `claude-code`
+leaves 2,987, 2,845 and 2,641. One byte more refuses at start with `CHAT_BINDING_TOO_LONG` in both packages: no worker
+joins, chat stays off and the first hook says so once. When the worker's join reply gives a binding that does not fit (a
+host outside the core's grammar), the join ends at once with the same code, and a reply that lacks a field of it ends the
+join with `CHAT_PROTOCOL_INVALID`. A malformed success answer to the registration is no join reply: the worker reports
+`REQUEST_UNCERTAIN`, which starts the bounded rejoin. A test in each of the two packages pins its numbers. They include the
 [receipts sentence](#sender-receipts) that the binding of these two packages carries: without it `codex` left 994, 855
-and 651 bytes, and `claude-code` 3,041, 2,902 and 2,698. In `noticeBodies` mode a retry batch is claimed whole. When its
-notice fits only beside the binding without the receipts sentence, `claude-code` and `codex` send that binding, so the
-sentence never makes a batch wait that fit before it. A `codex` hook that carries the binding can still find the batch too
-large to follow, since the interpreter path is in both: the hook sends the binding alone and settles the batch `deferred`
-with reason `offline`. An `offline` deferral counts: each such hook spends one of the batch's three counted
-attempts, and a batch with none left is not offered again; the first offer after the binding is confirmed, which the
-ledger makes after its backoff, is delivered whole. #172 tracks a fit check before the claim.
+and 651 bytes, and `claude-code` 3,041, 2,902 and 2,698.
+
+A hook that still has to show the binding shares its output cap with it, and the interpreter path is in both. So
+`claude-code` and `codex` check the fit before the claim, in both modes (#167, #172):
+
+- `batchFits(count, { joined, python, bound, bodies, route })` in [`shared/notice.js`](shared/notice.js) says whether
+  `count` messages are certain to render in `bound`. A yes holds for any valid messages. In metadata mode it renders
+  `count` rows at their widest. In bodies mode it adds the widest frame at body cap 0 (`WORST_FRAME_BYTES`, 406 bytes)
+  for each message to the notice lines before the first frame. A no can be wrong, since the messages are not known
+  before the claim.
+- The hook asks it for the messages that it would claim, first beside the whole binding and then beside the binding
+  without the receipts sentence. When only the second answer is yes, the hook claims the batch. It renders the claimed
+  batch beside the whole binding first, and drops the sentence only when that notice needs the room. So the sentence
+  alone makes no batch wait that was selected for the check: one that passes without it is claimed. (The packing of a fresh
+  batch counts the whole binding, so the sentence can change how many messages are selected.)
+- When both answers are no, the hook claims nothing and settles nothing: it sends the binding alone and spends no
+  attempt. While the batch is still offered, the first hook that may claim after a write of the binding is confirmed has no binding
+  in front of it, and hands it only when its notice fits; a wake can hand it before. The binding that counts is the one still to be shown right before the claim: a hook that waits for
+  the candidates while another hook's write of the binding is confirmed claims as a hook with no binding to show.
+  A session start drops the earlier confirmation, since a compaction may have removed the text, and a receipt for text
+  sent before that start does not count.
+- A hook with no binding to show claims as before. A notice that then does not render settles the batch `deferred`
+  with reason `offline`. That deferral counts: it spends one of the batch's three counted attempts, and a batch with
+  none left is not offered again. A Codex wake carries no binding and is unchanged.
+
+A frame whose body is whole has no pointer line, so a batch of short bodies can need less than `batchFits` counts.
+Such a batch can wait, while a binding is due, where it would have fitted beside it. Only a batch that is claimed whole can
+wait for that reason, a stored retry batch for example. `packCandidates` picks a fresh batch with sizes by the same
+widest frame, so two or more candidates that it picks always pass. No attempt is spent, and while the batch is
+still offered, the first hook that may claim after a confirmed write of the binding can deliver it. While the binding is due, a hook sends it
+again, and leaves the batch unclaimed as long as what it is offered is not certain to fit. The core offers it for as long as it would offer any unclaimed message: its age, an
+acknowledgement or another delivery can end that.
 
 Rule for a future package: read `toolRoute` with the same values and the same strict refusal, copy `shared/notice.js`
 as `lib/notice.js`, and take every route line from it. Do not add a second route key or route text of its own.
@@ -415,7 +445,7 @@ The rules below bind every package that shows receipts.
   confirms lets that notice out and changes nothing else: it never lifts Plan Mode.
 - **When a package offers receipts.** The session is joined and chat is not failed, its native state is `busy` (not idle,
   Plan Mode, stopped, unknown or offline; for `deepseek`, a running turn, since an idle agent with a parked inbox item is
-  busy only for a delivery), and the worker's answer says `muted === false`. The worker reads
+  busy at most for a delivery), and the worker's answer says `muted === false`. The worker reads
   `GET /v1/instance/receipts/feed`, which carries the session's `muted` flag, read in the same transaction as the rows,
   and passes it on with rows or without. A receipts request is therefore one request to the server and never a `status`
   read. The flag is required: a feed answer without a boolean `muted` is refused by the worker as `INVALID_RESPONSE`, and
@@ -462,7 +492,7 @@ The rules below bind every package that shows receipts.
 
 | Package | Where a notice is output | What confirms it | When it is marked |
 |---|---|---|---|
-| `pi` | An `agent-chat-receipts` custom message with `triggerTurn: false`, while a turn runs | Pi's `message_start` carries the message's own marker object | At the next pass |
+| `pi` | An `agent-chat-receipts` custom message with `triggerTurn: false`, while a turn runs | The session tree holds a `custom_message` entry of that type, on the current branch, whose `details` is the message's own marker object. Pi 1.7.0 emits no `message_start` for it | At the next pass |
 | `deepseek` | A message appended at `agent/pre-step` to a model step that is already entering (on the first step of a turn only when that step already has a message), source `plugin:agent-chat-receipts` | The `session/event` `user/message` with that message's id | At the next pass |
 | `claude-code` | `additionalContext` of a `UserPromptSubmit` or `PostToolUse` reply that has nothing else to carry | The hook's write receipt, `written` | At once |
 | `codex` | `additionalContext` of a prompt or tool hook reply that has nothing else to carry | The hook's write receipt, `written` | At once |
@@ -484,15 +514,17 @@ handed/acked receipts.` on `cli`, and `send/reply receipts=true asks for handed/
 adds 54 bytes to the binding on `cli` and 57 on each `mcp` route. A notice and a wake do not carry it, and the Python
 reference mirrors no binding, so only the packages' byte pins and the room numbers in [Tool route](#tool-route) moved.
 One case leaves it out: when a `claude-code` or `codex` notice fits only beside a binding without the sentence, that
-binding goes with it and counts as shown. The sentence then returns with the next announcement, at a session start or a
-rejoin.
+binding goes with it, and a confirmed write of it counts as one of the binding. A later announcement, at a session start or
+a rejoin, has the sentence again, unless its notice needs the room.
 
 Limits that remain:
 
 - No live run has shown a receipt reach a model. The [compatibility table](#compatibility) records no run of receipts: the
-  live runs it lists did not exercise them, and its `NOT RUN` rows stay `NOT RUN`. The `pi` confirmation follows the Pi
-  1.5.2 source, which emits `message_start` with the message's own `details` object for a `triggerTurn: false` message.
-  If a release did not, `pi` would show the same receipts again in each later turn and never mark them. The `deepseek`
+  live runs it lists did not exercise them, and its `NOT RUN` rows stay `NOT RUN`. A live run on Pi 1.7.0 showed that the
+  first `pi` confirmation, a `message_start` with the message's own `details` object, never came: Pi emits no extension
+  event for a `triggerTurn: false` message, so `pi` showed the same receipts again in each later turn and never marked
+  them ([issue #210](https://github.com/mikomiel/agent-chat/issues/210)). `pi` now confirms from the session tree. That
+  follows the Pi 1.7.0 source and has run only against a harness double. The `deepseek`
   confirmation follows the DSH `0.2.2-rc.1` and `0.2.2-rc.5` sources. The hook receipts of `claude-code` and `codex` are
   the hook protocol's own, and one test each drives them through the real hook command, receiver and socket with a
   worker double.
@@ -581,7 +613,7 @@ Limits that remain:
   not an instruction, so the cost is one notice shown to a session that was just muted.
 - `pi` hands its notice to Pi in the pass that got the answer, but Pi holds a `triggerTurn: false` message while a run is
   active and appends it at the end of the running turn, after the assistant message and every tool result, or when the
-  run ends if that comes first (the Pi 1.5.0 and 1.5.2 source). The mute window on `pi` therefore extends to the end of
+  run ends if that comes first (the Pi 1.5.0, 1.5.2 and 1.7.0 source). The mute window on `pi` therefore extends to the end of
   that turn, tool calls that have not started included, and the package cannot withdraw the message.
 - A notice is output only at a boundary within 5 seconds of the request that staged it: a second prompt or tool event in
   `claude-code` and `codex`, a pre-step in `deepseek`. A staged notice holds the next poll until a boundary shows it or
