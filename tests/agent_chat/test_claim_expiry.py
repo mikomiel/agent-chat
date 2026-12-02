@@ -153,7 +153,7 @@ def test_a_response_without_a_valid_server_time_leaves_the_samples_unchanged(pee
     assert peer.expiry() is None
 
 
-def test_a_sample_makes_the_claim_say_when_its_client_stops_waiting_and_no_other_request_says_it(peer):
+def test_a_sample_makes_the_claim_say_when_its_client_may_first_stop_waiting_and_no_other_request_says_it(peer):
     peer.stamp = "1700000000000"
     Client(peer.origin, TOKEN).request("GET", "/v1/instance/status")
     (sample,) = client_module._clock_samples[peer.origin]
@@ -288,28 +288,30 @@ def test_more_than_sixty_four_origins_keep_the_ones_with_the_newest_samples():
     assert set(client_module._clock_samples) == {origins[0], *origins[3:66]}
 
 
-def test_two_overlapping_writers_each_leave_their_sample(monkeypatch):
-    """A writer overtaken after it read the store must not replace the store with one that lacks the other's sample.
+def test_a_writer_that_waits_for_the_lock_builds_on_the_store_that_it_finds_then(monkeypatch):
+    """Another writer holds the lock and publishes its sample while this one waits: neither sample is lost.
 
-    The first writer stops while it builds its sample, which is after it read the store, and starts the second writer.
-    A writer that nothing holds up is done within the wait; one that waits for the first writer is not.
+    The other writer publishes only once this one has asked for the lock, so a writer that reads the store before it
+    asks for the lock always fails, and so does one without the lock. The timeouts only fail the test.
     """
     first, second = "http://127.0.0.1:8080", "http://127.0.0.1:8081"
-    other = threading.Thread(target=client_module._record_sample, args=(second, "6", 2.0, 3.0), daemon=True)
-    stopped: list[bool] = []
+    lock, asked = client_module._clock_lock, threading.Event()
 
-    def stopping(*args: Any) -> ClockSample:
-        if not stopped:  # only the first writer's sample, not the second writer's
-            stopped.append(True)
-            other.start()
-            other.join(timeout=0.2)
-        return ClockSample(*args)
+    class Asked:
+        def __enter__(self) -> None:
+            asked.set()
+            lock.acquire()
 
-    monkeypatch.setattr(client_module, "ClockSample", stopping)
-    client_module._record_sample(first, "5", 0.0, 1.0)
-    assert stopped, "the first writer never built its sample"
-    other.join(timeout=10)
-    assert not other.is_alive()
+        def __exit__(self, *_error: object) -> None:
+            lock.release()
+
+    monkeypatch.setattr(client_module, "_clock_lock", Asked())
+    writer = threading.Thread(target=client_module._record_sample, args=(first, "5", 0.0, 1.0), daemon=True)
+    with lock:
+        writer.start()
+        assert asked.wait(timeout=10)
+        client_module._clock_samples = {second: (ClockSample(6, 2.0, 3.0),)}  # the other writer's store
+    writer.join(timeout=10)
     store = client_module._clock_samples
     assert {origin: [sample.server_ms for sample in samples] for origin, samples in store.items()} == {
         first: [5],
