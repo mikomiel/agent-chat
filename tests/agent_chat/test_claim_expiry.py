@@ -1,9 +1,9 @@
 """Issue #177: a claim carries the moment its caller stops waiting, and the service records nothing after it.
 
 A proxy can hold a valid claim until the client has given it up and forward it while the binding is still live. The
-service then accepted it with a fresh budget. Now every response carries `Agent-Chat-Server-Time`, the client keeps
-samples of that clock, and a claim sends `Agent-Chat-Expires-At` on it: the moment the client stops waiting. The
-service takes the earlier of its own budget and that moment.
+service then accepted it with a fresh budget. Now every response of the application carries `Agent-Chat-Server-Time`,
+the client keeps samples of that clock, and a claim sends `Agent-Chat-Expires-At` on it: the moment the client stops
+waiting. The service takes the earlier of its own budget and that moment.
 
 The unit tests at the top need no database. The others run against a real PostgreSQL, and the last one puts a real
 instance worker behind a proxy in front of the real service.
@@ -239,6 +239,54 @@ def test_the_shortest_round_trip_survives_many_later_samples(monkeypatch):
     assert server_time_at(origin, 350.0) == 10_000_000 + 249_950
 
 
+def test_recording_replaces_the_store_and_never_changes_the_one_it_replaces():
+    """A reader that took the store sees the old samples or the new ones, never a mix: no write happens in place."""
+    origin = "http://127.0.0.1:8080"
+    client_module._record_sample(origin, "5", 0.0, 1.0)
+    taken = client_module._clock_samples
+    content = dict(taken)
+    client_module._record_sample(origin, "6", 2.0, 3.5)
+    client_module._record_sample("http://127.0.0.1:8081", "7", 4.0, 4.5)
+    assert client_module._clock_samples is not taken
+    assert taken == content
+
+
+def test_a_new_sample_drops_the_aged_out_samples_of_every_origin_and_an_origin_left_with_none():
+    """Only a sample of the same origin used to prune the store, so a quiet origin stayed for the whole process."""
+    quiet, mixed, busy = (f"http://127.0.0.1:{port}" for port in (8080, 8081, 8082))
+    client_module._record_sample(quiet, "5", 99.0, 100.0)
+    client_module._record_sample(mixed, "6", 99.0, 100.0)
+    client_module._record_sample(mixed, "7", 299.0, 301.0)  # a longer round trip, so the first stays beside it
+    client_module._record_sample(busy, "8", 399.0, 400.0)  # exactly 300 s after the first samples: they still count
+    assert set(client_module._clock_samples) == {quiet, mixed, busy}
+    assert [sample.server_ms for sample in client_module._clock_samples[mixed]] == [6, 7]
+    client_module._record_sample(busy, "9", 400.0, 400.5)  # 300.5 s after them: they are past the window
+    assert set(client_module._clock_samples) == {mixed, busy}
+    assert [sample.server_ms for sample in client_module._clock_samples[mixed]] == [7]
+
+
+def test_strictly_increasing_round_trips_keep_the_sixteen_newest_samples():
+    """Each round trip is longer than the one before, so the round-trip rule drops nothing: only the cap can."""
+    origin = "http://127.0.0.1:8080"
+    for index in range(40):
+        client_module._record_sample(origin, str(1000 + index), float(index), index + 0.1 + index * 0.001)
+        assert len(client_module._clock_samples[origin]) <= 16
+    assert [sample.server_ms for sample in client_module._clock_samples[origin]] == list(range(1024, 1040))
+
+
+def test_more_than_sixty_four_origins_keep_the_ones_with_the_newest_samples():
+    """The cap goes by recency, not by first sight: an origin that records again stays, a quieter one goes."""
+    origins = [f"http://127.0.0.1:{9000 + index}" for index in range(66)]
+    for index in range(64):
+        client_module._record_sample(origins[index], str(index), float(index), index + 0.5)
+    assert set(client_module._clock_samples) == set(origins[:64])
+    client_module._record_sample(origins[0], "100", 64.0, 64.5)  # the first origin now has the newest sample of all
+    client_module._record_sample(origins[64], "64", 65.0, 65.5)  # a 65th origin: the one that is quietest goes
+    assert set(client_module._clock_samples) == {origins[0], *origins[2:65]}
+    client_module._record_sample(origins[65], "65", 66.0, 66.5)
+    assert set(client_module._clock_samples) == {origins[0], *origins[3:66]}
+
+
 def test_the_estimate_is_never_later_than_the_server_clock_in_a_scripted_sequence(monkeypatch):
     """A server whose clock is ahead of the client's by an offset, and requests with random one-way delays.
 
@@ -271,7 +319,7 @@ def test_the_estimate_is_never_later_than_the_server_clock_in_a_scripted_sequenc
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# The service: its clock on every response, and the caller's expiry on the claim.
+# The service: its clock on every response of the application, and the caller's expiry on the claim.
 # ---------------------------------------------------------------------------------------------------------------
 
 
@@ -604,6 +652,8 @@ def test_a_claim_a_proxy_forwards_after_the_worker_gave_it_up_records_nothing_an
             # The binding is still live when the proxy forwards the claim.
             live = db.execute("SELECT ended_at FROM agent_chat.instances WHERE id = %s", (joined["instance_id"],))
             assert live.fetchone()["ended_at"] is None
+            # `all` of an empty list is true: without a held claim the wait and the loop below would prove nothing.
+            assert proxy.claims
             with proxy.forwarded:
                 proxy.release_claims.set()
                 assert proxy.forwarded.wait_for(lambda: all(c.status is not None for c in proxy.claims), 30)

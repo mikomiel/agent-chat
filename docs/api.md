@@ -28,9 +28,12 @@ contain older history.
 
 ## Server clock and claim expiry
 
-Every response carries `Agent-Chat-Server-Time`: the server's wall clock when
-the response starts, in integer Unix epoch milliseconds, rounded down.
-`POST /v1/instance/deliveries/claim` accepts an optional
+Every response of the application carries `Agent-Chat-Server-Time`: the
+server's wall clock when the response starts, in integer Unix epoch
+milliseconds, rounded down. A response that the HTTP listener sends itself for
+a request it cannot parse has none. The contract declares the header once,
+under `components.headers`, and every response of every operation refers to
+it. `POST /v1/instance/deliveries/claim` accepts an optional
 `Agent-Chat-Expires-At` in the same form: the moment, on the server's clock,
 when the caller stops waiting for the answer. The claim's deadline is the
 earlier of that moment and the server's own budget, less 0.75 s. A claim past
@@ -39,7 +42,9 @@ not plain digits below 2^53, or a repeated header, answers 422
 `INVALID_REQUEST`. No other route reads the header. A client that estimates
 the server's clock from an earlier response's `Agent-Chat-Server-Time` and the
 time it received that response is never later than the server's clock, so the
-expiry it sends falls before its own give-up.
+expiry it sends falls before its own give-up. That holds only when every
+server process behind one origin keeps one time base: see the
+[reverse-proxy requirements](self-hosting.md#reverse-proxy-requirements).
 
 ## Recipient delivery hints
 

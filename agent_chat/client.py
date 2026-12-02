@@ -331,6 +331,10 @@ class _DeadlineWatchdog:
 _EXPIRING = ("POST", "/v1/instance/deliveries/claim")
 #: Seconds a clock sample stays in use after its response came.
 SAMPLE_SECONDS = 300.0
+#: The most samples kept for one server origin, and the most origins kept. The store cannot grow with the number of
+#: requests, nor with the number of servers that one process talks to.
+MAX_SAMPLES = 16
+MAX_ORIGINS = 64
 
 
 @dataclass(frozen=True)
@@ -342,17 +346,30 @@ class ClockSample:
     received: float  # once the status line and headers were read
 
 
-#: Samples per server origin, kept for the whole process: every request makes a new `Client`.
+#: The clock samples of each server origin, kept for the whole process: every request makes a new `Client`. Only
+#: `_record_sample` writes it, and it never changes the dict it finds: it builds a new one and replaces this name in
+#: one assignment. A reader takes the name once, so it sees the old samples or the new ones, never a mix. Two writers
+#: that race can lose a sample, which costs only tightness: every sample gives an estimate at or before the server's
+#: clock, so any sample that stays is safe to use.
 _clock_samples: dict[str, tuple[ClockSample, ...]] = {}
 
 
 def _record_sample(origin: str, header: str | None, sent: float, received: float) -> None:
     """Keep a sample of a response that carries a valid server time; ignore an absent or malformed one.
 
-    An older sample whose round trip is not shorter than the new one's is dropped: it leaves the window first and is no
-    closer, so it would never be chosen again. That keeps the store small without losing the best sample. Each call
-    stores a new tuple, so a reader on another thread sees the old samples or the new ones, never a mix.
+    The new store holds what a later estimate can still use, counted from this response's receipt:
+
+    - A sample of any origin received more than `SAMPLE_SECONDS` ago is dropped, and so is an origin left with none.
+    - An older sample of this origin whose round trip is not shorter than the new one's is dropped: it leaves the
+      window first and is no closer, so it would not be chosen over the new one.
+    - At most the `MAX_SAMPLES` newest samples of an origin, and the `MAX_ORIGINS` origins whose newest samples are
+      the newest, are kept. The round trips of an origin's kept samples rise from the oldest to the newest, so a cap
+      drops the shortest one first. That is safe, because every sample's estimate is at or before the server's clock:
+      the estimate then comes from a longer round trip, and is earlier by up to the difference.
+
+    The store is replaced, not changed: see `_clock_samples`.
     """
+    global _clock_samples
     if header is None:
         return
     try:
@@ -360,22 +377,29 @@ def _record_sample(origin: str, header: str | None, sent: float, received: float
     except ValueError:
         return
     trip = received - sent
-    kept = tuple(
-        sample
-        for sample in _clock_samples.get(origin, ())
-        if received - sample.received <= SAMPLE_SECONDS and sample.received - sample.sent < trip
-    )
-    _clock_samples[origin] = (*kept, ClockSample(server_ms, sent, received))
+    kept: dict[str, tuple[ClockSample, ...]] = {}
+    for name, samples in _clock_samples.items():
+        fresh = tuple(sample for sample in samples if received - sample.received <= SAMPLE_SECONDS)
+        if name == origin:
+            fresh = tuple(sample for sample in fresh if sample.received - sample.sent < trip)
+        if fresh:
+            kept[name] = fresh
+    kept[origin] = (*kept.get(origin, ()), ClockSample(server_ms, sent, received))[-MAX_SAMPLES:]
+    if len(kept) > MAX_ORIGINS:
+        by_newest = sorted(kept.items(), key=lambda item: item[1][-1].received)
+        kept = dict(by_newest[-MAX_ORIGINS:])
+    _clock_samples = kept
 
 
 def server_time_at(origin: str, moment: float) -> int | None:
     """The server's clock, in epoch milliseconds, at the monotonic `moment`; None without a sample.
 
-    The estimate uses the sample with the shortest round trip among those received in the last `SAMPLE_SECONDS`.
-    The server read its clock at some point between the sample's send and its receipt, and the estimate counts from
-    the receipt, so it lacks the response's one-way delay and is never later than the server's clock: a deadline
-    written with it falls before the client's true one. A step of the server's wall clock after the sample is not
-    seen; a step backwards loosens the bound by the size of the step.
+    The estimate uses the sample with the shortest round trip among the kept ones received in the last
+    `SAMPLE_SECONDS`. The server read its clock at some point between the sample's send and its receipt, and the
+    estimate counts from the receipt, so it lacks the response's one-way delay and is never later than the server's
+    clock: a deadline written with it falls before the client's true one. A step of the server's wall clock after the
+    sample is not seen; a step backwards loosens the bound by the size of the step. So does a server process whose
+    clock runs behind that of the process that gave the sample, when several answer behind one origin.
     """
     now = time.monotonic()
     fresh = [sample for sample in _clock_samples.get(origin, ()) if now - sample.received <= SAMPLE_SECONDS]

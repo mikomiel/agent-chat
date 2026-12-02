@@ -25,9 +25,11 @@ SECURITY_HEADERS = {
 
 
 def response_headers() -> dict[str, str]:
-    """The headers every response carries: `SECURITY_HEADERS`, and the server's wall clock now, in whole epoch
-    milliseconds rounded down. A client reads the clock to state, on it, when it stops waiting for a claim (#177).
-    Rounding down keeps the value at or before the true time, which keeps the client's estimate early.
+    """The headers every response of the application carries: `SECURITY_HEADERS`, and the server's wall clock now, in
+    whole epoch milliseconds rounded down. A response that the HTTP listener sends itself, for a request it cannot
+    parse, never reaches the application and has none of them. A client reads the clock to state, on it, when it stops
+    waiting for a claim (#177). Rounding down keeps the value at or before the true time, which keeps the client's
+    estimate early.
     """
     return {**SECURITY_HEADERS, SERVER_TIME_HEADER.lower(): str(time.time_ns() // 1_000_000)}
 

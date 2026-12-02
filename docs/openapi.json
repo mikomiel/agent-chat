@@ -1,5 +1,15 @@
 {
   "components": {
+    "headers": {
+      "Agent-Chat-Server-Time": {
+        "description": "The server's wall clock when the application starts the response, in integer Unix epoch milliseconds, rounded down. Every response of the application carries it once, errors included; a response that the HTTP listener sends itself for a request it cannot parse has none. A claim's Agent-Chat-Expires-At is read on this clock.",
+        "required": true,
+        "schema": {
+          "pattern": "^[0-9]{1,16}$",
+          "type": "string"
+        }
+      }
+    },
     "schemas": {
       "DeliveryClaim": {
         "additionalProperties": false,
@@ -1000,7 +1010,12 @@
                 }
               }
             },
-            "description": "Server-Sent Events stream. A normal lifetime close may reconnect with the last event id; Last-Event-ID takes precedence over after. If a control event reports ROOM_SCOPE_CHANGED, do not resume at the old cursor: resynchronize room access and replay from the retained floor. The id-less control frame is {\"error\":{\"code\":\"CODE\"}} and has no message field."
+            "description": "Server-Sent Events stream. A normal lifetime close may reconnect with the last event id; Last-Event-ID takes precedence over after. If a control event reports ROOM_SCOPE_CHANGED, do not resume at the old cursor: resynchronize room access and replay from the retained floor. The id-less control frame is {\"error\":{\"code\":\"CODE\"}} and has no message field.",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1010,7 +1025,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -1020,7 +1040,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -1030,7 +1055,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -1040,7 +1070,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -1050,7 +1085,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -1060,7 +1100,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -1070,7 +1115,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -1080,7 +1130,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -1135,7 +1190,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1145,7 +1205,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -1155,7 +1220,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -1165,7 +1235,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -1175,7 +1250,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -1185,7 +1265,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -1195,7 +1280,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -1205,7 +1295,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -1215,7 +1310,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -1238,7 +1338,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1248,7 +1353,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -1258,7 +1368,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -1268,7 +1383,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -1278,7 +1398,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -1288,7 +1413,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -1298,7 +1428,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -1308,7 +1443,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -1318,7 +1458,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -1435,7 +1580,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1445,7 +1595,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -1455,7 +1610,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -1465,7 +1625,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -1475,7 +1640,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -1485,7 +1655,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -1495,7 +1670,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -1505,7 +1685,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -1515,7 +1700,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -1548,7 +1738,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1558,7 +1753,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -1568,7 +1768,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -1578,7 +1783,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -1588,7 +1798,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -1598,7 +1813,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -1608,7 +1828,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -1618,7 +1843,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -1628,7 +1858,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -1661,7 +1896,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1671,7 +1911,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -1681,7 +1926,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -1691,7 +1941,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -1701,7 +1956,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -1711,7 +1971,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -1721,7 +1986,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -1731,7 +2001,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -1741,7 +2016,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -1774,7 +2054,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1784,7 +2069,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -1794,7 +2084,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -1804,7 +2099,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -1814,7 +2114,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -1824,7 +2129,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -1834,7 +2144,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -1844,7 +2159,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -1854,7 +2174,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -1877,7 +2202,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1887,7 +2217,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -1897,7 +2232,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -1907,7 +2247,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -1917,7 +2262,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -1927,7 +2277,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -1937,7 +2292,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -1947,7 +2307,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -1957,7 +2322,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -1990,7 +2360,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -2000,7 +2375,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -2010,7 +2390,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -2020,7 +2405,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -2030,7 +2420,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -2040,7 +2435,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -2050,7 +2450,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -2060,7 +2465,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -2070,7 +2480,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -2093,7 +2508,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -2103,7 +2523,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -2113,7 +2538,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -2123,7 +2553,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -2133,7 +2568,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -2143,7 +2583,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -2153,7 +2598,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -2163,7 +2613,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -2173,7 +2628,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -2206,7 +2666,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -2216,7 +2681,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -2226,7 +2696,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -2236,7 +2711,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -2246,7 +2726,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -2256,7 +2741,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -2266,7 +2756,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -2276,7 +2771,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -2286,7 +2786,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -2309,7 +2814,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -2319,7 +2829,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -2329,7 +2844,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -2339,7 +2859,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -2349,7 +2874,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -2359,7 +2889,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -2369,7 +2904,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -2379,7 +2919,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -2389,7 +2934,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -2422,7 +2972,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -2432,7 +2987,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -2442,7 +3002,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -2452,7 +3017,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -2462,7 +3032,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -2472,7 +3047,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -2482,7 +3062,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -2492,7 +3077,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -2502,7 +3092,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -2547,7 +3142,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -2557,7 +3157,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -2567,7 +3172,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -2577,7 +3187,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -2587,7 +3202,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -2597,7 +3217,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -2607,7 +3232,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -2617,7 +3247,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -2627,7 +3262,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -2682,7 +3322,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -2692,7 +3337,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -2702,7 +3352,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -2712,7 +3367,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -2722,7 +3382,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -2732,7 +3397,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -2742,7 +3412,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -2752,7 +3427,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -2762,7 +3442,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -2785,7 +3470,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -2795,7 +3485,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -2805,7 +3500,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -2815,7 +3515,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -2825,7 +3530,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -2835,7 +3545,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -2845,7 +3560,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -2855,7 +3575,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -2865,7 +3590,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -3004,7 +3734,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -3014,7 +3749,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -3024,7 +3764,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -3034,7 +3779,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -3044,7 +3794,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -3054,7 +3809,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -3064,7 +3824,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -3074,7 +3839,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -3084,7 +3854,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -3229,7 +4004,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -3239,7 +4019,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -3249,7 +4034,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -3259,7 +4049,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -3269,7 +4064,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -3279,7 +4079,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -3289,7 +4094,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -3299,7 +4109,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -3309,7 +4124,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -3501,7 +4321,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -3511,7 +4336,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -3521,7 +4351,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -3531,7 +4366,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -3541,7 +4381,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -3551,7 +4396,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -3561,7 +4411,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -3571,7 +4426,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -3581,7 +4441,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -3662,7 +4527,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -3672,7 +4542,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -3682,7 +4557,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -3692,7 +4572,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -3702,7 +4587,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -3712,7 +4602,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -3722,7 +4617,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -3732,7 +4632,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -3742,7 +4647,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -3775,7 +4685,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -3785,7 +4700,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -3795,7 +4715,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -3805,7 +4730,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -3815,7 +4745,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -3825,7 +4760,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -3835,7 +4775,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -3845,7 +4790,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -3855,7 +4805,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -3900,7 +4855,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -3910,7 +4870,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -3920,7 +4885,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -3930,7 +4900,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -3940,7 +4915,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -3950,7 +4930,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -3960,7 +4945,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -3970,7 +4960,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -3980,7 +4975,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [
@@ -4025,7 +5025,12 @@
                 }
               }
             },
-            "description": "Successful response"
+            "description": "Successful response",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "401": {
             "content": {
@@ -4035,7 +5040,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "403": {
             "content": {
@@ -4045,7 +5055,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "409": {
             "content": {
@@ -4055,7 +5070,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "410": {
             "content": {
@@ -4065,7 +5085,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "422": {
             "content": {
@@ -4075,7 +5100,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "429": {
             "content": {
@@ -4085,7 +5115,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "503": {
             "content": {
@@ -4095,7 +5130,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           },
           "default": {
             "content": {
@@ -4105,7 +5145,12 @@
                 }
               }
             },
-            "description": "Stable Agent Chat refusal envelope"
+            "description": "Stable Agent Chat refusal envelope",
+            "headers": {
+              "Agent-Chat-Server-Time": {
+                "$ref": "#/components/headers/Agent-Chat-Server-Time"
+              }
+            }
           }
         },
         "security": [

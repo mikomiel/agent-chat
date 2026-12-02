@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from .api import create_app
-from .protocol import EXPIRES_HEADER
+from .protocol import EXPIRES_HEADER, SERVER_TIME_HEADER
 
 CONTRACT_VERSION = "1.0.0"
+#: Integer Unix epoch milliseconds as ASCII digits: the form of `Agent-Chat-Server-Time` and `Agent-Chat-Expires-At`.
+EPOCH_MS_PATTERN = "^[0-9]{1,16}$"
 
 INCLUDED_PREFIXES = (
     "/v1/sessions",
@@ -56,6 +58,17 @@ def build_openapi() -> dict:
     }
     object_schema = {"type": "object", "additionalProperties": True}
     components = spec.setdefault("components", {})
+    components.setdefault("headers", {})[SERVER_TIME_HEADER] = {
+        "description": (
+            "The server's wall clock when the application starts the response, in integer Unix epoch milliseconds, "
+            "rounded down. Every response of the application carries it once, errors included; a response that the "
+            "HTTP listener sends itself for a request it cannot parse has none. A claim's Agent-Chat-Expires-At is "
+            "read on this clock."
+        ),
+        "required": True,
+        "schema": {"type": "string", "pattern": EPOCH_MS_PATTERN},
+    }
+    server_time_headers = {SERVER_TIME_HEADER: {"$ref": f"#/components/headers/{SERVER_TIME_HEADER}"}}
     schemas = components.setdefault("schemas", {})
     schemas.update(
         {
@@ -316,7 +329,7 @@ def build_openapi() -> dict:
                         "name": EXPIRES_HEADER,
                         "in": "header",
                         "required": False,
-                        "schema": {"type": "string", "pattern": "^[0-9]{1,16}$"},
+                        "schema": {"type": "string", "pattern": EPOCH_MS_PATTERN},
                         "description": (
                             "When the caller stops waiting for the answer, in integer Unix epoch milliseconds below "
                             "2^53 on the server's clock, as an earlier response's Agent-Chat-Server-Time gives it. "
@@ -346,6 +359,9 @@ def build_openapi() -> dict:
                         "description": "Last durable event id; takes precedence over after.",
                     }
                 )
+            # After every response above is set or replaced, so that each response object of the operation has it.
+            for response in responses.values():
+                response.setdefault("headers", {}).update(server_time_headers)
     components.setdefault("securitySchemes", {})["bearerAuth"] = {
         "type": "http",
         "scheme": "bearer",

@@ -54,9 +54,13 @@ made.
 - The service trusts no client clock to extend a deadline. A claim's
   `Agent-Chat-Expires-At` can only make the claim's deadline earlier than the
   service's own budget, and a malformed value is refused. The service's wall
-  clock, in milliseconds, is in every response as `Agent-Chat-Server-Time`,
-  also to a caller that is not authenticated, as the standard `Date` header
-  is in seconds. A backward step of that clock loosens a caller's expiry by
-  the size of the step.
+  clock, in milliseconds, is in every response of the application as
+  `Agent-Chat-Server-Time` (a response that the HTTP listener sends itself for
+  a request it cannot parse has none), also to a caller that is not
+  authenticated, as the standard `Date` header is in seconds. A backward step
+  of that clock loosens a caller's expiry by the size of the step. So does a
+  server process whose clock runs behind that of the process that gave the
+  caller's sample, so every server process behind one origin must keep one
+  time base, such as synchronized clocks.
 - Public CI runs read-only and must never receive deployment credentials or
   production data.

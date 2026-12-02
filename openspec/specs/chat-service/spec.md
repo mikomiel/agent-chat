@@ -616,8 +616,13 @@ A delivery claim MAY carry one `Agent-Chat-Expires-At` header: when its caller s
 - **WHEN** a claim carries no expiry
 - **THEN** the deadline is the lock limit less 0.75 s, as before
 
-### Requirement: Every response carries the service's clock
-Every HTTP response of the service MUST carry exactly one `Agent-Chat-Server-Time` header: the service's wall clock when the response starts, as integer Unix epoch milliseconds rounded down. A refusal before routing, an unrouted path and an unexpected failure carry it too.
+#### Scenario: Several server processes behind one origin
+- **WHEN** a claim carries an expiry that its client estimated from a response of one server process, and another server process behind the same origin receives the claim
+- **THEN** the receiving process reads the expiry on its own clock, so the difference between the two clocks moves the bound by that much: a receiving clock that runs behind the sampled clock loosens it, and a receiving clock that runs ahead of it can refuse a claim that its client still waits for
+- **AND** the protocol does not change, so a deployment needs one time base for every server process behind one origin, such as synchronized clocks
+
+### Requirement: Every response of the application carries the service's clock
+Every HTTP response of the application MUST carry exactly one `Agent-Chat-Server-Time` header: the service's wall clock when the response starts, as integer Unix epoch milliseconds rounded down. A refusal before routing, an unrouted path and an unexpected failure carry it too. A response that the HTTP listener sends itself for a request it cannot parse never reaches the application and carries none.
 
 #### Scenario: Responses of every kind
 - **WHEN** a caller gets a success, a refusal from a route, a refusal before routing, an unrouted answer or an unexpected failure

@@ -222,7 +222,7 @@ The CLI MUST time out each socket connect, send and receive step of a request af
 - **THEN** the step times out, and the CLI fails with `TRANSPORT_UNAVAILABLE` and exits with 1, for a POST too
 
 ### Requirement: The client keeps samples of the server's clock
-The client MUST keep, for its whole process and per server origin, a sample of every response that carries a valid `Agent-Chat-Server-Time`: the value, the monotonic time just before the request was sent, and the monotonic time when the status line and headers were read. A response with no value, or with a value that is not plain ASCII digits below 2^53, MUST leave the samples unchanged.
+The client MUST keep, per server origin, samples of the responses that carry a valid `Agent-Chat-Server-Time` and were received in the last 300 seconds, at most 16 per origin and for at most the 64 origins with the newest samples: the value, the monotonic time just before the request was sent, and the monotonic time when the status line and headers were read. A response with no value, or with a value that is not plain ASCII digits below 2^53, MUST leave the samples unchanged.
 
 #### Scenario: A response without a valid clock
 - **WHEN** a response carries no `Agent-Chat-Server-Time`, a malformed one, or two of them
@@ -237,7 +237,7 @@ With a sample received in the last 300 seconds, a delivery claim MUST carry `Age
 
 #### Scenario: The shortest round trip
 - **WHEN** several samples from the last 300 seconds exist
-- **THEN** the client uses the one with the shortest round trip, and a sample received more than 300 seconds ago is not used
+- **THEN** the client uses the one with the shortest round trip among the samples it keeps, and a sample received more than 300 seconds ago is not used
 
 #### Scenario: The estimate is early
 - **WHEN** the server's clock is ahead of or behind the client's, and each request has a different delay in each direction

@@ -202,17 +202,19 @@ the worker at once. SIGTERM during a pause between tries ends the worker with
 address change reaches a binding at its next join, which the rejoin below
 performs.
 
-Every response of the service carries `Agent-Chat-Server-Time`, its wall
-clock in integer Unix epoch milliseconds. The client keeps samples of that
-clock per server for the life of its process. A claim carries
-`Agent-Chat-Expires-At`: the server time at which the client stops waiting
-for the answer, estimated from the sample with the shortest round trip among
-those of the last 300 seconds. The service takes the earlier of that moment
-and its own budget, less 0.75 s, and refuses a claim that arrives after it
-without recording anything. A proxy that holds a claim until the client gave
-it up therefore cannot make it commit (#177). The estimate counts from the
-moment the sample's response was received, so it is never later than the
-server's clock. Its limits:
+Every response of the application carries `Agent-Chat-Server-Time`, its wall
+clock in integer Unix epoch milliseconds. A response that the HTTP listener
+sends itself for a request it cannot parse never reaches the application and
+has none. The client keeps samples of that clock per server, those of the
+last 300 seconds, at most 16 per server and for at most 64 servers. A claim
+carries `Agent-Chat-Expires-At`: the server time at which the client stops
+waiting for the answer, estimated from the kept sample with the shortest
+round trip. The service
+takes the earlier of that moment and its own budget, less 0.75 s, and refuses
+a claim that arrives after it without recording anything. A proxy that holds
+a claim until the client gave it up therefore cannot make it commit (#177).
+The estimate counts from the moment the sample's response was received, so it
+is never later than the server's clock. Its limits:
 
 - A claim with no sample from the last 300 seconds carries no expiry, and the
   service uses only its own budget.
@@ -221,6 +223,13 @@ server's clock. Its limits:
 - A backward step of the server's wall clock after a sample loosens the bound
   by the size of the step. A forward step can refuse a claim that the client
   still waits for.
+- Every server process behind one origin must keep one time base:
+  synchronized clocks, as with NTP. The process that receives a claim reads
+  its expiry on its own clock, but the client estimated that expiry from a
+  sample that another process can have given. A receiving clock that runs
+  behind the sampled clock loosens the bound by the difference, as a backward
+  step does. A receiving clock that runs ahead of the sampled clock can refuse
+  a claim that the client still waits for.
 - A server of an earlier release ignores the header, and a client of an
   earlier release sends none. Either way the claim has only the service's own
   budget.

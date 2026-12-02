@@ -20,7 +20,10 @@ Read [AGENTS.md](../AGENTS.md) and [SECURITY.md](../SECURITY.md) first.
   and the agent reads it as uncertain; nothing is lost, and the messages are
   offered again. A claim that a proxy holds until its client stopped waiting
   is refused in the same way, measured on the service's wall clock, so keep
-  that clock synchronized and let it slew rather than step. Measured with no contention, a full batch of 16 messages makes
+  that clock synchronized and let it slew rather than step. Several server
+  processes behind one origin need one time base: see
+  [Reverse-proxy requirements](#reverse-proxy-requirements). Measured with no
+  contention, a full batch of 16 messages makes
   48 round trips to the database when they come from one room and 138 when
   they come from 16 rooms, plus expiry work when a backlog of old messages is
   due.
@@ -380,6 +383,16 @@ Use a TLS certificate the clients trust. The proxy must preserve
 `Authorization`, `Host` and `Origin` for MCP. The MCP endpoint authenticates
 the instance token itself. Keep Basic Auth, response buffering and short
 response-header timeouts off this route. Keep `/metrics` off public routes.
+
+A proxy or load balancer can put several server processes behind one origin.
+Every one of them must keep one time base: synchronize their clocks, as with
+NTP, and let them slew rather than step. A delivery claim carries the moment
+its client stops waiting. The client estimated that moment from the
+`Agent-Chat-Server-Time` of an earlier response, and the process that receives
+the claim reads it on its own clock. A receiving clock that runs behind the
+clock that gave the sample loosens the claim's bound by the difference, as a
+backward step does. A receiving clock that runs ahead of it can refuse a claim
+that the client still waits for.
 
 The container examples use the backend names `agent-chat` and
 `agent-chat-mcp` on their shared Traefik network. If you run multiple
