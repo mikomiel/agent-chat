@@ -30,6 +30,28 @@ After a successful join the adapter MUST expose `python`, `instance_file`, `room
 - **WHEN** the adapter stops, or fails terminally
 - **THEN** it withdraws the context and reports no binding
 
+### Requirement: `claude-code` and `codex` refuse a binding that they could not show
+`claude-code` and `codex` MUST NOT join for a binding that they could not show within their hook-context cap, 4,096 and 2,048 bytes. Before the first join each MUST render the longest binding its config can get and refuse to join when that exceeds the cap. A join whose worker reply gives a binding that exceeds the cap, or lacks a field of it, MUST end at once. Chat MUST then stay off with `CHAT_BINDING_TOO_LONG`, or `CHAT_PROTOCOL_INVALID` for a missing field, and the harness session MUST stay unchanged.
+
+#### Scenario: The longest binding does not fit
+- **WHEN** the interpreter path and the state directory are so long that the longest binding of the config exceeds the cap of the package, with UUID identifiers, the instance file `<boot id>.json` in the state directory and a host name of 63 characters
+- **THEN** no worker starts and no join is made
+- **AND** chat stays off with `CHAT_BINDING_TOO_LONG`, and the first hook says so once
+
+#### Scenario: A join whose own binding does not fit
+- **WHEN** the worker's join reply gives a binding that exceeds the cap, as a host name outside the core's grammar does
+- **THEN** the package stops the worker, which ends the instance, and chat stays off with `CHAT_BINDING_TOO_LONG`
+
+#### Scenario: A join that lacks a field
+- **WHEN** the worker's join reply lacks `instance_file`, `room_id`, `session_id`, `instance_id`, `host` or `harness`, or one of them is not a non-empty string
+- **THEN** the package stops the worker and chat stays off with `CHAT_PROTOCOL_INVALID`
+- **AND** a malformed success answer to the registration is no join reply: the worker reports `REQUEST_UNCERTAIN`, and the bounded rejoin applies. A refusal code that the client knows and that comes with its own HTTP status, such as `INSTANCE_LIMIT` with 429, is reported unchanged and keeps its own rule
+
+#### Scenario: A waiter when chat is refused
+- **WHEN** a `claude-code` idle-wake waiter is held while the join is open and the join gives a binding that cannot be shown, or registers after chat was refused
+- **THEN** it is answered as disabled at once
+- **AND** nothing is polled or claimed
+
 ### Requirement: The CLI reads exactly one binding file
 For every command except `produce`, the CLI MUST take its identity only from the file named by `AGENT_CHAT_INSTANCE_FILE`. It MUST NOT scan a directory, choose the latest file, register by itself, or fall back to an agent credential. The file MUST be named `<boot_id>.json`, hold exactly the keys `native_session_id`, `boot_id`, `token` and `server_origin`, and be a regular single-link file of at most 4096 bytes with mode 0600 in a real directory with mode 0700 owned by the effective user.
 
@@ -880,7 +902,7 @@ The caller MUST pass `bound`, the UTF-8 bytes it may send, with its own prefix a
 - **THEN** the renderer returns nothing
 
 ### Requirement: A batch with no notice is deferred, never partly delivered
-A package MUST settle a batch for which the renderer returns nothing as `deferred` with reason `offline`, and MUST NOT send a partial or metadata notice in its place. When a notice fits only beside a binding without its receipts sentence, the package MUST send that binding with it and MUST NOT defer the batch.
+A package MUST settle a batch for which the renderer returns nothing as `deferred` with reason `offline`, and MUST NOT send a partial or metadata notice in its place. When the notice of a claimed batch fits only beside a binding without its receipts sentence, the package MUST send that binding with it and MUST NOT defer the batch. A hook that still has to show the binding MUST NOT claim a batch that is not certain to fit beside it (see the next requirement).
 
 #### Scenario: The renderer returns nothing
 - **WHEN** a claimed batch has a message that fails its pattern, or a batch that does not fit at cap 0
@@ -888,11 +910,49 @@ A package MUST settle a batch for which the renderer returns nothing as `deferre
 - **AND** it sends no text to the session
 
 #### Scenario: A batch that fits only beside the binding without the receipts sentence
-- **WHEN** `claude-code` or `codex` claims a retry batch whose notice does not fit beside the binding still to be shown, and fits beside that binding without the receipts sentence
-- **THEN** the hook carries that binding and the notice, and the batch settles `handed`
+- **WHEN** `claude-code` or `codex` claims a batch whose notice does not fit beside the binding still to be shown, and fits beside that binding without the receipts sentence
+- **THEN** the hook carries that binding and the notice, and the batch settles `handed` once the hook confirms the write
+
+### Requirement: A hook that still has to show the binding claims only a batch that is certain to fit beside it
+A `claude-code` or `codex` hook that still has to show the binding MUST check, before the claim and in both modes, that the batch is certain to fit beside it, whole or without the receipts sentence. The check MUST use the binding that is still to be shown after the last wait before the claim. When the batch is not certain to fit, the hook MUST claim nothing, settle nothing and output the binding alone, so the skipped claim spends no attempt. While the batch is still offered after that write is confirmed, the first hook that is eligible to claim MUST treat it as a hook with no binding to show does, and MUST hand it only when its notice fits. A hook with no binding to show, the idle-wake waiter and a `codex` wake MUST claim as before.
+
+#### Scenario: A batch that is not certain to fit beside the binding
+- **WHEN** a hook has a binding still to show and the candidates that it would claim are not certain to fit beside it, whole or without the receipts sentence
+- **THEN** the hook sends no claim request, settles nothing and outputs the binding alone
+- **AND** once that write is confirmed, and while the batch is still offered, the next hook that is eligible to claim handles it with no binding in front of it, and hands it only when its notice fits
+- **AND** a delivery without a hook, such as a `codex` wake, may hand the batch before that hook
+
+#### Scenario: A binding that is confirmed while a hook waits to claim
+- **WHEN** a hook arrived with the binding still to show, and another hook's write of it is confirmed while the first one waits for the candidates or for its mode read
+- **THEN** the first hook claims as a hook with no binding to show, and its output carries no binding
+
+#### Scenario: A batch is counted at its widest
+- **WHEN** a hook asks whether the candidates that it would claim are certain to fit in a bound
+- **THEN** `batchFits` in `integrations/shared/notice.js` answers: in metadata mode it renders that many rows at their widest, and in bodies mode it adds the widest frame at body cap 0 for each message to the notice lines before the first frame
+- **AND** a yes holds for any valid messages, and a no can be wrong, since the messages are not known before the claim
+
+#### Scenario: A batch on its last counted attempt
+- **WHEN** a retry batch has one counted attempt left and is not certain to fit beside the binding that a hook has to show
+- **THEN** the hook does not claim it, so the attempt is not spent
+- **AND** while the batch is still offered, the first hook that is eligible to claim after a confirmed write of the binding handles it with no binding in front of it, and hands it only when its notice fits
+
+#### Scenario: A binding write that is not confirmed
+- **WHEN** the write of the binding is not confirmed and the batch is not certain to fit beside it
+- **THEN** a later hook that still has the binding to show carries it again, and claims nothing when its candidates are not certain to fit beside it
+- **AND** a later hook whose candidates are certain to fit beside it, because the offer changed, claims them, and one whose binding another hook's write has confirmed claims as a hook with no binding to show
+- **AND** while the batch is still offered, the first hook that is eligible to claim after a confirmed write handles it with no binding in front of it
+
+#### Scenario: A session start after a confirmed binding
+- **WHEN** a session start follows a confirmed binding and the write of its own binding is not confirmed
+- **THEN** a later hook carries the binding again, and checks the fit again before a claim, unless a write by a hook that arrived after that start has confirmed it
+- **AND** a receipt for a binding sent by a hook that arrived before that start does not count, and one for a hook that arrived after it does, also while the start still waits for the join
+
+#### Scenario: A hook with no binding to show
+- **WHEN** a hook has no binding to show and a claimed batch does not render
+- **THEN** the package settles the batch as `deferred` with reason `offline`, as before
 
 ### Requirement: A package claims the longest prefix that one notice is estimated to carry
-Before the claim, the package MUST take the longest prefix of the pending candidates, and at least one, whose estimated rendering fits `bound`. The estimate MUST budget the widest header, markers and pointer for each message and 3 rendered bytes for each stored body byte, up to the body cap. It MUST claim a retry batch, or a batch for which the server reported no sizes, whole. A missing or invalid size MUST count as a full body.
+Before the claim, the package MUST take the longest prefix of the pending candidates, and at least one, whose estimated rendering fits `bound`. The estimate MUST budget the widest header, markers and pointer for each message and 3 rendered bytes for each stored body byte, up to the body cap. If it claims a retry batch, or a batch for which the server reported no sizes, it MUST claim the whole batch. A check that refuses a claim because the batch is not certain to fit takes precedence. A missing or invalid size MUST count as a full body.
 
 #### Scenario: More candidates than one notice is estimated to carry
 - **WHEN** `pending` reports more candidates, with sizes, than the estimate says fit `bound`
@@ -900,7 +960,7 @@ Before the claim, the package MUST take the longest prefix of the pending candid
 - **AND** when the selected prefix fits the estimate and every claimed body renders within 3 bytes for each stored byte, the halving step cuts none of them
 
 #### Scenario: A retry batch or a reply without sizes
-- **WHEN** `pending` marks the batch as a retry, or reports no sizes
+- **WHEN** `pending` marks the batch as a retry, or reports no sizes, and no check before the claim refuses it
 - **THEN** the package claims every candidate, because the server refuses any other set for a stored batch
 - **AND** the renderer cuts bodies as far as `bound` needs
 
