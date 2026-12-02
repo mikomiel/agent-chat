@@ -187,6 +187,7 @@ def _create(fd: int, secret: InstanceSecret) -> InstanceSecret:
     is no such failure and ends the call. Any failure gives the descriptor up and leaves the file as it is: an empty
     or partial file fails closed for a retry, which does not overwrite it, and the sweep removes it once it is old.
     """
+    owner = io.FileIO(fd, "w")  # the one owner of the descriptor from here, so no path closes it twice
     try:
         os.fchmod(fd, 0o600)
         try:
@@ -210,11 +211,11 @@ def _create(fd: int, secret: InstanceSecret) -> InstanceSecret:
             stream.flush()
             os.fsync(fd)
         if locked:
-            return replace(secret, lock=io.FileIO(fd, "w"))
+            return replace(secret, lock=owner)
     except BaseException:
-        os.close(fd)
+        owner.close()
         raise
-    os.close(fd)
+    owner.close()
     return secret
 
 
@@ -275,17 +276,18 @@ def release_instance(secret: InstanceSecret) -> None:
 
 
 def _may_remove(directory_fd: int, name: str, lock: io.FileIO | None) -> bool:
-    """Whether the owner of a record may remove it now: nobody else holds it and the name still refers to it."""
+    """Whether the owner of a record may remove it now: it holds the record alone, and the name still refers to it.
+
+    Only an exclusive lock proves the first. Without one the record stays: no lock (creation could not take one, and a
+    retry may have locked it since), another holder (a retry of this boot), or a lock call that fails (an exclusive
+    lock on a read-only descriptor fails on some network file systems, while a shared one works), the alarm included.
+    """
     if lock is None:
-        return True  # creation could not lock, so an adopter could not either
+        return False
     try:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return False  # another process owns the record too: a retry of this boot adopted it
-    except TimeoutError:
-        raise  # the alarm leaves the file, like a timeout in the removal itself
     except OSError:
-        return True  # the lock service failed, as it did for creation: no lock protects the record from anyone
+        return False
     return _names(directory_fd, name, os.fstat(lock.fileno()))
 
 
@@ -294,9 +296,9 @@ def discard_instance(directory: Path, secret: InstanceSecret) -> None:
 
     The owner converts its shared lock to an exclusive one without waiting. If another process holds the record too,
     a retry of this boot that adopted it, the file stays for that process. Otherwise the name is checked against the
-    held file once more and the file goes. A lock that fails for another reason, or none because creation could not
-    lock, removes the file by name: then no adopter could hold it, or the lock service itself failed. Any failure, a
-    timeout too, leaves the file. The lock is always given up, and a repeat after the first call does nothing.
+    held file once more and the file goes. A record that the owner cannot lock exclusively stays (`_may_remove`). Any
+    failure, a timeout too, leaves the file. The lock is always given up, and a repeat after the first call does
+    nothing.
 
     A caller that sends a request after it arms its deadline again, because a timeout here is swallowed.
     """

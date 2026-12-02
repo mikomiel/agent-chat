@@ -1,6 +1,7 @@
 import contextlib
 import errno
 import fcntl
+import gc
 import json
 import os
 import signal
@@ -733,18 +734,17 @@ def test_a_discard_leaves_a_file_that_took_the_name_after_the_record_was_taken(t
 
 
 @pytest.mark.parametrize(
-    ("error", "removed"),
+    "error",
     [
-        (TimeoutError("worker interrupted"), False),
-        (OSError(errno.ENOLCK, "no memory for a lock"), True),
-        (OSError(errno.EBADF, "not open for writing"), True),
+        TimeoutError("worker interrupted"),
+        OSError(errno.ENOLCK, "no memory for a lock"),
+        OSError(errno.EBADF, "not open for writing"),
     ],
     ids=["alarm", "ENOLCK", "EBADF"],
 )
-def test_a_discard_whose_lock_conversion_fails_removes_by_name_unless_it_was_the_alarm(
-    tmp_path, monkeypatch, error, removed
-):
-    """Then no lock protects the record from anyone. An alarm says nothing about who holds it, so the file stays."""
+def test_a_discard_whose_lock_conversion_fails_leaves_the_file(tmp_path, monkeypatch, error):
+    """A failed exclusive lock proves nothing about other holders: on some network file systems a read-only descriptor
+    takes a shared lock and fails an exclusive one (EBADF), while a retry still holds the record."""
     secret = prepare_instance(tmp_path, "native", uuid4(), server_origin=ORIGIN)
     path, tried = tmp_path / f"{secret.boot_id}.json", []
 
@@ -755,7 +755,7 @@ def test_a_discard_whose_lock_conversion_fails_removes_by_name_unless_it_was_the
     monkeypatch.setattr(fcntl, "flock", fail)
     instance_file.discard_instance(tmp_path, secret)
     assert tried == [fcntl.LOCK_EX | fcntl.LOCK_NB]
-    assert path.exists() is not removed
+    assert path.exists()
     assert secret.lock is not None and secret.lock.closed and _descriptors(tmp_path) == set()
 
 
@@ -826,7 +826,7 @@ def test_a_child_process_inherits_no_lock(tmp_path, how):
     [OSError(errno.ENOLCK, "no memory for a lock"), OSError(errno.EOPNOTSUPP, "not supported")],
     ids=["ENOLCK", "EOPNOTSUPP"],
 )
-def test_a_record_created_where_locks_fail_still_joins_without_a_lock_and_is_discarded_by_name(
+def test_a_record_created_where_locks_fail_still_joins_without_a_lock_and_stays_after_its_discard(
     tmp_path, monkeypatch, error
 ):
     boot, before = uuid4(), _descriptors(tmp_path)
@@ -846,7 +846,30 @@ def test_a_record_created_where_locks_fail_still_joins_without_a_lock_and_is_dis
         _age(path, 2 * instance_file.SWEEP_STALE_SECONDS)
         assert instance_file.sweep_stale(tmp_path, uuid4()) == 0 and path.exists()  # and no sweep removes anything
         instance_file.discard_instance(tmp_path, secret)
-    assert not path.exists()
+    assert path.exists()  # no lock proves that nobody else holds it
+
+
+def test_an_alarm_after_the_creation_lock_closes_the_descriptor_once(tmp_path, monkeypatch):
+    """Fails on 093740a: the dropped wrapper closed the descriptor, and the handler's second close raised EBADF over
+    the alarm (or, later, could close a number that another descriptor had taken)."""
+    boot, before = uuid4(), _descriptors(tmp_path)
+
+    def alarm(*_args, **_kwargs):
+        raise TimeoutError("worker interrupted")
+
+    monkeypatch.setattr(instance_file, "replace", alarm)
+    with pytest.raises(TimeoutError) as raised:
+        prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    others = [os.open(os.devnull, os.O_RDONLY) for _ in range(4)]  # they take the numbers that the join gave up
+    try:
+        del raised  # drops the traceback, and with it any wrapper that still owns a number
+        gc.collect()
+        for other in others:
+            os.fstat(other)  # still open: nothing closed its number a second time
+    finally:
+        for other in others:
+            os.close(other)
+    assert _descriptors(tmp_path) == before
 
 
 def test_an_alarm_in_the_creation_lock_ends_the_join_leaves_no_descriptor_and_the_empty_file_fails_closed(

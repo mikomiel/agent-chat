@@ -185,8 +185,9 @@ The sweep removes a record only under an exclusive lock, which it cannot take
 while an owner holds the record. A record that a process holds stays however
 old it is, and a record that nobody holds goes at a sweep once it is an hour
 old. A record that the sweep cannot lock stays. A worker that ends removes its
-record only when no other process holds it, so a retry of the same boot that
-adopted the record keeps its file. That does not change the end request: it can
+record only when it can lock it exclusively, so a retry of the same boot that
+adopted the record keeps its file, and so does any record whose exclusive lock
+fails. That does not change the end request: it can
 still end the instance that the retry uses, because both are one boot, and the
 retry then meets `STALE_INSTANCE` and joins again. A join that fails, and an
 adapter that joins again with a new boot, give their lock up and leave the
@@ -196,7 +197,8 @@ then the only protection of a record against the sweep of the other release: of
 an earlier owner's record against this sweep, and of this release's record
 against the earlier sweep. Where `flock` fails, for example on a file system
 without it, the first join of a boot works without protection, a retry of that
-boot is refused, and the sweep removes nothing. An IP-literal origin
+boot is refused, and neither the sweep nor the worker's end removes the record:
+such records stay until they are removed by hand. An IP-literal origin
 is not resolved. Every
 later request of that
 binding connects only to the addresses found at join, in the resolver's order,

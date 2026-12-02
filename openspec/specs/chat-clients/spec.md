@@ -430,7 +430,7 @@ The process that owns a `<boot_id>.json` record MUST hold a shared lock on it fr
 
 #### Scenario: A teardown leaves a record that a retry holds
 - **WHEN** a worker or an adapter ends its instance while a retry of the same boot holds the record, and the end request then fails or succeeds
-- **THEN** it leaves the file for the retry, and removes the file only when no other process holds it
+- **THEN** it leaves the file for the retry, and removes the file only when it takes an exclusive lock on it; a lock call that fails leaves the file too
 - **AND** the end request can still end the instance that the retry uses, because both are one boot, and the retry then meets `STALE_INSTANCE` and joins again
 
 #### Scenario: A binding that is dropped gives its lock up
@@ -445,7 +445,7 @@ The process that owns a `<boot_id>.json` record MUST hold a shared lock on it fr
 #### Scenario: Locks fail
 - **WHEN** the file system fails the lock call, as one without `flock` does
 - **THEN** the first join of a boot works and its secret holds no lock, and a retry of that boot is refused with the error of the lock call
-- **AND** a sweep removes nothing, and the owner's own removal takes the record by name
+- **AND** a sweep removes nothing, and neither does the owner's own removal, so the record stays until it is removed by hand
 
 ### Requirement: A join adopts a saved record only under a lock
 A join that finds a saved record MUST refuse a file that is not a regular file before it waits for any lock, MUST hold a shared lock on the record while it checks it and marks it live, MUST mark it only when it accepts it, and MUST fail when the lock or the mark fails.
