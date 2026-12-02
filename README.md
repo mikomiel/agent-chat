@@ -181,9 +181,11 @@ marks it live, before the lookup, and a join that cannot lock or mark it fails.
 The process that owns a record, because it created the record or adopted it for
 a retry, holds a shared lock on it until it removes the record, gives the lock
 up, or exits; the system releases the lock when the process ends, killed or not.
-The descriptor closes when the process runs another program (`exec`), but a
-child that the process forks without `exec` shares it: the lock then lasts
-until that child closes it or exits too, and the record stays until then.
+The descriptor closes when the process runs another program (`exec`). A
+process that holds a binding must not fork a child that keeps running without
+`exec`: that child shares the lock, so it can keep a record past its owner's
+end and hold a retry of the same boot until it exits. The worker forks only to
+`exec`.
 The sweep removes a record only under an exclusive lock, which it cannot take
 while an owner holds the record. A record that a process holds stays however
 old it is, and a record that nobody holds goes at a sweep once it is an hour

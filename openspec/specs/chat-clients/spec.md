@@ -407,7 +407,7 @@ The adapter MUST join only when `enabled` is true and the harness is `pi`, `code
 - **AND** an earlier binding file stays on disk, and the server's 90-second lease ends any live instance
 
 ### Requirement: A record is removed only when no process holds it
-The process that owns a `<boot_id>.json` record MUST hold a shared lock on it from creating or adopting it until it removes the record, gives the lock up or exits. A child that runs another program MUST NOT keep that lock; a child forked without `exec` shares it until the child exits, so the record stays until then. A sweep MUST remove another instance's record only when nobody has touched it for 3600 seconds, and only under an exclusive lock that it took without waiting, after it checked again under that lock that the file is still that old and has its name. An owner MUST remove its own record only when no other process holds it.
+The process that owns a `<boot_id>.json` record MUST hold a shared lock on it from creating or adopting it until it removes the record, gives the lock up or exits. A child that runs another program MUST NOT keep that lock. A process that holds a record MUST NOT fork a child that keeps running without `exec`: that child shares the lock, and this requirement does not hold while it runs. A sweep MUST remove another instance's record only when nobody has touched it for 3600 seconds, and only under an exclusive lock that it took without waiting, after it checked again under that lock that the file is still that old and has its name. An owner MUST remove its own record only when no other process holds it.
 
 #### Scenario: An owner's record outlives its age
 - **WHEN** a process holds its record and nobody has touched the record for more than 3600 seconds
