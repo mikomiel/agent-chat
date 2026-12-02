@@ -28,7 +28,8 @@
  * agent/inbox/discarded, agent/pre-step (waterfall), session/event `turn/end`
  * with `data.reason = { kind: 'aborted', reason: { kind: 'user' } }`, Plan Mode
  * through the `plan` unit of ctx.sessionProjections, the optional
- * ctx.sessionTitle service and agent.steer / agent.inbox.remove.
+ * ctx.sessionTitle service and agent.runMaintenance / agent.steer /
+ * agent.inbox.remove.
  *
  * SENDER RECEIPTS take the other route and never steer. The lifecycle stages a notice while a turn runs, `agent/pre-step`
  * appends it to a step that already runs, and the `session/event` `user/message` carrying that message's id confirms it
