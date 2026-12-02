@@ -2,6 +2,7 @@ import contextlib
 import errno
 import fcntl
 import gc
+import io
 import json
 import os
 import signal
@@ -871,6 +872,58 @@ def test_a_creation_that_meets_a_sweeps_lock_waits_for_it_and_holds_the_record(t
     _age(path, 2 * instance_file.SWEEP_STALE_SECONDS)
     assert instance_file.sweep_stale(tmp_path, uuid4()) == 0 and path.exists()
     instance_file.release_instance(secret)
+
+
+def test_an_alarm_as_an_adoption_takes_its_descriptor_closes_it_once_and_keeps_no_lock(tmp_path, monkeypatch):
+    """Fails on 6786c94: the adoption closed a number that its dropped wrapper closed too (EBADF over the alarm, or
+    later a number that another descriptor had taken), and a failed handoff kept its lock with the exception (#222)."""
+    boot, path = _stale_record(tmp_path)
+    before, real = _descriptors(tmp_path), io.FileIO
+
+    def alarm(*args, **kwargs):
+        _owned = real(*args, **kwargs)  # owns the descriptor, and is dropped with the alarm's traceback
+        raise TimeoutError("worker interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(io, "FileIO", alarm)
+        with pytest.raises(TimeoutError) as raised:
+            prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    others = [os.open(os.devnull, os.O_RDONLY) for _ in range(4)]  # they take the numbers that the join gave up
+    try:
+        del raised
+        gc.collect()
+        for other in others:
+            os.fstat(other)  # still open: nothing closed its number a second time
+    finally:
+        for other in others:
+            os.close(other)
+    assert _descriptors(tmp_path) == before
+
+
+def test_a_failed_adoption_keeps_no_lock_while_its_exception_lives(tmp_path, monkeypatch):
+    """Fails on 6786c94 (#222): an alarm in the last step of an adoption left the shared lock with the exception."""
+    boot, path = _stale_record(tmp_path)
+
+    def alarm(*_args, **_kwargs):
+        raise TimeoutError("worker interrupted")
+
+    monkeypatch.setattr(instance_file, "replace", alarm)
+    with pytest.raises(TimeoutError) as raised:
+        prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    probe = os.open(path, os.O_RDONLY)
+    try:
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the exception still lives, and holds no lock
+    finally:
+        os.close(probe)
+    del raised
+
+
+def test_a_retry_refuses_a_folder_named_like_its_record(tmp_path):
+    boot, before = uuid4(), _descriptors(tmp_path)
+    (tmp_path / f"{boot}.json").mkdir()
+    with pytest.raises(ChatError, match="^BINDING_FILE_UNSAFE$"):
+        prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    assert _descriptors(tmp_path) == before
 
 
 def test_an_alarm_after_the_creation_lock_closes_the_descriptor_once(tmp_path, monkeypatch):

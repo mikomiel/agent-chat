@@ -156,13 +156,19 @@ def _adopt(directory_fd: int, name: str, native_session_id: str, server_origin: 
     accepts it, so a refused record never looks live. Every refusal gives the lock up. A lock or a mark that fails ends
     the adoption: without the lock a sweep could remove the record, and without the mark so could a sweep of an
     earlier release.
+
+    The descriptor has one owner from its open, the `io.FileIO` that opens it, so no path closes its number twice, and
+    any failure before the secret is built closes it: an alarm included.
     """
     try:
-        fd = _open(directory_fd, name)
+        owner = io.FileIO(name, "r", opener=lambda path, _flags: _open(directory_fd, path))
     except FileNotFoundError:
         return None
-    lock = None
+    except IsADirectoryError:
+        raise ChatError("BINDING_FILE_UNSAFE") from None
+    adopted = None
     try:
+        fd = owner.fileno()
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ChatError("BINDING_FILE_UNSAFE")
         fcntl.flock(fd, fcntl.LOCK_SH)
@@ -172,11 +178,11 @@ def _adopt(directory_fd: int, name: str, native_session_id: str, server_origin: 
         if record.native_session_id != native_session_id or record.server_origin != server_origin:
             raise ChatError("BINDING_FILE_CONFLICT")
         os.utime(fd)
-        lock = io.FileIO(fd, "r")  # owns the descriptor from here
-        return replace(record, lock=lock)
+        adopted = replace(record, lock=owner)
+        return adopted
     finally:
-        if lock is None:
-            os.close(fd)
+        if adopted is None:
+            owner.close()
 
 
 def _create(fd: int, secret: InstanceSecret) -> InstanceSecret:
