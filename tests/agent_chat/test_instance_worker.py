@@ -22,7 +22,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from agent_chat import instance_client, instance_worker
-from agent_chat.instance_file import InstanceSecret, prepare_instance
+from agent_chat.instance_file import InstanceSecret, discard_instance, prepare_instance, release_instance
 from agent_chat.models import ChatError, DeliveryResult
 from agent_chat.storage import connect
 
@@ -159,6 +159,73 @@ def test_end_drops_the_record_before_the_end_request(monkeypatch: pytest.MonkeyP
     assert calls == ["discard", "end"]
 
 
+def test_a_repeated_end_never_removes_the_record_that_the_first_call_left_for_a_retry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails on ebf5145: the first end removed by name the record that a retry of the boot had adopted."""
+    boot = uuid4()
+    path = tmp_path / f"{boot}.json"
+    predecessor = prepare_instance(tmp_path, "native", boot, server_origin="https://chat.test")
+    retry = prepare_instance(tmp_path, "native", boot, server_origin="https://chat.test")
+    monkeypatch.setattr(instance_worker.signal, "setitimer", lambda *args: None)  # no alarm in the test process
+
+    def end(instance, *, deadline=None):
+        raise ChatError("TRANSPORT_UNAVAILABLE")
+
+    monkeypatch.setattr(instance_worker.instance_client, "end", end)
+    instance = SimpleNamespace(binding=predecessor)
+    with pytest.raises(ChatError):
+        instance_worker._end(instance, tmp_path)  # the end operation: its request fails
+    assert path.exists(), "the end removed the record that the retry holds"
+    release_instance(retry)  # the retry lets go before the worker's `finally` repeats the end
+    with pytest.raises(ChatError):
+        instance_worker._end(instance, tmp_path)
+    assert path.exists() and json.loads(path.read_text())["token"] == retry.token  # left for the sweep
+
+
+@pytest.mark.parametrize("closing", ["end frame", "end of input"])
+@pytest.mark.parametrize("end_fails", [False, True], ids=["end works", "end refused"])
+def test_a_worker_that_ends_leaves_the_record_that_a_retry_of_its_boot_holds(join_frame, db, closing, end_fails):
+    """Fails on ebf5145: the retry kept a live binding and had no file once the worker had torn its own down."""
+    directory = Path(join_frame["directory"])
+    retry = None
+    with subprocess.Popen(
+        [sys.executable, "-m", "agent_chat.instance_worker"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
+    ) as process:
+        try:
+            assert process.stdin is not None and process.stdout is not None
+            process.stdin.write(json.dumps(join_frame) + "\n")
+            process.stdin.flush()
+            joined = json.loads(process.stdout.readline())["result"]
+            retry = prepare_instance(  # the same boot adopts the record while the worker still holds it
+                directory, join_frame["native_session_id"], UUID(join_frame["boot_id"]),
+                server_origin=join_frame["server_origin"],
+            )
+            if end_fails:  # the server refuses this binding, so every end request fails
+                db.execute("UPDATE agent_chat.principals SET revoked = true WHERE kind = 'agent'")
+            if closing == "end frame":
+                process.stdin.write(json.dumps({"id": 1, "op": "end"}) + "\n")
+                process.stdin.flush()
+                assert ("error" in json.loads(process.stdout.readline())) is end_fails
+            else:
+                process.stdin.close()
+            process.wait(timeout=30)
+            assert process.returncode == (1 if end_fails else 0)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=3)
+    path = Path(joined["instance_file"])
+    try:
+        assert path.exists(), "the worker removed the record that the retry holds"
+        assert json.loads(path.read_text())["token"] == retry.token
+        assert retry.lock is not None and not retry.lock.closed
+    finally:
+        discard_instance(directory, retry)
+    assert not path.exists()  # the worker has gone, so nobody else held it: the retry's own end removes it
+
+
 def test_a_stalled_end_is_interrupted_after_a_removal_that_used_up_the_alarm(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(instance_worker, "REQUEST_SECONDS", 0.2)
     previous = signal.signal(signal.SIGALRM, instance_worker._interrupt)
@@ -200,6 +267,7 @@ def test_worker_start_sweeps_only_long_untouched_records_and_never_uses_the_netw
         origin = f"http://127.0.0.1:{watched.getsockname()[1]}"
         stale = prepare_instance(directory, "crashed-native", uuid4(), server_origin=origin)
         fresh = prepare_instance(directory, "other-native", uuid4(), server_origin=origin)
+        release_instance(stale)  # its process crashed, and a crash holds no lock
         os.utime(directory / f"{stale.boot_id}.json", (time.time() - 7200, time.time() - 7200))
         result = worker(join_frame, {"id": 1, "op": "end"})
         assert result.returncode == 0 and result.stderr == ""

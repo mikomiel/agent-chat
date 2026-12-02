@@ -14,7 +14,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from .client import Address, Client, resolve_origin
-from .instance_file import InstanceSecret, prepare_instance
+from .instance_file import InstanceSecret, prepare_instance, release_instance
 from .models import RECEIPT_FEED_LIMIT, ChatError, DeliveryClaim, DeliveryResult, Heartbeat, ReceiptDelivery
 from .protocol import cursor, token_digest
 
@@ -73,8 +73,10 @@ def join_instance(
 
     On uncertainty the owner may explicitly repeat this exact boot/origin/ID.
     It must not rotate the secret or turn a retry into a replacement process.
-    The retry adopts the saved record and marks it live under a lock, before anything else, so that a sibling's
-    stale sweep leaves it while the join looks the host up and registers.
+    The retry adopts the saved record, locks it and marks it live before anything else, so that a sibling's stale
+    sweep leaves it while the join looks the host up and registers. The joined instance keeps that lock until its
+    record is discarded (`discard_instance`) or given up (`release_instance`). A join that fails gives the lock up,
+    and leaves the record on disk.
     A malformed response remains uncertain even if registration committed.
 
     With `resolve_by`, a monotonic time, the server host is resolved once before that time, after the record's own
@@ -83,7 +85,7 @@ def join_instance(
     `TRANSPORT_UNAVAILABLE` here means nothing was sent: the lookup failed or no address accepted a connection. The
     record stays, as on every other failure, and this call never removes it. A retry of the same boot may already
     use it, so a removal here could take it from a live registration. The retry reuses it, or the stale sweep of the
-    next start removes it.
+    next start removes it once nobody holds it and it is old.
     """
     if enabled is not True:
         raise ChatError("INTEGRATION_DISABLED")
@@ -91,39 +93,43 @@ def join_instance(
         raise ChatError("INVALID_REQUEST")
     registration_client = Client(server_origin, host_token, deadline=deadline)
     secret = prepare_instance(directory, native_session_id, boot_id, server_origin=server_origin)
-    addresses: tuple[Address, ...] = ()
-    if resolve_by is not None:
-        addresses = resolve_origin(server_origin, deadline=resolve_by)
-        registration_client = Client(server_origin, host_token, deadline=deadline, addresses=addresses)
-    result = registration_client.request(
-        "POST",
-        "/v1/sessions",
-        {
-            "native_session_id": secret.native_session_id,
-            "boot_id": str(secret.boot_id),
-            "instance_token_hash": token_digest(secret.token),
-        },
-    )
     try:
-        if (
-            not isinstance(result, dict)
-            or set(result) != {"session_id", "instance_id", "room_id", "host", "harness"}
-            or result["harness"] != harness
-            or not isinstance(result["host"], str)
-            or not result["host"]
-        ):
-            raise ValueError("invalid registration response")
-        return JoinedInstance(
-            secret,
-            _uuid(result["session_id"]),
-            _uuid(result["instance_id"]),
-            _uuid(result["room_id"]),
-            result["host"],
-            result["harness"],
-            addresses,
+        addresses: tuple[Address, ...] = ()
+        if resolve_by is not None:
+            addresses = resolve_origin(server_origin, deadline=resolve_by)
+            registration_client = Client(server_origin, host_token, deadline=deadline, addresses=addresses)
+        result = registration_client.request(
+            "POST",
+            "/v1/sessions",
+            {
+                "native_session_id": secret.native_session_id,
+                "boot_id": str(secret.boot_id),
+                "instance_token_hash": token_digest(secret.token),
+            },
         )
-    except (ValueError, TypeError, KeyError):
-        raise ChatError("REQUEST_UNCERTAIN") from None
+        try:
+            if (
+                not isinstance(result, dict)
+                or set(result) != {"session_id", "instance_id", "room_id", "host", "harness"}
+                or result["harness"] != harness
+                or not isinstance(result["host"], str)
+                or not result["host"]
+            ):
+                raise ValueError("invalid registration response")
+            return JoinedInstance(
+                secret,
+                _uuid(result["session_id"]),
+                _uuid(result["instance_id"]),
+                _uuid(result["room_id"]),
+                result["host"],
+                result["harness"],
+                addresses,
+            )
+        except (ValueError, TypeError, KeyError):
+            raise ChatError("REQUEST_UNCERTAIN") from None
+    except BaseException:
+        release_instance(secret)  # no joined instance takes over the lock; the record stays on disk
+        raise
 
 
 def _request(

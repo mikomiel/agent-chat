@@ -176,13 +176,27 @@ container whose PID 1 does not reap adopted children it stays a zombie until
 the container exits. A join that sends
 nothing, because the lookup fails or no address accepts a connection, fails
 with `TRANSPORT_UNAVAILABLE`. Its record stays, for a retry of the same boot or
-for the next start's stale sweep. A join that reuses a saved record marks it
-live under a shared lock, before the lookup, and a join that cannot lock or mark
-it fails. The sweep removes a record only under an exclusive lock, after it
-checked the age and the identity of the file again, so a record that a join has
-just adopted is not removed as an old one. A record that the sweep cannot lock
-stays. A process of an earlier release takes no lock, so this holds only when
-every process that uses the directory runs this release. An IP-literal origin
+for the next start's stale sweep. A join that reuses a saved record locks it and
+marks it live, before the lookup, and a join that cannot lock or mark it fails.
+The process that owns a record, because it created the record or adopted it for
+a retry, holds a shared lock on it until it removes the record, gives the lock
+up, or exits; the system releases the lock when the process ends, killed or not.
+The sweep removes a record only under an exclusive lock, which it cannot take
+while an owner holds the record. A record that a process holds stays however
+old it is, and a record that nobody holds goes at a sweep once it is an hour
+old. A record that the sweep cannot lock stays. A worker that ends removes its
+record only when no other process holds it, so a retry of the same boot that
+adopted the record keeps its file. That does not change the end request: it can
+still end the instance that the retry uses, because both are one boot, and the
+retry then meets `STALE_INSTANCE` and joins again. A join that fails, and an
+adapter that joins again with a new boot, give their lock up and leave the
+record for the sweep. A process of an earlier release holds no lock and its
+sweep takes none. In a directory that releases share, the heartbeat's touch is
+then the only protection of a record against the sweep of the other release: of
+an earlier owner's record against this sweep, and of this release's record
+against the earlier sweep. Where `flock` fails, for example on a file system
+without it, the first join of a boot works without protection, a retry of that
+boot is refused, and the sweep removes nothing. An IP-literal origin
 is not resolved. Every
 later request of that
 binding connects only to the addresses found at join, in the resolver's order,
@@ -214,8 +228,9 @@ and publishes a new one; the harness must replace the old context, not append
 it. `stop()` removes the binding's record and then ends the binding, even when
 the removal or the harness's context callback fails. The record goes before
 the callback and the end request; once it is removed, a new open of its path
-finds nothing. Removal is best effort. A command that already opened or read
-the record can still use the credential, and its heartbeats renew the lease.
+finds nothing. Removal is best effort, and it leaves a record that a retry of
+the same boot holds. A command that already opened or read the record can still
+use the credential, and its heartbeats renew the lease.
 When the end fails, the instance ends once no heartbeat renews its server
 lease. The removal has no time limit of its own, like the record's write at
 join, so a blocking file system delays the end. `Adapter` does not handle

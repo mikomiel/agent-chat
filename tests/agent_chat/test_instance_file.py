@@ -5,8 +5,11 @@ import json
 import os
 import signal
 import stat
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -14,6 +17,8 @@ import pytest
 from agent_chat import instance_file
 from agent_chat.instance_file import prepare_instance
 from agent_chat.models import ChatError
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_instance_secret_is_private_persistent_and_hidden_in_repr(tmp_path):
@@ -113,6 +118,7 @@ def _age(path, seconds):
 def test_sweep_unlinks_only_stale_sibling_records(tmp_path):
     origin = "https://chat.test"
     own, stale, fresh = (prepare_instance(tmp_path, f"n{i}", uuid4(), server_origin=origin) for i in range(3))
+    instance_file.release_instance(stale)  # its owner has exited; the owners of the others still hold their records
     beyond = instance_file.SWEEP_STALE_SECONDS
     _age(tmp_path / f"{own.boot_id}.json", 10 * beyond)  # own file is never swept, however old
     _age(tmp_path / f"{stale.boot_id}.json", beyond + 60)
@@ -190,7 +196,7 @@ def test_sweep_survives_a_failing_directory_listing_or_close(tmp_path, monkeypat
 )
 def test_discard_never_raises_and_always_closes(tmp_path, monkeypatch, error, close_fails):
     boot_id = uuid4()
-    prepare_instance(tmp_path, "native", boot_id, server_origin="http://127.0.0.1:1")
+    secret = prepare_instance(tmp_path, "native", boot_id, server_origin="http://127.0.0.1:1")
     real_close = os.close
     closed: list[int] = []
 
@@ -205,8 +211,9 @@ def test_discard_never_raises_and_always_closes(tmp_path, monkeypatch, error, cl
 
     monkeypatch.setattr(instance_file.os, "unlink", failing_unlink)
     monkeypatch.setattr(instance_file.os, "close", failing_close)
-    instance_file.discard_instance(tmp_path, boot_id)  # neither the unlink failure nor the close failure is raised
-    assert len(closed) == 1
+    instance_file.discard_instance(tmp_path, secret)  # neither the unlink failure nor the close failure is raised
+    assert len(closed) == 1  # the directory; the lock is a file object that closes itself
+    assert secret.lock is not None and secret.lock.closed
     assert (tmp_path / f"{boot_id}.json").exists()  # a failed removal leaves the file
 
 
@@ -234,9 +241,12 @@ FD_DIRECTORY = "/proc/self/fd"  # Linux, the only platform this package supports
 
 
 def _stale_record(tmp_path, damage=None):
-    """The record that an earlier attempt of one boot left, damaged if asked, untouched for two hours."""
+    """The record that an earlier attempt of one boot left, damaged if asked, untouched for two hours.
+
+    The earlier attempt has ended, so it holds nothing: its lock is given up, as the kernel does when a process ends.
+    """
     boot = uuid4()
-    prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    instance_file.release_instance(prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN))
     path = tmp_path / f"{boot}.json"
     if damage is not None:
         damage(path)
@@ -457,6 +467,7 @@ def test_a_retry_refuses_a_fifo_named_like_its_record_without_waiting_on_it(tmp_
 def test_a_reader_never_waits_for_a_lock(tmp_path):
     boot = uuid4()
     secret = prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    instance_file.release_instance(secret)  # the owner's shared lock would make the exclusive lock below wait forever
     path = tmp_path / f"{boot}.json"
     holder = os.open(path, os.O_RDONLY)
     try:
@@ -467,7 +478,7 @@ def test_a_reader_never_waits_for_a_lock(tmp_path):
         os.close(holder)
 
 
-def test_adopting_a_record_marks_it_live_under_a_lock_and_leaves_no_descriptor(tmp_path, monkeypatch):
+def test_adopting_a_record_marks_it_live_under_a_lock_and_holds_that_lock_until_released(tmp_path, monkeypatch):
     """Fails on bcbf962: the adoption only read the record, so a sweep could not tell it from an orphan."""
     boot, path = _stale_record(tmp_path)
     token, before = _token(path), _descriptors(tmp_path)
@@ -484,9 +495,13 @@ def test_adopting_a_record_marks_it_live_under_a_lock_and_leaves_no_descriptor(t
         return real_utime(target, *args, **kwargs)
 
     monkeypatch.setattr(os, "utime", utime_under_the_lock)
-    assert prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN).token == token
+    adopted = prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    assert adopted.token == token
     assert marked, "the retry did not mark the record live"
-    assert _live(path) and _descriptors(tmp_path) == before
+    assert _live(path)
+    assert adopted.lock is not None and _descriptors(tmp_path) == before | {adopted.lock.fileno()}  # the lock stays
+    instance_file.release_instance(adopted)
+    assert _descriptors(tmp_path) == before
 
 
 REFUSALS = [
@@ -616,8 +631,8 @@ def test_the_sweep_leaves_no_descriptor_open_however_a_candidate_ends(tmp_path, 
         fcntl.flock(holder, fcntl.LOCK_SH)
     elif ending == "adopted":
 
-        def adopt():
-            prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+        def adopt():  # the retry marks the record and gives its lock up, so only the age check stops the sweep
+            instance_file.release_instance(prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN))
 
         _after_the_sweeps_check(monkeypatch, path, adopt)
     elif ending == "replaced":
@@ -638,3 +653,249 @@ def test_the_sweep_leaves_no_descriptor_open_however_a_candidate_ends(tmp_path, 
     finally:
         if holder is not None:
             os.close(holder)
+
+
+# The process that owns a record holds it shared for as long as it uses it. A sweep takes the record only under an
+# exclusive lock, so it never takes one that its owner holds, and the age of the file decides only about the rest.
+
+
+@pytest.mark.parametrize("owner", ["created", "adopted"])
+def test_a_record_that_its_owner_holds_survives_the_sweep_however_old_and_goes_once_given_up(tmp_path, owner):
+    """Fails on ebf5145: the sweep went by the age alone, so it took the record of a live owner that was silent."""
+    boot, path = _stale_record(tmp_path)  # nobody holds it
+    if owner == "created":
+        path.unlink()
+    held = prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)  # a new record, or the saved one, live
+    _age(path, 2 * instance_file.SWEEP_STALE_SECONDS)  # then two hours of silence, with its owner alive
+    assert instance_file.sweep_stale(tmp_path, uuid4()) == 0 and path.exists()
+    instance_file.release_instance(held)
+    assert instance_file.sweep_stale(tmp_path, uuid4()) == 1 and not path.exists()
+
+
+def test_the_lock_goes_with_the_process_that_owns_the_record_even_when_it_is_killed(tmp_path):
+    """The kernel drops a lock with its process, so a record whose owner was killed ages out like any other."""
+    # The child keeps its secret in a variable: a secret that nothing refers to closes its lock when it is collected.
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from uuid import uuid4\n"
+        "from agent_chat.instance_file import prepare_instance\n"
+        "boot = uuid4()\n"
+        "secret = prepare_instance(Path(sys.argv[1]), 'native', boot, server_origin='https://chat.test')\n"
+        "print(boot, flush=True)\n"
+        "sys.stdin.read()\n"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", code, str(tmp_path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=ROOT, env={}
+    ) as owner:
+        try:
+            assert owner.stdout is not None
+            with _bounded(20):
+                boot = owner.stdout.readline().decode().strip()
+            path = tmp_path / f"{boot}.json"
+            _age(path, 2 * instance_file.SWEEP_STALE_SECONDS)
+            assert instance_file.sweep_stale(tmp_path, uuid4()) == 0 and path.exists()  # its owner is alive
+            owner.kill()  # SIGKILL: no handler runs and nothing is cleaned up
+            owner.wait(timeout=10)
+            assert instance_file.sweep_stale(tmp_path, uuid4()) == 1 and not path.exists()
+        finally:
+            if owner.poll() is None:
+                owner.kill()
+                owner.wait(timeout=10)
+
+
+def test_a_discard_leaves_the_record_that_a_retry_of_the_same_boot_holds(tmp_path):
+    """Fails on ebf5145: a predecessor's teardown removed by name the record that a retry had just adopted."""
+    boot = uuid4()
+    path = tmp_path / f"{boot}.json"
+    predecessor = prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    retry = prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)  # adopts it: both hold it shared
+    assert retry.token == predecessor.token
+    assert predecessor.lock is not None and retry.lock is not None
+    instance_file.discard_instance(tmp_path, predecessor)
+    assert path.exists(), "the predecessor removed the record that the retry holds"
+    assert predecessor.lock.closed and not retry.lock.closed
+    instance_file.discard_instance(tmp_path, predecessor)  # a repeat, as the worker makes after a failed end
+    assert path.exists() and _token(path) == retry.token
+    _age(path, 2 * instance_file.SWEEP_STALE_SECONDS)
+    assert instance_file.sweep_stale(tmp_path, uuid4()) == 0 and path.exists()  # the retry still holds it
+    instance_file.discard_instance(tmp_path, retry)
+    assert not path.exists()  # nobody else held it
+
+
+def test_a_discard_leaves_a_file_that_took_the_name_after_the_record_was_taken(tmp_path):
+    """Fails on ebf5145: the removal went by the name alone, so it took a file that had replaced the record."""
+    secret = prepare_instance(tmp_path, "native", uuid4(), server_origin=ORIGIN)
+    path = tmp_path / f"{secret.boot_id}.json"
+    _replace(path)  # an unlocked process removed the record, and another file took the name
+    instance_file.discard_instance(tmp_path, secret)
+    assert path.read_text() == "fresh"
+
+
+@pytest.mark.parametrize(
+    ("error", "removed"),
+    [
+        (TimeoutError("worker interrupted"), False),
+        (OSError(errno.ENOLCK, "no memory for a lock"), True),
+        (OSError(errno.EBADF, "not open for writing"), True),
+    ],
+    ids=["alarm", "ENOLCK", "EBADF"],
+)
+def test_a_discard_whose_lock_conversion_fails_removes_by_name_unless_it_was_the_alarm(
+    tmp_path, monkeypatch, error, removed
+):
+    """Then no lock protects the record from anyone. An alarm says nothing about who holds it, so the file stays."""
+    secret = prepare_instance(tmp_path, "native", uuid4(), server_origin=ORIGIN)
+    path, tried = tmp_path / f"{secret.boot_id}.json", []
+
+    def fail(_fd, operation):
+        tried.append(operation)
+        raise error
+
+    monkeypatch.setattr(fcntl, "flock", fail)
+    instance_file.discard_instance(tmp_path, secret)
+    assert tried == [fcntl.LOCK_EX | fcntl.LOCK_NB]
+    assert path.exists() is not removed
+    assert secret.lock is not None and secret.lock.closed and _descriptors(tmp_path) == set()
+
+
+@pytest.mark.parametrize("ending", ["removed", "held-by-a-retry", "unlink-fails", "directory-unsafe"])
+def test_a_discard_leaves_no_descriptor_open_however_it_ends(tmp_path, monkeypatch, ending):
+    boot = uuid4()
+    secret = prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    retry = None
+    if ending == "held-by-a-retry":
+        retry = prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    elif ending == "unlink-fails":
+
+        def read_only(*_args, **_kwargs):
+            raise OSError(errno.EROFS, "read-only file system")
+
+        monkeypatch.setattr(os, "unlink", read_only)
+    elif ending == "directory-unsafe":
+        tmp_path.chmod(0o755)
+    with _bounded():
+        instance_file.discard_instance(tmp_path, secret)
+    assert secret.lock is not None and secret.lock.closed
+    kept = {retry.lock.fileno()} if retry is not None and retry.lock is not None else set()
+    assert _descriptors(tmp_path) == kept  # the retry keeps its own lock, and nothing else is open
+
+
+def test_releasing_a_lock_twice_closes_nothing_else(tmp_path):
+    """The number of a closed lock may be taken by another descriptor, which a repeat must not close."""
+    directory = os.open(tmp_path, os.O_RDONLY)  # open first, so the lock cannot take this number
+    secret = prepare_instance(tmp_path, "native", uuid4(), server_origin=ORIGIN)
+    assert secret.lock is not None
+    number = secret.lock.fileno()
+    instance_file.release_instance(secret)
+    other = fcntl.fcntl(directory, fcntl.F_DUPFD, number)  # another descriptor takes the number that the lock gave up
+    os.close(directory)
+    try:
+        assert other == number
+        instance_file.release_instance(secret)
+        instance_file.discard_instance(tmp_path, secret)
+        os.fstat(other)  # still open
+        assert (tmp_path / f"{secret.boot_id}.json").exists()  # a repeat decides nothing about the file
+    finally:
+        os.close(other)
+
+
+@pytest.mark.parametrize("how", ["created", "adopted"])
+def test_a_child_process_inherits_no_lock(tmp_path, how):
+    """The resolver child, or any other child, must not keep a record locked after its owner has let go of it."""
+    boot, path = _stale_record(tmp_path)
+    if how == "created":
+        path.unlink()
+    secret = prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    assert secret.lock is not None and not os.get_inheritable(secret.lock.fileno())
+    probe = (
+        "import os\n"
+        "try:\n"
+        f"    os.fstat({secret.lock.fileno()})\n"
+        "except OSError:\n"
+        "    raise SystemExit(0)\n"
+        "raise SystemExit(1)\n"
+    )
+    child = subprocess.run([sys.executable, "-c", probe], close_fds=False, check=False)
+    assert child.returncode == 0, "the child kept the descriptor, and so the lock"
+    instance_file.release_instance(secret)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError(errno.ENOLCK, "no memory for a lock"), OSError(errno.EOPNOTSUPP, "not supported")],
+    ids=["ENOLCK", "EOPNOTSUPP"],
+)
+def test_a_record_created_where_locks_fail_still_joins_without_a_lock_and_is_discarded_by_name(
+    tmp_path, monkeypatch, error
+):
+    boot, before = uuid4(), _descriptors(tmp_path)
+    path = tmp_path / f"{boot}.json"
+
+    def fail(*_args):
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fcntl, "flock", fail)
+        secret = prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+        assert secret.lock is None and _descriptors(tmp_path) == before
+        assert instance_file.read_instance(path) == secret  # the record is complete
+        with pytest.raises(OSError) as refused:  # a retry of the same boot cannot take it over without a lock
+            prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+        assert refused.value is error and path.exists()
+        _age(path, 2 * instance_file.SWEEP_STALE_SECONDS)
+        assert instance_file.sweep_stale(tmp_path, uuid4()) == 0 and path.exists()  # and no sweep removes anything
+        instance_file.discard_instance(tmp_path, secret)
+    assert not path.exists()
+
+
+def test_an_alarm_in_the_creation_lock_ends_the_join_leaves_no_descriptor_and_the_empty_file_fails_closed(
+    tmp_path, monkeypatch
+):
+    """Fails on ebf5145: the creation took no lock, so no alarm could end it there.
+
+    The record has not received a byte then. A retry of the same boot refuses the empty file as invalid, as it refuses
+    a write that was cut short, and never overwrites it. Nobody holds it, so the sweep removes it once it is old.
+    """
+    boot, before = uuid4(), _descriptors(tmp_path)
+    path = tmp_path / f"{boot}.json"
+    alarm = TimeoutError("worker interrupted")
+
+    def interrupted(*_args):
+        raise alarm
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fcntl, "flock", interrupted)
+        with pytest.raises(TimeoutError) as raised:
+            prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    assert raised.value is alarm and _descriptors(tmp_path) == before
+    assert path.read_bytes() == b""
+    with pytest.raises(ChatError, match="^BINDING_FILE_INVALID$"):
+        prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    assert path.read_bytes() == b"" and _descriptors(tmp_path) == before
+    _age(path, 2 * instance_file.SWEEP_STALE_SECONDS)
+    assert instance_file.sweep_stale(tmp_path, uuid4()) == 1 and not path.exists()
+
+
+def test_a_retry_refuses_a_fifo_that_another_process_holds_locked_without_waiting(tmp_path):
+    """Fails on ebf5145: the adoption waited for the lock before it looked at what kind of file it had opened."""
+    boot = uuid4()
+    path = tmp_path / f"{boot}.json"
+    os.mkfifo(path, 0o600)
+    before = _descriptors(tmp_path)
+    holder = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        with _bounded(), pytest.raises(ChatError, match="^BINDING_FILE_UNSAFE$"):
+            prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    finally:
+        os.close(holder)
+    assert path.is_fifo() and _descriptors(tmp_path) == before
+
+
+def test_the_sweep_leaves_a_record_that_a_process_without_a_lock_touched_after_its_check(tmp_path, monkeypatch):
+    """A process of an earlier release holds no lock: its touch is what the sweep reads again under its own lock."""
+    boot, path = _stale_record(tmp_path)
+    ran = _after_the_sweeps_check(monkeypatch, path, lambda: instance_file.touch_instance(tmp_path, boot))
+    assert instance_file.sweep_stale(tmp_path, uuid4()) == 0
+    assert ran and path.exists() and _live(path)

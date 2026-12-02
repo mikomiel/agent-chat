@@ -384,8 +384,13 @@ The adapter MUST join only when `enabled` is true and the harness is `pi`, `code
 - **THEN** it sends no end request and discards no binding file
 - **AND** an earlier binding file stays on disk, and the server's 90-second lease ends any live instance
 
-### Requirement: A stale sweep removes a record only under an exclusive lock
-A sweep of the binding directory MUST remove a `<boot_id>.json` file of another instance only when nobody has touched it for 3600 seconds, and only under an exclusive lock, after it checked again under that lock that the file is still that old and still has its name. A join that adopts a saved record MUST hold a shared lock on it while it checks the record and marks it live, MUST mark it only when it accepts it, and MUST fail when the lock or the mark fails. A process of an earlier release takes no lock, so the rule holds when every process that uses the directory has it.
+### Requirement: A record is removed only when no process holds it
+The process that owns a `<boot_id>.json` record MUST hold a shared lock on it from creating or adopting it until it removes the record, gives the lock up or exits. A sweep MUST remove another instance's record only when nobody has touched it for 3600 seconds, and only under an exclusive lock that it took without waiting, after it checked again under that lock that the file is still that old and has its name. An owner MUST remove its own record only when no other process holds it.
+
+#### Scenario: An owner's record outlives its age
+- **WHEN** a process holds its record and nobody has touched the record for more than 3600 seconds
+- **THEN** a sweep leaves the record
+- **AND** a sweep removes it once the owner has given the lock up or exited, killed or not, because the system releases the lock with the process
 
 #### Scenario: A retry adopts a record that a sweep has checked
 - **WHEN** a sweep has found a record older than 3600 seconds, and a retry of the same boot adopts the record before the sweep locks it
@@ -401,6 +406,28 @@ A sweep of the binding directory MUST remove a `<boot_id>.json` file of another 
 - **WHEN** another process holds a lock on an old record, or the sweep's own lock fails
 - **THEN** the sweep leaves the record
 
+#### Scenario: A teardown leaves a record that a retry holds
+- **WHEN** a worker or an adapter ends its instance while a retry of the same boot holds the record, and the end request then fails or succeeds
+- **THEN** it leaves the file for the retry, and removes the file only when no other process holds it
+- **AND** the end request can still end the instance that the retry uses, because both are one boot, and the retry then meets `STALE_INSTANCE` and joins again
+
+#### Scenario: A binding that is dropped gives its lock up
+- **WHEN** a join fails after it prepared its record, or the adapter drops its binding to join again with a new boot
+- **THEN** the record stays on disk for the sweep, and the process holds no lock on it
+
+#### Scenario: A process of an earlier release shares the directory
+- **WHEN** a process of an earlier release owns a record, or sweeps the directory
+- **THEN** that owner holds no lock and that sweep takes none, so for each such pair the age of the record is the only protection
+- **AND** the heartbeat's touch keeps that age short for a live owner
+
+#### Scenario: Locks fail
+- **WHEN** the file system fails the lock call, as one without `flock` does
+- **THEN** the first join of a boot works and its secret holds no lock, and a retry of that boot is refused with the error of the lock call
+- **AND** a sweep removes nothing, and the owner's own removal takes the record by name
+
+### Requirement: A join adopts a saved record only under a lock
+A join that finds a saved record MUST refuse a file that is not a regular file before it waits for any lock, MUST hold a shared lock on the record while it checks it and marks it live, MUST mark it only when it accepts it, and MUST fail when the lock or the mark fails.
+
 #### Scenario: A record that cannot be locked or marked is not adopted
 - **WHEN** a retry finds a saved record and its shared lock or the mark fails
 - **THEN** the join fails before it looks the host up or sends a request, and the record stays
@@ -408,6 +435,10 @@ A sweep of the binding directory MUST remove a `<boot_id>.json` file of another 
 #### Scenario: A refused record is not marked live
 - **WHEN** a retry finds a record that names another native session or server origin, or that is unsafe or invalid
 - **THEN** the retry fails with the code of its refusal, and the record keeps its modification time
+
+#### Scenario: A locked FIFO does not hold a retry
+- **WHEN** a retry finds a FIFO under the record's name, and another process holds a lock on it
+- **THEN** the retry fails with `BINDING_FILE_UNSAFE` at once, without waiting for the lock
 
 ### Requirement: The adapter rejoins after a jittered back-off
 When a request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, when it runs past the adapter's own 20-second request deadline, or when a join meets `BINDING_CONFLICT`, the adapter MUST rejoin with a fresh instance. The nominal wait MUST start at 5 seconds and double to at most 120 seconds, and each wait MUST be multiplied by a random factor from 0.5 to 1, so the first wait lasts 2.5 to 5 seconds.
