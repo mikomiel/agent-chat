@@ -359,6 +359,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     // needs the claim margin before its deadline.
     const short = () => (holder?.ends != null ? holder.ends - mono() < WAKE_FLOOR_MS : deadline - now() < CLAIM_MARGIN_MS)
     if (!live || !joined || closed || failure || delivering || inflight || !eligible(wake)) return Promise.resolve(false)
+    if (deadline - now() < CLAIM_MARGIN_MS) return Promise.resolve(false)
     return exclusive(async () => {
       if (!live || closed) return false
       delivering = true
@@ -560,6 +561,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   }
 
   async function onTurn(request, link) {
+    // One deadline for the whole reply, taken when the request arrives: the state report below spends it too.
+    const deadline = now() + clamp(request.patience_ms, 30_000)
     cancelWaiter({ cancelled: true })
     setNative(request, "busy")
     if (failure) return link.send(disabledReply())
@@ -567,9 +570,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     if (inflight) void report() // a slow request never stacks up behind every tool call
     else {
       await report({ atOnce: true }) // the head of this hook's claim sequence
-      replied = (await guard(deliver({
-        link, wake: false, announce: announcement(), deadline: now() + clamp(request.patience_ms, 30_000),
-      }))) === true
+      replied = (await guard(deliver({ link, wake: false, announce: announcement(), deadline }))) === true
     }
     if (replied) return undefined
     // The state report and the delivery can each end the binding this turn began with,
