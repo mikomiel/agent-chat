@@ -65,12 +65,16 @@ function isPlanModeNotice(list, index) {
   } catch { return false }
 }
 
-// Whether nothing but such notices is parked in `list`, the message with the id `own` aside. Each slot is read by its index: a
+// Whether nothing but such notices is parked in `list`, the message with the id `skip` aside. Each slot is read by its index: a
 // hole, an accessor, a slot that cannot be read and an item that the list's iterator would leave out are items that are not
-// notices.
-function onlyPlanModeNotices(list, own) {
+// notices. The id is read as an own data property too, so no getter runs between the status check and the cancel.
+function onlyPlanModeNotices(list, skip) {
   for (let index = 0; index < list.length; index += 1) {
-    if (own !== undefined && list[index]?.id === own) continue
+    if (skip !== undefined) {
+      let id
+      try { id = own(own(list, index), "id") } catch { id = undefined }
+      if (id === skip) continue
+    }
     if (!isPlanModeNotice(list, index)) return false
   }
   return true
@@ -274,10 +278,11 @@ export function createDelivery(ctx, agent, {
     return entered ? "entered" : "late"
   }
 
-  // Called while this package's task can own the phase, before another plugin can start one: inside the task of `admit`, when
-  // the message left the inbox before the task ended (another plugin took it out in its `agent/inbox/inserted` listener, or the
-  // steer threw), and right after the call for an agent that stayed idle, with `own` still parked. DSH keeps the wake, and would
-  // run a turn for a parked notice alone.
+  // Called while this package's task can own the phase, before another plugin can start one: inside the task of `admit`, after
+  // every steer, and right after the call for an agent that stayed idle, with `own` still parked. Inside the task the message is
+  // not skipped: while it is parked it is no notice, and nothing is cancelled. Once it has left the inbox (another plugin took it
+  // out in its `agent/inbox/inserted` listener, with or without a discard event, or the steer threw), DSH keeps the wake, and
+  // would run a turn for a parked notice alone.
   // A cancel with the cause `disposed` ends this package's own task without the wake and leaves the inbox as it is. Anything
   // else that is parked has its own claim on that turn. DSH keeps the first cause of a cancel: after one that the listener made
   // itself with another cause, the wake stays and the turn runs. With no activity the cancel does nothing.
@@ -331,7 +336,7 @@ export function createDelivery(ctx, agent, {
           // so a harness that always refuses ends the batch's attempts.
           if (pending === record) retract("native_unavailable", "failed")
         }
-        if (pending !== record) dropWake()
+        dropWake() // a message that is still parked keeps the wake: it is no notice
       })
       if (pending !== record) return // claimed (handed), discarded or taken back inside the call
       // The empty task still holds the phase, so a wake could come after a removal: nothing was parked.

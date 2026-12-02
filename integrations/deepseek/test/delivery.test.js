@@ -864,6 +864,53 @@ test("another plugin that takes the message out in its inserted listener leaves 
   assert.deepEqual(turns, [["notice-off", steers[1].id]])
 })
 
+test("another plugin that takes the message out with no discard event leaves no turn for a parked notice, and the outcome is uncertain", async () => {
+  const { delivery, agent, steers, discards, turns, events } = dshSetup()
+  agent.inject(planNotice("notice-off"))
+  const route = events.inserted
+  events.inserted = message => {
+    route(message)
+    if (message.source.kind !== CHAT_SOURCE_KIND) return
+    const at = agent.inbox.nextStep.findIndex(item => item.id === message.id)
+    agent.inbox.nextStep.splice(at, 1) // no discard event
+  }
+  assert.deepEqual(await deliverNow(delivery), { outcome: "uncertain", reason: "transport_ambiguous" })
+  await later()
+  assert.equal(steers.length, 1)
+  assert.deepEqual([discards, turns], [[], []], "nothing was discarded and no turn runs for the notice alone")
+  assert.deepEqual(ids(agent.inbox.nextStep), ["notice-off"])
+})
+
+test("an item whose id is an accessor is never read after the steer: a task that its getter would start is never started or cancelled", async () => {
+  const { delivery, agent, steers, discards, turns, events } = dshSetup()
+  agent.inject(planNotice("notice-off"))
+  let calls = 0
+  let foreign = null
+  const trap = {}
+  Object.defineProperty(trap, "id", {
+    enumerable: true,
+    get() {
+      calls += 1
+      foreign ??= agent.runMaintenance(async signal => { await later(); return signal.aborted })
+      return steers[0]?.id
+    },
+  })
+  const route = events.inserted
+  events.inserted = message => {
+    route(message)
+    if (message.source?.kind !== CHAT_SOURCE_KIND) return
+    agent.cancel({ kind: "disposed" }, { keepInbox: true }) // drops the wake, so the agent stays idle after the steer
+    agent.inbox.nextStep.push(trap) // parked with no event
+  }
+  assert.deepEqual(await deliverNow(delivery), { outcome: "failed", reason: "native_unavailable" })
+  await later()
+  assert.equal(calls, 0, "the getter never ran")
+  assert.equal(foreign, null)
+  assert.deepEqual(discards, [steers[0].id])
+  assert.deepEqual(turns, [])
+  assert.equal(agent.inbox.nextStep.length, 2, "the notice and the foreign item stay parked")
+})
+
 // A limit: DSH keeps the cause of the first cancel of an activity, and only `disposed` drops the wake.
 test("another plugin that first cancels the task as the user and then takes the message out: one outcome, and DSH runs the turn", async () => {
   const { delivery, agent, steers, discards, turns, events } = dshSetup()

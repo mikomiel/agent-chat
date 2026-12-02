@@ -1020,8 +1020,9 @@ A package's receipts pass MUST send at most one receipts request: the mark that 
 - **THEN** the turn has already claimed the message and the notices parked before it, and the attempt settles `handed`
 
 #### Scenario: The message leaves the inbox inside the call
-- **WHEN** another plugin removes the message in its `agent/inbox/inserted` listener, or chat is stopped, disabled or disposed there, and nothing but Plan Mode notices is left in the inbox
+- **WHEN** another plugin removes the message in its `agent/inbox/inserted` listener, with or without a discard event, or chat is stopped, disabled or disposed there, and nothing but Plan Mode notices is left in the inbox
 - **THEN** the package ends its own task with a cancel of the cause `disposed` that keeps the inbox, so no turn runs for the notices
+- **AND** a message that left with no discard event settles `uncertain`, as a removal that failed
 - **AND** when any other item is left, the package cancels nothing, and DSH runs the turn that was asked for
 - **AND** when that listener cancels the task itself with another cause before the message leaves, DSH keeps that cause and the wake, and the package does not prevent a turn for the notices
 

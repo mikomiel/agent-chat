@@ -185,12 +185,14 @@ fits on `cli` fits on every route.
   a status that cannot be read or is not one of the two. All of them count toward the batch's three counted attempts. A failed
   removal, or a claim that already happened, is `uncertain` and is never replayed.
   When the message leaves the inbox before DSH releases the task, because another
-  plugin removes it in its `agent/inbox/inserted` listener, chat is stopped there
-  or the steer threw, and only Plan Mode notices are left, the plugin ends its own
-  task with `agent.cancel({ kind: "disposed" }, { keepInbox: true })`, so DSH
-  starts no turn for them. It makes the same cancel for an agent that stayed
+  plugin removes it in its `agent/inbox/inserted` listener, with or without a
+  discard event, chat is stopped there or the steer threw, and only Plan Mode
+  notices are left, the plugin ends its own task with
+  `agent.cancel({ kind: "disposed" }, { keepInbox: true })`, so DSH starts no turn
+  for them. A message that left with no discard event is then reported
+  `uncertain`, as a removal that failed. It makes the same cancel for an agent that stayed
   `idle`, before it removes the message: a task that DSH still holds ends without
-  its wake, and with no task the cancel does nothing. One case is left: DSH keeps
+  its wake, and with no task the cancel does nothing. A limit remains: DSH keeps
   the cause of the first cancel, so when that listener first cancels the task
   itself with another cause and then removes the message, DSH runs a turn for the
   notices alone. An agent without `runMaintenance`
