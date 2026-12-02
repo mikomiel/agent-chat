@@ -198,7 +198,10 @@ an earlier owner's record against this sweep, and of this release's record
 against the earlier sweep. Where `flock` fails, for example on a file system
 without it, the first join of a boot works without protection, a retry of that
 boot is refused, and neither the sweep nor the worker's end removes the record:
-such records stay until they are removed by hand. An IP-literal origin
+such records stay until they are removed by hand. Where it fails only at the
+join, as `ENOLCK` does when the kernel lacks memory for a lock, the record
+holds no lock, and a later sweep that can lock removes it once its owner has
+not refreshed it for an hour. An IP-literal origin
 is not resolved. Every
 later request of that
 binding connects only to the addresses found at join, in the resolver's order,
