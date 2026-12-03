@@ -43,7 +43,9 @@ header, answers 422 `INVALID_REQUEST`. No other route reads the header. A
 client that estimates the server's clock from an earlier response's
 `Agent-Chat-Server-Time` and the time it received that response is never later
 than the server's clock, so the expiry it sends is never later than the moment
-until which it waits. That holds only when every server process behind one
+until which it waits. That holds only while the server's clock does not fall
+behind the client's monotonic clock between the sample and the claim's arrival,
+by a backward step or a slower rate, and when every server process behind one
 origin keeps one time base: see the
 [reverse-proxy requirements](self-hosting.md#reverse-proxy-requirements).
 

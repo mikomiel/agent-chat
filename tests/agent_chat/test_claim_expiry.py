@@ -288,35 +288,22 @@ def test_more_than_sixty_four_origins_keep_the_ones_with_the_newest_samples():
     assert set(client_module._clock_samples) == {origins[0], *origins[3:66]}
 
 
-def test_a_writer_that_waits_for_the_lock_builds_on_the_store_that_it_finds_then(monkeypatch):
-    """Another writer holds the lock and publishes its sample while this one waits: neither sample is lost.
+def test_a_writer_that_finds_the_lock_held_skips_its_sample_and_keeps_the_other_writers():
+    """Another writer holds the lock and publishes its store: this one neither waits nor replaces that store.
 
-    The other writer publishes only once this one has asked for the lock, so a writer that reads the store before it
-    asks for the lock always fails, and so does one without the lock. The timeouts only fail the test.
+    The writer runs in a thread only so that a writer that waits fails the test instead of hanging it.
     """
     first, second = "http://127.0.0.1:8080", "http://127.0.0.1:8081"
-    lock, asked = client_module._clock_lock, threading.Event()
-
-    class Asked:
-        def __enter__(self) -> None:
-            asked.set()
-            lock.acquire()
-
-        def __exit__(self, *_error: object) -> None:
-            lock.release()
-
-    monkeypatch.setattr(client_module, "_clock_lock", Asked())
     writer = threading.Thread(target=client_module._record_sample, args=(first, "5", 0.0, 1.0), daemon=True)
-    with lock:
-        writer.start()
-        assert asked.wait(timeout=10)
+    with client_module._clock_lock:
         client_module._clock_samples = {second: (ClockSample(6, 2.0, 3.0),)}  # the other writer's store
-    writer.join(timeout=10)
+        writer.start()
+        writer.join(timeout=10)
+        assert not writer.is_alive()
     store = client_module._clock_samples
-    assert {origin: [sample.server_ms for sample in samples] for origin, samples in store.items()} == {
-        first: [5],
-        second: [6],
-    }
+    assert {origin: [sample.server_ms for sample in samples] for origin, samples in store.items()} == {second: [6]}
+    client_module._record_sample(first, "5", 0.0, 1.0)
+    assert set(client_module._clock_samples) == {first, second}
 
 
 @pytest.mark.parametrize("newer_first", [False, True], ids=["in order", "out of order"])

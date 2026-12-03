@@ -397,8 +397,10 @@ until which its client waits for the answer at least. The client estimated that
 moment from the `Agent-Chat-Server-Time` of an earlier response, and the
 process that receives the claim reads it on its own clock. A receiving clock
 that runs behind the clock that gave the sample loosens the claim's bound by
-the difference, as a backward step or a slew of one server clock does. A receiving clock that runs ahead of
-it can refuse a claim that the client still waits for.
+the difference. So does one server clock that falls behind the client's
+monotonic clock after a sample, by a backward step or a slew; a clock that
+gets ahead of it, as a receiving clock that runs ahead of the sampled one,
+can refuse a claim that the client still waits for.
 
 The container examples use the backend names `agent-chat` and
 `agent-chat-mcp` on their shared Traefik network. If you run multiple

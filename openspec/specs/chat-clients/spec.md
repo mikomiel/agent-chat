@@ -246,7 +246,7 @@ With a sample received in the last 300 seconds, a delivery claim MUST carry `Age
 
 #### Scenario: The estimate is early
 - **WHEN** the server's clock is ahead of or behind the client's, and each request has a different delay in each direction
-- **THEN** the estimate at any later moment is at or before the server's clock, and at most the sample's round trip before it
+- **THEN** the estimate at any later moment is at or before the server's clock, and at most the sample's round trip before it, while the server's clock does not fall behind the client's monotonic clock after the sample
 
 #### Scenario: Other requests
 - **WHEN** the client sends a settlement, an end, a heartbeat or a read

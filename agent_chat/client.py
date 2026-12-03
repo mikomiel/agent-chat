@@ -346,11 +346,12 @@ class ClockSample:
     received: float  # once the status line and headers were read
 
 
-#: Held by every writer of `_clock_samples`, from its read of the store to its assignment of the replacement.
+#: Held by every writer of `_clock_samples`, from its read of the store to its assignment of the replacement. A
+#: writer that finds it held skips its sample: no request waits on another's bookkeeping past its deadline.
 _clock_lock = threading.Lock()
 #: The clock samples of each server origin, kept for the whole process: every request makes a new `Client`. Only
 #: `_record_sample` writes it. Writers serialize on `_clock_lock`, so none builds from a store that another has since
-#: replaced and no sample is lost to a race. A writer never changes the dict it finds: it builds a new one and
+#: replaced and no kept sample is lost to a race. A writer never changes the dict it finds: it builds a new one and
 #: replaces this name in one assignment. A reader takes no lock and takes the name once, so it sees the old store or
 #: the new one, never a mix. An origin that the origin cap drops loses its samples: its next claim carries no expiry,
 #: and has only the server's own budget, until a response gives it a new sample. That is a loss of protection, not
@@ -361,7 +362,8 @@ _clock_samples: dict[str, tuple[ClockSample, ...]] = {}
 def _record_sample(origin: str, header: str | None, sent: float, received: float) -> None:
     """Keep a sample of a response that carries a valid server time; ignore an absent or malformed one.
 
-    A writer holds `_clock_lock` from its read of the store to its assignment of the replacement. Responses can be
+    A writer holds `_clock_lock` from its read of the store to its assignment of the replacement, and skips its
+    sample when another writer holds it. Responses can be
     recorded in another order than they were received in. The round-trip rule below keeps the same samples either way;
     the window and the caps apply at every write, so after a cap the order can still decide which samples are left.
     The new store holds what a later estimate can still use, counted from this response's receipt:
@@ -386,7 +388,9 @@ def _record_sample(origin: str, header: str | None, sent: float, received: float
         server_ms = epoch_ms(header)
     except ValueError:
         return
-    with _clock_lock:
+    if not _clock_lock.acquire(blocking=False):
+        return
+    try:
         kept: dict[str, tuple[ClockSample, ...]] = {}
         for name, samples in _clock_samples.items():
             fresh = tuple(sample for sample in samples if received - sample.received <= SAMPLE_SECONDS)
@@ -410,6 +414,8 @@ def _record_sample(origin: str, header: str | None, sent: float, received: float
             by_newest = sorted(kept.items(), key=lambda item: item[1][-1].received)
             kept = dict(by_newest[-MAX_ORIGINS:])
         _clock_samples = kept
+    finally:
+        _clock_lock.release()
 
 
 def server_time_at(origin: str, moment: float) -> int | None:
