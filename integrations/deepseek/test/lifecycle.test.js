@@ -308,6 +308,119 @@ test("a status round trip that consumes the reservation settles uncertain", asyn
     { outcome: "uncertain", reason: "transport_ambiguous" })
 })
 
+// A reservation counts the largest elapsed time since the claim on three clocks: the wall clock (`now`), which a step can move back,
+// the monotonic clock (`mono`), which a suspend stops, and the uptime clock (`uptime`), which counts a suspend. A suspend moves the
+// wall and uptime clocks and not the monotonic one. `during` moves the injected clocks inside one worker request, as time that passes
+// there. `lefts` is what the delivery was told is left of the reservation, read as it was handed over.
+async function reservedPoll({ reservation, during = {} }) {
+  const bus = fakeBus()
+  const time = { wall: 1000, mono: 5000 }
+  const worker = fakeWorker({
+    answer: op => {
+      if (op === "pending") return { messages: [message.id] }
+      if (op === "claim") { during.claim?.(time); return { dispatch: true, attempt_id: attempt, reservation_ms: reservation, messages: [message] } }
+      if (op === "status") { during.status?.(time); return { muted: false } }
+      return {}
+    },
+  })
+  const delivery = fakeDelivery()
+  const lefts = []
+  const handOver = delivery.deliver
+  delivery.deliver = (batch, deadline, left) => { lefts.push(left?.()); return handOver(batch, deadline) }
+  const lifecycle = createLifecycle(bus, delivery, config, {
+    ...timers, startProcess: () => worker, now: () => time.wall, mono: () => time.mono,
+    // The uptime clock is the monotonic one plus the time that the host slept (`time.asleep`: 0, unless a test sets it). It is read
+    // last in a look at the reservation, so `time.pause`, which runs once before its next read, falls between the reads of one look.
+    uptime: () => {
+      const pause = time.pause
+      time.pause = undefined
+      pause?.()
+      return time.mono + (time.asleep ?? 0)
+    },
+  })
+  bus.fire("session_start", { nativeSessionId: "native-1" })
+  await flush()
+  bus.fire("input", { source: "local" })
+  await lifecycle.poll()
+  return {
+    delivery, lefts, asked: op => worker.requests.some(row => row.op === op),
+    settled: worker.requests.find(row => row.op === "settle").fields.result,
+  }
+}
+
+const EXPIRED = { outcome: "uncertain", reason: "transport_ambiguous" }
+
+test("a wall clock stepped back while the status request runs extends nothing: the monotonic clock says the reservation is spent", async () => {
+  const run = await reservedPoll({ reservation: 2_000, during: { status: time => { time.wall -= 10_000; time.mono += 1_800 } } })
+  assert.equal(run.delivery.calls.deliver.length, 0)
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+test("a wall clock stepped back while the claim runs is not time left: no status request and no delivery", async () => {
+  const run = await reservedPoll({ reservation: 2_000, during: { claim: time => { time.wall -= 10_000; time.mono += 1_800 } } })
+  assert.equal(run.asked("status"), false)
+  assert.equal(run.delivery.calls.deliver.length, 0)
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+test("a suspend, which stops the monotonic clock while the wall clock passes the reservation, refuses the delivery", async () => {
+  const run = await reservedPoll({ reservation: 3_000, during: { status: time => { time.wall += 5_000 } } })
+  assert.equal(run.delivery.calls.deliver.length, 0)
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+test("the delivery is told what the monotonic clock leaves of the reservation, not what a wall clock stepped back shows", async () => {
+  const run = await reservedPoll({ reservation: 3_000, during: { status: time => { time.wall -= 10_000; time.mono += 1_000 } } })
+  assert.deepEqual(run.lefts, [2_000])
+  assert.deepEqual(run.delivery.calls.deliver.map(call => call.deadline), [1000 + 3_000], "and still the deadline on the wall clock")
+})
+
+// The time used never shrinks. Here a suspend moves the wall and uptime clocks during the claim, and the wall clock is then set back
+// while the status request runs.
+test("a wall clock that counted a suspend and is then set back does not give the counted time back", async () => {
+  const run = await reservedPoll({
+    reservation: 3_000,
+    during: {
+      claim: time => { time.wall += 2_400; time.asleep = 2_400 },
+      status: time => { time.wall -= 10_000; time.mono += 150 },
+    },
+  })
+  assert.equal(run.asked("status"), true, "600 ms are left at the first look: more than the floor")
+  assert.equal(run.delivery.calls.deliver.length, 0, "450 ms are left after the status request: the uptime clock counts the suspend, the monotonic one shows 2,850")
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+// A suspend and a step back of the wall clock in one interval leave the wall and monotonic clocks near where they were. The uptime
+// clock counts the suspend, so a reservation of 30 s is spent by 35 s of suspend, whatever the wall clock is set back to.
+test("a suspend that a wall clock set back hides in the same interval still spends the reservation: the uptime clock counts it", async () => {
+  const run = await reservedPoll({
+    reservation: 30_000,
+    during: {
+      status: time => {
+        time.asleep = 35_000 // the host sleeps for 35 s and then runs for 100 ms
+        time.wall += 35_100 // the wall clock counts both
+        time.mono += 100 // the monotonic clock counts only the 100 ms
+        time.wall -= 35_000 // the wall clock is then set back by the 35 s
+      },
+    },
+  })
+  assert.equal(run.asked("status"), true)
+  assert.equal(run.delivery.calls.deliver.length, 0, "the wall and monotonic clocks show 100 ms, the uptime clock 35.1 s")
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+// A suspend can fall between the reads of one look: the wall clock is read before it and the uptime clock after it. Each clock is
+// measured from the claim, so the suspend counts once: 16 s of the 30 s are spent, not 32 s.
+test("a suspend between the reads of one look at the reservation is counted once", async () => {
+  const run = await reservedPoll({
+    reservation: 30_000,
+    during: { status: time => { time.pause = () => { time.wall += 16_000; time.asleep = 16_000 } } },
+  })
+  assert.equal(run.delivery.calls.deliver.length, 1, "14 s are left: the batch is handed to the delivery")
+  assert.deepEqual(run.lefts, [14_000], "and the delivery is told 14 s, not the -2 s of a suspend counted twice")
+  assert.deepEqual(run.settled, { outcome: "handed", reason: null })
+})
+
 test("a busy native state skips the claim", async () => {
   const bus = fakeBus()
   const worker = fakeWorker({ answer: op => deliveryAnswer(op) })

@@ -14,9 +14,15 @@
 //                             busy only while a turn runs, never for an idle agent
 //                             with a parked inbox item. Without it, receipts are held.
 //   delivery.heartbeatState() the Heartbeat object published every 30 seconds.
-//   delivery.deliver(batch, deadline)
+//   delivery.deliver(batch, deadline, left)
 //                             hands one rendered notice to the model and
-//                             resolves to { outcome, reason }.
+//                             resolves to { outcome, reason }. `deadline` is the
+//                             end of the reservation on the wall clock; `left()`,
+//                             when given, is what is left of it: the largest
+//                             elapsed time since the claim on the wall,
+//                             monotonic or uptime clock counts, and never
+//                             shrinks. The tighter of the two bounds the
+//                             hand-over.
 //   delivery.context(text)    publishes or clears the binding text.
 //   delivery.disable()        latches the native half off.
 //
@@ -36,6 +42,7 @@
 // This module never starts a model turn on its own and never treats a peer
 // message as authorization.
 import { randomUUID } from "node:crypto"
+import os from "node:os"
 import { MAX_CONTEXT_BYTES, NOTICE_BOUND } from "./channel.js"
 import { bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
@@ -67,6 +74,8 @@ const STATE = reason => {
 export function createLifecycle(bus, delivery, config, {
   startProcess = startWorker,
   now = Date.now,
+  mono = () => performance.now(), // monotonic, beside the wall clock `now`: a grant's reservation counts all three clocks
+  uptime = () => os.uptime() * 1000, // milliseconds since boot: it counts a suspend, which `mono` does not
   random = Math.random,
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
@@ -226,10 +235,10 @@ export function createLifecycle(bus, delivery, config, {
     return { outcome: "uncertain", reason: "transport_ambiguous" }
   }
 
-  async function deliver(content, attemptId, deadline) {
+  async function deliver(content, attemptId, deadline, left) {
     if (typeof delivery.deliver !== "function") return { outcome: "failed", reason: "native_unavailable" }
     try {
-      return normalized(await delivery.deliver({ content, attemptId }, deadline))
+      return normalized(await delivery.deliver({ content, attemptId }, deadline, left))
     } catch {
       // A throwing native sender is ambiguous: it may have crossed the hand-over
       // boundary before it threw.
@@ -386,6 +395,8 @@ export function createLifecycle(bus, delivery, config, {
       ? packCandidates({ messages: ids, sizes: candidates.sizes, retry: candidates.retry }, { joined, python: config.python, bound: NOTICE_BOUND, route: config.toolRoute })
       : ids
     const started = now()
+    const startedMono = mono()
+    const startedUptime = uptime()
     const grant = await request("claim", {
       key: randomUUID(),
       messages: claimIds,
@@ -403,8 +414,15 @@ export function createLifecycle(bus, delivery, config, {
       await settle(grant.attempt_id, { outcome: "uncertain", reason: "transport_ambiguous" })
       return
     }
+    // What is left of the reservation: the largest elapsed time since the claim on the wall, monotonic or uptime clock counts,
+    // and never shrinks.
+    let used = 0
+    const left = () => {
+      used = Math.max(used, now() - started, mono() - startedMono, uptime() - startedUptime)
+      return reservation - used
+    }
     let result
-    if (started + reservation - now() <= MIN_RESERVATION_MS) {
+    if (left() <= MIN_RESERVATION_MS) {
       result = { outcome: "uncertain", reason: "transport_ambiguous" }
     } else {
       const status = await request("status")
@@ -417,7 +435,7 @@ export function createLifecycle(bus, delivery, config, {
         result = { outcome: "deferred", reason: isDeferredReason(statusRefusal) ? statusRefusal : "unknown" }
       } else if (status.muted !== false) {
         result = { outcome: "deferred", reason: status.muted === true ? "muted" : "unknown" }
-      } else if (started + reservation - now() <= MIN_RESERVATION_MS) {
+      } else if (left() <= MIN_RESERVATION_MS) {
         // The status round trip can consume the reservation; an expired
         // reservation is uncertain, never a retryable native failure.
         result = { outcome: "uncertain", reason: "transport_ambiguous" }
@@ -427,7 +445,7 @@ export function createLifecycle(bus, delivery, config, {
         })
         result = content === null
           ? { outcome: "deferred", reason: "offline" }
-          : await deliver(content, grant.attempt_id, started + reservation)
+          : await deliver(content, grant.attempt_id, started + reservation, left)
       }
     }
     if (!live) return

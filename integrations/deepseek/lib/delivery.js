@@ -295,7 +295,10 @@ export function createDelivery(ctx, agent, {
     } catch { /* DSH runs the turn */ }
   }
 
-  function sendChat(token, { content, attemptId, deadline, muted } = {}) {
+  // `deadline` ends the reservation on this clock. `left`, when the lifecycle gives it, returns what is left of the
+  // reservation: the largest elapsed time since the claim on the wall, monotonic or uptime clock counts, and never shrinks.
+  // The tighter of the two counts, so a wall clock that was stepped back extends nothing.
+  function sendChat(token, { content, attemptId, deadline, left = null, muted } = {}) {
     const settled = (outcome, reason) => Promise.resolve({ outcome, reason })
     if (disabled || closed) return settled("failed", "native_unavailable")
     const blocked = state(token)
@@ -305,9 +308,10 @@ export function createDelivery(ctx, agent, {
         typeof attemptId !== "string" || !UUID.test(attemptId) || !Number.isFinite(deadline)) {
       return settled("failed", "native_unavailable")
     }
+    const remaining = () => Math.min(deadline - now(), left === null ? Infinity : left())
     // A reservation that is already over proves nothing about a hand-over that
     // never ran; neither does a repeated attempt id.
-    if (deadline <= now()) return settled("uncertain", "transport_ambiguous")
+    if (remaining() <= 0) return settled("uncertain", "transport_ambiguous")
     for (const [id, expires] of attempts) if (expires <= now()) attempts.delete(id)
     if (attempts.has(attemptId)) return settled("uncertain", "transport_ambiguous")
     if (attempts.size >= MAX_ATTEMPTS) return settled("failed", "native_unavailable")
@@ -324,6 +328,8 @@ export function createDelivery(ctx, agent, {
       pending = record
       const steered = admit(() => {
         if (pending !== record) return // called late: the attempt is settled
+        // The last look at the budget, with nothing between it and the steer: a pause since the entry check can have spent it.
+        if (remaining() <= 0) { finish("uncertain", "transport_ambiguous"); return }
         try {
           agent.steer({
             id: record.id,
@@ -354,14 +360,14 @@ export function createDelivery(ctx, agent, {
       if (status !== "running") { retract("unknown"); return }
       // Running but not yet claimed: wait for the claim event, bounded.
       record.timer = setTimeoutImpl(() => { if (pending === record) retract("busy") },
-        Math.max(0, Math.min(HANDOFF_TIMEOUT_MS, deadline - now())))
+        Math.max(0, Math.min(HANDOFF_TIMEOUT_MS, remaining())))
     })
   }
 
   // The lifecycle calls this shape: one rendered notice and its attempt id.
-  function deliver(batch, deadline) {
+  function deliver(batch, deadline, left) {
     const { content, attemptId } = batch ?? {}
-    return sendChat(capture(), { content, attemptId, deadline, muted: false })
+    return sendChat(capture(), { content, attemptId, deadline, left, muted: false })
   }
 
   // Reload or disposal: the stale object can never deliver again.

@@ -31,6 +31,8 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 function scheduler() {
   let clock = 1_000_000
   let skew = 0
+  let asleep = 0 // what the host slept: the uptime clock counts it, the monotonic clock does not
+  let pause = null // runs once before the next read of the uptime clock, the last read of a look at the reservation
   let next = 1
   const timers = new Map()
   const add = (fn, ms, repeat) => { const id = next++; timers.set(id, { fn, at: clock + ms, ms, repeat }); return id }
@@ -38,6 +40,9 @@ function scheduler() {
     now: () => clock + skew,
     mono: () => clock,
     stepWall: ms => { skew += ms },
+    uptime: () => { const run = pause; pause = null; run?.(); return clock + asleep },
+    sleep: ms => { asleep += ms }, // the host sleeps: the uptime clock passes; a test moves the wall clock with `stepWall`
+    pauseBeforeUptime: fn => { pause = fn }, // a pause that falls between the reads of one look at the reservation
     setTimeoutImpl: (fn, ms) => add(fn, ms, false),
     clearTimeoutImpl: id => { timers.delete(id) },
     setIntervalImpl: (fn, ms) => add(fn, ms, true),
@@ -127,6 +132,7 @@ async function rig({ handlers, joinErrors, joinHold, config = {} } = {}) {
     startProcess: worker.startProcess,
     now: clock.now,
     mono: clock.mono,
+    uptime: clock.uptime,
     random: () => 0.5,
     setTimeoutImpl: clock.setTimeoutImpl,
     clearTimeoutImpl: clock.clearTimeoutImpl,
@@ -686,6 +692,116 @@ test("a wall-clock step back while the hold runs out does not hide that the wait
   r.worker.log.length = 0
   const next = await r.op(turn())
   assert.match(next.sent[0].context, /"id":"m1"/, "a later claim gets the same batch")
+})
+
+// A reservation counts the largest elapsed time since the claim on three clocks: the wall clock, which a step can move back, the
+// monotonic clock, which a suspend stops, and the uptime clock, which counts a suspend. The rig's clock moves the wall and monotonic
+// clocks with `advance`, only the wall clock with `stepWall`, and the uptime clock without the monotonic one with `sleep`: a suspend is
+// `sleep` and `stepWall`. `during` runs inside one worker request or inside the write, as time that passes there. The waiter's hold is
+// not set, so only the reservation can end the delivery. `waits` are the timeouts that the receiver gave to its wait for the write receipt.
+async function reservedWake({ reservation, during = {} }) {
+  const control = { clock: null }
+  const r = await rig({
+    handlers: {
+      pending: () => ({ messages: ["m1"] }),
+      claim: async fields => {
+        await during.claim?.(control.clock)
+        return { dispatch: true, attempt_id: "attempt-1", reservation_ms: reservation, messages: fields.messages.map(row) }
+      },
+      status: async () => { await during.status?.(control.clock); return { muted: false } },
+    },
+  })
+  control.clock = r.clock
+  await idle(r)
+  const wake = hookDouble()
+  const send = wake.send
+  const next = wake.next
+  const waits = []
+  wake.send = async value => { await during.write?.(control.clock); return send(value) }
+  wake.next = async ms => { waits.push(ms); return next(ms) }
+  const waiting = r.receiver.handle({ op: "wait" }, wake)
+  await r.clock.advance(2000)
+  await drain()
+  wake.close()
+  await waiting
+  return { r, wake, waits }
+}
+
+const spent = [{ outcome: "uncertain", reason: "transport_ambiguous" }]
+
+test("a wall clock stepped back while the status call runs extends nothing: the monotonic clock says the reservation is spent, and nothing is written", async () => {
+  const { r, wake } = await reservedWake({ reservation: 700, during: { status: async clock => { clock.stepWall(-10_000); await clock.advance(450) } } })
+  assert.equal(r.worker.ops("claim").length, 1)
+  assert.deepEqual(wake.sent, [])
+  assert.deepEqual(settled(r), spent)
+})
+
+test("a wall clock stepped back while the claim runs is not time left: no status call and nothing is written", async () => {
+  const { r, wake } = await reservedWake({ reservation: 700, during: { claim: async clock => { clock.stepWall(-10_000); await clock.advance(300) } } })
+  assert.equal(r.worker.ops("claim").length, 1)
+  assert.deepEqual(r.worker.ops("status"), [])
+  assert.deepEqual(wake.sent, [])
+  assert.deepEqual(settled(r), spent)
+})
+
+test("a suspend, which stops the monotonic clock while the wall clock passes the reservation, refuses the write", async () => {
+  const { r, wake } = await reservedWake({ reservation: 3_000, during: { status: clock => clock.stepWall(5_000) } })
+  assert.deepEqual(wake.sent, [])
+  assert.deepEqual(settled(r), spent)
+})
+
+test("the wait for the write receipt ends with what the monotonic clock leaves of the reservation, though a wall clock stepped back shows more", async () => {
+  const { r, wake, waits } = await reservedWake({
+    reservation: 3_000, during: { write: async clock => { clock.stepWall(-10_000); await clock.advance(1_000) } },
+  })
+  assert.equal(wake.sent.length, 1, "the notice was written")
+  assert.deepEqual(waits, [2_000], "not the 5 seconds that the stepped-back wall clock would leave")
+  assert.deepEqual(settled(r), [{ outcome: "handed", reason: null }])
+})
+
+// The time used never shrinks. Here a suspend moves the wall and uptime clocks during the claim, and the wall clock is then set back
+// while the status call runs.
+test("a wall clock that counted a suspend and is then set back does not give the counted time back", async () => {
+  const { r, wake } = await reservedWake({
+    reservation: 3_000,
+    during: {
+      claim: clock => { clock.sleep(2_400); clock.stepWall(2_400) },
+      status: async clock => { clock.stepWall(-10_000); await clock.advance(150) },
+    },
+  })
+  assert.equal(r.worker.ops("status").length, 1, "600 ms are left at the first look: more than the floor")
+  assert.deepEqual(wake.sent, [], "450 ms are left after the status call: the uptime clock counts the suspend, the monotonic one shows 2,850")
+  assert.deepEqual(settled(r), spent)
+})
+
+// A suspend and a step back of the wall clock in one interval leave the wall and monotonic clocks near where they were. The uptime
+// clock counts the suspend, so a reservation of 30 s is spent by 35 s of suspend, whatever the wall clock is set back to.
+test("a suspend that a wall clock set back hides in the same interval still spends the reservation: the uptime clock counts it", async () => {
+  const { r, wake } = await reservedWake({
+    reservation: 30_000,
+    during: {
+      status: async clock => {
+        clock.sleep(35_000) // the host sleeps for 35 s: the uptime clock counts it, the monotonic clock does not
+        clock.stepWall(35_000) // the wall clock counts it too
+        clock.stepWall(-35_000) // and is then set back by the 35 s
+        await clock.advance(100) // 100 ms pass on every clock
+      },
+    },
+  })
+  assert.equal(r.worker.ops("status").length, 1)
+  assert.deepEqual(wake.sent, [], "the wall and monotonic clocks show 100 ms, the uptime clock 35.1 s")
+  assert.deepEqual(settled(r), spent)
+})
+
+// A suspend can fall between the reads of one look: the wall clock is read before it and the uptime clock after it. Each clock is
+// measured from the claim, so the suspend counts once: 16 s of the 30 s are spent, not 32 s.
+test("a suspend between the reads of one look at the reservation is counted once", async () => {
+  const { r, wake } = await reservedWake({
+    reservation: 30_000,
+    during: { status: clock => clock.pauseBeforeUptime(() => { clock.sleep(16_000); clock.stepWall(16_000) }) },
+  })
+  assert.equal(wake.sent.length, 1, "14 s are left: the notice is written")
+  assert.deepEqual(settled(r), [{ outcome: "handed", reason: null }])
 })
 
 // An older hook sends no hold; a malformed one is no better. Either way the receiver knows no deadline and behaves as

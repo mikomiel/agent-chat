@@ -235,6 +235,41 @@ test("an expired reservation is uncertain and never steers", async () => {
   assert.equal(steers.length, 0)
 })
 
+// The lifecycle counts a reservation by the largest of its wall-clock, monotonic and uptime elapsed times and hands the delivery
+// that count as `left()`, beside the deadline on the wall clock. The tighter of the two bounds the hand-over: a wall clock that
+// was stepped back since the claim leaves the deadline far away, and the count says that the reservation is spent.
+test("a reservation that the lifecycle counts as spent never steers, whatever the deadline on the wall clock says", async () => {
+  const { delivery, steers } = setup()
+  delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
+  const result = delivery.deliver({ content: "notice", attemptId: ATTEMPT }, DEADLINE, () => 0)
+  assert.equal(steers.length, 0)
+  assert.deepEqual(await result, { outcome: "uncertain", reason: "transport_ambiguous" })
+})
+
+test("the wait for the claim event ends with what the lifecycle counts as left, not with a deadline that is further away", async () => {
+  const delays = []
+  const fake = fakeAgent()
+  const delivery = createDelivery(fakeCtx(fake.agent), fake.agent, {
+    now: () => 1000, setTimeoutImpl: (_fn, ms) => { delays.push(ms); return 1 }, clearTimeoutImpl: () => {},
+  })
+  delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
+  void delivery.deliver({ content: "notice", attemptId: ATTEMPT }, DEADLINE, () => 2_000)
+  assert.deepEqual(delays, [2_000], "the 5 seconds that the deadline leaves are cut to what is left")
+})
+
+// The last look at the budget comes inside the task that steers. A pause that spends the reservation after the entry check, here
+// while the phase is probed, leaves nothing steered, and the batch settles as an expired reservation does.
+test("a pause that spends the reservation after the entry check steers nothing", async () => {
+  const { delivery, agent, steers } = setup()
+  delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
+  let spent = false
+  const runMaintenance = agent.runMaintenance
+  agent.runMaintenance = task => { spent = true; return runMaintenance(task) }
+  const result = delivery.deliver({ content: "notice", attemptId: ATTEMPT }, DEADLINE, () => (spent ? 0 : 5_000))
+  assert.equal(steers.length, 0)
+  assert.deepEqual(await result, { outcome: "uncertain", reason: "transport_ambiguous" })
+})
+
 test("an attempt id is never replayed", async () => {
   const fake = setup()
   const { delivery, steers } = fake
