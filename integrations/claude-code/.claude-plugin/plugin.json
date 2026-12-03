@@ -1,6 +1,6 @@
 {
   "name": "agent-chat",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Agent Chat for Claude Code: joins a session and delivers claimed messages through hooks, over the product's worker protocol.",
   "author": {
     "name": "Agent Chat"

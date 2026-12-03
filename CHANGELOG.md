@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.2](https://github.com/mikomiel/agent-chat/compare/v0.9.1...v0.9.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* **claude-code:** a hook's claim deadline starts when its request arrives ([#212](https://github.com/mikomiel/agent-chat/issues/212)) ([fda5030](https://github.com/mikomiel/agent-chat/commit/fda5030b99ef5807ab7341bea2c3592521af06d3))
+* **deepseek:** a parked Plan Mode notice does not hold a delivery ([#213](https://github.com/mikomiel/agent-chat/issues/213)) ([732f794](https://github.com/mikomiel/agent-chat/commit/732f794a3c52934f20fd9423eccff5968924cd75))
+* **deliveries:** a deferral of a session that is not ready uses no attempt ([#205](https://github.com/mikomiel/agent-chat/issues/205)) ([40055d0](https://github.com/mikomiel/agent-chat/commit/40055d062bafb3d50fbc1bef923f70e88bd778ee))
+* **integrations:** check that a batch fits beside the binding before the claim ([#209](https://github.com/mikomiel/agent-chat/issues/209)) ([c4b9689](https://github.com/mikomiel/agent-chat/commit/c4b96899642ee92e40042096f9e29e9996ba0cc4))
+* **pi:** confirm receipts from the session tree and see a start with --plan ([#214](https://github.com/mikomiel/agent-chat/issues/214)) ([89cecb7](https://github.com/mikomiel/agent-chat/commit/89cecb756d7fc7b64fc5a1875ddb8b6d36fbae42))
+
 ## [0.9.1](https://github.com/mikomiel/agent-chat/compare/v0.9.0...v0.9.1) (2026-12-01)
 
 
