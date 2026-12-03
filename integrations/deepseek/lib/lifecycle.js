@@ -18,13 +18,11 @@
 //                             hands one rendered notice to the model and
 //                             resolves to { outcome, reason }. `deadline` is the
 //                             end of the reservation on the wall clock; `left()`,
-//                             when given, is what is left of it: each look adds
-//                             the largest advance of the wall, monotonic and
-//                             uptime clocks since the look before, so time that
-//                             was counted is never given back. The uptime clock
-//                             counts a suspend even when the wall clock is
-//                             stepped back in the same interval. The tighter of
-//                             the two bounds the hand-over.
+//                             when given, is what is left of it: the largest
+//                             elapsed time since the claim on the wall,
+//                             monotonic or uptime clock counts, and never
+//                             shrinks. The tighter of the two bounds the
+//                             hand-over.
 //   delivery.context(text)    publishes or clears the binding text.
 //   delivery.disable()        latches the native half off.
 //
@@ -416,22 +414,11 @@ export function createLifecycle(bus, delivery, config, {
       await settle(grant.attempt_id, { outcome: "uncertain", reason: "transport_ambiguous" })
       return
     }
-    // What is left of the reservation. Each look adds what the clocks advanced since the look before, the largest of the
-    // three, so time that was counted is never given back. A suspend stops the monotonic clock and not the service's
-    // reservation, and a wall clock that was stepped back advances by nothing. The uptime clock counts a suspend even when
-    // the wall clock is stepped back in the same interval.
+    // What is left of the reservation: the largest elapsed time since the claim on the wall, monotonic or uptime clock counts,
+    // and never shrinks.
     let used = 0
-    let wallAt = started
-    let monoAt = startedMono
-    let uptimeAt = startedUptime
     const left = () => {
-      const wall = now()
-      const monotonic = mono()
-      const sinceBoot = uptime()
-      used += Math.max(0, wall - wallAt, monotonic - monoAt, sinceBoot - uptimeAt)
-      wallAt = wall
-      monoAt = monotonic
-      uptimeAt = sinceBoot
+      used = Math.max(used, now() - started, mono() - startedMono, uptime() - startedUptime)
       return reservation - used
     }
     let result

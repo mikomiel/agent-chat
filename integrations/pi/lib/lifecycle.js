@@ -599,22 +599,11 @@ export function createAgentChat(pi, config, {
     }
     if (grant.dispatch !== true || typeof grant.attempt_id !== "string") return
     const reservation = Number(grant.reservation_ms)
-    // What is left of the reservation. Each look adds what the clocks advanced since the look before, the largest of the
-    // three, so time that was counted is never given back. A suspend stops the monotonic clock and not the service's
-    // reservation, and a wall clock that was stepped back advances by nothing. The uptime clock counts a suspend even when
-    // the wall clock is stepped back in the same interval.
+    // What is left of the reservation: the largest elapsed time since the claim on the wall, monotonic or uptime clock counts,
+    // and never shrinks.
     let used = 0
-    let wallAt = started
-    let monoAt = startedMono
-    let uptimeAt = startedUptime
     const left = () => {
-      const wall = now()
-      const monotonic = mono()
-      const sinceBoot = uptime()
-      used += Math.max(0, wall - wallAt, monotonic - monoAt, sinceBoot - uptimeAt)
-      wallAt = wall
-      monoAt = monotonic
-      uptimeAt = sinceBoot
+      used = Math.max(used, now() - started, mono() - startedMono, uptime() - startedUptime)
       return reservation - used
     }
     let result

@@ -235,9 +235,9 @@ test("an expired reservation is uncertain and never steers", async () => {
   assert.equal(steers.length, 0)
 })
 
-// The lifecycle counts a reservation by the larger of its wall-clock and monotonic elapsed times and hands the delivery that
-// count as `left()`, beside the deadline on the wall clock. The tighter of the two bounds the hand-over: a wall clock that was
-// stepped back since the claim leaves the deadline far away, and the count says that the reservation is spent.
+// The lifecycle counts a reservation by the largest of its wall-clock, monotonic and uptime elapsed times and hands the delivery
+// that count as `left()`, beside the deadline on the wall clock. The tighter of the two bounds the hand-over: a wall clock that
+// was stepped back since the claim leaves the deadline far away, and the count says that the reservation is spent.
 test("a reservation that the lifecycle counts as spent never steers, whatever the deadline on the wall clock says", async () => {
   const { delivery, steers } = setup()
   delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
