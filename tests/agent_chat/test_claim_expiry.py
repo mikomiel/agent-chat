@@ -240,30 +240,51 @@ def test_the_shortest_round_trip_survives_many_later_samples(monkeypatch):
     assert server_time_at(origin, 350.0) == 10_000_000 + 249_950
 
 
-def test_recording_replaces_the_store_and_never_changes_the_one_it_replaces():
-    """A reader that took the store sees the old samples or the new ones, never a mix: no write happens in place."""
+def test_a_writer_replaces_only_its_own_origins_samples(monkeypatch):
+    """Another writer records its origin while this one builds: neither sample is lost, and a tuple never changes."""
+    first, second = "http://127.0.0.1:8080", "http://127.0.0.1:8081"
+    client_module._record_sample(first, "5", 0.0, 1.0)
+    taken = client_module._clock_samples[first]
+
+    def meanwhile(*args: Any) -> ClockSample:
+        client_module._clock_samples[second] = (ClockSample(7, 2.0, 3.0),)  # the other writer's sample
+        return ClockSample(*args)
+
+    monkeypatch.setattr(client_module, "ClockSample", meanwhile)
+    client_module._record_sample(first, "6", 2.0, 3.5)
+    store = client_module._clock_samples
+    assert {origin: [sample.server_ms for sample in samples] for origin, samples in store.items()} == {
+        first: [5, 6],
+        second: [7],
+    }
+    assert [sample.server_ms for sample in taken] == [5]
+
+
+def test_an_exception_inside_a_write_leaves_every_entry_whole_and_the_next_write_records(monkeypatch):
+    """A signal handler's exception, such as the worker's receipts cancel, can raise inside a write."""
     origin = "http://127.0.0.1:8080"
     client_module._record_sample(origin, "5", 0.0, 1.0)
-    taken = client_module._clock_samples
-    content = dict(taken)
-    client_module._record_sample(origin, "6", 2.0, 3.5)
-    client_module._record_sample("http://127.0.0.1:8081", "7", 4.0, 4.5)
-    assert client_module._clock_samples is not taken
-    assert taken == content
+
+    def cancelled(*_args: Any) -> ClockSample:
+        raise TimeoutError("receipts request cancelled")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(client_module, "ClockSample", cancelled)
+        with pytest.raises(TimeoutError):
+            client_module._record_sample(origin, "6", 2.0, 3.5)
+    assert [sample.server_ms for sample in client_module._clock_samples[origin]] == [5]
+    client_module._record_sample(origin, "7", 4.0, 5.5)
+    assert [sample.server_ms for sample in client_module._clock_samples[origin]] == [5, 7]
 
 
-def test_a_new_sample_drops_the_aged_out_samples_of_every_origin_and_an_origin_left_with_none():
-    """Only a sample of the same origin used to prune the store, so a quiet origin stayed for the whole process."""
-    quiet, mixed, busy = (f"http://127.0.0.1:{port}" for port in (8080, 8081, 8082))
+def test_a_quiet_origins_aged_out_samples_are_not_used(monkeypatch):
+    """Another origin's samples stay until the origin cap removes them; the estimate skips them past the window."""
+    quiet, busy = "http://127.0.0.1:8080", "http://127.0.0.1:8081"
     client_module._record_sample(quiet, "5", 99.0, 100.0)
-    client_module._record_sample(mixed, "6", 99.0, 100.0)
-    client_module._record_sample(mixed, "7", 299.0, 301.0)  # a longer round trip, so the first stays beside it
-    client_module._record_sample(busy, "8", 399.0, 400.0)  # exactly 300 s after the first samples: they still count
-    assert set(client_module._clock_samples) == {quiet, mixed, busy}
-    assert [sample.server_ms for sample in client_module._clock_samples[mixed]] == [6, 7]
-    client_module._record_sample(busy, "9", 400.0, 400.5)  # 300.5 s after them: they are past the window
-    assert set(client_module._clock_samples) == {mixed, busy}
-    assert [sample.server_ms for sample in client_module._clock_samples[mixed]] == [7]
+    client_module._record_sample(busy, "9", 400.0, 400.5)
+    fixed_clock(monkeypatch, 400.5)
+    assert server_time_at(quiet, 400.5) is None
+    assert server_time_at(busy, 400.5) == 9
 
 
 def test_strictly_increasing_round_trips_keep_the_sixteen_newest_samples():
@@ -286,24 +307,6 @@ def test_more_than_sixty_four_origins_keep_the_ones_with_the_newest_samples():
     assert set(client_module._clock_samples) == {origins[0], *origins[2:65]}
     client_module._record_sample(origins[65], "65", 66.0, 66.5)
     assert set(client_module._clock_samples) == {origins[0], *origins[3:66]}
-
-
-def test_a_writer_that_finds_the_lock_held_skips_its_sample_and_keeps_the_other_writers():
-    """Another writer holds the lock and publishes its store: this one neither waits nor replaces that store.
-
-    The writer runs in a thread only so that a writer that waits fails the test instead of hanging it.
-    """
-    first, second = "http://127.0.0.1:8080", "http://127.0.0.1:8081"
-    writer = threading.Thread(target=client_module._record_sample, args=(first, "5", 0.0, 1.0), daemon=True)
-    with client_module._clock_lock:
-        client_module._clock_samples = {second: (ClockSample(6, 2.0, 3.0),)}  # the other writer's store
-        writer.start()
-        writer.join(timeout=10)
-        assert not writer.is_alive()
-    store = client_module._clock_samples
-    assert {origin: [sample.server_ms for sample in samples] for origin, samples in store.items()} == {second: [6]}
-    client_module._record_sample(first, "5", 0.0, 1.0)
-    assert set(client_module._clock_samples) == {first, second}
 
 
 @pytest.mark.parametrize("newer_first", [False, True], ids=["in order", "out of order"])

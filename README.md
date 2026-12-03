@@ -205,8 +205,8 @@ performs.
 Every response of the application carries `Agent-Chat-Server-Time`, its wall
 clock in integer Unix epoch milliseconds. A response that the HTTP listener
 sends itself for a request it cannot parse never reaches the application and
-has none. The client keeps samples of that clock per server, those of the
-last 300 seconds, at most 16 per server and for at most 64 servers. A claim
+has none. The client keeps samples of that clock per server, at most 16 per
+server and for at most 64 servers, and uses those of the last 300 seconds. A claim
 carries `Agent-Chat-Expires-At`: the server time until which the client waits
 for the answer at least, estimated from the kept sample with the shortest
 round trip. The client's first read timeout, or its deadline, ends the wait no
