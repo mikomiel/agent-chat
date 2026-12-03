@@ -19,10 +19,12 @@
 //                             resolves to { outcome, reason }. `deadline` is the
 //                             end of the reservation on the wall clock; `left()`,
 //                             when given, is what is left of it: each look adds
-//                             the larger advance of the wall and monotonic
-//                             clocks since the look before, so time that was
-//                             counted is never given back. The tighter of the
-//                             two bounds the hand-over.
+//                             the largest advance of the wall, monotonic and
+//                             uptime clocks since the look before, so time that
+//                             was counted is never given back. The uptime clock
+//                             counts a suspend even when the wall clock is
+//                             stepped back in the same interval. The tighter of
+//                             the two bounds the hand-over.
 //   delivery.context(text)    publishes or clears the binding text.
 //   delivery.disable()        latches the native half off.
 //
@@ -42,6 +44,7 @@
 // This module never starts a model turn on its own and never treats a peer
 // message as authorization.
 import { randomUUID } from "node:crypto"
+import os from "node:os"
 import { MAX_CONTEXT_BYTES, NOTICE_BOUND } from "./channel.js"
 import { bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
@@ -73,7 +76,8 @@ const STATE = reason => {
 export function createLifecycle(bus, delivery, config, {
   startProcess = startWorker,
   now = Date.now,
-  mono = () => performance.now(), // monotonic, beside the wall clock `now`: a grant's reservation counts both
+  mono = () => performance.now(), // monotonic, beside the wall clock `now`: a grant's reservation counts all three clocks
+  uptime = () => os.uptime() * 1000, // milliseconds since boot: it counts a suspend, which `mono` does not
   random = Math.random,
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
@@ -394,6 +398,7 @@ export function createLifecycle(bus, delivery, config, {
       : ids
     const started = now()
     const startedMono = mono()
+    const startedUptime = uptime()
     const grant = await request("claim", {
       key: randomUUID(),
       messages: claimIds,
@@ -411,18 +416,22 @@ export function createLifecycle(bus, delivery, config, {
       await settle(grant.attempt_id, { outcome: "uncertain", reason: "transport_ambiguous" })
       return
     }
-    // What is left of the reservation. Each look adds what the clocks advanced since the look before, the larger of the two, so
-    // time that was counted is never given back. A suspend stops the monotonic clock and not the service's reservation, and a
-    // wall clock that was stepped back advances by nothing: a step back extends nothing.
+    // What is left of the reservation. Each look adds what the clocks advanced since the look before, the largest of the
+    // three, so time that was counted is never given back. A suspend stops the monotonic clock and not the service's
+    // reservation, and a wall clock that was stepped back advances by nothing. The uptime clock counts a suspend even when
+    // the wall clock is stepped back in the same interval.
     let used = 0
     let wallAt = started
     let monoAt = startedMono
+    let uptimeAt = startedUptime
     const left = () => {
       const wall = now()
       const monotonic = mono()
-      used += Math.max(0, wall - wallAt, monotonic - monoAt)
+      const sinceBoot = uptime()
+      used += Math.max(0, wall - wallAt, monotonic - monoAt, sinceBoot - uptimeAt)
       wallAt = wall
       monoAt = monotonic
+      uptimeAt = sinceBoot
       return reservation - used
     }
     let result

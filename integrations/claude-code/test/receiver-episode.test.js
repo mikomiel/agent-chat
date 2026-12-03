@@ -31,6 +31,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 function scheduler() {
   let clock = 1_000_000
   let skew = 0
+  let asleep = 0 // what the host slept: the uptime clock counts it, the monotonic clock does not
   let next = 1
   const timers = new Map()
   const add = (fn, ms, repeat) => { const id = next++; timers.set(id, { fn, at: clock + ms, ms, repeat }); return id }
@@ -38,6 +39,8 @@ function scheduler() {
     now: () => clock + skew,
     mono: () => clock,
     stepWall: ms => { skew += ms },
+    uptime: () => clock + asleep,
+    sleep: ms => { asleep += ms }, // the host sleeps: the uptime clock passes; a test moves the wall clock with `stepWall`
     setTimeoutImpl: (fn, ms) => add(fn, ms, false),
     clearTimeoutImpl: id => { timers.delete(id) },
     setIntervalImpl: (fn, ms) => add(fn, ms, true),
@@ -127,6 +130,7 @@ async function rig({ handlers, joinErrors, joinHold, config = {} } = {}) {
     startProcess: worker.startProcess,
     now: clock.now,
     mono: clock.mono,
+    uptime: clock.uptime,
     random: () => 0.5,
     setTimeoutImpl: clock.setTimeoutImpl,
     clearTimeoutImpl: clock.clearTimeoutImpl,
@@ -764,6 +768,25 @@ test("a wall clock that counted a suspend and is then set back does not give the
   })
   assert.equal(r.worker.ops("status").length, 1, "600 ms are left at the first look: more than the floor")
   assert.deepEqual(wake.sent, [], "450 ms are left after the status call, not the 2,850 that the set-back wall clock shows")
+  assert.deepEqual(settled(r), spent)
+})
+
+// A suspend and a step back of the wall clock in one interval leave the wall and monotonic clocks near where they were. The uptime
+// clock counts the suspend, so a reservation of 30 s is spent by 35 s of suspend, whatever the wall clock is set back to.
+test("a suspend that a wall clock set back hides in the same interval still spends the reservation: the uptime clock counts it", async () => {
+  const { r, wake } = await reservedWake({
+    reservation: 30_000,
+    during: {
+      status: async clock => {
+        clock.sleep(35_000) // the host sleeps for 35 s: the uptime clock counts it, the monotonic clock does not
+        clock.stepWall(35_000) // the wall clock counts it too
+        clock.stepWall(-35_000) // and is then set back by the 35 s
+        await clock.advance(100) // 100 ms pass on every clock
+      },
+    },
+  })
+  assert.equal(r.worker.ops("status").length, 1)
+  assert.deepEqual(wake.sent, [], "the wall and monotonic clocks show 100 ms, the uptime clock 35.1 s")
   assert.deepEqual(settled(r), spent)
 })
 

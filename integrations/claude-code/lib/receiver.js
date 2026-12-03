@@ -19,6 +19,7 @@
 // request, and a notice is checked again when it is output: the latest mute flag any answer carried, and its age.
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
+import os from "node:os"
 import { loadConfig } from "./config.js"
 import { assertPrivateDirectory, paths, serve } from "./ipc.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "./channel.js"
@@ -106,6 +107,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   startProcess = startWorker,
   now = Date.now,
   mono = () => performance.now(),
+  uptime = () => os.uptime() * 1000, // milliseconds since boot: it counts a suspend, which `mono` does not
   random = Math.random,
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
@@ -419,22 +421,27 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         if (short()) return false
         const started = now()
         const startedMono = mono()
+        const startedUptime = uptime()
         const grant = await ask("claim", { key: randomUUID(), messages: claimIds, ...(bodies ? { bodies: true } : {}) })
         if (!live || check(grant, "claim")) return false
         if (grant.dispatch !== true || typeof grant.attempt_id !== "string") return false
         const reservation = Number(grant.reservation_ms)
-        // What is left of the reservation. Each look adds what the clocks advanced since the look before, the larger of the two,
-        // so time that was counted is never given back. A suspend stops the monotonic clock and not the service's reservation, and
-        // a wall clock that was stepped back advances by nothing: a step back extends nothing.
+        // What is left of the reservation. Each look adds what the clocks advanced since the look before, the largest of the
+        // three, so time that was counted is never given back. A suspend stops the monotonic clock and not the service's
+        // reservation, and a wall clock that was stepped back advances by nothing. The uptime clock counts a suspend even when
+        // the wall clock is stepped back in the same interval.
         let used = 0
         let wallAt = started
         let monoAt = startedMono
+        let uptimeAt = startedUptime
         const left = () => {
           const wall = now()
           const monotonic = mono()
-          used += Math.max(0, wall - wallAt, monotonic - monoAt)
+          const sinceBoot = uptime()
+          used += Math.max(0, wall - wallAt, monotonic - monoAt, sinceBoot - uptimeAt)
           wallAt = wall
           monoAt = monotonic
+          uptimeAt = sinceBoot
           return reservation - used
         }
         let result

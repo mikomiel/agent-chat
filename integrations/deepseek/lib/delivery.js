@@ -296,8 +296,9 @@ export function createDelivery(ctx, agent, {
   }
 
   // `deadline` ends the reservation on this clock. `left`, when the lifecycle gives it, returns what is left of the
-  // reservation: each look adds the larger advance of the wall and monotonic clocks since the look before, so time that
-  // was counted is never given back. The tighter of the two counts, so a wall clock that was stepped back extends nothing.
+  // reservation: each look adds the largest advance of the wall, monotonic and uptime clocks since the look before, so time
+  // that was counted is never given back. The uptime clock counts a suspend even when the wall clock is stepped back in the
+  // same interval. The tighter of the two counts, so a wall clock that was stepped back extends nothing.
   function sendChat(token, { content, attemptId, deadline, left = null, muted } = {}) {
     const settled = (outcome, reason) => Promise.resolve({ outcome, reason })
     if (disabled || closed) return settled("failed", "native_unavailable")

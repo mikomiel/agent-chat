@@ -903,6 +903,8 @@ async function reservedPoll({ reservation, during = {} }) {
   const lifecycle = createAgentChat(pi, config, {
     ...timers, setTimeoutImpl: (_fn, ms) => { delays.push(ms); return 0 },
     startProcess: () => worker, now: () => time.wall, mono: () => time.mono,
+    // The uptime clock is the monotonic one plus the time that the host slept (`time.asleep`: 0, unless a test sets it).
+    uptime: () => time.mono + (time.asleep ?? 0),
   })
   emit("session_start", {}, ctx)
   await flush()
@@ -953,6 +955,25 @@ test("a wall clock that counted a suspend and is then set back does not give the
   })
   assert.equal(run.asked("status"), true, "600 ms are left at the first look: more than the floor")
   assert.equal(run.sent.length, 0, "450 ms are left after the status request, not the 2,850 that the set-back wall clock shows")
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+// A suspend and a step back of the wall clock in one interval leave the wall and monotonic clocks near where they were. The uptime
+// clock counts the suspend, so a reservation of 30 s is spent by 35 s of suspend, whatever the wall clock is set back to.
+test("a suspend that a wall clock set back hides in the same interval still spends the reservation: the uptime clock counts it", async () => {
+  const run = await reservedPoll({
+    reservation: 30_000,
+    during: {
+      status: time => {
+        time.asleep = 35_000 // the host sleeps for 35 s and then runs for 100 ms
+        time.wall += 35_100 // the wall clock counts both
+        time.mono += 100 // the monotonic clock counts only the 100 ms
+        time.wall -= 35_000 // the wall clock is then set back by the 35 s
+      },
+    },
+  })
+  assert.equal(run.asked("status"), true)
+  assert.equal(run.sent.length, 0, "the wall and monotonic clocks show 100 ms, the uptime clock 35.1 s")
   assert.deepEqual(run.settled, EXPIRED)
 })
 

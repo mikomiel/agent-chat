@@ -11,6 +11,7 @@
 // A heartbeat and a delivery poll take turns, so neither holds the other back (`nextRequest`); the receipts request is the last of
 // the three. What is due is read from facts when a request is chosen (`due`), never from a flag that an earlier request left set.
 import { randomUUID } from "node:crypto"
+import os from "node:os"
 import { loadConfig, PI_CHAT_CONFIG_ENV } from "./config.js"
 import { CHAT_PREFIX, MAX_CONTEXT_BYTES, NOTICE_BOUND } from "./channel.js"
 import { createLease } from "./lease.js"
@@ -73,7 +74,8 @@ function safeTitle(value) {
 export function createAgentChat(pi, config, {
   startProcess = startWorker,
   now = Date.now,
-  mono = () => performance.now(), // monotonic, beside the wall clock `now`: a grant's reservation counts both
+  mono = () => performance.now(), // monotonic, beside the wall clock `now`: a grant's reservation counts all three clocks
+  uptime = () => os.uptime() * 1000, // milliseconds since boot: it counts a suspend, which `mono` does not
   random = Math.random,
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
@@ -583,6 +585,7 @@ export function createAgentChat(pi, config, {
       : ids
     const started = now()
     const startedMono = mono()
+    const startedUptime = uptime()
     const grant = await request(record, "claim", {
       key: randomUUID(),
       messages: claimIds,
@@ -596,18 +599,22 @@ export function createAgentChat(pi, config, {
     }
     if (grant.dispatch !== true || typeof grant.attempt_id !== "string") return
     const reservation = Number(grant.reservation_ms)
-    // What is left of the reservation. Each look adds what the clocks advanced since the look before, the larger of the two, so
-    // time that was counted is never given back. A suspend stops the monotonic clock and not the service's reservation, and a
-    // wall clock that was stepped back advances by nothing: a step back extends nothing.
+    // What is left of the reservation. Each look adds what the clocks advanced since the look before, the largest of the
+    // three, so time that was counted is never given back. A suspend stops the monotonic clock and not the service's
+    // reservation, and a wall clock that was stepped back advances by nothing. The uptime clock counts a suspend even when
+    // the wall clock is stepped back in the same interval.
     let used = 0
     let wallAt = started
     let monoAt = startedMono
+    let uptimeAt = startedUptime
     const left = () => {
       const wall = now()
       const monotonic = mono()
-      used += Math.max(0, wall - wallAt, monotonic - monoAt)
+      const sinceBoot = uptime()
+      used += Math.max(0, wall - wallAt, monotonic - monoAt, sinceBoot - uptimeAt)
       wallAt = wall
       monoAt = monotonic
+      uptimeAt = sinceBoot
       return reservation - used
     }
     let result
