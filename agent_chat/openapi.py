@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from .api import create_app
+from .protocol import EXPIRES_HEADER, SERVER_TIME_HEADER
 
 CONTRACT_VERSION = "1.0.0"
+#: Integer Unix epoch milliseconds as ASCII digits: the form of `Agent-Chat-Server-Time` and `Agent-Chat-Expires-At`.
+EPOCH_MS_PATTERN = "^[0-9]{1,16}$"
 
 INCLUDED_PREFIXES = (
     "/v1/sessions",
@@ -55,6 +58,17 @@ def build_openapi() -> dict:
     }
     object_schema = {"type": "object", "additionalProperties": True}
     components = spec.setdefault("components", {})
+    components.setdefault("headers", {})[SERVER_TIME_HEADER] = {
+        "description": (
+            "The server's wall clock when the application starts the response, in integer Unix epoch milliseconds, "
+            "rounded down. Every response of the application carries it once, errors included; a response that the "
+            "HTTP listener sends itself for a request it cannot parse has none. A claim's Agent-Chat-Expires-At is "
+            "read on this clock."
+        ),
+        "required": True,
+        "schema": {"type": "string", "pattern": EPOCH_MS_PATTERN},
+    }
+    server_time_headers = {SERVER_TIME_HEADER: {"$ref": f"#/components/headers/{SERVER_TIME_HEADER}"}}
     schemas = components.setdefault("schemas", {})
     schemas.update(
         {
@@ -309,6 +323,21 @@ def build_openapi() -> dict:
                         },
                     ]
                 }
+            if path == "/v1/instance/deliveries/claim" and method == "post":
+                operation.setdefault("parameters", []).append(
+                    {
+                        "name": EXPIRES_HEADER,
+                        "in": "header",
+                        "required": False,
+                        "schema": {"type": "string", "pattern": EPOCH_MS_PATTERN},
+                        "description": (
+                            "The moment until which the caller waits for the answer at least, in integer Unix epoch "
+                            "milliseconds below 2^53 on the server's clock, as an earlier response's "
+                            "Agent-Chat-Server-Time gives it. The caller can wait longer. The claim is refused, and "
+                            "records nothing, once this instant less 0.75 s has passed."
+                        ),
+                    }
+                )
             if path == "/v1/events" and method == "get":
                 responses["200"] = {
                     "description": (
@@ -331,6 +360,9 @@ def build_openapi() -> dict:
                         "description": "Last durable event id; takes precedence over after.",
                     }
                 )
+            # After every response above is set or replaced, so that each response object of the operation has it.
+            for response in responses.values():
+                response.setdefault("headers", {}).update(server_time_headers)
     components.setdefault("securitySchemes", {})["bearerAuth"] = {
         "type": "http",
         "scheme": "bearer",

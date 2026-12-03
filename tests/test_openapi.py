@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from agent_chat.openapi import build_openapi
+from agent_chat.protocol import EXPIRES_HEADER, SERVER_TIME_HEADER
 
 
 def test_openapi_is_filtered_to_client_and_agent_paths():
@@ -55,6 +56,25 @@ def test_openapi_requires_bearer_security_and_documents_errors():
     events = spec["paths"]["/v1/events"]["get"]
     assert "text/event-stream" in events["responses"]["200"]["content"]
     assert any(parameter["name"] == "Last-Event-ID" for parameter in events["parameters"])
+
+
+def test_every_response_of_every_operation_declares_the_server_time_header():
+    """One declaration under `components.headers`, and a reference to it from each response object, error or not."""
+    spec = build_openapi()
+    header = spec["components"]["headers"][SERVER_TIME_HEADER]
+    claim = spec["paths"]["/v1/instance/deliveries/claim"]["post"]
+    (expiry,) = [parameter for parameter in claim["parameters"] if parameter["name"] == EXPIRES_HEADER]
+    assert header["schema"] == expiry["schema"] == {"type": "string", "pattern": "^[0-9]{1,16}$"}
+    reference = {"$ref": f"#/components/headers/{SERVER_TIME_HEADER}"}
+    seen = set()
+    for path, item in spec["paths"].items():
+        for method, operation in item.items():
+            for status, response in operation["responses"].items():
+                assert response.get("headers", {}).get(SERVER_TIME_HEADER) == reference, (method, path, status)
+                seen.add((method, path, status))
+    # Not vacuous: success and error responses, and the event stream's own success response, were all visited.
+    assert {status for _, _, status in seen} >= {"200", "401", "422", "503", "default"}
+    assert ("get", "/v1/events", "200") in seen
 
 
 def test_static_openapi_snapshot_is_current():

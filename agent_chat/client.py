@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import json
+import math
 import os
 import signal
 import socket
@@ -15,12 +16,13 @@ import threading
 import time
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
 from .models import HTTP_ERROR_STATUS, ChatError
-from .protocol import token_digest, validate_origin
+from .protocol import EXPIRES_HEADER, MAX_EPOCH_MS, SERVER_TIME_HEADER, epoch_ms, token_digest, validate_origin
 
 
 class Interrupted(TimeoutError):
@@ -324,6 +326,100 @@ class _DeadlineWatchdog:
         self._timer.cancel()
 
 
+#: The one request that tells the server until when its client waits for the answer at least (#177): a claim must not
+#: record an attempt after that. A late settle or end is still wanted, so no other request says it.
+_EXPIRING = ("POST", "/v1/instance/deliveries/claim")
+#: Seconds a clock sample stays in use after its response came.
+SAMPLE_SECONDS = 300.0
+#: The most samples kept for one server origin, and the most origins kept. The store cannot grow with the number of
+#: requests, nor with the number of servers that one process talks to.
+MAX_SAMPLES = 16
+MAX_ORIGINS = 64
+
+
+@dataclass(frozen=True)
+class ClockSample:
+    """One reading of a server's clock: its `Agent-Chat-Server-Time` and the request's span on `time.monotonic()`."""
+
+    server_ms: int
+    sent: float  # just before the request was sent
+    received: float  # once the status line and headers were read
+
+
+#: The clock samples of each server origin, kept for the whole process: every request makes a new `Client`. Only
+#: `_record_sample` writes it, and only by one assignment of its own origin's tuple, so no lock is taken: no request
+#: waits on another's bookkeeping, a signal's exception cannot leave a lock held, and no write changes or removes
+#: another origin's samples. Two writers of one origin at once can drop one of their new samples, never a kept one. A
+#: reader takes an origin's tuple once. Only the first `MAX_ORIGINS` origins get samples; writers of new origins at
+#: one instant can each add one past the cap. A claim to any later origin carries no expiry and has only the server's
+#: own budget: a loss of protection, not only of precision.
+_clock_samples: dict[str, tuple[ClockSample, ...]] = {}
+
+
+def _record_sample(origin: str, header: str | None, sent: float, received: float) -> None:
+    """Keep a sample of a response that carries a valid server time; ignore an absent or malformed one.
+
+    Responses can be recorded in another order than they were received in. The round-trip rule below keeps the same
+    samples either way; the window and the caps apply at every write, so after a cap the order can still decide which
+    samples are left. This origin's new tuple holds what a later estimate can still use, counted from this response's
+    receipt:
+
+    - A sample received more than `SAMPLE_SECONDS` before it is dropped. Another origin's samples are left as they
+      are; the estimate skips those past the window.
+    - Of an origin's samples, one stays only when its round trip is shorter than that of every newer one that stays:
+      an older sample that is no closer leaves the window first, so it would not be chosen. A newer sample is never
+      dropped for an older one.
+    - At most the `MAX_SAMPLES` newest of those are kept. The round trips of an origin's kept samples rise from the
+      oldest to the newest, so the cap drops the shortest one first. That is safe, because every sample's estimate is
+      at or before the server's clock; the estimate then comes from another sample, and can move either way.
+
+    A new origin gets no sample once `MAX_ORIGINS` origins have samples. See `_clock_samples` for why no lock is taken.
+    """
+    if header is None:
+        return
+    try:
+        server_ms = epoch_ms(header)
+    except ValueError:
+        return
+    if origin not in _clock_samples and len(_clock_samples) >= MAX_ORIGINS:
+        return
+    fresh = (sample for sample in _clock_samples.get(origin, ()) if received - sample.received <= SAMPLE_SECONDS)
+    # This origin's samples from the newest to the oldest. A tie in `received` goes to the shorter round trip.
+    newest_first = sorted(
+        (*fresh, ClockSample(server_ms, sent, received)),
+        key=lambda sample: (sample.received, sample.sent),
+        reverse=True,
+    )
+    shortest = math.inf
+    stays: list[ClockSample] = []
+    for sample in newest_first:
+        trip = sample.received - sample.sent
+        if trip < shortest:
+            stays.append(sample)
+            shortest = trip
+    _clock_samples[origin] = tuple(reversed(stays[:MAX_SAMPLES]))
+
+
+def server_time_at(origin: str, moment: float) -> int | None:
+    """The server's clock, in epoch milliseconds, at the monotonic `moment`; None without a sample.
+
+    The estimate uses the sample with the shortest round trip among the kept ones received in the last
+    `SAMPLE_SECONDS`. The server read its clock at some point between the sample's send and its receipt, and the
+    estimate counts from the receipt, so it lacks the response's one-way delay and is never later than the server's
+    clock: a deadline written with it falls before the client's true one. The time since the sample is counted on the
+    client's monotonic clock: a server wall clock that falls behind it after the sample, by a step back or a slower
+    rate, loosens the bound by the difference. So does a server process whose clock runs behind that of the process
+    that gave the sample, when several answer behind one origin.
+    """
+    now = time.monotonic()
+    fresh = [sample for sample in _clock_samples.get(origin, ()) if now - sample.received <= SAMPLE_SECONDS]
+    if not fresh:
+        return None
+    best = min(fresh, key=lambda sample: sample.received - sample.sent)
+    value = best.server_ms + math.floor((moment - best.received) * 1000)
+    return value if 0 <= value <= MAX_EPOCH_MS else None
+
+
 class Client:
     def __init__(
         self,
@@ -409,11 +505,22 @@ class Client:
             submitted = method == "POST"
             # No publication starts after the budget has already run out.
             check()
+            sent = time.monotonic()
+            if (method, path) == _EXPIRING:
+                # The client waits for the answer until 3 s after the send (the socket step set below) or until its
+                # deadline, whichever comes first. Its own step timeout and deadline end the wait no earlier, but it
+                # can wait longer: the step restarts with every read. Without a clock sample the server keeps its own
+                # budget alone.
+                waits_until = sent + 3.0 if self._deadline is None else min(sent + 3.0, self._deadline)
+                expires = server_time_at(self._origin, waits_until)
+                if expires is not None:
+                    headers[EXPIRES_HEADER] = str(expires)
             connection.request(method, path, body=body, headers=headers)
             left = check()
             if left is not None and connection.sock is not None:
                 connection.sock.settimeout(max(0.001, min(3.0, left)))
             response = connection.getresponse()
+            _record_sample(self._origin, response.getheader(SERVER_TIME_HEADER), sent, time.monotonic())
             status = response.status
             # Never inspect a redirect destination or relay a credential to it.
             if 300 <= response.status < 400:

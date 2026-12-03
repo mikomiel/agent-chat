@@ -55,7 +55,7 @@ from .models import (
     StateUpsert,
     WorkDeclaration,
 )
-from .protocol import cursor, validate_origin
+from .protocol import EXPIRES_HEADER, cursor, epoch_ms, validate_origin
 from .publication import publish
 from .storage import MIGRATIONS, BoundedConnection, connect
 
@@ -159,9 +159,26 @@ def create_app(
         with connect(dsn) as db:
             yield db
 
-    async def accepted() -> float:
-        """When the request reached its route: on the event loop, before a threadpool queue, connect or auth."""
-        return time.monotonic()
+    async def accepted(request: Request) -> tuple[float, float | None]:
+        """When the request reached its route, and until when its caller waits at least, both on `time.monotonic()`.
+
+        Read on the event loop, before a threadpool queue, connect or auth. The caller's instant is its
+        `Agent-Chat-Expires-At` (#177), absent as None: the moment until which it waits for the answer at least. It is
+        written on the server's wall clock, so the wall clock is read here too, and the difference is carried onto the
+        monotonic clock. A value that is not `epoch_ms` text, or a repeated header, is refused before any database
+        work.
+        """
+        arrived, wall = time.monotonic(), time.time()
+        values = request.headers.getlist(EXPIRES_HEADER)
+        if not values:
+            return arrived, None
+        try:
+            if len(values) != 1:
+                raise ValueError("repeated header")
+            expires = epoch_ms(values[0])
+        except ValueError:
+            raise ChatError("INVALID_REQUEST") from None
+        return arrived, arrived + (expires / 1000 - wall)
 
     def bearer(request: Request) -> str:
         authorization = request.headers.get("authorization", "")
@@ -329,19 +346,20 @@ def create_app(
             raise ChatError("DELIVERY_DISABLED")
         return deliveries.pending(db, actor)
 
-    # A claim the client gives up as uncertain must not record its attempt (issue #177): the claim carries one deadline
-    # from `accepted`, declared first so it is read before the connection is made, and `deliveries.claim` refuses an
-    # admission that ends past it. A result is not bounded so: a late settle commits the outcome the worker reported,
-    # and `/end` then finds it settled.
+    # A claim must not record its attempt once its client may have given it up as uncertain (issue #177): the claim
+    # carries one deadline from `accepted`, declared first so it is read before the connection is made, and
+    # `deliveries.claim` refuses a claim whose deadline is spent before its admission or when its admission ends. A
+    # result is not bounded so: a late settle commits the outcome the worker reported, and `/end` then finds it
+    # settled.
     @app.post("/v1/instance/deliveries/claim")
     def claim_delivery(
-        started: Annotated[float, Depends(accepted)],
+        started: Annotated[tuple[float, float | None], Depends(accepted)],
         payload: DeliveryClaim,
         token: Annotated[str, Depends(bearer)],
         key: Annotated[UUID, Header(alias="Idempotency-Key")],
         db: Annotated[BoundedConnection, Depends(connection)],
     ):
-        with db.request_deadline(started):
+        with db.request_deadline(*started):
             actor = authenticate(db, token)
             if not delivery_enabled:
                 raise ChatError("DELIVERY_DISABLED")
@@ -372,23 +390,16 @@ def create_app(
         # its router, while the route above keeps its released answer for the workers of those releases.
         return receipts.sender_feed(db, authenticate(db, token), with_muted=True)
 
+    # One mark under two names. The second is a name that a server of an earlier release lacks. That server answers
+    # NOT_FOUND from its router, so a mark kept across a rollback of the server never reaches the route that takes its
+    # clock. `name` keeps the contract's operation id and summary of each route.
     @app.post("/v1/instance/receipts/delivered")
+    @app.post("/v1/instance/receipts/feed/delivered", name="sender_receipts_feed_delivered")
     def sender_receipts_delivered(
         payload: ReceiptDelivery,
         token: Annotated[str, Depends(bearer)],
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
     ):
-        return receipts.mark_delivered(db, authenticate(db, token), payload)
-
-    @app.post("/v1/instance/receipts/feed/delivered")
-    def sender_receipts_feed_delivered(
-        payload: ReceiptDelivery,
-        token: Annotated[str, Depends(bearer)],
-        db: Annotated[Connection[dict[str, Any]], Depends(connection)],
-    ):
-        # The same mark as the route above, under a name that a server of an earlier release lacks. That server answers
-        # NOT_FOUND from its router, so a mark kept across a rollback of the server never reaches the route that takes
-        # its clock.
         return receipts.mark_delivered(db, authenticate(db, token), payload)
 
     @app.post("/v1/sessions/{session}/mute")

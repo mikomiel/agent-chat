@@ -29,6 +29,23 @@ def cursor(value: str) -> int:
     return int(value)
 
 
+#: The response header that carries the server's wall clock when it starts the response, and the claim request header
+#: that carries the instant, on that clock, until which the caller waits for the answer at least. Both hold `epoch_ms`
+#: text.
+SERVER_TIME_HEADER = "Agent-Chat-Server-Time"
+EXPIRES_HEADER = "Agent-Chat-Expires-At"
+
+#: The largest value `epoch_ms` accepts: below 2**53, so that a JavaScript number holds every value exactly.
+MAX_EPOCH_MS = 2**53 - 1
+
+
+def epoch_ms(value: str) -> int:
+    """Integer Unix epoch milliseconds, written as plain ASCII digits. Anything else raises ValueError."""
+    if re.fullmatch(r"[0-9]{1,16}", value) is None or int(value) > MAX_EPOCH_MS:
+        raise ValueError("invalid epoch milliseconds")
+    return int(value)
+
+
 def session_label(harness: str, host: str, native_session_id: str) -> str:
     """The stored label of a session, which is also a selector alias."""
     return f"{harness}@{host}/{native_session_id}"

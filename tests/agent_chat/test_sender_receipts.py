@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import closing
 from hashlib import sha256
 from http.client import HTTPConnection
 from pathlib import Path
@@ -980,3 +981,71 @@ def test_a_delivered_mark_breaks_an_expiry_tie_by_message_id(db, database, actor
                 assert sorted(row["id"] for row in locked) == delivered
             assert not marking.done()
         assert marking.result(timeout=5)["delivered"] == delivered
+
+
+DELIVERED_ROUTES = ("/v1/instance/receipts/delivered", "/v1/instance/receipts/feed/delivered")
+
+
+def test_both_delivered_routes_are_one_handler():
+    from agent_chat.api import create_app
+
+    app = create_app("postgresql://unused", enabled=True)
+    endpoints = [
+        getattr(route, "endpoint")
+        for path in DELIVERED_ROUTES
+        for route in app.routes
+        if getattr(route, "path", None) == path and "POST" in getattr(route, "methods", ())
+    ]
+    assert len(endpoints) == 2 and endpoints[0] is endpoints[1]
+
+
+def test_both_delivered_routes_answer_alike_byte_for_byte_and_mark_the_same_owned_ids(
+    process_api, credentials, register, db
+):
+    """Each caller gets the same status and the same body bytes from either name, and a mark through one is
+    repeated, unchanged and with the same answer, through the other."""
+    http_api = process_api.request
+    port = int(process_api.origin.rsplit(":", 1)[1])
+    sender_token, _ = register(process_api, credentials, "sender")
+    target_token, target = register(process_api, credentials, "target")
+    for _ in range(2):
+        status, question = http_api(
+            "POST",
+            f"/v1/rooms/{credentials.room}/messages",
+            {"kind": "question", "body": "synthetic", "recipients": [target["session_id"]]},
+            sender_token,
+            {"Idempotency-Key": str(uuid4())},
+        )
+        assert status == 200
+        assert http_api("POST", f"/v1/messages/{question['id']}/ack", {}, target_token)[0] == 200
+    first, second = (row["id"] for row in http_api("GET", "/v1/instance/receipts", token=sender_token)[1]["receipts"])
+
+    def raw(path, token, receipts_ids):
+        with closing(HTTPConnection("127.0.0.1", port, timeout=8)) as connection:
+            connection.request(
+                "POST",
+                path,
+                body=json.dumps({"receipts": receipts_ids}).encode(),
+                headers={"Content-Type": "application/json", "Authorization": "Bearer " + token},
+            )
+            response = connection.getresponse()
+            return response.status, response.read()
+
+    def delivered_at():
+        rows = db.execute("SELECT id, delivered_at FROM agent_chat.sender_receipts ORDER BY id").fetchall()
+        return {str(row["id"]): row["delivered_at"] for row in rows}
+
+    unknown = str(uuid4())
+    # Refused or foreign callers: the operator, the host token, a token nobody holds, and the recipient.
+    for token in (credentials.operator, credentials.agent, "f" * 64, target_token):
+        answers = [raw(path, token, [first, unknown]) for path in DELIVERED_ROUTES]
+        assert answers[0] == answers[1], token
+    assert all(value is None for value in delivered_at().values())
+    # The owner: a mark through either name, repeated through the other, answers the same bytes and changes nothing.
+    for ids, order in (([first, unknown], DELIVERED_ROUTES), ([second], DELIVERED_ROUTES[::-1])):
+        answer = raw(order[0], sender_token, ids)
+        assert answer[0] == 200 and json.loads(answer[1])["delivered"] == ids[:1]
+        marked = delivered_at()
+        assert raw(order[1], sender_token, ids) == answer
+        assert delivered_at() == marked
+    assert all(value is not None for value in delivered_at().values())

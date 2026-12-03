@@ -202,6 +202,43 @@ the worker at once. SIGTERM during a pause between tries ends the worker with
 address change reaches a binding at its next join, which the rejoin below
 performs.
 
+Every response of the application carries `Agent-Chat-Server-Time`, its wall
+clock in integer Unix epoch milliseconds. A response that the HTTP listener
+sends itself for a request it cannot parse never reaches the application and
+has none. The client keeps samples of that clock per server, at most 16 per
+server and for at most 64 servers, and uses those of the last 300 seconds. A claim
+carries `Agent-Chat-Expires-At`: the server time until which the client waits
+for the answer at least, estimated from the kept sample with the shortest
+round trip. The client's first read timeout, or its deadline, ends the wait no
+earlier than that, and the client can wait longer: a peer that sends a byte
+inside every read timeout keeps it waiting. The service
+takes the earlier of that moment and its own budget, less 0.75 s, and refuses
+a claim that arrives after it without recording anything. A proxy that holds
+a claim past that moment therefore cannot make it commit (#177).
+The estimate counts from the moment the sample's response was received, so it
+is never later than the server's clock. Its limits:
+
+- A claim with no sample from the last 300 seconds carries no expiry, and the
+  service uses only its own budget.
+- One process keeps samples of the first 64 servers it hears from. A claim
+  to any later server carries no expiry and has only the service's own budget.
+- The estimate is early by up to the round trip of the sample it uses, so a
+  slow path to the server shortens the claim's budget by that much.
+- The time since a sample is counted on the client's monotonic clock. A
+  server wall clock that falls behind it after the sample, by a backward step
+  or by running slower (a slew), loosens the bound by the difference. One that
+  gets ahead of it can refuse a claim that the client still waits for.
+- Every server process behind one origin must keep one time base:
+  synchronized clocks, as with NTP. The process that receives a claim reads
+  its expiry on its own clock, but the client estimated that expiry from a
+  sample that another process can have given. A receiving clock that runs
+  behind the sampled clock loosens the bound by the difference, as a backward
+  step does. A receiving clock that runs ahead of the sampled clock can refuse
+  a claim that the client still waits for.
+- A server of an earlier release ignores the header, and a client of an
+  earlier release sends none. Either way the claim has only the service's own
+  budget.
+
 A worker failure with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`,
 `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN` starts a bounded rejoin with
 growing jittered waits, a two-hour episode window and three completed rejoins
