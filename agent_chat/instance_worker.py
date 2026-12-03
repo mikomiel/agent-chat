@@ -172,12 +172,17 @@ def _end(instance: instance_client.JoinedInstance, directory: Path) -> dict[str,
     The record goes first. Once its removal succeeds, a new open of its path finds nothing while the end is in
     flight, or after an end that fails or is cut short by a kill; the instance then ends when no heartbeat renews its
     server lease. Removal is best effort. A caller that already holds the file open or has read the credential can
-    still use it, and its heartbeats renew the lease. A removal that fails or runs out of time is not raised. The
-    worker's alarm is armed again after it, because the removal may have used it up: the end request, everything it
-    loads first and the reply that follows stay under one hard limit, like every other worker request. The end uses
-    the credential held in memory.
+    still use it, and its heartbeats renew the lease. A removal that fails or runs out of time is not raised. A record
+    that another process holds too, a retry of this boot that adopted it, stays for that process. The end request
+    can still end the instance that the retry uses, because both are the same boot: the retry then meets
+    `STALE_INSTANCE` and joins again. The worker's alarm is armed again after the removal, because the removal may
+    have used it up: the end request, everything it loads first and the reply that follows stay under one hard limit,
+    like every other worker request. The end uses the credential held in memory.
+
+    `main` repeats this call after an end that failed. The repeat never removes a record that the first call left for
+    a retry, because the first call already gave its lock up.
     """
-    instance_file.discard_instance(directory, instance.binding.boot_id)
+    instance_file.discard_instance(directory, instance.binding)
     signal.setitimer(signal.ITIMER_REAL, REQUEST_SECONDS)
     return instance_client.end(instance)
 

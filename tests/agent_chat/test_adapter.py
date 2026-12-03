@@ -1,4 +1,5 @@
 import os
+import socket
 import time
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -9,7 +10,7 @@ from agent_chat import instance_client, instance_file
 from agent_chat.adapter import ADAPTER_REQUEST_SECONDS, Adapter, AdapterConfig
 from agent_chat.instance_client import JoinedInstance
 from agent_chat.instance_file import InstanceSecret, prepare_instance
-from agent_chat.models import ChatError, DeliveryClaim, DeliveryResult, Heartbeat
+from agent_chat.models import REJOIN_BUDGET_WINDOW_S, ChatError, DeliveryClaim, DeliveryResult, Heartbeat
 
 
 class FixedRandom:
@@ -339,6 +340,70 @@ def test_four_failures_in_one_hour_fail_the_rejoin_budget(tmp_path):
     adapter.tick(now)
     assert adapter.failed == "REJOIN_BUDGET"
     assert adapter.tick(10_000.0) is None
+
+
+FD_DIRECTORY = "/proc/self/fd"  # Linux, the only platform this package supports
+
+
+def _descriptors(directory: Path) -> set[int]:
+    """The descriptors of this process that point into `directory`: the locks that its records hold."""
+    found = set()
+    here = str(directory.resolve())
+    for name in os.listdir(FD_DIRECTORY):
+        try:
+            target = os.readlink(f"{FD_DIRECTORY}/{name}")
+        except FileNotFoundError:
+            continue  # the listing's own descriptor, closed again
+        if target == here or target.startswith(f"{here}/"):
+            found.add(int(name))
+    return found
+
+
+def test_five_failed_joins_leave_no_descriptor_open_and_their_records_for_the_sweep(tmp_path):
+    """Each join prepared a record and locked it. A join that fails hands the lock to no instance: it gives it up."""
+    with socket.socket() as probe:  # a loopback port that nothing listens on: every join is refused at once
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    config = AdapterConfig(
+        directory=tmp_path,
+        server_origin=f"http://127.0.0.1:{port}",
+        host_token="0" * 64,
+        python="/usr/bin/python3",
+        harness="pi",
+        enabled=True,
+    )
+    adapter = Adapter(config, FakeDelivery(), clock=lambda: 0.0, rng=FixedRandom())  # the real client
+    adapter.start("native-a")
+    for _ in range(4):
+        assert adapter.failed is None and adapter._next_join is not None
+        assert _descriptors(tmp_path) == set()
+        adapter.tick(adapter._next_join)
+    assert adapter.failed is None and adapter.joined is None
+    assert _descriptors(tmp_path) == set()
+    assert len(list(tmp_path.glob("*.json"))) == 5  # each attempt used a new boot; the records wait for the sweep
+
+
+def test_five_rejoins_hold_no_descriptor_but_the_current_binding_and_stop_gives_that_up(tmp_path):
+    adapter, operations, _delivery = make_adapter(tmp_path)
+    adapter.start("native-a")
+    bindings = [adapter.joined]  # all stay referenced: collection would close a lock that was never given up
+    now = 0.0
+    for _ in range(5):
+        now += REJOIN_BUDGET_WINDOW_S + 100.0  # past the window, so the budget of three rejoins an hour allows each
+        operations.heartbeat_errors = ["STALE_INSTANCE"]
+        adapter.tick(now)  # the heartbeat finds the instance gone, and the adapter drops the binding
+        assert adapter.joined is None and _descriptors(tmp_path) == set()
+        now = adapter._next_join
+        adapter.tick(now)
+        assert adapter.available
+        bindings.append(adapter.joined)
+        assert adapter.joined.binding.lock is not None
+        assert _descriptors(tmp_path) == {adapter.joined.binding.lock.fileno()}
+    assert operations.joins == 6 and len({joined.binding.boot_id for joined in bindings}) == 6
+    assert len(list(tmp_path.glob("*.json"))) == 6  # the earlier records stay on disk for the sweep
+    adapter.stop()
+    assert _descriptors(tmp_path) == set()
+    assert len(list(tmp_path.glob("*.json"))) == 5  # and stop discarded only the current one
 
 
 def test_every_operation_receives_a_whole_operation_deadline(tmp_path):

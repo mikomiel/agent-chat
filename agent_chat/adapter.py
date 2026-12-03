@@ -183,7 +183,7 @@ class Adapter:
         # is removed, a new open of the path finds nothing, even if the harness is killed during shutdown. The removal
         # never raises, so a failed one still lets the callback and the end run.
         if joined is not None:
-            instance_file.discard_instance(self.config.directory, joined.binding.boot_id)
+            instance_file.discard_instance(self.config.directory, joined.binding)
         try:
             self.delivery.context(None)
         finally:
@@ -261,9 +261,13 @@ class Adapter:
         self._next_join = None
 
     def _clear_binding(self) -> None:
-        self.joined = None
+        joined, self.joined = self.joined, None
         self._next_heartbeat = None
         self._next_poll = None
+        if joined is not None:
+            # The earlier record stays on disk for the sweep, which takes it once it is old. Its lock goes now: a
+            # binding that is dropped must not keep a record from the sweep for as long as this process lives.
+            instance_file.release_instance(joined.binding)
         self.delivery.context(None)
 
     def _join(self, now: float) -> None:
