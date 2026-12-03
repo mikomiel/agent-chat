@@ -220,10 +220,8 @@ is never later than the server's clock. Its limits:
 
 - A claim with no sample from the last 300 seconds carries no expiry, and the
   service uses only its own budget.
-- With more than 64 servers in one process, a server whose newest sample is
-  older than those of 64 others loses its samples. Its next claim carries no
-  expiry, and has only the service's own budget, until a response gives it a
-  new sample.
+- One process keeps samples of the first 64 servers it hears from. A claim
+  to any later server carries no expiry and has only the service's own budget.
 - The estimate is early by up to the round trip of the sample it uses, so a
   slow path to the server shortens the claim's budget by that much.
 - The time since a sample is counted on the client's monotonic clock. A

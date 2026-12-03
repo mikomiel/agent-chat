@@ -222,7 +222,7 @@ The CLI MUST time out each socket connect, send and receive step of a request af
 - **THEN** the step times out, and the CLI fails with `TRANSPORT_UNAVAILABLE` and exits with 1, for a POST too
 
 ### Requirement: The client keeps samples of the server's clock
-The client MUST keep, per server origin, samples of the responses that carry a valid `Agent-Chat-Server-Time`: the value, the monotonic time just before the request was sent, and the monotonic time when the status line and headers were read. It MUST keep at most 16 per origin and 64 origins, those with the newest samples, and MUST use only those received in the last 300 seconds. A response with no value, or with a value that is not plain ASCII digits below 2^53, MUST leave the samples unchanged.
+The client MUST keep, per server origin, samples of the responses that carry a valid `Agent-Chat-Server-Time`: the value, the monotonic time just before the request was sent, and the monotonic time when the status line and headers were read. It MUST keep at most 16 per origin, only for the first 64 origins it records, and MUST use only those received in the last 300 seconds. A response with no value, or with a value that is not plain ASCII digits below 2^53, MUST leave the samples unchanged.
 
 #### Scenario: A response without a valid clock
 - **WHEN** a response carries no `Agent-Chat-Server-Time`, a malformed one, or two of them
@@ -230,8 +230,8 @@ The client MUST keep, per server origin, samples of the responses that carry a v
 
 #### Scenario: More than 64 origins
 - **WHEN** one process holds samples of 64 origins and a response of another origin arrives
-- **THEN** the client drops the origin whose newest sample is the oldest, with all its samples
-- **AND** the next claim to that origin carries no expiry, and the server keeps its own budget, until a response gives it a new sample
+- **THEN** the client keeps no sample of that origin, and keeps the samples of the other 64
+- **AND** every claim to that origin carries no expiry, and the server keeps its own budget
 
 ### Requirement: A claim says when its client may first stop waiting
 With a sample received in the last 300 seconds, a delivery claim MUST carry `Agent-Chat-Expires-At`: the server time 3 seconds after the send, or the request's deadline if earlier. No client timeout MAY end its wait before then. The client MUST estimate it from the sample with the shortest round trip, counted from its receipt: never later than the server's clock while that clock keeps pace with the client's. Without such a sample a claim MUST carry no expiry. No other request carries it.

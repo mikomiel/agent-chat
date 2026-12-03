@@ -278,7 +278,7 @@ def test_an_exception_inside_a_write_leaves_every_entry_whole_and_the_next_write
 
 
 def test_a_quiet_origins_aged_out_samples_are_not_used(monkeypatch):
-    """Another origin's samples stay until the origin cap removes them; the estimate skips them past the window."""
+    """No write removes another origin's samples; the estimate skips them past the window."""
     quiet, busy = "http://127.0.0.1:8080", "http://127.0.0.1:8081"
     client_module._record_sample(quiet, "5", 99.0, 100.0)
     client_module._record_sample(busy, "9", 400.0, 400.5)
@@ -296,17 +296,17 @@ def test_strictly_increasing_round_trips_keep_the_sixteen_newest_samples():
     assert [sample.server_ms for sample in client_module._clock_samples[origin]] == list(range(1024, 1040))
 
 
-def test_more_than_sixty_four_origins_keep_the_ones_with_the_newest_samples():
-    """The cap goes by recency, not by first sight: an origin that records again stays, a quieter one goes."""
-    origins = [f"http://127.0.0.1:{9000 + index}" for index in range(66)]
+def test_after_sixty_four_origins_a_new_origin_gets_no_sample_and_the_others_keep_theirs(monkeypatch):
+    """No write removes another origin's samples, so a 65th origin gets none and its claims carry no expiry."""
+    origins = [f"http://127.0.0.1:{9000 + index}" for index in range(65)]
     for index in range(64):
         client_module._record_sample(origins[index], str(index), float(index), index + 0.5)
+    client_module._record_sample(origins[64], "64", 64.0, 64.5)
     assert set(client_module._clock_samples) == set(origins[:64])
-    client_module._record_sample(origins[0], "100", 64.0, 64.5)  # the first origin now has the newest sample of all
-    client_module._record_sample(origins[64], "64", 65.0, 65.5)  # a 65th origin: the one that is quietest goes
-    assert set(client_module._clock_samples) == {origins[0], *origins[2:65]}
-    client_module._record_sample(origins[65], "65", 66.0, 66.5)
-    assert set(client_module._clock_samples) == {origins[0], *origins[3:66]}
+    client_module._record_sample(origins[0], "100", 65.0, 65.5)  # an origin that has samples still records
+    assert [sample.server_ms for sample in client_module._clock_samples[origins[0]]] == [100]
+    fixed_clock(monkeypatch, 65.5)
+    assert server_time_at(origins[64], 65.5) is None
 
 
 @pytest.mark.parametrize("newer_first", [False, True], ids=["in order", "out of order"])

@@ -347,13 +347,12 @@ class ClockSample:
 
 
 #: The clock samples of each server origin, kept for the whole process: every request makes a new `Client`. Only
-#: `_record_sample` writes it, and only by one assignment of its own origin's tuple, or by the removal of an origin
-#: that the origin cap drops. Each of those is one dict operation, so no lock is taken: no request waits on another's
-#: bookkeeping, a signal's exception cannot leave a lock held, and a writer never replaces another origin's samples.
-#: Two writers of one origin at once can drop one of their new samples, never a kept one. A reader takes an origin's
-#: tuple once. An origin that the origin cap drops loses its samples: its next claim carries no expiry, and has only
-#: the server's own budget, until a response gives it a new sample. That is a loss of protection, not only of
-#: precision.
+#: `_record_sample` writes it, and only by one assignment of its own origin's tuple, so no lock is taken: no request
+#: waits on another's bookkeeping, a signal's exception cannot leave a lock held, and no write changes or removes
+#: another origin's samples. Two writers of one origin at once can drop one of their new samples, never a kept one. A
+#: reader takes an origin's tuple once. Only the first `MAX_ORIGINS` origins get samples; writers of new origins at
+#: one instant can each add one past the cap. A claim to any later origin carries no expiry and has only the server's
+#: own budget: a loss of protection, not only of precision.
 _clock_samples: dict[str, tuple[ClockSample, ...]] = {}
 
 
@@ -365,24 +364,24 @@ def _record_sample(origin: str, header: str | None, sent: float, received: float
     samples are left. This origin's new tuple holds what a later estimate can still use, counted from this response's
     receipt:
 
-    - A sample received more than `SAMPLE_SECONDS` before it is dropped. Another origin's samples age out of use (the
-      estimate skips them) and leave by the origin cap.
+    - A sample received more than `SAMPLE_SECONDS` before it is dropped. Another origin's samples are left as they
+      are; the estimate skips those past the window.
     - Of an origin's samples, one stays only when its round trip is shorter than that of every newer one that stays:
       an older sample that is no closer leaves the window first, so it would not be chosen. A newer sample is never
       dropped for an older one.
-    - At most the `MAX_SAMPLES` newest of those, and the `MAX_ORIGINS` origins whose newest samples are the newest,
-      are kept. An origin that the cap drops loses its samples, so its next claim carries no expiry until a response
-      gives it a new one. The round trips of an origin's kept samples rise from the oldest to the newest, so the cap on
-      samples drops the shortest one first. That is safe, because every sample's estimate is at or before the
-      server's clock: the estimate then comes from a longer round trip, and is earlier by up to the difference.
+    - At most the `MAX_SAMPLES` newest of those are kept. The round trips of an origin's kept samples rise from the
+      oldest to the newest, so the cap drops the shortest one first. That is safe, because every sample's estimate is
+      at or before the server's clock; the estimate then comes from another sample, and can move either way.
 
-    See `_clock_samples` for why no lock is taken.
+    A new origin gets no sample once `MAX_ORIGINS` origins have samples. See `_clock_samples` for why no lock is taken.
     """
     if header is None:
         return
     try:
         server_ms = epoch_ms(header)
     except ValueError:
+        return
+    if origin not in _clock_samples and len(_clock_samples) >= MAX_ORIGINS:
         return
     fresh = (sample for sample in _clock_samples.get(origin, ()) if received - sample.received <= SAMPLE_SECONDS)
     # This origin's samples from the newest to the oldest. A tie in `received` goes to the shorter round trip.
@@ -399,10 +398,6 @@ def _record_sample(origin: str, header: str | None, sent: float, received: float
             stays.append(sample)
             shortest = trip
     _clock_samples[origin] = tuple(reversed(stays[:MAX_SAMPLES]))
-    if len(_clock_samples) > MAX_ORIGINS:
-        by_newest = sorted(_clock_samples.copy().items(), key=lambda item: item[1][-1].received)
-        for name, _samples in by_newest[:-MAX_ORIGINS]:
-            _clock_samples.pop(name, None)
 
 
 def server_time_at(origin: str, moment: float) -> int | None:
