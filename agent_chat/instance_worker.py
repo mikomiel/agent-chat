@@ -208,7 +208,7 @@ def _tries_end(reserve: float) -> float:
 
 
 def _repeat(
-    send: Callable[[], dict[str, Any]], deadline: float, stopping: Callable[[], bool]
+    send: Callable[[], dict[str, Any]], deadline: float, stopping: Callable[[], bool], *, fenced: bool = True
 ) -> tuple[dict[str, Any], bool]:
     """Run `send`, and again while it has no answer and the deadline leaves time: `(answer, whether it ran again)`.
 
@@ -232,8 +232,11 @@ def _repeat(
     `PENDING_OUTAGE` (a connection that was refused, a stop during the connect) would say that nothing was sent, which
     is no longer known. It becomes `REQUEST_UNCERTAIN` before the stop, answer and deadline rules apply, so that every
     exit carries it: a stop, the deadline and a pause that ends after it. A definite refusal and a reply below 500
-    keep their code, because the server answered. Each call tracks its own tries, so the tries of a claim say nothing
-    about the settlement that follows it.
+    keep their code, because the server answered, unless `fenced` is false. A claim's refusals are transient (a
+    mute, a backoff), so an earlier copy that a proxy still holds can be granted once the cause ends, and no
+    settlement would follow that grant. Its every failure after an uncertain try becomes `REQUEST_UNCERTAIN`, which
+    ends the worker as an unanswered first try does. Each call tracks its own tries, so the tries of a claim say
+    nothing about the settlement that follows it.
 
     `send` must be safe to send twice, and send the same bytes each time. `_settle` and `_claim` say why theirs is.
     """
@@ -245,8 +248,9 @@ def _repeat(
         except ChatError as error:
             if error.code == "CLI_INTERRUPTED":
                 raise ChatError("REQUEST_UNCERTAIN") from None
-            if uncertain and error.code in PENDING_OUTAGE:
-                error = ChatError("REQUEST_UNCERTAIN", unanswered=error.unanswered)
+            if uncertain and (error.code in PENDING_OUTAGE or not fenced):
+                # Only an outage stays one that is sent again: the change of code never adds a try.
+                error = ChatError("REQUEST_UNCERTAIN", unanswered=error.unanswered and error.code in HEARTBEAT_OUTAGE)
             uncertain = uncertain or error.code == "REQUEST_UNCERTAIN"
             no_answer = error.unanswered and error.code in HEARTBEAT_OUTAGE
             if stopping() or not no_answer or monotonic() + SETTLE_PAUSE_SECONDS >= deadline:
@@ -318,7 +322,8 @@ def _claim(
     where a failure before the commit used to leave no attempt (#184). The worker adds the whole milliseconds from its
     receipt of the request to the sending of the granted try. That is a lower bound of the time that the parent has
     used: the parent started no later than the worker received the request, and the service admits a try no earlier
-    than it is sent. The deadline that the parent computes is therefore never later than the end of the reservation.
+    than it is sent. The deadline that the parent computes is therefore never later than the end of the reservation,
+    while the parent's clocks keep pace with the service's (#226).
     A grant on the first try and a `dispatch` false answer keep the service's value.
 
     The tries end `CLAIM_RESERVE_SECONDS` before a settlement's would, so that one settlement still fits.
@@ -332,7 +337,7 @@ def _claim(
         sent = monotonic()
         return instance_client.claim(instance, key, claim, bodies, deadline=deadline)
 
-    grant, repeated = _repeat(send, deadline, stopping)
+    grant, repeated = _repeat(send, deadline, stopping, fenced=False)
     if repeated and not grant["dispatch"] and grant["attempt_id"] != handed:
         _settle(instance, UUID(grant["attempt_id"]), DeliveryResult(outcome="deferred", reason="unknown"), stopping)
         return {"refused": "DELIVERY_BACKOFF"}

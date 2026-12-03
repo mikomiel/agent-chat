@@ -358,12 +358,17 @@ def test_a_claim_reply_below_500_is_never_sent_again_even_when_the_client_cannot
     "code",
     ["DELIVERY_BACKOFF", "DELIVERY_IN_FLIGHT", "WAKE_LIMIT", "STALE_INSTANCE", "IDEMPOTENCY_CONFLICT"],
 )
-def test_a_definite_refusal_of_a_claim_is_not_sent_again_and_ends_as_it_does_for_a_first_claim(
+def test_a_definite_refusal_of_a_claim_is_not_sent_again_and_is_request_uncertain_after_a_try_with_no_answer(
     peers: Callable[..., _Peer], code: str, first: str
 ) -> None:
+    """After a cut try, a copy that a proxy holds can be granted once the refusal's cause ends: the worker ends."""
     steps = [_refusal(code)] if first == "answered" else [_cut, _refusal(code)]
     peer = peers(*steps, _granting(dispatch=True))  # a grant that must never be asked for
-    if code in {"DELIVERY_BACKOFF", "DELIVERY_IN_FLIGHT", "WAKE_LIMIT"}:
+    if first == "no answer before":
+        with pytest.raises(ChatError) as caught:
+            _claim(peer.instance(), uuid4(), [str(uuid4())])
+        assert (caught.value.code, caught.value.unanswered) == ("REQUEST_UNCERTAIN", False)
+    elif code in {"DELIVERY_BACKOFF", "DELIVERY_IN_FLIGHT", "WAKE_LIMIT"}:
         assert _claim(peer.instance(), uuid4(), [str(uuid4())]) == {"refused": code}
     else:
         with pytest.raises(ChatError) as caught:

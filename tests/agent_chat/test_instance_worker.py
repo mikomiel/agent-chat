@@ -2812,12 +2812,18 @@ def test_a_dispatch_false_on_the_first_try_is_handed_on_as_it_always_was(monkeyp
 
 @pytest.mark.parametrize("sent_before", [0, 1])
 @pytest.mark.parametrize("code", ["DELIVERY_BACKOFF", "DELIVERY_IN_FLIGHT", "WAKE_LIMIT", "MESSAGE_EXPIRED"])
-def test_a_definite_refusal_ends_the_tries_of_a_claim_and_is_answered_as_refused(
+def test_a_definite_refusal_ends_the_tries_of_a_claim_and_is_request_uncertain_after_a_try_with_no_answer(
     monkeypatch: pytest.MonkeyPatch, code: str, sent_before: int,
 ) -> None:
+    # A claim's refusal is transient: an earlier copy that a proxy still holds can be granted once its cause ends.
     script = [_no_answer("REQUEST_UNCERTAIN")] * sent_before + [ChatError(code)]
     _clock, claims, settles = _scripted_claim(monkeypatch, script, cost=3.0)
-    assert _deliver_claim(_claim_frame()) == {"refused": code}
+    if sent_before:
+        with pytest.raises(ChatError) as caught:
+            _deliver_claim(_claim_frame())
+        assert caught.value.code == "REQUEST_UNCERTAIN"
+    else:
+        assert _deliver_claim(_claim_frame()) == {"refused": code}
     assert len(claims) == sent_before + 1 and settles == []
 
 
@@ -2837,7 +2843,8 @@ def test_any_other_failure_of_a_claim_is_not_sent_again(
     _clock, claims, settles = _scripted_claim(monkeypatch, script, cost=3.0)
     with pytest.raises(ChatError) as caught:
         _deliver_claim(_claim_frame())
-    assert caught.value.code == code and len(claims) == sent_before + 1 and settles == []
+    assert caught.value.code == ("REQUEST_UNCERTAIN" if sent_before else code)
+    assert len(claims) == sent_before + 1 and settles == []
 
 
 @pytest.mark.parametrize("code", SETTLE_NO_ANSWER)

@@ -198,8 +198,10 @@ failure then ends the worker, and a try the deadline cuts reports
 have committed. A later failure with `TRANSPORT_UNAVAILABLE`, such as a refused
 connection, or with `SERVICE_UNAVAILABLE` would say that nothing was sent, so it
 also ends the worker with `REQUEST_UNCERTAIN`: at a stop, at the deadline, and
-after a pause that ends past it. A definite refusal and a reply below 500 keep
-their code. The service sends a status below 500 only once a request is
+after a pause that ends past it. A claim refused after such a try ends the
+worker the same way: a refusal such as a mute or a backoff is transient, so an
+earlier copy that a proxy still holds can be granted later. Otherwise a
+definite refusal and a reply below 500 keep their code. The service sends a status below 500 only once a request is
 committed or definitely refused, so a definite delivery refusal is answered as
 refused, and any other reply below 500 that the client cannot accept, such as a
 redirect, a reply that is not the service's or is cut, or a reply the parser
@@ -223,7 +225,8 @@ granted try. A parent counts it from before it sent the claim, and starts no
 turn with 500 milliseconds or less left. The worker adds the whole milliseconds
 from its receipt of the request to the sending of the granted try, so that a
 short lease does not leave the parent too little. The parent's deadline is never
-later than the end of the reservation. A grant on the first try keeps the
+later than the end of the reservation while the parent's clocks keep pace with
+the service's (#226). A grant on the first try keeps the
 service's value. A `dispatch: false` on the first try, from a parent that
 reused a key, is handed on as before. A
 grant that the parent holds is the one exception. The worker remembers the

@@ -507,7 +507,7 @@ Only a `claim` try that gets no status or a 5xx reply MUST be sent again by the 
 #### Scenario: A grant on a repeat carries the reservation counted from the worker's receipt of the request
 - **WHEN** a `claim` gets no answer, and a later try is granted with `dispatch: true`
 - **THEN** the worker answers its parent with that grant, and its `reservation_ms` is the service's value plus the whole milliseconds from the worker's receipt of the request to the sending of the granted try
-- **AND** a parent that counts the reservation from before it sent the claim computes a deadline no later than the end of the reservation, which the service counts from its admission of the granted try
+- **AND** a parent that counts the reservation from before it sent the claim computes a deadline no later than the end of the reservation, which the service counts from its admission of the granted try, while its clocks keep pace with the service's
 - **AND** a grant on the first try and a `dispatch: false` answer keep the service's value
 
 #### Scenario: The first try had committed and its answer was lost
@@ -552,7 +552,7 @@ Only a `claim` try that gets no status or a 5xx reply MUST be sent again by the 
 - **WHEN** a `claim` try ends with `REQUEST_UNCERTAIN`, and a later try fails with `TRANSPORT_UNAVAILABLE` or `SERVICE_UNAVAILABLE`, such as a refused connection
 - **THEN** the worker treats that failure as `REQUEST_UNCERTAIN` before it decides whether to send again, so that a stop, the spent deadline and a pause that ends after the deadline all answer its parent with `REQUEST_UNCERTAIN`
 - **AND** this holds because the earlier try may have been committed, which a refused connection does not say
-- **AND** a definite refusal and a reply below 500 keep their own code, because the service answered them
+- **AND** a definite refusal of the later try also becomes `REQUEST_UNCERTAIN` and ends the worker: a claim's refusal is transient, so an earlier copy that a proxy still holds can be granted later
 
 #### Scenario: A first request that a proxy delivers late
 - **WHEN** a proxy delivers the first try after a repeat of the same key was granted
