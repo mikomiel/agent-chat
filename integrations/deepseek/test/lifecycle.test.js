@@ -308,6 +308,62 @@ test("a status round trip that consumes the reservation settles uncertain", asyn
     { outcome: "uncertain", reason: "transport_ambiguous" })
 })
 
+// A reservation counts the larger of two elapsed times since the claim: on the wall clock (`now`), which a step can move back, and
+// on the monotonic clock (`mono`), which a suspend stops. `during` moves the injected clocks inside one worker request, as time
+// that passes there. `lefts` is what the delivery was told is left of the reservation, read as it was handed over.
+async function reservedPoll({ reservation, during = {} }) {
+  const bus = fakeBus()
+  const time = { wall: 1000, mono: 5000 }
+  const worker = fakeWorker({
+    answer: op => {
+      if (op === "pending") return { messages: [message.id] }
+      if (op === "claim") { during.claim?.(time); return { dispatch: true, attempt_id: attempt, reservation_ms: reservation, messages: [message] } }
+      if (op === "status") { during.status?.(time); return { muted: false } }
+      return {}
+    },
+  })
+  const delivery = fakeDelivery()
+  const lefts = []
+  const handOver = delivery.deliver
+  delivery.deliver = (batch, deadline, left) => { lefts.push(left?.()); return handOver(batch, deadline) }
+  const lifecycle = createLifecycle(bus, delivery, config, { ...timers, startProcess: () => worker, now: () => time.wall, mono: () => time.mono })
+  bus.fire("session_start", { nativeSessionId: "native-1" })
+  await flush()
+  bus.fire("input", { source: "local" })
+  await lifecycle.poll()
+  return {
+    delivery, lefts, asked: op => worker.requests.some(row => row.op === op),
+    settled: worker.requests.find(row => row.op === "settle").fields.result,
+  }
+}
+
+const EXPIRED = { outcome: "uncertain", reason: "transport_ambiguous" }
+
+test("a wall clock stepped back while the status request runs extends nothing: the monotonic clock says the reservation is spent", async () => {
+  const run = await reservedPoll({ reservation: 2_000, during: { status: time => { time.wall -= 10_000; time.mono += 1_800 } } })
+  assert.equal(run.delivery.calls.deliver.length, 0)
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+test("a wall clock stepped back while the claim runs is not time left: no status request and no delivery", async () => {
+  const run = await reservedPoll({ reservation: 2_000, during: { claim: time => { time.wall -= 10_000; time.mono += 1_800 } } })
+  assert.equal(run.asked("status"), false)
+  assert.equal(run.delivery.calls.deliver.length, 0)
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+test("a suspend, which stops the monotonic clock while the wall clock passes the reservation, refuses the delivery", async () => {
+  const run = await reservedPoll({ reservation: 3_000, during: { status: time => { time.wall += 5_000 } } })
+  assert.equal(run.delivery.calls.deliver.length, 0)
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+test("the delivery is told what the monotonic clock leaves of the reservation, not what a wall clock stepped back shows", async () => {
+  const run = await reservedPoll({ reservation: 3_000, during: { status: time => { time.wall -= 10_000; time.mono += 1_000 } } })
+  assert.deepEqual(run.lefts, [2_000])
+  assert.deepEqual(run.delivery.calls.deliver.map(call => call.deadline), [1000 + 3_000], "and still the deadline on the wall clock")
+})
+
 test("a busy native state skips the claim", async () => {
   const bus = fakeBus()
   const worker = fakeWorker({ answer: op => deliveryAnswer(op) })

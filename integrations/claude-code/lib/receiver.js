@@ -354,15 +354,16 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   const eligible = wake => (wake ? chatState() === null : chatState() === "busy")
 
   // Send `text` to the consumer, then wait for its write receipt. Handed means the
-  // hook wrote and flushed the output; it does not mean the model has read it.
-  async function hand(link, text, until, wake, announce, gone) {
+  // hook wrote and flushed the output; it does not mean the model has read it. `left` returns what is left of the
+  // reservation in milliseconds, as `deliver` counts it, so the wait for the receipt ends with it, not with a wall clock.
+  async function hand(link, text, left, wake, announce, gone) {
     if (!eligible(wake)) return { result: { outcome: "deferred", reason: chatState() ?? "unknown" }, replied: false }
     // A consumer that left before the write has seen nothing, so the claimed batch stays offerable. Nothing is awaited
     // between this check and the write, so once a write was attempted, a missing receipt is ambiguous and stays uncertain.
     if (gone()) return { result: GONE, replied: false }
-    if (until <= now()) return { result: UNCERTAIN, replied: false }
+    if (left() <= 0) return { result: UNCERTAIN, replied: false }
     const sent = await link.send({ context: text, ack: true })
-    const done = sent ? await link.next(Math.max(0, Math.min(HANDOFF_MS, until - now()))) : null
+    const done = sent ? await link.next(Math.max(0, Math.min(HANDOFF_MS, left()))) : null
     if (isDone(done, "written")) {
       if (announce) confirm(announce)
       if (wake) native = "busy" // the notice starts a turn; the next Stop reports idle
@@ -417,23 +418,27 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         // The floor is checked after the candidate packing, with no await before the claim is sent.
         if (short()) return false
         const started = now()
+        const startedMono = mono()
         const grant = await ask("claim", { key: randomUUID(), messages: claimIds, ...(bodies ? { bodies: true } : {}) })
         if (!live || check(grant, "claim")) return false
         if (grant.dispatch !== true || typeof grant.attempt_id !== "string") return false
         const reservation = Number(grant.reservation_ms)
+        // What is left of the reservation: the larger of the two elapsed times since the claim counts. A suspend stops the
+        // monotonic clock and not the service's reservation, and a wall clock that was stepped back extends nothing.
+        const left = () => reservation - Math.max(now() - started, mono() - startedMono)
         let result
         let replied = false
         // Before a write, a consumer that left means nothing was shown, so the batch stays offerable (see hand). A
         // consumer that left during the claim needs no status call: a failed one would end the delivery with no settlement.
         if (gone()) result = GONE
-        else if (!(reservation - (now() - started) > MIN_RESERVATION_MS)) result = UNCERTAIN
+        else if (!(left() > MIN_RESERVATION_MS)) result = UNCERTAIN
         else {
           const state = await ask("status")
           if (!live) return false
           receiptState = receipts.muteSeen(receiptState, statusMute(state)) // the latest mute flag known, or unknown; it never throws
           if (check(state, "status")) result = { outcome: "deferred", reason: "unknown" }
           else if (state.muted !== false) result = { outcome: "deferred", reason: state.muted === true ? "muted" : "unknown" }
-          else if (started + reservation - now() <= MIN_RESERVATION_MS) result = gone() ? GONE : UNCERTAIN // the status call used the reservation
+          else if (left() <= MIN_RESERVATION_MS) result = gone() ? GONE : UNCERTAIN // the status call used the reservation
           else {
             const render = limit => renderNotice(joined, config.python, grant.messages ?? [], {
               bodies, bound: limit, admittedAt: grant.admitted_at, route: config.toolRoute,
@@ -447,7 +452,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
               if (notice !== null) prefix = bare
             }
             if (notice === null) result = { outcome: "deferred", reason: "offline" }
-            else ({ result, replied } = await hand(link, prefix + notice, started + reservation, wake, announce, gone))
+            else ({ result, replied } = await hand(link, prefix + notice, left, wake, announce, gone))
           }
         }
         if (!live) return replied

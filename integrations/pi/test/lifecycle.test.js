@@ -885,6 +885,62 @@ test("a mutating status request that consumes the reservation settles uncertain"
     { outcome: "uncertain", reason: "transport_ambiguous" })
 })
 
+// A reservation counts the larger of two elapsed times since the claim: on the wall clock (`now`), which a step can move back, and
+// on the monotonic clock (`mono`), which a suspend stops. `during` moves the injected clocks inside one worker request, as time
+// that passes there. The timers are recorded: the one a hand-off sets is the longest that Pi is waited on.
+async function reservedPoll({ reservation, during = {} }) {
+  const { pi, emit, ctx, sent } = fakePi()
+  const time = { wall: 1000, mono: 5000 }
+  const delays = []
+  const worker = fakeWorker({
+    answer: op => {
+      if (op === "pending") return { messages: [message.id] }
+      if (op === "claim") { during.claim?.(time); return { dispatch: true, attempt_id: attempt, reservation_ms: reservation, messages: [message] } }
+      if (op === "status") { during.status?.(time); return { muted: false } }
+      return {}
+    },
+  })
+  const lifecycle = createAgentChat(pi, config, {
+    ...timers, setTimeoutImpl: (_fn, ms) => { delays.push(ms); return 0 },
+    startProcess: () => worker, now: () => time.wall, mono: () => time.mono,
+  })
+  emit("session_start", {}, ctx)
+  await flush()
+  emit("input", { source: "interactive" }, ctx)
+  await lifecycle.poll()
+  return {
+    sent, delays, asked: op => worker.requests.some(row => row.op === op),
+    settled: worker.requests.find(row => row.op === "settle").fields.result,
+  }
+}
+
+const EXPIRED = { outcome: "uncertain", reason: "transport_ambiguous" }
+
+test("a wall clock stepped back while the status request runs extends nothing: the monotonic clock says the reservation is spent", async () => {
+  const run = await reservedPoll({ reservation: 2_000, during: { status: time => { time.wall -= 10_000; time.mono += 1_800 } } })
+  assert.equal(run.sent.length, 0)
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+test("a wall clock stepped back while the claim runs is not time left: no status request and nothing sent", async () => {
+  const run = await reservedPoll({ reservation: 2_000, during: { claim: time => { time.wall -= 10_000; time.mono += 1_800 } } })
+  assert.equal(run.asked("status"), false)
+  assert.equal(run.sent.length, 0)
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+test("a suspend, which stops the monotonic clock while the wall clock passes the reservation, refuses the send", async () => {
+  const run = await reservedPoll({ reservation: 3_000, during: { status: time => { time.wall += 5_000 } } })
+  assert.equal(run.sent.length, 0)
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+test("the hand-off waits for what the monotonic clock leaves of the reservation, not for what a wall clock stepped back shows", async () => {
+  const run = await reservedPoll({ reservation: 3_000, during: { status: time => { time.wall -= 10_000; time.mono += 1_000 } } })
+  assert.equal(run.sent.length, 1)
+  assert.deepEqual(run.delays, [2_000], "not the 5 seconds that the stepped-back wall clock would leave")
+})
+
 test("a throwing native sender settles uncertain, never handed", async () => {
   const { pi, emit, ctx } = fakePi({ throwOnSend: true })
   const worker = fakeWorker({

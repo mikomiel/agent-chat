@@ -73,6 +73,7 @@ function safeTitle(value) {
 export function createAgentChat(pi, config, {
   startProcess = startWorker,
   now = Date.now,
+  mono = () => performance.now(), // monotonic, beside the wall clock `now`: a grant's reservation counts both
   random = Math.random,
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
@@ -581,6 +582,7 @@ export function createAgentChat(pi, config, {
       ? packCandidates({ messages: ids, sizes: candidates.sizes, retry: candidates.retry }, { joined, python: config.python, bound: NOTICE_BOUND, route: config.toolRoute })
       : ids
     const started = now()
+    const startedMono = mono()
     const grant = await request(record, "claim", {
       key: randomUUID(),
       messages: claimIds,
@@ -593,9 +595,12 @@ export function createAgentChat(pi, config, {
       return
     }
     if (grant.dispatch !== true || typeof grant.attempt_id !== "string") return
-    const remaining = Number(grant.reservation_ms) - (now() - started)
+    const reservation = Number(grant.reservation_ms)
+    // What is left of the reservation: the larger of the two elapsed times since the claim counts. A suspend stops the
+    // monotonic clock and not the service's reservation, and a wall clock that was stepped back extends nothing.
+    const left = () => reservation - Math.max(now() - started, mono() - startedMono)
     let result
-    if (!(remaining > 500)) result = { outcome: "uncertain", reason: "transport_ambiguous" }
+    if (!(left() > 500)) result = { outcome: "uncertain", reason: "transport_ambiguous" }
     else {
       const state = await request(record, "status")
       if (live !== record) return
@@ -604,7 +609,7 @@ export function createAgentChat(pi, config, {
         if (REJOIN_AFTER.has(stateRefusal)) throw Object.assign(new Error(stateRefusal), { code: stateRefusal, operation: "status" })
         result = { outcome: "deferred", reason: stateRefusal }
       } else if (state.muted !== false) result = { outcome: "deferred", reason: state.muted === true ? "muted" : "unknown" }
-      else if (started + Number(grant.reservation_ms) - now() <= 500) {
+      else if (left() <= 500) {
         // The status round trip can consume the reservation; an expired
         // reservation is uncertain, never a retryable native failure.
         result = { outcome: "uncertain", reason: "transport_ambiguous" }
@@ -614,7 +619,7 @@ export function createAgentChat(pi, config, {
         })
         result = content === null
           ? { outcome: "deferred", reason: "offline" }
-          : await sendNative(content, grant.attempt_id, started + Number(grant.reservation_ms))
+          : await sendNative(content, grant.attempt_id, left)
       }
     }
     if (live !== record) return
@@ -624,25 +629,27 @@ export function createAgentChat(pi, config, {
       throw Object.assign(new Error(settleRefusal), { code: settleRefusal, operation: "settle" })
   }
 
-  function sendNative(content, attemptId, deadline) {
+  // `left` returns what is left of the reservation in milliseconds, counted as pollOnce does it. Every check here weighs that,
+  // never a deadline that one clock alone could move.
+  function sendNative(content, attemptId, left) {
     const state = chatState()
     if (state) return Promise.resolve({ outcome: "deferred", reason: state })
     if (typeof content !== "string" || !content || Buffer.byteLength(CHAT_PREFIX + content, "utf8") > MAX_CONTEXT_BYTES ||
-        typeof attemptId !== "string" || !Number.isFinite(deadline)) {
+        typeof attemptId !== "string" || !Number.isFinite(left())) {
       return Promise.resolve({ outcome: "failed", reason: "native_unavailable" })
     }
-    if (deadline <= now()) return Promise.resolve({ outcome: "uncertain", reason: "transport_ambiguous" })
+    if (left() <= 0) return Promise.resolve({ outcome: "uncertain", reason: "transport_ambiguous" })
     for (const [id, expires] of attempts) if (expires <= now()) attempts.delete(id)
     if (attempts.has(attemptId)) return Promise.resolve({ outcome: "uncertain", reason: "transport_ambiguous" })
     if (attempts.size >= 128) return Promise.resolve({ outcome: "failed", reason: "native_unavailable" })
-    attempts.set(attemptId, deadline)
+    attempts.set(attemptId, now() + left()) // the end of the reservation on the wall clock: only the replay guard reads it
     return new Promise(resolve => {
       // Object identity binds the native event to this one invocation, never to
       // text supplied by a peer. At most one handed notice is outstanding.
       const marker = Object.freeze({ attemptId })
       pendingNative = { marker, resolve }
       pendingNative.timer = setTimeoutImpl(() => finishNative("uncertain", "transport_ambiguous"),
-        Math.min(HANDOFF_MS, deadline - now()))
+        Math.min(HANDOFF_MS, left()))
       try {
         pi.sendMessage({ customType: "agent-chat", content: CHAT_PREFIX + content, display: true, details: marker },
           { deliverAs: "steer", triggerTurn: true })
