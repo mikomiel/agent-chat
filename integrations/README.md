@@ -550,22 +550,29 @@ Limits that remain:
   `DATABASE_UNAVAILABLE` after 3.01 seconds, which the worker reports as `SERVICE_UNAVAILABLE`. That is a brief outage
   on `pending`: no rejoin, chat stays on, and the next poll asks again, and the hook or the delivery poll that sent it
   delivers nothing. A POST that meets the same timeout, a `claim` or a `settle`, answers `REQUEST_UNCERTAIN` by the
-  client's mapping of a 5xx on a submitted request (`agent_chat/client.py`). A `claim` is not sent again: the worker
-  that gets it exits, so the package rejoins. A `settle` that gets a 5xx or no status is sent again every 0.5 seconds
-  until 1 second before the worker's 20 second request deadline (#188), so it fails only behind a stall longer than
-  that. That is why no package sends one first after a cancel. The next item measures the same wait for a read of
-  another instance. A receipts request takes milliseconds when the server is healthy, so this needs a stall in the
-  server itself. The packages cannot end work on the server, and this change does not remove it.
+  client's mapping of a 5xx on a submitted request (`agent_chat/client.py`). A worker of this change sends a `claim`
+  that gets a 5xx or no status again with the same key and messages (#184), and a `settle` again with the same attempt
+  and result (#188). The pause between tries is 0.5 seconds. A `settle`'s tries end 1 second before the worker's 20
+  second request deadline and a `claim`'s 4 seconds before it, so that one settlement still fits. Either fails only
+  behind a stall longer than that. A worker of an earlier release sends no claim again: the worker that gets one exits,
+  and its package rejoins. That is why no package sends a `claim` or a `settle` first after a cancel. The next item
+  measures the same wait for a read of another instance. A receipts request takes milliseconds when the server is
+  healthy, so this needs a stall in the server itself. The packages cannot end work on the server, and this change does
+  not remove it.
 - **A stalled server read blocks the event-writing requests of every instance.** A read of the core holds the event
   clock shared until its transaction ends: `pending`, `status` and `history` do. A `claim`, a `settle` and a `send` of
   any instance need the clock exclusively. A read that stalls for more than 3 seconds, the server's `lock_timeout`,
   therefore holds them until each is refused with 503 `DATABASE_UNAVAILABLE`, which the client reports as
-  `REQUEST_UNCERTAIN` for a POST. The `pending`, the heartbeat and the `status` of other instances pass. A worker that
-  gets `REQUEST_UNCERTAIN` for a `claim` exits, and its package rejoins. A `claim` leaves no row, and the message is
-  offered again after the rejoin. The worker sends a refused `settle` again until its deadline, about 19 seconds after
-  it started (#188). Only a stall that outlasts that ends the worker and leaves the attempt to close as `uncertain` with
-  `claim_expired`, and that message is not offered again (#174). The in-process `Adapter` (`agent_chat/adapter.py`)
-  sends a settlement once, so for it a refusal after 3 seconds already does that. This exists without receipts. Measured
+  `REQUEST_UNCERTAIN` for a POST. The `pending`, the heartbeat and the `status` of other instances pass. A worker of
+  this change sends the refused `claim` again with the same key (#184), until about 16 seconds after it started, and a
+  refused `settle` until about 19 seconds (#188). A refused `claim` leaves no row, so the repeat is an ordinary claim
+  and its grant goes to the package. The worker adds the time from its receipt of the request to the sending of the
+  repeat to the `reservation_ms` of that grant. The service counts it from its admission of the repeat, and a package
+  from before it sent the claim. Only a longer stall ends the worker, and a stalled `settle` then leaves the attempt to
+  close as `uncertain` with `claim_expired`, and that message is not offered again (#174). A worker of an earlier
+  release exits on the first refused `claim`, and its package rejoins; the message is offered again after the rejoin.
+  The in-process `Adapter` (`agent_chat/adapter.py`) sends a settlement once, so for it a refusal after 3 seconds
+  already does that. It claims once, so it rejoins on the first refused claim. This exists without receipts. Measured
   once on `main` (`6f3b1dd`, before #188), outside the test suite, through the real worker, with a `pending` of one
   instance stalled for 3.5 to 8.3 seconds: a second instance with a message waiting got `REQUEST_UNCERTAIN` 3.01 seconds
   after its request in 12 of 12 trials, 6 `claim` and 6 `settle`. `status` and `history` take the same lock and were not
@@ -599,9 +606,21 @@ Limits that remain:
   remains is an admission that ends before the 2.25 seconds and is followed by a commit, a response and a transit that
   together take longer than the 0.75 seconds left. The client counts its 3 seconds from its send and the server counts
   from the arrival of the request at the route, so the margin also pays for the transit of the request. That `claim`
-  runs on the server and is still reported `REQUEST_UNCERTAIN`. Nobody settles that attempt, so it closes as
-  `uncertain` with `claim_expired`, and that message is not offered again (#174). A `settle` has no such bound: a late
-  one commits the outcome the worker reported. Issue #177 stays open.
+  runs on the server and is still reported `REQUEST_UNCERTAIN`. A worker of this change sends it again with the same key
+  (#184). The service has recorded the key, so it answers the repeat with that attempt, `dispatch: false` and no
+  messages. The permission to start a native turn was in the answer that got lost, so the worker does not hand the
+  repeat on. It settles the attempt `deferred` with the reason `unknown` and answers `refused` with `DELIVERY_BACKOFF`,
+  which every package already reads as "offer again later". The message is offered again once the back-off of its batch
+  is over: 1 second after the first counted attempt, 5 seconds after the second. If that settlement is refused because
+  the reservation lapsed, the worker answers `refused` with `DELIVERY_CLOSED`, and a settlement that gets no answer ends
+  the worker. The repeat has limits. It costs one wake admission and one counted attempt, and three counted attempts end
+  the offers of a batch. An answer that is lost after the last try, once the service committed it, is not asked for
+  again, so nobody settles that attempt and it closes as `uncertain` with `claim_expired`, and that message is not
+  offered again (#174). So does an attempt whose reservation lapsed before a repeat was answered: the service has
+  closed it itself, the settlement that the worker sends for the repeat is refused `DELIVERY_CLOSED`, and that message
+  is not offered again either. A worker of an earlier release sends no claim again, and the in-process `Adapter`
+  claims once, so both still end that way at the first lost answer. A `settle` has no such bound: a late one commits
+  the outcome the worker reported. Issue #177 stays open.
 - A receipt that waits while the session is muted, idle, stopped or in Plan Mode is not lost: it stays on the server until
   a later poll finds the session able to show it, or the message expires.
 - `codex` reads Plan Mode from its app-server, and only with `appServer` and a bound thread. That read gives the thread's

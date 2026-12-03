@@ -1,4 +1,4 @@
-"""One private stdin/stdout lifecycle worker; no launcher or native send, and no retry but a settlement's.
+"""One private stdin/stdout lifecycle worker; no launcher or native send, and no retry but a claim's or a settlement's.
 
 The parent supplies one explicit join, then serial heartbeat, pending, claim, settle,
 status, receipts, receipts_delivered and end requests. EOF, idle expiry and failure end only this
@@ -46,12 +46,13 @@ RECEIPT_SECONDS = 2.0
 IDLE_SECONDS = 90
 # A server restart fails a poll or a heartbeat without ending the session. Each op tolerates its own
 # unbroken failure streak for less than the server lease; one success of that op ends the streak.
-# A repeated heartbeat is safe and a claim is not. A settle is safe only as the same attempt with the same result,
-# which `_settle` sends again itself, so it has no streak either. Receipts are advisory and have no streak: a receipt
-# read or mark that fails, whatever the code or the length of the failure, answers `refused` and never ends the
-# worker, because the parent offers the receipt again at its next poll. Liveness stays with heartbeat, pending
-# and claim, which fail closed. The receipts read carries the session's mute flag, so a parent never asks `status`
-# for it: `status` is fatal in this worker, and a failed one would end the session over an advisory receipt.
+# A repeated heartbeat is safe. A claim is safe only as the same key with the same messages, and a settle only as the
+# same attempt with the same result: `_repeat` sends either again itself, so neither has a streak. Receipts are
+# advisory and have no streak: a receipt read or mark that fails, whatever the code or the length of the failure,
+# answers `refused` and never ends the worker, because the parent offers the receipt again at its next poll. Liveness
+# stays with heartbeat, pending and claim, which fail closed. The receipts read carries the session's mute flag, so a
+# parent never asks `status` for it: `status` is fatal in this worker, and a failed one would end the session over an
+# advisory receipt.
 PENDING_OUTAGE = frozenset({"TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE"})
 HEARTBEAT_OUTAGE = PENDING_OUTAGE | {"REQUEST_UNCERTAIN"}
 RECEIPTS_OPERATIONS = frozenset({"receipts", "receipts_delivered"})
@@ -59,11 +60,14 @@ RECEIPTS_OPERATIONS = frozenset({"receipts", "receipts_delivered"})
 # signals only a worker that did, because a process without the handler would die of it.
 CANCEL_SIGNAL = signal.SIGUSR1
 CAPABILITIES = ("receipts-cancel",)
-# A settlement with no answer is sent again after this pause. One try can take 3 s (the client's step), so the
-# pause only keeps a refused connection from spinning; it is not a back-off.
+# A settlement or a claim with no answer is sent again after this pause. One try can take 3 s (the client's step), so
+# the pause only keeps a refused connection from spinning; it is not a back-off.
 SETTLE_PAUSE_SECONDS = 0.5
-# The tries end this long before the alarm that is armed, so the worker answers its parent before the alarm fires.
+# A settlement's tries end this long before the alarm that is armed, so the worker answers its parent before the
+# alarm fires.
 SETTLE_MARGIN_SECONDS = 1.0
+# A claim's tries end this long before a settlement's, leaving room for one settlement try (the client's 3 s step).
+CLAIM_RESERVE_SECONDS = 3.0
 
 
 def _interrupt(_signum: int, _frame: Any) -> None:
@@ -194,41 +198,65 @@ def _is_pending(request: dict[str, Any]) -> bool:
     return request.get("op") == "pending" and {"id", "op"} <= set(request) <= {"id", "op", "bodies"}
 
 
-def _settle(
-    instance: instance_client.JoinedInstance, attempt: UUID, result: DeliveryResult, stopping: Callable[[], bool]
-) -> dict[str, Any]:
-    """Settle, and send the same attempt and result again while the request has no answer and has time left.
+def _tries_end(reserve: float) -> float:
+    """The moment `reserve` seconds before the alarm that is armed for the request, which its tries must not pass.
+
+    `getitimer` gives what is left of that alarm. 0 means none is armed, and a whole `REQUEST_SECONDS` is assumed, as
+    in `_join`.
+    """
+    return monotonic() + (signal.getitimer(signal.ITIMER_REAL)[0] or REQUEST_SECONDS) - reserve
+
+
+def _repeat(
+    send: Callable[[], dict[str, Any]], deadline: float, stopping: Callable[[], bool], *, fenced: bool = True
+) -> tuple[dict[str, Any], bool]:
+    """Run `send`, and again while it has no answer and the deadline leaves time: `(answer, whether it ran again)`.
 
     A try has no answer when the client marks its error `unanswered` (it got no status, or a 5xx) and its code is
-    one of `HEARTBEAT_OUTAGE`. Such a settlement may have committed, and a server that waits too
-    long for a lock answers it with a 5xx that did not. The client reports both as `REQUEST_UNCERTAIN`. Ending the
-    worker there would leave the reservation to lapse as `uncertain`, and the message would never be offered again
-    (#176). The server answers a repeat of the same outcome with the recorded one, and another outcome or a lapsed
-    reservation with `DELIVERY_CLOSED`, so a repeat can neither settle twice nor change the record. The service
-    sends a status below 500 only once the settlement is committed or definitely refused, so a reply below 500 that
+    one of `HEARTBEAT_OUTAGE`. Such a request may have committed, and a server that waits too long for a lock answers
+    it with a 5xx that did not. The client reports both as `REQUEST_UNCERTAIN`. Ending the worker there would leave
+    the reservation to lapse as `uncertain`, and the message would never be offered again (#176, #184). The service
+    sends a status below 500 only once the request is committed or definitely refused, so a reply below 500 that
     cannot be accepted (a redirect, a body that is not the service's or is cut, a 200 that names another attempt) is
     an answer even where its code is `REQUEST_UNCERTAIN`. It is never sent again, and neither are a definite
     refusal, any other code and a stop (`stopping`, the worker's SIGTERM). A stop during a pause ends the worker with
     `REQUEST_UNCERTAIN`, as it ends any request it interrupts; a pause that ends after the deadline starts no try,
     and the last failure propagates.
 
-    All tries share one deadline, `SETTLE_MARGIN_SECONDS` before the alarm armed for the request (`REQUEST_SECONDS`
-    when none is, as in `_join`). When it is spent the last error propagates and ends the worker. The client ends a
+    All tries share `deadline`. When it is spent the last error propagates and ends the worker. The client ends a
     try that crosses the deadline with `CLI_INTERRUPTED`, which the parent does not know, so it leaves as
     `REQUEST_UNCERTAIN`, the code of a request that may have been sent (`Adapter._failed_operation` maps it the same
     way).
+
+    Once a try has ended `REQUEST_UNCERTAIN`, the request may have committed. A later failure whose code is in
+    `PENDING_OUTAGE` (a connection that was refused, a stop during the connect) would say that nothing was sent, which
+    is no longer known. It becomes `REQUEST_UNCERTAIN` before the stop, answer and deadline rules apply, so that every
+    exit carries it: a stop, the deadline and a pause that ends after it. A definite refusal and a reply below 500
+    keep their code, because the server answered, unless `fenced` is false. A claim's refusals are transient (a
+    mute, a backoff), so an earlier copy that a proxy still holds can be granted once the cause ends, and no
+    settlement would follow that grant. Its every failure after an uncertain try becomes `REQUEST_UNCERTAIN`, which
+    ends the worker as an unanswered first try does. Each call tracks its own tries, so the tries of a claim say
+    nothing about the settlement that follows it.
+
+    `send` must be safe to send twice, and send the same bytes each time. `_settle` and `_claim` say why theirs is.
     """
-    deadline = monotonic() + (signal.getitimer(signal.ITIMER_REAL)[0] or REQUEST_SECONDS) - SETTLE_MARGIN_SECONDS
+    repeated = False
+    uncertain = False  # a try of this call ended `REQUEST_UNCERTAIN`
     while True:
         try:
-            return instance_client.settle(instance, attempt, result, deadline=deadline)
+            return send(), repeated
         except ChatError as error:
             if error.code == "CLI_INTERRUPTED":
                 raise ChatError("REQUEST_UNCERTAIN") from None
+            if uncertain and (error.code in PENDING_OUTAGE or not fenced):
+                # Only an outage stays one that is sent again: the change of code never adds a try.
+                error = ChatError("REQUEST_UNCERTAIN", unanswered=error.unanswered and error.code in HEARTBEAT_OUTAGE)
+            uncertain = uncertain or error.code == "REQUEST_UNCERTAIN"
             no_answer = error.unanswered and error.code in HEARTBEAT_OUTAGE
             if stopping() or not no_answer or monotonic() + SETTLE_PAUSE_SECONDS >= deadline:
-                raise
+                raise error
             last = error
+        repeated = True
         # SIGTERM's handler raises, so a stop ends the pause at once and leaves as `REQUEST_UNCERTAIN` (`main`).
         sleep(SETTLE_PAUSE_SECONDS)
         # A pause that overslept the deadline starts no try: the client would refuse it before sending, and its
@@ -237,8 +265,93 @@ def _settle(
             raise last
 
 
+def _settle(
+    instance: instance_client.JoinedInstance, attempt: UUID, result: DeliveryResult, stopping: Callable[[], bool]
+) -> dict[str, Any]:
+    """Settle, and send the same attempt and result again while the request has no answer and has time left.
+
+    The server answers a repeat of the same outcome with the recorded one, and another outcome or a lapsed
+    reservation with `DELIVERY_CLOSED`, so a repeat can neither settle twice nor change the record (#176). The tries
+    (`_repeat`) end `SETTLE_MARGIN_SECONDS` before the alarm armed for the request.
+    """
+    deadline = _tries_end(SETTLE_MARGIN_SECONDS)
+    answer, _repeated = _repeat(
+        lambda: instance_client.settle(instance, attempt, result, deadline=deadline), deadline, stopping
+    )
+    return answer
+
+
+def _claim(
+    instance: instance_client.JoinedInstance,
+    key: UUID,
+    claim: DeliveryClaim,
+    bodies: bool,
+    stopping: Callable[[], bool],
+    *,
+    handed: str | None = None,
+) -> dict[str, Any]:
+    """Claim, and send the same key and messages again while the request has no answer and has time left (#184).
+
+    The key makes the repeat safe. The server records an attempt under it, so a claim that committed before its
+    answer was lost is never created twice: the repeat gets that attempt back with `dispatch` false and no messages. A
+    claim that committed nothing is an ordinary claim, and its grant goes to the parent as it would have on the first
+    try, except for its reservation (below). The same objects go out each time, so the bytes and the key are the same.
+
+    `dispatch` true is the permission to start a native turn, and the server gives it at most once per attempt. A
+    repeat that is answered with `dispatch` false after an unanswered try therefore means that the grant was lost
+    with its permission. The worker does not hand that answer on, because nobody would send the messages. It settles
+    the attempt `deferred` with the reason `unknown`, which counts as an attempt and delays the next offer of the
+    batch, and answers `DELIVERY_BACKOFF`. A settlement that the server refuses (a reservation that lapsed:
+    `DELIVERY_CLOSED`) is answered as refused too (`_delivery`), and one that gets no answer ends the worker, as any
+    settlement does. A `dispatch` false on the first try is a parent that reused a key, and is handed on as it always
+    was.
+
+    The exception is a grant that the parent holds. `handed` is the attempt of the last grant that this worker
+    answered with `dispatch` true (`main` keeps it). When the parent sends a key again and the answer to the first
+    try is lost, the repeat is answered with `dispatch` false for that same attempt, and the parent may be running
+    its turn. The worker then hands the answer on unchanged and settles nothing, as for a first try. The last grant is
+    enough, because the server refuses a new claim (`DELIVERY_IN_FLIGHT`) while the session has an attempt with no
+    outcome: at most one attempt is open, and the only open attempt that a parent can hold is the last one this worker
+    answered with `dispatch` true. A new worker process does not know the grants of an earlier one, so it settles such
+    an attempt `deferred` as above.
+
+    A grant that a repeat gets carries more `reservation_ms` than the service counted. The service counts the
+    reservation from its admission of the granted try. A parent counts it from before it sent the claim, so the time
+    that the earlier tries took is already gone from what the parent has. With a short lease the parent is left with
+    500 ms or less, settles the attempt `uncertain` without a native call, and the messages are never offered again,
+    where a failure before the commit used to leave no attempt (#184). The worker adds the whole milliseconds from its
+    receipt of the request to the sending of the granted try. That is a lower bound of the time that the parent has
+    used: the parent started no later than the worker received the request, and the service admits a try no earlier
+    than it is sent. The deadline that the parent computes is therefore never later than the end of the reservation,
+    while the parent's clocks keep pace with the service's (#226).
+    A grant on the first try and a `dispatch` false answer keep the service's value.
+
+    The tries end `CLAIM_RESERVE_SECONDS` before a settlement's would, so that one settlement still fits.
+    """
+    started = monotonic()
+    deadline = _tries_end(SETTLE_MARGIN_SECONDS + CLAIM_RESERVE_SECONDS)
+    sent = started  # when the try that was answered went out
+
+    def send() -> dict[str, Any]:
+        nonlocal sent
+        sent = monotonic()
+        return instance_client.claim(instance, key, claim, bodies, deadline=deadline)
+
+    grant, repeated = _repeat(send, deadline, stopping, fenced=False)
+    if repeated and not grant["dispatch"] and grant["attempt_id"] != handed:
+        _settle(instance, UUID(grant["attempt_id"]), DeliveryResult(outcome="deferred", reason="unknown"), stopping)
+        return {"refused": "DELIVERY_BACKOFF"}
+    if repeated and grant["dispatch"]:
+        return {**grant, "reservation_ms": grant["reservation_ms"] + int((sent - started) * 1000)}
+    return grant
+
+
 def _delivery(
-    instance: instance_client.JoinedInstance, request: dict[str, Any], stopping: Callable[[], bool] = lambda: False
+    instance: instance_client.JoinedInstance,
+    request: dict[str, Any],
+    stopping: Callable[[], bool] = lambda: False,
+    *,
+    handed: str | None = None,
 ) -> dict[str, Any]:
     operation = request.get("op")
     try:
@@ -251,8 +364,13 @@ def _delivery(
             "messages",
             "bodies",
         }:
-            return instance_client.claim(
-                instance, UUID(request["key"]), DeliveryClaim(messages=request["messages"]), _asks_bodies(request)
+            return _claim(
+                instance,
+                UUID(request["key"]),
+                DeliveryClaim(messages=request["messages"]),
+                _asks_bodies(request),
+                stopping,
+                handed=handed,
             )
         if operation == "settle" and set(request) == {"id", "op", "attempt", "result"}:
             return _settle(
@@ -261,9 +379,10 @@ def _delivery(
     except ChatError as error:
         # A definite refusal is the ledger's answer, not a failed transport, and that holds for settlement
         # too: a reservation that lapsed while the native send ran answers DELIVERY_CLOSED, and the server has
-        # already settled the attempt as uncertain. Ending the worker there would disable chat for the whole
-        # session over an ordinary race. Only an uncertain or unavailable transport ends the worker, and a
-        # settlement's only after `_settle` has sent it again until its deadline.
+        # already settled the attempt as uncertain. It holds for the settlement that `_claim` sends for a replayed
+        # grant as well. Ending the worker there would disable chat for the whole session over an ordinary race.
+        # Only an uncertain or unavailable transport ends the worker, and a claim's or a settlement's only after
+        # `_repeat` has sent it again until its deadline.
         if error.code in {
             "DELIVERY_DISABLED",
             "DELIVERY_BLOCKED",
@@ -294,6 +413,8 @@ def main() -> int:
     pending_delay = 2.0
     published_state: Heartbeat | None = None
     failing_since: dict[str, float] = {}
+    # The attempt of the last grant that was answered with `dispatch` true. `_claim` says why one is enough.
+    handed: str | None = None
     terminated = False
     alarmed = False  # the alarm fired in the receipts request that runs; the client reports it as a failed transport
     # What CANCEL_SIGNAL does now. "open": a receipts request runs, and the signal ends it. "answered": a receipts
@@ -449,7 +570,10 @@ def main() -> int:
                 result = _end(instance, directory)
                 ended = True
             else:
-                result = _delivery(instance, request, lambda: terminated)
+                result = _delivery(instance, request, lambda: terminated, handed=handed)
+                # A refusal and a settlement carry no `dispatch`; only a grant that gives the permission is remembered.
+                if operation == "claim" and result.get("dispatch") is True:
+                    handed = result["attempt_id"]
             _write({"id": sequence, "result": result}, credentials)
             if ended:
                 break

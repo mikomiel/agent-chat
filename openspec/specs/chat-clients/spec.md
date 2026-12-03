@@ -456,7 +456,7 @@ The instance client MUST treat a heartbeat reply as `INVALID_RESPONSE`, never as
 - **THEN** the call fails with `INVALID_RESPONSE`, so the sender does not treat the reply as a lease renewal or as publication of the state
 
 ### Requirement: The instance worker sends a settlement again until its request deadline
-Only a `settle` try that gets no status, because the connection fails before the status line and headers are read or ends before a three-digit status code, or that gets a 5xx reply, MUST be sent again by the instance worker, with the same attempt and result, until 1 second before its 20-second request deadline, when the last failure MUST end the worker. A try the deadline cuts MUST report `REQUEST_UNCERTAIN`. A definite delivery refusal MUST be answered as refused. Any other failure MUST end the worker at once.
+Only a `settle` try that gets no status, because the connection fails before the status line and headers are read or ends before a three-digit status code, or that gets a 5xx reply, MUST be sent again by the instance worker, with the same attempt and result, until 1 second before its 20-second request deadline, when the last failure MUST end the worker. A try the deadline cuts MUST report `REQUEST_UNCERTAIN`. After a try that ended `REQUEST_UNCERTAIN`, a later failure whose code says that nothing was sent, `TRANSPORT_UNAVAILABLE` or `SERVICE_UNAVAILABLE`, MUST count as `REQUEST_UNCERTAIN`. A definite delivery refusal MUST be answered as refused. Any other failure MUST end the worker at once.
 
 #### Scenario: The service answers after a brief outage
 - **WHEN** a `settle` gets no status or a 5xx reply, and a later try before the deadline is answered
@@ -479,11 +479,85 @@ Only a `settle` try that gets no status, because the connection fails before the
 #### Scenario: The deadline is spent
 - **WHEN** every try gets no status or a 5xx reply until 1 second before the request deadline
 - **THEN** the worker sends no further try, answers its parent with the code of the last failure and ends
+- **AND** that code is `REQUEST_UNCERTAIN` when an earlier try ended with it, as the scenario "An outage after an uncertain try" says
 
 #### Scenario: The deadline cuts a try
 - **WHEN** the request deadline cuts a try short
 - **THEN** the worker answers its parent with `REQUEST_UNCERTAIN` and ends
-- **AND** a pause between tries that ends after the deadline starts no try, and the worker answers with the code of the last failure
+- **AND** a pause between tries that ends after the deadline starts no try, and the worker answers with the code of the last failure, which is `REQUEST_UNCERTAIN` when an earlier try ended with it
+
+#### Scenario: An outage after an uncertain try
+- **WHEN** a `settle` try ends with `REQUEST_UNCERTAIN`, and a later try fails with `TRANSPORT_UNAVAILABLE` or `SERVICE_UNAVAILABLE`, such as a refused connection
+- **THEN** the worker treats that failure as `REQUEST_UNCERTAIN` before it decides whether to send again, so that a stop, the spent deadline and a pause that ends after the deadline all answer its parent with `REQUEST_UNCERTAIN`
+- **AND** this holds because the earlier try may have been committed, which a refused connection does not say
+- **AND** a definite refusal and a reply below 500 keep their own code, because the service answered them
+
+### Requirement: The instance worker sends a claim again until its reserved deadline
+Only a `claim` try that gets no status or a 5xx reply MUST be sent again by the instance worker, with the same key and the same messages, until 4 seconds before its 20-second request deadline, so that one settlement still fits. The last failure MUST then end the worker. A `dispatch: false` reply to a repeat MUST NOT go to a parent that does not hold its grant. The worker MUST settle that attempt `deferred` with the reason `unknown` and answer `{"refused": "DELIVERY_BACKOFF"}`.
+
+#### Scenario: A try that got no status
+- **WHEN** a `claim` connection fails before the status line and headers are read, or ends before a three-digit status code, or the reply is a 5xx
+- **THEN** the try counts as one that got no status, as it does for a settlement
+
+#### Scenario: Nothing had committed
+- **WHEN** a `claim` gets no status, and a later try before the deadline is granted with `dispatch: true`
+- **THEN** the worker answers its parent with that grant, as it does for a claim that was not sent again, except for `reservation_ms`, as the next scenario says
+- **AND** each try carries the same key and the same messages, with the same bytes
+
+#### Scenario: A grant on a repeat carries the reservation counted from the worker's receipt of the request
+- **WHEN** a `claim` gets no answer, and a later try is granted with `dispatch: true`
+- **THEN** the worker answers its parent with that grant, and its `reservation_ms` is the service's value plus the whole milliseconds from the worker's receipt of the request to the sending of the granted try
+- **AND** a parent that counts the reservation from before it sent the claim computes a deadline no later than the end of the reservation, which the service counts from its admission of the granted try, while its clocks keep pace with the service's
+- **AND** a grant on the first try and a `dispatch: false` answer keep the service's value
+
+#### Scenario: The first try had committed and its answer was lost
+- **WHEN** a `claim` gets no answer, and a later try is answered with `dispatch: false` and no messages, for an attempt other than the last grant that the worker answered with `dispatch: true`
+- **THEN** the worker does not hand that answer to its parent
+- **AND** it settles the attempt `deferred` with the reason `unknown` and answers its parent `{"refused": "DELIVERY_BACKOFF"}`
+- **AND** this holds because the service gives the permission to start a native turn, `dispatch: true`, at most once per attempt, so it was in the answer that got lost
+- **AND** the service offers the messages again once the back-off of their batch is over, after one counted attempt
+
+#### Scenario: The settlement of the replayed attempt is refused or gets no answer
+- **WHEN** the service refuses that settlement with `DELIVERY_CLOSED`, because the reservation lapsed
+- **THEN** the worker answers its parent `{"refused": "DELIVERY_CLOSED"}` and sends no further try
+- **AND** a settlement that gets no answer before its own deadline ends the worker, as any settlement does
+
+#### Scenario: A reused key whose grant the worker handed
+- **WHEN** the worker has answered a grant with `dispatch: true`, its parent sends the same key again, the first try gets no answer, and a later try is answered with `dispatch: false` for the same attempt
+- **THEN** the worker hands that answer on unchanged and settles nothing
+- **AND** this holds because the parent holds that grant and may be running its turn, so settling the attempt `deferred` would close it under the parent
+- **AND** the last grant is enough, because the service refuses a new claim with `DELIVERY_IN_FLIGHT` while the session has an attempt with no outcome, so at most one attempt is open
+- **AND** a new worker process does not know the grants of an earlier one, so it settles such an attempt `deferred`, as in the scenario above
+
+#### Scenario: A first try that reports `dispatch: false`
+- **WHEN** the first try of a `claim` is answered with `dispatch: false`, because the parent reused a key
+- **THEN** the worker hands that answer on, as it does for a claim that is not sent again
+
+#### Scenario: A reply below 500 or a definite refusal
+- **WHEN** a `claim` gets a reply below 500 that the client cannot accept, or a definite refusal, whether or not an earlier try got no answer
+- **THEN** the worker sends no further try
+- **AND** it answers a definite delivery refusal as refused, and any other failure ends the worker at once
+
+#### Scenario: The deadline is spent
+- **WHEN** every try gets no status or a 5xx reply until 4 seconds before the request deadline
+- **THEN** the worker sends no further try, answers its parent with the code of the last failure and ends
+- **AND** that code is `REQUEST_UNCERTAIN` when an earlier try ended with it, as the scenario "An outage after an uncertain try" says
+- **AND** an attempt that the first try committed closes `uncertain` when its reservation lapses, and its messages are not offered again
+
+#### Scenario: The deadline cuts a try
+- **WHEN** the request deadline cuts a try short
+- **THEN** the worker answers its parent with `REQUEST_UNCERTAIN` and ends
+
+#### Scenario: An outage after an uncertain try
+- **WHEN** a `claim` try ends with `REQUEST_UNCERTAIN`, and a later try fails with `TRANSPORT_UNAVAILABLE` or `SERVICE_UNAVAILABLE`, such as a refused connection
+- **THEN** the worker treats that failure as `REQUEST_UNCERTAIN` before it decides whether to send again, so that a stop, the spent deadline and a pause that ends after the deadline all answer its parent with `REQUEST_UNCERTAIN`
+- **AND** this holds because the earlier try may have been committed, which a refused connection does not say
+- **AND** a definite refusal of the later try also becomes `REQUEST_UNCERTAIN` and ends the worker: a claim's refusal is transient, so an earlier copy that a proxy still holds can be granted later
+
+#### Scenario: A first request that a proxy delivers late
+- **WHEN** a proxy delivers the first try after a repeat of the same key was granted
+- **THEN** the service finds the recorded key and answers `dispatch: false` with no messages
+- **AND** the key keeps its one attempt
 
 ### Requirement: The `pi` footer reads `no live instance` when the instance lease lapses
 The `pi` package MUST show `Agent Chat: no live instance` once 90 seconds have passed on the monotonic clock or on the wall clock since it sent the last join or heartbeat request that the worker answered without `refused`, and the state text again only at the next such answer, even if the wall clock is set back. This text MUST come before every state text. The lapse itself MUST change the footer only: it MUST NOT begin a rejoin episode, withdraw the binding context or raise a fault.

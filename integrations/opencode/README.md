@@ -469,7 +469,13 @@ that a later change in this package removes.
   lost, or the hook settles `deferred` only after the reservation expired (a
   host pause longer than `reservation_ms`), the server records `uncertain` and
   does not offer the batch again. This holds even though nothing was written.
-  The message stays readable through `history`. #174 tracks it.
+  The message stays readable through `history`. #174 tracks it. A worker of
+  the #184 change sends a claim again when it gets no answer, so a lost reply
+  no longer ends this way unless every try is lost, or a repeat is answered
+  after the reservation lapsed. The service has then recorded `uncertain`
+  itself, the settlement that the worker sends for the repeat is refused
+  `DELIVERY_CLOSED`, and the message is not offered again. A worker of an
+  earlier release does not send a claim again.
 - **The config is read once.** The plugin reads `delivery` when OpenCode loads
   it. Change the key, then restart OpenCode.
 

@@ -775,7 +775,8 @@ def test_pending_request_uncertain_stays_fatal(monkeypatch: pytest.MonkeyPatch) 
 def test_claim_status_and_end_outages_stay_fatal(
     monkeypatch: pytest.MonkeyPatch, operation: str, code: str,
 ) -> None:
-    """A settle outage is sent again until the request deadline instead (#176); its tests follow below."""
+    """An outage that answered ends the worker. A claim or a settle that got no answer (`unanswered`) is sent again
+    until its deadline instead (#176, #184); those tests follow below and in test_instance_worker_claim.py."""
     frames_in = {
         "claim": {"op": "claim", "key": str(uuid4()), "messages": [str(uuid4())]},
         "status": {"op": "status"},
@@ -2643,3 +2644,327 @@ def test_a_cancel_sent_before_the_worker_reads_a_mark_retry_ends_it_when_the_par
         assert took >= deadline - 0.05  # and the one signal was dropped, so only the deadline ended it
     # The mark after it was asked and answered: no signal, the late repeat included, reached it.
     assert {key: replies[3]["result"][key] for key in answered} == answered
+
+
+# #184: a claim that gets no answer is sent again, with the same key and the same messages, inside the request's
+# deadline, and a replayed grant is settled and never handed on. These tests run the claim on the clock of the #176
+# tests above, which script the settlement. `tests/agent_chat/test_instance_worker_claim.py` runs the same code against
+# the real client, a synthetic peer and the real service.
+UNTIL_DEADLINE = None  # a scripted try that answers just before its deadline
+CLIENT_STEP = 3.0  # the longest the client waits on one socket step
+
+
+def _scripted_claim(
+    monkeypatch: pytest.MonkeyPatch,
+    script: list[Any],
+    settles: list[Any] | None = None,
+    *,
+    cost: float = 0.0,
+    alarm: float = 20.0,
+) -> tuple[_Clock, list[SimpleNamespace], list[SimpleNamespace]]:
+    """`instance_client.claim` replaced by a script, on the clock of `_scripted_settle`, which scripts the settlement.
+
+    An entry is an error to raise or a grant to answer, or `(seconds, entry)` for a try of its own length;
+    `UNTIL_DEADLINE` seconds answers just before the try's deadline. The last entry repeats. Every other try takes
+    `cost`. A try that would cross its deadline ends at it with CLI_INTERRUPTED, as the client does. The alarm ends
+    `alarm` seconds after the request was read, and `getitimer` reports what is left of it.
+    """
+    clock, settle_calls = _scripted_settle(monkeypatch, settles or [{}], cost=cost)
+    calls: list[SimpleNamespace] = []
+    alarm_end = clock.start + alarm
+
+    def claim(
+        instance: Any, key: UUID, request: Any, bodies: bool = False, *, deadline: float | None = None
+    ) -> dict[str, Any]:
+        calls.append(SimpleNamespace(at=clock.now, key=key, request=request, bodies=bodies, deadline=deadline))
+        step = script[min(len(calls), len(script)) - 1]
+        seconds, outcome = step if isinstance(step, tuple) else (cost, step)
+        if seconds is UNTIL_DEADLINE:
+            assert deadline is not None
+            seconds = deadline - 0.01 - clock.now
+        if deadline is not None and clock.now + seconds >= deadline:
+            clock.now = deadline
+            raise ChatError("CLI_INTERRUPTED")
+        clock.now += seconds
+        if isinstance(outcome, ChatError):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(instance_worker.instance_client, "claim", claim)
+    monkeypatch.setattr(instance_worker.signal, "getitimer", lambda _which: (max(alarm_end - clock.now, 0.0), 0.0))
+    return clock, calls, settle_calls
+
+
+def _claim_frame(**extra: Any) -> dict[str, Any]:
+    return {"id": 1, "op": "claim", "key": str(uuid4()), "messages": [str(uuid4())], **extra}
+
+
+def _grant(*, dispatch: bool, attempt: UUID | None = None) -> dict[str, Any]:
+    """What `instance_client.claim` returns for a grant it has validated. A replay carries no messages."""
+    row = {"id": str(uuid4()), "room_id": str(uuid4()), "history_after": "7", "kind": "question"}
+    return {
+        "dispatch": dispatch,
+        "attempt_id": str(attempt or uuid4()),
+        "reservation_ms": 20_000.0,
+        "messages": [row] if dispatch else [],
+    }
+
+
+def _deliver_claim(frame: dict[str, Any]) -> dict[str, Any]:
+    return instance_worker._delivery(SimpleNamespace(), frame)
+
+
+@pytest.mark.parametrize("code", SETTLE_NO_ANSWER)
+def test_a_claim_with_no_answer_is_sent_again_with_the_same_key_and_messages(
+    monkeypatch: pytest.MonkeyPatch, code: str,
+) -> None:
+    frame = _claim_frame(bodies=True)
+    grant = _grant(dispatch=True)
+    clock, claims, settles = _scripted_claim(monkeypatch, [_no_answer(code), _no_answer(code), grant], cost=3.0)
+    # Nothing is known to have committed, so the grant is handed on. Its reservation grows by the 7 s from the claim's
+    # start to the send of the third try (two 3 s tries, two 0.5 s pauses): the service counted it from that try.
+    assert grant["reservation_ms"] == 20_000.0
+    assert _deliver_claim(frame) == {**grant, "reservation_ms": 27_000.0}
+    assert settles == []
+    asked = (UUID(frame["key"]), instance_worker.DeliveryClaim(messages=frame["messages"]), True)
+    assert [(call.key, call.request, call.bodies) for call in claims] == [asked] * 3
+    # One deadline for every try, inside the request's alarm; one short fixed pause between the tries.
+    deadline = claims[0].deadline
+    assert deadline is not None and clock.start < deadline < clock.start + instance_worker.REQUEST_SECONDS
+    assert {call.deadline for call in claims} == {deadline}
+    assert len(clock.sleeps) == 2 and len(set(clock.sleeps)) == 1 and 0 < clock.sleeps[0] <= 1
+
+
+@pytest.mark.parametrize("code", SETTLE_NO_ANSWER)
+def test_the_tries_of_a_claim_stop_at_the_deadline_and_the_last_error_propagates(
+    monkeypatch: pytest.MonkeyPatch, code: str,
+) -> None:
+    clock, claims, settles = _scripted_claim(monkeypatch, [_no_answer(code)])  # every try fails at once
+    with pytest.raises(ChatError) as caught:
+        _deliver_claim(_claim_frame())
+    assert caught.value.code == code and settles == []
+    assert len(claims) > 2
+    deadline = claims[0].deadline
+    assert deadline is not None and clock.start < deadline < clock.start + instance_worker.REQUEST_SECONDS
+    assert all(call.at < deadline for call in claims)  # no try began once the deadline was spent
+    assert clock.now <= deadline  # and the worker is done before its alarm
+
+
+def test_a_claim_try_that_the_deadline_cut_short_leaves_as_request_uncertain(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, claims, settles = _scripted_claim(monkeypatch, [_no_answer("REQUEST_UNCERTAIN")], cost=100.0)
+    with pytest.raises(ChatError) as caught:
+        _deliver_claim(_claim_frame())
+    assert caught.value.code == "REQUEST_UNCERTAIN" and settles == []
+    assert len(claims) == 1 and claims[0].deadline is not None and clock.now == claims[0].deadline
+
+
+@pytest.mark.parametrize("code", SETTLE_NO_ANSWER)
+def test_a_replayed_grant_is_settled_deferred_and_never_handed_on(monkeypatch: pytest.MonkeyPatch, code: str) -> None:
+    """The first try committed and its answer, with the permission to start a native turn, was lost. The repeat gets
+    the recorded attempt with `dispatch` false. Handing that on would start nothing, and nobody would settle it."""
+    attempt = uuid4()
+    _clock, claims, settles = _scripted_claim(
+        monkeypatch, [_no_answer(code), _grant(dispatch=False, attempt=attempt)], cost=3.0
+    )
+    assert _deliver_claim(_claim_frame()) == {"refused": "DELIVERY_BACKOFF"}
+    assert len(claims) == 2
+    assert [(call.attempt, call.result) for call in settles] == [
+        (attempt, DeliveryResult(outcome="deferred", reason="unknown"))
+    ]
+
+
+@pytest.mark.parametrize("alarm", [8.0, 12.5, 20.0])
+def test_a_claims_tries_end_a_whole_client_step_before_the_settlement_of_a_replay(
+    monkeypatch: pytest.MonkeyPatch, alarm: float,
+) -> None:
+    clock, claims, settles = _scripted_claim(
+        monkeypatch, [_no_answer("REQUEST_UNCERTAIN"), _grant(dispatch=False)], alarm=alarm
+    )
+    assert _deliver_claim(_claim_frame()) == {"refused": "DELIVERY_BACKOFF"}
+    # The settlement ends the margin before the alarm, as every settlement does, wherever the alarm stands.
+    assert settles[0].deadline == pytest.approx(clock.start + alarm - instance_worker.SETTLE_MARGIN_SECONDS)
+    assert claims[0].deadline is not None
+    assert settles[0].deadline - claims[0].deadline >= CLIENT_STEP
+
+
+def test_a_replay_answered_at_the_end_of_the_claims_tries_still_gets_a_whole_settlement_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempt = uuid4()
+    clock, claims, settles = _scripted_claim(
+        monkeypatch,
+        [(0.0, _no_answer("REQUEST_UNCERTAIN")), (UNTIL_DEADLINE, _grant(dispatch=False, attempt=attempt))],
+        cost=CLIENT_STEP - 0.05,  # the settlement try, just under the client's step; a claim try has its own length
+    )
+    assert _deliver_claim(_claim_frame()) == {"refused": "DELIVERY_BACKOFF"}
+    assert [call.attempt for call in settles] == [attempt]
+    assert claims[1].deadline is not None and claims[1].deadline - 0.01 < settles[0].at + 1e-6  # answered at the end
+    assert clock.now < settles[0].deadline  # and the settlement try answered before its own deadline
+
+
+def test_a_dispatch_false_on_the_first_try_is_handed_on_as_it_always_was(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A parent that reused a key: the server's recorded attempt, with no messages. No try had gone unanswered.
+    grant = _grant(dispatch=False)
+    _clock, claims, settles = _scripted_claim(monkeypatch, [grant])
+    assert _deliver_claim(_claim_frame()) == grant
+    assert len(claims) == 1 and settles == []
+
+
+@pytest.mark.parametrize("sent_before", [0, 1])
+@pytest.mark.parametrize("code", ["DELIVERY_BACKOFF", "DELIVERY_IN_FLIGHT", "WAKE_LIMIT", "MESSAGE_EXPIRED"])
+def test_a_definite_refusal_ends_the_tries_of_a_claim_and_is_request_uncertain_after_a_try_with_no_answer(
+    monkeypatch: pytest.MonkeyPatch, code: str, sent_before: int,
+) -> None:
+    # A claim's refusal is transient: an earlier copy that a proxy still holds can be granted once its cause ends.
+    script = [_no_answer("REQUEST_UNCERTAIN")] * sent_before + [ChatError(code)]
+    _clock, claims, settles = _scripted_claim(monkeypatch, script, cost=3.0)
+    if sent_before:
+        with pytest.raises(ChatError) as caught:
+            _deliver_claim(_claim_frame())
+        assert caught.value.code == "REQUEST_UNCERTAIN"
+    else:
+        assert _deliver_claim(_claim_frame()) == {"refused": code}
+    assert len(claims) == sent_before + 1 and settles == []
+
+
+@pytest.mark.parametrize("sent_before", [0, 1])
+@pytest.mark.parametrize("unanswered", [False, True])
+@pytest.mark.parametrize(
+    "code",
+    [
+        "STALE_INSTANCE", "IDEMPOTENCY_CONFLICT", "UNAUTHENTICATED", "INVALID_RESPONSE", "HTTP_REFUSED",
+        "REDIRECT_REFUSED", "INVALID_REQUEST",
+    ],
+)
+def test_any_other_failure_of_a_claim_is_not_sent_again(
+    monkeypatch: pytest.MonkeyPatch, code: str, unanswered: bool, sent_before: int,
+) -> None:
+    script = [_no_answer("REQUEST_UNCERTAIN")] * sent_before + [ChatError(code, unanswered=unanswered)]
+    _clock, claims, settles = _scripted_claim(monkeypatch, script, cost=3.0)
+    with pytest.raises(ChatError) as caught:
+        _deliver_claim(_claim_frame())
+    assert caught.value.code == ("REQUEST_UNCERTAIN" if sent_before else code)
+    assert len(claims) == sent_before + 1 and settles == []
+
+
+@pytest.mark.parametrize("code", SETTLE_NO_ANSWER)
+def test_a_complete_claim_reply_that_cannot_be_accepted_is_not_sent_again(
+    monkeypatch: pytest.MonkeyPatch, code: str,
+) -> None:
+    # A redirect, a body that is not the service's, and a 200 whose grant the client refuses (it is the client that
+    # gives the last the code REQUEST_UNCERTAIN) are answers. The client does not mark them unanswered.
+    _clock, claims, settles = _scripted_claim(monkeypatch, [ChatError(code)])
+    with pytest.raises(ChatError) as caught:
+        _deliver_claim(_claim_frame())
+    assert caught.value.code == code and len(claims) == 1 and settles == []
+
+
+@pytest.mark.parametrize("code", ["DELIVERY_CLOSED", "NOT_FOUND"])
+def test_a_replayed_grant_whose_settlement_is_refused_is_answered_as_refused_and_sent_once(
+    monkeypatch: pytest.MonkeyPatch, code: str,
+) -> None:
+    # DELIVERY_CLOSED is the reservation that lapsed before the repeat: the server has settled the attempt itself.
+    _clock, claims, settles = _scripted_claim(
+        monkeypatch, [_no_answer("REQUEST_UNCERTAIN"), _grant(dispatch=False)], [ChatError(code)], cost=3.0
+    )
+    assert _deliver_claim(_claim_frame()) == {"refused": code}
+    assert len(claims) == 2 and len(settles) == 1
+
+
+def test_the_settlement_of_a_replayed_grant_that_gets_no_answer_ends_the_worker_and_the_claim_is_not_asked_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock, claims, settles = _scripted_claim(
+        monkeypatch, [_no_answer("REQUEST_UNCERTAIN"), _grant(dispatch=False)], [_no_answer("SERVICE_UNAVAILABLE")]
+    )
+    with pytest.raises(ChatError) as caught:
+        _deliver_claim(_claim_frame())
+    assert caught.value.code == "SERVICE_UNAVAILABLE"  # the settlement's own last error, as a settle's ends the worker
+    assert len(claims) == 2  # the settlement's outage never asks the claim again
+    assert len(settles) > 2 and all(call.at < call.deadline for call in settles) and clock.now <= settles[0].deadline
+
+
+def _timed_claim() -> dict[str, Any]:
+    return {"op": "claim", "key": str(uuid4()), "messages": [str(uuid4())]}
+
+
+def test_a_claim_that_is_sent_again_is_one_request_for_the_parent(monkeypatch: pytest.MonkeyPatch) -> None:
+    # `_timed_worker` answers every claim `dispatch` false, so the repeat is a replay: it is settled, not handed on.
+    monkeypatch.setattr(instance_worker, "sleep", lambda _seconds: None)
+    code, frames, calls = _timed_worker(
+        monkeypatch, [(1, _timed_claim()), (2, {"op": "status"})], [],
+        failures={"claim": [_no_answer("REQUEST_UNCERTAIN")]},
+    )
+    assert code == 0
+    _assert_one_frame_each(frames, 2)
+    assert frames[1]["result"] == {"refused": "DELIVERY_BACKOFF"}
+    assert frames[2]["result"]["instance_id"]  # the worker serves on
+    assert _paths(calls) == ["claim", "claim", "result", "status", "end"]
+
+
+def test_sigterm_during_a_claim_still_ends_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    # SIGTERM fails the request in flight as an unanswered REQUEST_UNCERTAIN, which is sent again. A stop is not an
+    # outage.
+    handlers: dict[int, Any] = {}
+    code, frames, calls = _timed_worker(
+        monkeypatch, [(1, _timed_claim()), (2, {"op": "status"})], [],
+        failures={"claim": [_sigterm(handlers, "REQUEST_UNCERTAIN", unanswered=True)]}, handlers=handlers,
+    )
+    assert code == 1 and frames[-1] == {"id": 1, "error": {"code": "REQUEST_UNCERTAIN"}}
+    assert len(frames) == 2  # no second try answered, and the second frame was never read
+    assert _paths(calls) == ["claim", "end"]
+
+
+def test_sigterm_during_a_claim_pause_ends_the_worker_without_another_try(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The handler raises, so the pause ends at once. The worker reports REQUEST_UNCERTAIN, as for any request a stop
+    # interrupts, even though the last try failed with TRANSPORT_UNAVAILABLE.
+    handlers: dict[int, Any] = {}
+    paused: list[float] = []
+
+    def pause(seconds: float) -> None:
+        paused.append(seconds)
+        handlers[15](15, None)
+
+    monkeypatch.setattr(instance_worker, "sleep", pause)
+    code, frames, calls = _timed_worker(
+        monkeypatch, [(1, _timed_claim()), (2, {"op": "status"})], [],
+        failures={"claim": [_no_answer("TRANSPORT_UNAVAILABLE")]}, handlers=handlers,
+    )
+    assert code == 1 and frames[-1] == {"id": 1, "error": {"code": "REQUEST_UNCERTAIN"}} and len(paused) == 1
+    assert _paths(calls) == ["claim", "end"]
+
+
+def test_sigterm_during_the_settlement_of_a_replayed_grant_still_ends_the_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handlers: dict[int, Any] = {}
+    monkeypatch.setattr(instance_worker, "sleep", lambda _seconds: None)
+    code, frames, calls = _timed_worker(
+        monkeypatch, [(1, _timed_claim()), (2, {"op": "status"})], [],
+        failures={
+            "claim": [_no_answer("REQUEST_UNCERTAIN")],
+            "result": [_sigterm(handlers, "REQUEST_UNCERTAIN", unanswered=True)],
+        },
+        handlers=handlers,
+    )
+    assert code == 1 and frames[-1] == {"id": 1, "error": {"code": "REQUEST_UNCERTAIN"}}
+    assert _paths(calls) == ["claim", "claim", "result", "end"]  # the settlement is not sent again after a stop
+
+
+def test_a_cancel_during_a_claim_pause_never_interrupts_the_claim_and_is_remembered_for_a_receipts_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cancel signal ends a receipts request only. In a claim's pause it is remembered once, as in any other
+    request: the claim goes on to its second try, and the receipts request that follows answers `refused` unasked."""
+    handlers: dict[int, Any] = {}
+    monkeypatch.setattr(instance_worker, "sleep", lambda _seconds: handlers[CANCEL](CANCEL, None))
+    code, frames, calls = _timed_worker(
+        monkeypatch, [(1, _timed_claim()), (2, {"op": "receipts"}), (3, {"op": "receipts"})], [],
+        failures={"claim": [_no_answer("REQUEST_UNCERTAIN")]}, handlers=handlers,
+    )
+    assert code == 0
+    _assert_one_frame_each(frames, 3)
+    assert frames[1]["result"] == {"refused": "DELIVERY_BACKOFF"}  # the claim reached its second try, and was settled
+    assert frames[2]["result"] == CANCELLED  # the remembered signal: refused at once, and the server was not asked
+    assert frames[3]["result"] == {"receipts": [], "muted": False}  # and answered once
+    assert _paths(calls) == ["claim", "claim", "result", "feed", "end"]

@@ -187,20 +187,61 @@ and performs no name resolution. TLS still verifies the server's host name,
 and the `Host` header still carries it. When none of the addresses accepts a
 connection, the request fails with `TRANSPORT_UNAVAILABLE`. A heartbeat or
 pending request answers it as a tolerated outage for less than the server
-lease; a status or claim request still ends the worker. A settle request that
+lease; a status request still ends the worker. A settle or claim request that
 gets no status, because the connection fails before the status line and headers
 are read or ends before a three-digit status code, or that gets a 5xx reply, is
-sent again, with the same attempt and
-result, until 1 second before the request's deadline (#176); the last failure
-then ends the worker, and a try the deadline cuts reports `REQUEST_UNCERTAIN`.
-The service sends a status below 500 only once a settlement is committed or
-definitely refused, so a definite delivery refusal is answered as refused, and
-any other reply below 500 that the client cannot accept, such as a redirect, a
-reply that is not the service's or is cut, or a reply the parser rejects, ends
-the worker at once. SIGTERM during a pause between tries ends the worker with
-`REQUEST_UNCERTAIN`. The worker never resolves again inside a request: an
-address change reaches a binding at its next join, which the rejoin below
-performs.
+sent again, with the same attempt and result (a claim: with the same key and the
+same messages), until 1 second before the request's deadline (#176, #184). A
+claim's tries end 3 seconds earlier, so that one settlement still fits. The last
+failure then ends the worker, and a try the deadline cuts reports
+`REQUEST_UNCERTAIN`. Once a try has ended `REQUEST_UNCERTAIN`, the request may
+have committed. A later failure with `TRANSPORT_UNAVAILABLE`, such as a refused
+connection, or with `SERVICE_UNAVAILABLE` would say that nothing was sent, so it
+also ends the worker with `REQUEST_UNCERTAIN`: at a stop, at the deadline, and
+after a pause that ends past it. A claim refused after such a try ends the
+worker the same way: a refusal such as a mute or a backoff is transient, so an
+earlier copy that a proxy still holds can be granted later. Otherwise a
+definite refusal and a reply below 500 keep their code. The service sends a status below 500 only once a request is
+committed or definitely refused, so a definite delivery refusal is answered as
+refused, and any other reply below 500 that the client cannot accept, such as a
+redirect, a reply that is not the service's or is cut, or a reply the parser
+rejects, ends the worker at once. SIGTERM during a pause between tries ends the
+worker with `REQUEST_UNCERTAIN`. The worker never resolves again inside a
+request: an address change reaches a binding at its next join, which the rejoin
+below performs.
+
+A claim that is sent again can find that its first try had committed. The
+service records an attempt under the key, so it answers the repeat with that
+attempt, `dispatch: false` and no messages: the permission to start a native
+turn was in the answer that got lost. The worker does not hand that answer on,
+because nobody would send the messages. It settles the attempt `deferred` with
+the reason `unknown` and answers `{"refused": "DELIVERY_BACKOFF"}`, and the
+messages are offered again once the back-off of the batch is over. A settlement
+that is refused because the reservation lapsed is answered as
+`{"refused": "DELIVERY_CLOSED"}`. When the first try committed nothing, the
+repeat is an ordinary claim and its grant goes to the parent, with a longer
+reservation. The service counts `reservation_ms` from its admission of the
+granted try. A parent counts it from before it sent the claim, and starts no
+turn with 500 milliseconds or less left. The worker adds the whole milliseconds
+from its receipt of the request to the sending of the granted try, so that a
+short lease does not leave the parent too little. The parent's deadline is never
+later than the end of the reservation while the parent's clocks keep pace with
+the service's (#226). A grant on the first try keeps the
+service's value. A `dispatch: false` on the first try, from a parent that
+reused a key, is handed on as before. A
+grant that the parent holds is the one exception. The worker remembers the
+attempt of the last grant that it answered with `dispatch: true`. When the
+parent sends that grant's key again and the answer to the first try is lost,
+the repeat is answered `dispatch: false` for the same attempt. The parent may be
+running its turn, so the worker hands that answer on unchanged and settles
+nothing. The last grant is enough, because the service refuses a new claim
+while the session has an attempt with no outcome, so at most one attempt is
+open. A new worker process does not know the grants of an earlier one, and
+settles such an attempt `deferred` as above. The repeat has limits. It costs one
+wake admission and one counted attempt. An answer that is lost after the last
+try, once the service committed it, still leaves the attempt to close
+`uncertain`. A worker of an earlier release does not send a claim again, and the
+in-process `Adapter` claims once.
 
 A worker failure with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`,
 `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN` starts a bounded rejoin with
