@@ -18,9 +18,11 @@
 //                             hands one rendered notice to the model and
 //                             resolves to { outcome, reason }. `deadline` is the
 //                             end of the reservation on the wall clock; `left()`,
-//                             when given, is what is left of it by the larger of
-//                             the wall-clock and monotonic elapsed times. The
-//                             tighter of the two bounds the hand-over.
+//                             when given, is what is left of it: each look adds
+//                             the larger advance of the wall and monotonic
+//                             clocks since the look before, so time that was
+//                             counted is never given back. The tighter of the
+//                             two bounds the hand-over.
 //   delivery.context(text)    publishes or clears the binding text.
 //   delivery.disable()        latches the native half off.
 //
@@ -409,9 +411,20 @@ export function createLifecycle(bus, delivery, config, {
       await settle(grant.attempt_id, { outcome: "uncertain", reason: "transport_ambiguous" })
       return
     }
-    // What is left of the reservation: the larger of the two elapsed times since the claim counts. A suspend stops the
-    // monotonic clock and not the service's reservation, and a wall clock that was stepped back extends nothing.
-    const left = () => reservation - Math.max(now() - started, mono() - startedMono)
+    // What is left of the reservation. Each look adds what the clocks advanced since the look before, the larger of the two, so
+    // time that was counted is never given back. A suspend stops the monotonic clock and not the service's reservation, and a
+    // wall clock that was stepped back advances by nothing: a step back extends nothing.
+    let used = 0
+    let wallAt = started
+    let monoAt = startedMono
+    const left = () => {
+      const wall = now()
+      const monotonic = mono()
+      used += Math.max(0, wall - wallAt, monotonic - monoAt)
+      wallAt = wall
+      monoAt = monotonic
+      return reservation - used
+    }
     let result
     if (left() <= MIN_RESERVATION_MS) {
       result = { outcome: "uncertain", reason: "transport_ambiguous" }

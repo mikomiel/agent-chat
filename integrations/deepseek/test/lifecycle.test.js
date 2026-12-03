@@ -364,6 +364,21 @@ test("the delivery is told what the monotonic clock leaves of the reservation, n
   assert.deepEqual(run.delivery.calls.deliver.map(call => call.deadline), [1000 + 3_000], "and still the deadline on the wall clock")
 })
 
+// A look at the reservation adds what the clocks advanced since the look before, so time that was counted is never given back.
+// Here the wall clock counts a suspend, which the monotonic clock does not, and is set back while the status request runs.
+test("a wall clock that counted a suspend and is then set back does not give the counted time back", async () => {
+  const run = await reservedPoll({
+    reservation: 3_000,
+    during: {
+      claim: time => { time.wall += 2_400 },
+      status: time => { time.wall -= 10_000; time.mono += 150 },
+    },
+  })
+  assert.equal(run.asked("status"), true, "600 ms are left at the first look: more than the floor")
+  assert.equal(run.delivery.calls.deliver.length, 0, "450 ms are left after the status request, not the 2,850 that the set-back wall clock shows")
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
 test("a busy native state skips the claim", async () => {
   const bus = fakeBus()
   const worker = fakeWorker({ answer: op => deliveryAnswer(op) })

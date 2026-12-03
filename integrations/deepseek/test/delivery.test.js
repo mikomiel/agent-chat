@@ -257,6 +257,19 @@ test("the wait for the claim event ends with what the lifecycle counts as left, 
   assert.deepEqual(delays, [2_000], "the 5 seconds that the deadline leaves are cut to what is left")
 })
 
+// The last look at the budget comes inside the task that steers. A pause that spends the reservation after the entry check, here
+// while the phase is probed, leaves nothing steered, and the batch settles as an expired reservation does.
+test("a pause that spends the reservation after the entry check steers nothing", async () => {
+  const { delivery, agent, steers } = setup()
+  delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
+  let spent = false
+  const runMaintenance = agent.runMaintenance
+  agent.runMaintenance = task => { spent = true; return runMaintenance(task) }
+  const result = delivery.deliver({ content: "notice", attemptId: ATTEMPT }, DEADLINE, () => (spent ? 0 : 5_000))
+  assert.equal(steers.length, 0)
+  assert.deepEqual(await result, { outcome: "uncertain", reason: "transport_ambiguous" })
+})
+
 test("an attempt id is never replayed", async () => {
   const fake = setup()
   const { delivery, steers } = fake

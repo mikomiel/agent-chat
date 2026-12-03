@@ -941,6 +941,77 @@ test("the hand-off waits for what the monotonic clock leaves of the reservation,
   assert.deepEqual(run.delays, [2_000], "not the 5 seconds that the stepped-back wall clock would leave")
 })
 
+// A look at the reservation adds what the clocks advanced since the look before, so time that was counted is never given back.
+// Here the wall clock counts a suspend, which the monotonic clock does not, and is set back while the status request runs.
+test("a wall clock that counted a suspend and is then set back does not give the counted time back", async () => {
+  const run = await reservedPoll({
+    reservation: 3_000,
+    during: {
+      claim: time => { time.wall += 2_400 },
+      status: time => { time.wall -= 10_000; time.mono += 150 },
+    },
+  })
+  assert.equal(run.asked("status"), true, "600 ms are left at the first look: more than the floor")
+  assert.equal(run.sent.length, 0, "450 ms are left after the status request, not the 2,850 that the set-back wall clock shows")
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+// The last look at the budget comes right before the send. A pause that spends the reservation after the entry check, here while
+// the hand-off timer is armed, leaves nothing sent, and the batch settles as an expired reservation does.
+test("a pause that spends the reservation after the entry check leaves nothing sent", async () => {
+  const { pi, emit, ctx, sent } = fakePi()
+  const time = { wall: 1000, mono: 5000 }
+  const worker = fakeWorker({
+    answer: op => {
+      if (op === "pending") return { messages: [message.id] }
+      if (op === "claim") return { dispatch: true, attempt_id: attempt, reservation_ms: 3_000, messages: [message] }
+      if (op === "status") return { muted: false }
+      return {}
+    },
+  })
+  const lifecycle = createAgentChat(pi, config, {
+    ...timers, setTimeoutImpl: () => { time.wall += 3_000; time.mono += 3_000; return 0 },
+    startProcess: () => worker, now: () => time.wall, mono: () => time.mono,
+  })
+  emit("session_start", {}, ctx)
+  await flush()
+  emit("input", { source: "interactive" }, ctx)
+  await lifecycle.poll()
+  assert.equal(sent.length, 0)
+  assert.deepEqual(worker.requests.find(row => row.op === "settle").fields.result, EXPIRED)
+})
+
+// The replay guard keeps the end of the reservation on the wall clock as the service granted it. It is defence in depth and never
+// authorizes a send: after a wall clock that was set back, an attempt id still is not handed over again before that end.
+test("an attempt id that was handed over is refused again until the wall-clock end of its reservation, though the clock was set back", async () => {
+  const { pi, emit, ctx, sent } = fakePi()
+  const time = { wall: 1000, mono: 5000 }
+  let polls = 0
+  const worker = fakeWorker({
+    answer: op => {
+      if (op === "pending") return { messages: [message.id] }
+      if (op === "claim") { polls += 1; return { dispatch: true, attempt_id: attempt, reservation_ms: 3_000, messages: [message] } }
+      if (op === "status") {
+        if (polls === 1) { time.wall -= 10_000; time.mono += 1_000 }
+        return { muted: false }
+      }
+      return {}
+    },
+  })
+  const lifecycle = createAgentChat(pi, config, { ...timers, startProcess: () => worker, now: () => time.wall, mono: () => time.mono })
+  emit("session_start", {}, ctx)
+  await flush()
+  emit("input", { source: "interactive" }, ctx)
+  await lifecycle.poll()
+  assert.equal(sent.length, 1)
+  time.wall += 4_000
+  time.mono += 4_000
+  await lifecycle.poll()
+  assert.equal(sent.length, 1, "the same attempt id is not handed over again")
+  assert.deepEqual(worker.requests.filter(row => row.op === "settle").map(row => row.fields.result),
+    [{ outcome: "handed", reason: null }, EXPIRED])
+})
+
 test("a throwing native sender settles uncertain, never handed", async () => {
   const { pi, emit, ctx } = fakePi({ throwOnSend: true })
   const worker = fakeWorker({

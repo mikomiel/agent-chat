@@ -596,9 +596,20 @@ export function createAgentChat(pi, config, {
     }
     if (grant.dispatch !== true || typeof grant.attempt_id !== "string") return
     const reservation = Number(grant.reservation_ms)
-    // What is left of the reservation: the larger of the two elapsed times since the claim counts. A suspend stops the
-    // monotonic clock and not the service's reservation, and a wall clock that was stepped back extends nothing.
-    const left = () => reservation - Math.max(now() - started, mono() - startedMono)
+    // What is left of the reservation. Each look adds what the clocks advanced since the look before, the larger of the two, so
+    // time that was counted is never given back. A suspend stops the monotonic clock and not the service's reservation, and a
+    // wall clock that was stepped back advances by nothing: a step back extends nothing.
+    let used = 0
+    let wallAt = started
+    let monoAt = startedMono
+    const left = () => {
+      const wall = now()
+      const monotonic = mono()
+      used += Math.max(0, wall - wallAt, monotonic - monoAt)
+      wallAt = wall
+      monoAt = monotonic
+      return reservation - used
+    }
     let result
     if (!(left() > 500)) result = { outcome: "uncertain", reason: "transport_ambiguous" }
     else {
@@ -619,7 +630,7 @@ export function createAgentChat(pi, config, {
         })
         result = content === null
           ? { outcome: "deferred", reason: "offline" }
-          : await sendNative(content, grant.attempt_id, left)
+          : await sendNative(content, grant.attempt_id, left, started + reservation)
       }
     }
     if (live !== record) return
@@ -630,19 +641,20 @@ export function createAgentChat(pi, config, {
   }
 
   // `left` returns what is left of the reservation in milliseconds, counted as pollOnce does it. Every check here weighs that,
-  // never a deadline that one clock alone could move.
-  function sendNative(content, attemptId, left) {
+  // never a deadline that one clock alone could move. `deadline` is the end of the reservation on the wall clock: the replay
+  // guard keeps it, as defence in depth, and it never authorizes a send.
+  function sendNative(content, attemptId, left, deadline) {
     const state = chatState()
     if (state) return Promise.resolve({ outcome: "deferred", reason: state })
     if (typeof content !== "string" || !content || Buffer.byteLength(CHAT_PREFIX + content, "utf8") > MAX_CONTEXT_BYTES ||
-        typeof attemptId !== "string" || !Number.isFinite(left())) {
+        typeof attemptId !== "string" || !Number.isFinite(deadline)) {
       return Promise.resolve({ outcome: "failed", reason: "native_unavailable" })
     }
     if (left() <= 0) return Promise.resolve({ outcome: "uncertain", reason: "transport_ambiguous" })
     for (const [id, expires] of attempts) if (expires <= now()) attempts.delete(id)
     if (attempts.has(attemptId)) return Promise.resolve({ outcome: "uncertain", reason: "transport_ambiguous" })
     if (attempts.size >= 128) return Promise.resolve({ outcome: "failed", reason: "native_unavailable" })
-    attempts.set(attemptId, now() + left()) // the end of the reservation on the wall clock: only the replay guard reads it
+    attempts.set(attemptId, deadline)
     return new Promise(resolve => {
       // Object identity binds the native event to this one invocation, never to
       // text supplied by a peer. At most one handed notice is outstanding.
@@ -650,6 +662,8 @@ export function createAgentChat(pi, config, {
       pendingNative = { marker, resolve }
       pendingNative.timer = setTimeoutImpl(() => finishNative("uncertain", "transport_ambiguous"),
         Math.min(HANDOFF_MS, left()))
+      // The last look at the budget, with nothing between it and the send: a pause since the entry check can have spent it.
+      if (left() <= 0) return finishNative("uncertain", "transport_ambiguous")
       try {
         pi.sendMessage({ customType: "agent-chat", content: CHAT_PREFIX + content, display: true, details: marker },
           { deliverAs: "steer", triggerTurn: true })

@@ -296,8 +296,8 @@ export function createDelivery(ctx, agent, {
   }
 
   // `deadline` ends the reservation on this clock. `left`, when the lifecycle gives it, returns what is left of the
-  // reservation by the larger of the wall-clock and monotonic elapsed times since the claim. The tighter of the two
-  // counts, so a wall clock that was stepped back extends nothing.
+  // reservation: each look adds the larger advance of the wall and monotonic clocks since the look before, so time that
+  // was counted is never given back. The tighter of the two counts, so a wall clock that was stepped back extends nothing.
   function sendChat(token, { content, attemptId, deadline, left = null, muted } = {}) {
     const settled = (outcome, reason) => Promise.resolve({ outcome, reason })
     if (disabled || closed) return settled("failed", "native_unavailable")
@@ -328,6 +328,8 @@ export function createDelivery(ctx, agent, {
       pending = record
       const steered = admit(() => {
         if (pending !== record) return // called late: the attempt is settled
+        // The last look at the budget, with nothing between it and the steer: a pause since the entry check can have spent it.
+        if (remaining() <= 0) { finish("uncertain", "transport_ambiguous"); return }
         try {
           agent.steer({
             id: record.id,

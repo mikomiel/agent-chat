@@ -752,6 +752,21 @@ test("the wait for the write receipt ends with what the monotonic clock leaves o
   assert.deepEqual(settled(r), [{ outcome: "handed", reason: null }])
 })
 
+// A look at the reservation adds what the clocks advanced since the look before, so time that was counted is never given back.
+// Here the wall clock counts a suspend, which the monotonic clock does not, and is set back while the status call runs.
+test("a wall clock that counted a suspend and is then set back does not give the counted time back", async () => {
+  const { r, wake } = await reservedWake({
+    reservation: 3_000,
+    during: {
+      claim: clock => clock.stepWall(2_400),
+      status: async clock => { clock.stepWall(-10_000); await clock.advance(150) },
+    },
+  })
+  assert.equal(r.worker.ops("status").length, 1, "600 ms are left at the first look: more than the floor")
+  assert.deepEqual(wake.sent, [], "450 ms are left after the status call, not the 2,850 that the set-back wall clock shows")
+  assert.deepEqual(settled(r), spent)
+})
+
 // An older hook sends no hold; a malformed one is no better. Either way the receiver knows no deadline and behaves as
 // before: it writes even when the clock has run well past any hold.
 for (const holdMs of [undefined, 0, -1, 1.5, "10000", null, true, Number.NaN, Infinity, 2 ** 60]) {
