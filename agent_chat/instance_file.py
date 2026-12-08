@@ -185,12 +185,14 @@ def _adopt(directory_fd: int, name: str, native_session_id: str, server_origin: 
             owner.close()
 
 
-def _create(fd: int, secret: InstanceSecret) -> InstanceSecret:
+def _create(fd: int, secret: InstanceSecret, directory_fd: int, name: str) -> InstanceSecret | None:
     """Write the record into the new file behind `fd`, which this owns, and hold it shared from before its first byte.
 
     A sweep can open the new file before this locks it, and then holds it exclusively for one check of its age, so the
-    lock waits for it, as an adoption does. A sweep never removes a new record, so a lock call that fails does not fail
-    the join: the first join on a file system without locks must work. The secret then holds no lock. The worker's
+    lock waits for it, as an adoption does. A creation that stalls before its lock can let the file age out, and the
+    sweep then removes it: as an adoption does, this returns None when the name no longer refers to the locked file,
+    and the caller creates it again. A lock call that fails does not fail the join: the first join on a file system
+    without locks must work. The secret then holds no lock. The worker's
     alarm is no such failure and ends the call. Any failure gives the descriptor up and leaves the file as it is: an
     empty or partial file fails closed for a retry, which does not overwrite it, and the sweep removes it once it is
     old.
@@ -206,6 +208,9 @@ def _create(fd: int, secret: InstanceSecret) -> InstanceSecret:
             locked = False
         else:
             locked = True
+            if not _names(directory_fd, name, os.fstat(fd)):
+                owner.close()
+                return None
         with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as stream:
             json.dump(
                 {
@@ -257,10 +262,11 @@ def prepare_instance(directory: Path, native_session_id: str, boot_id: UUID, *, 
                     )
                 except FileExistsError:
                     secret = _adopt(directory_fd, name, native_session_id, server_origin)
-                    if secret is None:
-                        continue  # a sweep removed it meanwhile: create it again
                 else:
-                    secret = _create(fd, InstanceSecret(native_session_id, registration.boot_id, token, server_origin))
+                    record = InstanceSecret(native_session_id, registration.boot_id, token, server_origin)
+                    secret = _create(fd, record, directory_fd, name)
+                if secret is None:
+                    continue  # a sweep removed it meanwhile: create it again
                 os.fsync(directory_fd)
                 return secret
             raise ChatError("BINDING_FILE_CONFLICT")  # the record changed under every try

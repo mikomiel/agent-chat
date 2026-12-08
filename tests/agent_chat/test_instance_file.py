@@ -874,6 +874,29 @@ def test_a_creation_that_meets_a_sweeps_lock_waits_for_it_and_holds_the_record(t
     instance_file.release_instance(secret)
 
 
+def test_a_creation_whose_file_the_sweep_removed_before_its_lock_creates_it_again(tmp_path, monkeypatch):
+    """Fails on e1a0332: a creation that stalled before its lock locked an unlinked file and returned its secret, so
+    the join registered a record that no file held."""
+    boot = uuid4()
+    path = tmp_path / f"{boot}.json"
+    real_flock, swept = fcntl.flock, []
+
+    def flock(fd, operation):
+        if operation & fcntl.LOCK_SH and not swept:  # the new file aged out before this lock and a sweep removed it
+            swept.append(path.exists())
+            path.unlink()
+        return real_flock(fd, operation)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fcntl, "flock", flock)
+        with _bounded():
+            secret = prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    assert swept == [True] and secret.lock is not None
+    assert path.exists(), "the join returned the secret of a record that the sweep removed"
+    assert _token(path) == secret.token
+    instance_file.release_instance(secret)
+
+
 def test_an_alarm_as_an_adoption_takes_its_descriptor_closes_it_once_and_keeps_no_lock(tmp_path, monkeypatch):
     """Fails on 6786c94: the adoption closed a number that its dropped wrapper closed too (EBADF over the alarm, or
     later a number that another descriptor had taken), and a failed handoff kept its lock with the exception (#222)."""
