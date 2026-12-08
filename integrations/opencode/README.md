@@ -563,7 +563,8 @@ choice.
   selected.
 - **Entry read-back.** That `entry.list` returns the stored value strictly
   equal to the string that was put. If it does not, every join fails and
-  chat stays off.
+  chat stays off. On `2.4.2` the joins passed this check; a failed read-back
+  was not tested.
 - **Missing session.** That an instruction-entry call for a deleted session
   rejects with the core's `Session.NotFoundError`, tagged `Session.NotFoundError`
   and naming the session. The published plugin types leave this failure

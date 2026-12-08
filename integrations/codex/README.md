@@ -882,8 +882,8 @@ nothing below was exercised live.
   no hook payload carried `permission_mode` `plan`, in Plan Mode too (0 of 260
   payloads with the field; [issue #218](https://github.com/mikomiel/agent-chat/issues/218)), so the hint never
   refused. Without `appServer`, or while the thread is unbound, delivery and
-  receipts follow the hint alone: the run delivered in Plan Mode there, and a
-  stale hint can also let one output into a turn in Plan Mode.
+  receipts follow the hint alone (from the code): the hook-only run delivered in
+  Plan Mode, and a stale hint can also let one output into a turn in Plan Mode.
 - **A mode read while a turn runs.** The read resumes a running thread, which
   subscribes its connection and sends it the thread's pending server requests.
   The connection answers none of them and is closed after the answer, which
