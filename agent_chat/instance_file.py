@@ -244,30 +244,32 @@ def prepare_instance(directory: Path, native_session_id: str, boot_id: UUID, *, 
     )
     name = f"{registration.boot_id}.json"
     directory_fd = _directory(directory)
+    secret = None
     try:
-        for _ in range(ADOPT_TRIES):
-            try:
-                fd = os.open(
-                    name,
-                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                    0o600,
-                    dir_fd=directory_fd,
-                )
-            except FileExistsError:
-                secret = _adopt(directory_fd, name, native_session_id, server_origin)
-                if secret is None:
-                    continue  # a sweep removed it meanwhile: create it again
-            else:
-                secret = _create(fd, InstanceSecret(native_session_id, registration.boot_id, token, server_origin))
-            try:
+        try:
+            for _ in range(ADOPT_TRIES):
+                try:
+                    fd = os.open(
+                        name,
+                        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                        0o600,
+                        dir_fd=directory_fd,
+                    )
+                except FileExistsError:
+                    secret = _adopt(directory_fd, name, native_session_id, server_origin)
+                    if secret is None:
+                        continue  # a sweep removed it meanwhile: create it again
+                else:
+                    secret = _create(fd, InstanceSecret(native_session_id, registration.boot_id, token, server_origin))
                 os.fsync(directory_fd)
-            except BaseException:
-                release_instance(secret)
-                raise
-            return secret
-        raise ChatError("BINDING_FILE_CONFLICT")  # the record changed under every try
-    finally:
-        os.close(directory_fd)
+                return secret
+            raise ChatError("BINDING_FILE_CONFLICT")  # the record changed under every try
+        finally:
+            os.close(directory_fd)
+    except BaseException:  # any failure after the lock is taken, the directory's close included, gives the lock up
+        if secret is not None:
+            release_instance(secret)
+        raise
 
 
 def release_instance(secret: InstanceSecret) -> None:

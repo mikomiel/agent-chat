@@ -918,6 +918,31 @@ def test_a_failed_adoption_keeps_no_lock_while_its_exception_lives(tmp_path, mon
     del raised
 
 
+def test_a_failed_close_of_the_directory_keeps_no_lock_while_its_exception_lives(tmp_path, monkeypatch):
+    """(#222): the close of the directory is the last step of the join, and its failure left the shared lock."""
+    boot = uuid4()
+    path = tmp_path / f"{boot}.json"
+    real_close, failure = os.close, OSError(errno.EIO, "close failed")
+
+    def close(fd):
+        is_directory = stat.S_ISDIR(os.fstat(fd).st_mode)
+        real_close(fd)  # the descriptor is gone, as after a close that reports an error
+        if is_directory:
+            raise failure
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "close", close)
+        with pytest.raises(OSError) as raised:
+            prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+    assert raised.value is failure
+    probe = os.open(path, os.O_RDONLY)
+    try:
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the exception still lives, and holds no lock
+    finally:
+        os.close(probe)
+    del raised
+
+
 def test_a_retry_refuses_a_folder_named_like_its_record(tmp_path):
     boot, before = uuid4(), _descriptors(tmp_path)
     (tmp_path / f"{boot}.json").mkdir()
