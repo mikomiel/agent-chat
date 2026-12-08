@@ -9,9 +9,10 @@ the native state, the delivery fence and the bounded rejoin scheduler.
 
 ## Requirements
 
-- DeepSeek Harness `0.2.2-rc.1` (the verified release) and Node 24.9.0 or
-  newer. The eligibility path for `0.2.2-rc.2` to `0.2.2-rc.5` is implemented
-  from their published type declarations and is `NOT RUN`; see the
+- DeepSeek Harness `0.2.2-rc.1` or `0.2.2-rc.5` and Node 24.9.0 or newer.
+  Both ran live, `rc.1` with package 0.1.0 and `rc.5` with package 0.9.1. The
+  eligibility path for `0.2.2-rc.2` to `0.2.2-rc.4` is implemented from their
+  published type declarations and is `NOT RUN`; see the
   [compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility).
   The Cordis plugin API is in developer preview. Re-verify the integration on
   each DSH upgrade.
@@ -321,14 +322,17 @@ Limits:
 
 ## Limitations (0.1)
 
-- **Receipts are untested live.** Sender receipts have run only against
-  doubles. The confirmation, a `session/event` `user/message` that carries the
-  appended message's id, follows the DSH `0.2.2-rc.1` and `0.2.2-rc.5` sources;
-  no live DSH run has shown it. Without that event the plugin would show the
-  same receipts again in each later turn and never mark them.
+- **Receipts ran live in one run, with a stub model.** On DSH `0.2.2-rc.5`, the
+  `handed` and `acked` receipts of a question reached the stub model as two
+  notices, and both rows were marked delivered. The confirmation, a
+  `session/event` `user/message` that carries the appended message's id,
+  follows the DSH `0.2.2-rc.1` and `0.2.2-rc.5` sources. Without that event the
+  plugin would show the same receipts again in each later turn and never mark
+  them. Not run: `--receipts` on `message` and `reply`, a muted session that
+  holds receipts, and a staged notice dropped after 5 seconds.
 - **The Plan Mode notice rule is untested live.** A live run on DSH
   `0.2.2-rc.5` showed the wait that the rule targets: after `/plan off`, a
-  question stayed unclaimed for 73.5 and 36.9 seconds in two runs, until a Web
+  question stayed unclaimed for 73.5 and 37.0 seconds in two runs, until a Web
   prompt started a turn. The report is
   [issue #208](https://github.com/mikomiel/agent-chat/issues/208). The rule has
   run only against doubles that follow the `0.2.2-rc.5` source. Leaving Plan

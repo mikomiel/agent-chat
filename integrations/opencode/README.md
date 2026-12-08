@@ -8,10 +8,12 @@ heartbeat, pending, claim, settle and rejoin policy stay in the Python core. The
 plugin supplies the binding context, the delivery and the bounded rejoin
 scheduler.
 
-**State: source present, live run pending.** The contract tests run against
-doubles of the plugin surface. No OpenCode session has run this plugin, and the
-idle delivery has never run against a live OpenCode server. Read "Delivery",
-"Known limits" and "Tested releases" before you turn delivery on.
+**State: live-tested on OpenCode 2.4.2, except idle delivery.** The contract
+tests run against doubles of the plugin surface. A live run of package 0.9.1 on
+OpenCode 2.4.2 showed the join, the binding and the rejoin. Idle delivery stays
+`NOT RUN`: the checks under "Tested releases" include a forced error inside the
+hook, and none was forced. Read "Delivery", "Known limits" and "Tested
+releases" before you turn delivery on.
 
 **Delivery is off unless the config turns it on.** With `delivery` absent or
 `false`, the plugin joins and delivers nothing. It never claims a message, never
@@ -24,9 +26,10 @@ the host's `experimental.idle` hook. See [Delivery](#delivery) ([issue
 
 ## Requirements
 
-- OpenCode 2.x. The surfaces were read from the `2.3.2` packages and have
-  never been loaded by a live server. The plugin API is new; check it again on
-  each OpenCode upgrade.
+- OpenCode 2.x. The surfaces were read from the `2.3.2` packages. A live `2.4.2`
+  server loaded the plugin, and a live `2.3.2` server ran its load, join and idle
+  hook (see "Tested releases"). The plugin API is new; check it again on each
+  OpenCode upgrade.
 - A Python 3.11+ interpreter with the same version of the core installed: the PyPI
   distribution `sessionyard`, which provides the `agent_chat` import. Do not install
   `agent-chat` from PyPI; that name belongs to an unrelated project. The `python`
@@ -62,10 +65,10 @@ a valid private config file, so the same configuration is safe on a machine
 that has no chat credential.
 
 Whether a plain JavaScript plugin that does not import `@opencode/plugin`
-loads is inferred from the published loader code, which checks the shape of
-the export. It is not verified on a live server. If a release refuses it, the
-fix is to add the dependency and wrap the export in `Plugin.define`; record
-that here.
+loads was inferred from the published loader code, which checks the shape of
+the export. It loaded on live `2.4.2` and `2.3.2` servers (see "Tested
+releases"). If a release refuses it, the fix is to add the dependency and wrap
+the export in `Plugin.define`; record that here.
 
 ### Install a pinned release
 
@@ -505,8 +508,9 @@ Limits:
 
 ## Known limits
 
-Nothing here has run on a live OpenCode server. Each item is named as
-unverified, inferred, or a deliberate choice.
+Apart from the run under "Tested releases", nothing here has run on a live
+OpenCode server. Each item is named as unverified, inferred, or a deliberate
+choice.
 
 ### Not shipped
 
@@ -533,14 +537,19 @@ unverified, inferred, or a deliberate choice.
 
 ### Not verified on a live release
 
-- **The idle hook.** Read from the `2.3.2` source, never run. That
-  `experimental.idle` fires after model work and when nothing promotable is
-  left, and not after an interrupt, a failure or a control-only drain. That it
-  runs each callback in turn, and that a callback's rejection fails the user's
-  end of turn. That input admitted inside it continues the same execution and
-  publishes no new `session.execution.started`. The hook's latency is not
-  measured.
-- **Admission and its proof.** Read from the source, never run. That
+- **The idle hook.** Read from the `2.3.2` source, and run in part (see
+  "Tested releases"). That `experimental.idle` fires after model work and when
+  nothing promotable is left, and not after an interrupt, a failure or a
+  control-only drain. That it runs each callback in turn, and that a callback's
+  rejection fails the user's end of turn. That input admitted inside it
+  continues the same execution and publishes no new `session.execution.started`.
+  On `2.4.2` the package's claims came 0.056 to 0.204 s after the stub's reply
+  (17 claims). A probe plugin of the run, not this package, showed that a
+  rejection fails the end of turn. No error was forced inside this package's
+  hook, so that point stays `NOT RUN`.
+- **Admission and its proof.** Read from the source, and run in part: on `2.4.2`
+  a question sent during a turn settled `handed`, and the next request carried
+  the notice (see "Tested releases"). That
   `session.synthetic` with `resume: false` never wakes an idle session, and that
   a caller's `id` makes the call idempotent. That `session.inbox.delivered`
   carries the `id` that was passed to `synthetic`, as `inboxID`, and arrives
@@ -584,7 +593,9 @@ unverified, inferred, or a deliberate choice.
   starts inside that window reads its instructions without the binding. Whether
   a compaction drops the entry at all is unknown.
 - **Instruction entries.** The entries surface is typed experimental. Whether
-  an entry survives a restart or a compaction is unknown; the plugin checks
+  an entry survives a compaction is unknown. One entry survived a restart of a
+  `2.4.2` server: the first request after a SIGKILL and restart carried the
+  stored binding of the dead instance. The plugin checks
   after each put, each compaction signal and each gap. After a crash an entry
   can remain with a stale binding. The next join replaces it. An owner change
   waits for the old owner's `entry.remove`, and for any context operation
@@ -702,8 +713,16 @@ unverified, inferred, or a deliberate choice.
 
 ## Tested releases
 
-No live run exists, so the compatibility matrix row is `NOT RUN`.
+The [compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility)
+records one live run, of package 0.9.1 on OpenCode `2.4.2`, with idle delivery
+`NOT RUN`.
 
+- **Run live:** package 0.9.1 on `2.4.2`, and on `2.3.2` for the load, the join
+  and the idle hook only, against a disposable service with a local stub of the
+  model. [OpenCode 2.4.2 verification](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#opencode-242-verification)
+  lists what ran, what did not and what is open ([issue #216](https://github.com/mikomiel/agent-chat/issues/216) and
+  [#217](https://github.com/mikomiel/agent-chat/issues/217)). The version and install of the core, and the install of
+  OpenCode, were not recorded.
 - **Read, not run:** the published `@opencode/plugin`, `@opencode/client`,
   `@opencode/schema`, `@opencode/core` and `@opencode/sdk` packages at
   `2.3.2`, as type declarations and compiled JavaScript. Nothing from them was

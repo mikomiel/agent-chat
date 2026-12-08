@@ -411,11 +411,14 @@ Limits:
   session with no `plan-mode` entry and no `plan-mode-context` message stays `unknown`.
 - A wall clock that is set forward shows `no live instance` early, by as much as it was set
   forward. That error is on the safe side, and the next confirmed heartbeat restores the text.
-- The lease footer, the replacement contract and the tree and compaction events have run only
-  against a harness double. No live Pi run has shown them.
+- A live Pi 1.7.0 run showed the lease footer, the replacement commands and the busy state during
+  compaction and branch summarization, through the footer, the heartbeat and the database. It
+  logged no hook event, so the `session_tree`, `session_compact` and `session_compact_failed`
+  events themselves have been seen only against a harness double.
 - Claims wait during compaction and branch summarization because `ctx.isIdle()` is false then
   in Pi 1.5.2's implementation. Pi's documentation promises it only for agent runs and
-  retries, so a contract test with a double pins the behaviour here and Pi does not.
+  retries, so a contract test with a double pins the behaviour here and Pi does not. A live Pi
+  1.7.0 run showed the wait; it did not log `ctx.isIdle()`.
 - The receipts confirmation from the session tree has run only against a harness
   double. A live run on Pi 1.7.0 showed that the earlier confirmation, a
   `message_start` for the notice, never came: Pi emits no extension event for a
@@ -447,7 +450,7 @@ Limits:
   framing and packing do not cover.
 
 The [compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility) records the Pi 1.5.2
-join, delivery, rejoin and shutdown runs. Contract tests use a harness double.
+and 1.7.0 runs. Contract tests use a harness double.
 
 ## Test
 

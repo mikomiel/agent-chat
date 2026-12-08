@@ -13,11 +13,11 @@ idle hook ([issue #148](https://github.com/mikomiel/agent-chat/issues/148)).
 
 | Harness | Package | State |
 |---|---|---|
-| Pi | [`pi/`](pi/) | Live-tested with Pi 1.5.2 |
-| DeepSeek Harness | [`deepseek/`](deepseek/) | Live-tested with DSH 0.2.2-rc.1 |
+| Pi | [`pi/`](pi/) | Live-tested with Pi 1.5.2 and 1.7.0. Package 0.9.1 on 1.7.0: sender receipts were never marked delivered and a `--plan` start was not seen as Plan Mode. 0.9.2 is not run |
+| DeepSeek Harness | [`deepseek/`](deepseek/) | Live-tested with DSH 0.2.2-rc.1 and 0.2.2-rc.5. Package 0.9.1 on rc.5: a question held in Plan Mode was handed only after the next Web prompt started a turn. 0.9.2 is not run |
 | Claude Code | [`claude-code/`](claude-code/) | Live-tested with Claude Code 2.1.332 (source after 0.8.0) |
-| OpenCode | [`opencode/`](opencode/) | Source present; live run pending. Delivery is off by default; with `delivery: true` it delivers only from the idle hook |
-| Codex | [`codex/`](codex/) | Source present; live run pending |
+| OpenCode | [`opencode/`](opencode/) | Live-tested with OpenCode 2.4.2, except idle delivery (`NOT RUN`). Delivery is off by default; with `delivery: true` it delivers only from the idle hook |
+| Codex | [`codex/`](codex/) | Live-tested with Codex 0.172.0 in a source run. Without `appServer`, the plugin does not see Plan Mode |
 
 Vibe is outside the initial admission set.
 
@@ -30,21 +30,27 @@ implied by a nearby version.
 An integration release is tested only with the core of the same version: both
 ship at the product version, and a package at one release with a core at
 another is an untested combination. A row therefore names the package version
-and the core version it was run with in its Evidence cell. The Pi and DeepSeek
-rows below were recorded before the packages shared the product version. They
-name the package at `0.1.0`, and the core they ran with is not recorded. The
-OpenCode and Codex rows record no run, so no core version applies.
+and the core version it was run with in its Evidence cell. The older Pi and
+DeepSeek rows below were recorded before the packages shared the product
+version. They name the package at `0.1.0`, and the core they ran with is not
+recorded. The Codex 0.172.0 and OpenCode 2.4.2 rows name the package at 0.9.1
+and the core only as the virtual environment of the same checkout: its version
+is not recorded. A `NOT RUN` row records no run, so no core version applies.
 
 | Package | Harness surface | Verified release | Evidence |
 |---|---|---|---|
 | `pi` 0.1.0 | extension factory, `session_start`, `input`, `agent_start`, `agent_settled`, `ui_prompt_*`, `session_info_changed`, `before_agent_start`, `session_shutdown`, `message_start`, `sendMessage`, `registerCommand` | `1.5.2` | RPC join and shutdown; interactive delivery and rejoin against a disposable service |
-| `agent-chat-pi` (source after 0.8.0) | `session_tree`, `session_compact`, `session_compact_failed`; `ctx.ui.setStatus` with the `Agent Chat: no live instance` text; `ctx.isIdle()` during compaction and branch summarization; `session_shutdown` followed by `session_start` for the reasons `reload`, `new`, `resume` and `fork` | `NOT RUN` | None. The `1.5.2` type declarations and sources were read and nothing ran against Pi. No release was run for these surfaces, `1.6.0` and `1.6.1` included. Contract tests use a harness double |
+| `agent-chat-pi` (source after 0.8.0) | `session_tree`, `session_compact`, `session_compact_failed`; `ctx.ui.setStatus` with the `Agent Chat: no live instance` text; `ctx.isIdle()` during compaction and branch summarization; `session_shutdown` followed by `session_start` for the reasons `reload`, `new`, `resume` and `fork` | `NOT RUN` | None for this package version. The `1.5.2` type declarations and sources were read and nothing ran against Pi. On `1.7.0` the footer text, the replacement commands, tree navigation and compaction ran: see the 0.9.1 row below. `1.6.0` and `1.6.1` were not run. Contract tests use a harness double |
+| `agent-chat-pi` 0.9.1 | `pi -e` load (package directory and entry file); session replacement by `/reload`, `/new`, `/resume`, `/fork` and `/clone`, end on `/quit`; interactive input; footer status text; `/name`; `/tree`; `/compact`, failed compaction, branch summarization; Plan Mode through Pi's shipped `plan-mode` example (`/plan`) and `planEntries` | `1.7.0` | Package 0.9.1 copied from a checkout of tag `v0.9.1` (`d4e8d52`; the run kept no git output); core `sessionyard` 0.9.1, as that checkout's virtual environment reported it. Not recorded: the core install and the Pi install command. Disposable service; local stub of the Messages API as the model (see [Pi 1.7.0 verification](#pi-170-verification)). Sender receipts were never marked delivered, and a `--plan` start was not seen as Plan Mode. `NOT RUN`: the published release, RPC mode, `noticeBodies: true`, `toolRoute: mcp`, a real model, package 0.9.2. |
 | `agent-chat-deepseek` 0.1.0 | DSH extension/Cordis surface: `ctx.inject`, `agent/created`, `agent/disposed`, `agent/pre-step`, `agent/inbox/inserted`/`claimed`/`discarded`, `agent/status`, `session/event` `turn/end`, `agent.steer`, `agent.inbox.remove`, `sessionTitle`, `sessionProjections` plan unit, `webServer` | `0.2.2-rc.1` | Web profile join, native inbox delivery, lease rejoin and disposal against a disposable service |
-| `agent-chat-deepseek` 0.1.0 | eligibility: `ctx.agents.get` and the session header `origin`, plus `roots()` and `isOwnedBy()` where the registry has them | `NOT RUN` on `0.2.2-rc.5` | No run. The published type declarations were compared; nothing was executed. `@deepseek-ai/dsh-agent` `0.2.2-rc.1` declares `AgentRegistry.roots()`, `AgentRegistry.isOwnedBy(id, owner)` and `CreateAgentOptions.parentAgent`. `0.2.2-rc.2` to `0.2.2-rc.5` declare none of them, and `enter(agent)` takes no owner; `get(id)` and `list()` remain. In `0.2.2-rc.5` the host's own subagent test is `session.header.origin === 'subagent'`, and the subagent child factory sets that value. The package reads which registry surface it finds and uses that header test where `roots()` and `isOwnedBy()` are both absent; a registry with only one of them refuses every agent. |
-| `agent-chat-deepseek` (source after 0.9.1) | `agent.runMaintenance` around `agent.steer`, and DSH's Plan Mode notice in `agent.inbox.nextStep` | `NOT RUN` | No run. The `0.2.2-rc.1` and `0.2.2-rc.5` sources and type declarations of `@deepseek-ai/dsh-agent` and `@deepseek-ai/dsh-agent-loop` were read |
+| `agent-chat-deepseek` 0.1.0 | eligibility: `ctx.agents.get` and the session header `origin`, plus `roots()` and `isOwnedBy()` where the registry has them | `NOT RUN` on `0.2.2-rc.5` | The header test ran on `0.2.2-rc.5` in the 0.9.1 row below (`eligibility=header-origin`; a subagent child was refused). `NOT RUN`: the `roots()` and `isOwnedBy()` path. By the published type declarations, `@deepseek-ai/dsh-agent` `0.2.2-rc.1` has `AgentRegistry.roots()`, `AgentRegistry.isOwnedBy(id, owner)` and `CreateAgentOptions.parentAgent`; `0.2.2-rc.2` to `0.2.2-rc.5` have none, and `enter(agent)` takes no owner. In `0.2.2-rc.5` the host's own subagent test is `session.header.origin === 'subagent'`; the subagent child factory sets it. |
+| `agent-chat-deepseek` 0.9.1 | DSH Web profile, Cordis plugin: `ctx.inject`, `webServer`, `agent/created` (header `origin`, `eligibility=header-origin`), `agent/disposed`, `agent/pre-step`, `agent/inbox/inserted`/`claimed`, `agent/status`, `session/event` `turn/end` and `user/message`, `agent.steer` with source `plugin:agent-chat`, `sessionProjections` plan unit | `0.2.2-rc.5` | Package and core both 0.9.1, from a source checkout of tag `v0.9.1` (`d4e8d52`; no git state read), not a release install; the DSH install command is not recorded. Join, delivery, sender receipts, rejoin after a service freeze, no rejoin after a worker kill and end, on a disposable service with a stub model and a run-owned test extension beside the package. A question held in Plan Mode was handed 73.5 and 37.0 seconds after `/plan off`, once the next Web prompt started a turn (issue #208). `NOT RUN`: leaving Plan Mode through the agent's tool and the other items in the [verification](#deepseek-harness-022-rc5-verification) |
+| `agent-chat-deepseek` 0.9.2 | `agent.runMaintenance` around `agent.steer`, `agent.cancel` with the cause `disposed` to drop a wake, and DSH's Plan Mode notice in `agent.inbox.nextStep` | `NOT RUN` | No run of 0.9.2. The 0.9.1 run on `0.2.2-rc.5` (row above) showed the Plan Mode hold that 0.9.2 changes (issue #208). The `0.2.2-rc.1` and `0.2.2-rc.5` sources and type declarations of `@deepseek-ai/dsh-agent` and `@deepseek-ai/dsh-agent-loop` were read |
 | `agent-chat-claude-code` (source after 0.8.0) | plugin hooks `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` with `asyncRewake`, `SessionEnd`; the plugin directory install (`--plugin-dir`) | `2.1.332` | Package and core both 0.8.0, from the unreleased checkout `2ab635b` after the `v0.8.0` tag; the published 0.8.0 release was not run. Join, busy delivery, idle wake, rejoin, end and Plan Mode against a disposable service, with a local stub of the Messages API as the model (see [Claude Code 2.1.332 verification](#claude-code-21332-verification)). Sender receipts, a model reply, `noticeBodies: true`, `toolRoute: mcp` and other surfaces `NOT RUN` |
-| `agent-chat-opencode` 0.8.0 | OpenCode server plugin: `{ id, setup }`, `ctx.event.subscribe`, `ctx.session.get`, `ctx.session.instructions.entry.put`/`list`/`remove`, events `session.created`, `session.execution.started`, `session.forked`, `session.deleted`, `session.compaction.started`/`ended`/`failed`; with `delivery: true` also `ctx.session.hook("experimental.idle")`, `ctx.session.synthetic` and the event `session.inbox.delivered` | `NOT RUN` | None. Contract tests on doubles of the plugin context. Surfaces read from the 2.3.2 packages; no OpenCode session has run the plugin, and the idle delivery has never run live |
+| `agent-chat-opencode` 0.8.0 | OpenCode server plugin: `{ id, setup }`, `ctx.event.subscribe`, `ctx.session.get`, `ctx.session.instructions.entry.put`/`list`/`remove`, events `session.created`, `session.execution.started`, `session.forked`, `session.deleted`, `session.compaction.started`/`ended`/`failed`; with `delivery: true` also `ctx.session.hook("experimental.idle")`, `ctx.session.synthetic` and the event `session.inbox.delivered` | `NOT RUN` | None for 0.8.0 itself. Contract tests on doubles of the plugin context. Surfaces read from the 2.3.2 packages. The 0.9.1 package ran on `2.4.2`: see the row below. Idle delivery stays `NOT RUN` |
+| `agent-chat-opencode` 0.9.1 | OpenCode server plugin: `ctx.event.subscribe`, `ctx.session.get`, `ctx.session.instructions.entry.put`/`list`/`remove`, events `session.created`, `session.execution.started`, `session.forked`, `session.deleted`, `session.compaction.started`/`ended`/`failed`; `plugins` entry | `2.4.2` | Package 0.9.1, a copy of `integrations/opencode` at tag `v0.9.1` (`d4e8d52`); published release not run. Core: that checkout's own virtual environment; version and install commands not recorded. Join, binding, lease-expiry rejoin and end ran on a disposable service with a stub Messages API as the model (see [OpenCode 2.4.2 verification](#opencode-242-verification)). Idle delivery (`delivery: true`) is `NOT RUN`: no error was forced inside the idle hook; see the section for what ran. Open: a fork carries the root's binding entry; a new session's first request can precede the join. `2.3.2`: package load, join and hook only. MCP route `NOT RUN` |
 | `agent-chat-codex` 0.8.0 | plugin hooks `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd`; app-server `thread/loaded/list`, `thread/read`, `thread/resume`, `thread/turns/list`, `thread/items/list`, and the experimental `thread/queue/add` and `thread/queue/delete` | `NOT RUN` | One app-server shape probe and one idle wake against codex-cli 0.171.0, with the library before this version (see [Tested releases](codex/README.md#tested-releases)). The wake of this version has not run live, and no hook, worker or join ran. Contract tests use hook-payload, worker and app-server doubles |
+| `agent-chat-codex` 0.9.1 | plugin hooks `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd`; the local-marketplace install (`codex plugin marketplace add`, `codex plugin add`) with `/hooks` trust; with `appServer`: `thread/loaded/list`, `thread/read`, `thread/resume`, `thread/turns/list`, `thread/items/list`, and the experimental `thread/queue/add` and `thread/queue/delete` | `0.172.0` | Source run: package 0.9.1 from a checkout of tag `v0.9.1` (`d4e8d52`; no git output kept); core from that checkout's own virtual environment, version not recorded; no `.tgz` install. Join, busy delivery, `Interrupt`, rejoin and end ran hook-only (no daemon) and with `appServer`, idle wake with `appServer` only, on a disposable service, stub Responses API as the model (see [Codex 0.172.0 verification](#codex-01720-verification)). Without `appServer` the plugin did not see Plan Mode. `NOT RUN`: a plain `codex` start, a mode switch in a running turn, `noticeBodies` or `toolRoute` with `appServer`. Other surfaces: not recorded in this row |
 
 Adding a row for a live release needs a recorded run against that exact
 release, including the install command and the observed join, delivery and
@@ -75,6 +81,54 @@ service.
 The TUI used a deterministic local model stream. Plan Mode and upstream model
 providers were outside these runs.
 
+### Pi 1.7.0 verification
+
+Pi loaded `agent-chat-pi` 0.9.1 with `pi -e <package-dir>`. The package was a `cp -a` copy of `integrations/pi` from a
+checkout of tag `v0.9.1` (`d4e8d52`; the run kept no git output). Core `sessionyard` 0.9.1 is the version that the
+checkout's virtual environment reported. Not recorded: how the core was installed, and how Pi 1.7.0 was installed
+(1.7.0 is the `package.json` version of an existing local tree). The run used Node 24.22.1, a disposable service in a
+loopback-only network namespace and a local stub of the Messages API as the model, so no real model ran. It logged no
+Pi hook event and never logged `ctx.isIdle()`. Join, end and the busy state come from database rows, footer text and
+terminal captures.
+
+- Join and delivery: the binding file had mode 0600. The footer read `stopped (type to resume)`, then `ready` after the
+  first prompt. Five questions created while the session was idle were handed 0.7 to 2.7 s after creation. One created
+  during a Bash `sleep 15` waited while the instance read `busy` and was handed 13.1 s after creation.
+- Replacement: `/reload` and `/resume` joined the original chat session; `/new`, `/fork` and `/clone` began new ones.
+  `/quit` ended the instance and removed its binding file. After `/reload` the new runtime started `stopped` and held a
+  question until the next prompt.
+- Commands: `/name` moved the heartbeat within 0.04 s. `/tree` kept the instance and started no join. A question
+  created during `/compact`, during a failed compaction and during branch summarization was handed 11.3, 51.1 and 7.6 s
+  after creation, when that work ended. The heartbeat read `busy` meanwhile. The stub answered the four summarization
+  requests of the failed compaction with HTTP 500.
+- Plan Mode: in Pi's shipped `plan-mode` example, `/plan` gave the footer `plan mode`. A question created then was
+  still unhanded 26 s later and was handed after `/plan` off. With `planEntries`, a `planning` entry held a question
+  and `executing` released it. A number or a missing field in the entry held it too (footer `paused`). A small
+  run-owned extension wrote those entries.
+- Rejoin, one observation: the service was paused for 135 s (SIGSTOP, then SIGCONT). The footer read `no live
+  instance` once the last confirmed heartbeat was 90.4 s old, and `ready` again 157.8 s after the resume. Do not read
+  157.8 s as the package's recovery time. The service was paused, not dead, so the kernel queued Pi's requests. A join
+  that Pi had given up on (`REQUEST_UNCERTAIN`) was answered late and created an instance that no worker owned. Two
+  rejoins met `BINDING_CONFLICT`, and the third joined once the lease of that instance had lapsed. The burst at the
+  resume also used up the 20 connections of the disposable database (HTTP 503 answers). A service that is down and
+  then restarted was not run.
+- Worker SIGKILL (package loaded by its entry file): the footer read `no live instance` 0.28 s later. There was no
+  rejoin in 125 s or after `/new`, as documented. The binding file stayed, and the instance row had no end 23 minutes
+  later.
+- Sender receipts: the Pi session sent a question through the CLI to a scripted peer, which handed and acked it. Two
+  receipt notices reached the stub model; the second repeated the `handed` receipt and added the `acked` one. The rows
+  were never marked delivered ([issue #210](https://github.com/mikomiel/agent-chat/issues/210)). Diagnostic runs showed that Pi 1.7.0 sends `message_start`
+  for a `triggerTurn: false` message to session listeners only, not to extension handlers, so the package's mark never
+  fires.
+- `--plan`: a Pi started with `--plan` was in Plan Mode (shipped example: footer `plan`, restricted tools). The
+  package reported `plan_mode` false from its first heartbeat, never showed `plan mode` in its footer, and handed a
+  question 0.8 s after it was created ([issue #211](https://github.com/mikomiel/agent-chat/issues/211)).
+- The 0.9.2 changelog lists a fix for both ([#214](https://github.com/mikomiel/agent-chat/issues/214)). That release was not run.
+- Not run: `pi install` and the release assets, the PyPI install of the core, RPC mode, `noticeBodies: true`,
+  `toolRoute: mcp`, `/agent-chat-off`, abort, mute, a worker that exits by itself, a receipt acked or answered by an
+  operator through the API, the `planEntries` value `planned`, a real model, package 0.9.2, and Pi releases other than
+  1.7.0 (`1.6.0` and `1.6.1` included).
+
 ### DeepSeek Harness 0.2.2-rc.1 verification
 
 Install the tested DSH release with
@@ -90,6 +144,46 @@ private DSH home, a disposable Agent Chat service and test principals.
   prompt's source metadata. The next addressed question reached its native
   inbox, emitted the claim event, and settled as `handed` on the server. This run
   used a deterministic local model stream.
+
+### DeepSeek Harness 0.2.2-rc.5 verification
+
+The run loaded package 0.9.1 and core 0.9.1 from one source checkout of tag `v0.9.1` (`d4e8d52`; the run read no git
+state), not from a release install. The core was built from that checkout with `uv sync --python 3.12`. DSH 0.2.2-rc.5
+was an existing install, so no install command is recorded. The package was a `cp -a` copy loaded through a Cordis
+`insert` row. A second, run-owned test extension loaded beside it. It wrote the launch token to a file and exported
+DSH's log records, because DSH 0.2.2-rc.5 prints nothing: `registered` and `subagent_child` were read through it. For
+one check it also gained a trigger-file poller. The service was disposable and the model a local stub of the Messages
+API, both on loopback. Prompts and `/plan` used the Web RPC.
+
+- Join and delivery: `registered` logged `eligibility=header-origin`. A Web-created root joined at once and stayed
+  `stopped` until its first prompt; a subagent child did not join (`subagent_child`). An idle agent was handed a
+  question 7.8 and 7.2 seconds after the send; one sent during a 15-second tool call waited for the turn to end and
+  was handed 0.2 seconds later.
+- Plan Mode: `/plan` held a question in three runs. In two runs it was not handed until 73.5 and 37.0 seconds after
+  `/plan off`, when the next Web prompt started a turn. In between, the heartbeat said `busy` and the stub received no
+  request. DSH's inbox held a Plan Mode notice in `nextStep`, which 0.9.1 counts as busy ([issue #208](https://github.com/mikomiel/agent-chat/issues/208)).
+  The third run could not tell that hold from the package's own Plan Mode check. The 0.9.2 changelog lists a fix for
+  this rule ([#213](https://github.com/mikomiel/agent-chat/issues/213)). That release was not run.
+- Rejoin: after a 108.5-second freeze of the service, a new instance joined 6.7 seconds after the resume, with the same
+  session ID and a new binding, which the next model request carried. The first rejoin attempt failed while the service
+  was frozen and left an orphan binding record. After SIGKILL of the worker, chat latched off 4 ms later with no
+  rejoin; its binding file and open instance stayed.
+- Receipts: the agent sent a question through the CLI, and a scripted peer (a script that used only the product's HTTP
+  API, not a second harness) handed and acked it during the running turn. Its `handed` and `acked` receipts reached the
+  stub model as two `plugin:agent-chat-receipts` notices, and both rows were marked delivered. The peer's reply was
+  handed as an ordinary delivery after the turn. Receipts that arrived while the agent was idle woke nothing; the next
+  turn showed both in one notice and marked them.
+- End: SIGTERM of DSH ended the instance within 0.1 seconds and removed its own binding file. A root that the test
+  extension created and disposed ended its instance 20 ms after `dispose()`. A Web call that disposes a root was not
+  found: `workspace/archiveSession` left the worker, the binding file and the open instance unchanged.
+- Also ran: a Web Stop (`session/cancel`) held delivery until the next prompt; with no config the package stayed
+  inert; `noticeBodies: true` with `toolRoute` `mcp-with-cli-fallback` gave the announcement of the MCP bind line with
+  the CLI fallback, and a delivered notice carried its body frame. No MCP server existed, so the MCP route was not
+  driven.
+
+These surfaces were not run: leaving Plan Mode through the agent's own tool, a Web call that disposes a root, a rejoin
+after `STALE_INSTANCE`, `--receipts` on `message` and `reply`, a muted session holding receipts, and a staged notice
+dropped after 5 seconds.
 
 ### Claude Code 2.1.332 verification
 
@@ -156,9 +250,104 @@ a killed worker leaves behind ([issue #192](https://github.com/mikomiel/agent-ch
 and the one-prompt delay in announcing the binding after a receiver restart
 ([issue #193](https://github.com/mikomiel/agent-chat/issues/193)).
 
+### OpenCode 2.4.2 verification
+
+The run loaded package 0.9.1, a copy of `integrations/opencode` that matched source `d4e8d52` (tag `v0.9.1`; the commit
+was read from the checkout's HEAD file, and no git command ran), through a `plugins` entry. It ran `opencode serve` on
+loopback against a disposable service and a stub of the Messages API, with `delivery: true` unless noted. The core ran
+from that checkout's own virtual environment. Not recorded: the core version, how the core was installed, and how
+OpenCode 2.4.2 and 2.3.2 were installed (both were existing release directories).
+
+Idle delivery stays `NOT RUN` in the matrix. The checks that the [package README](opencode/README.md#tested-releases)
+requires include a forced error inside the idle hook, and none was forced. They also name a `2.3.2` server, on which
+only the hook firing and the hook's latency ran; the other checks, but for the forced error, ran on `2.4.2`. The
+idle-hook observations below are partial evidence, not a verification.
+
+- Join and end: the binding file had mode 0600 in a 0700 state directory. A child and a fork did not join. Deletion and
+  SIGTERM ended the instance and left no worker.
+- Idle hook (partial): a question sent during a turn was claimed 0.056 to 0.204 s after the stub's reply (17 claims on
+  2.4.2; the hook's return is not time-stamped) and settled `handed`; the next request carried the notice. An idle
+  session, a plan-agent turn and an interrupt got no claim until the next turn ended (Plan Mode: after switching to the
+  build agent).
+- Hook hang (partial): three SIGSTOP runs did not fail the turn. It ended 0.015 s after the reply when the hook returned
+  at once, and 1.518 s (worker stopped after a tick) and 1.527 s (service stopped after a tick) after it, so the hook
+  held the end of the turn for its 1.5 s budget. Nothing was claimed while stopped, and the question was delivered at the
+  next turn. No hook error was observed.
+- Rejoin: a killed worker was not rejoined within 105 s or after two later turns, as documented. It left its binding
+  file, and the instance row stayed open until the service ended it at the next registration of that session (comment
+  on [issue #192](https://github.com/mikomiel/agent-chat/issues/192)). After a 112 s freeze of the service, a new instance joined the same session 3.0 s
+  after the old one ended. What triggered that rejoin is not shown.
+- Open: a new session's first request can precede the join and carry no binding: in all 7 fresh server starts (4 on
+  2.4.2, 3 on 2.3.2) and in two sessions on a running 2.4.2 server (joins 65 and 100 ms after the request). After the
+  SIGKILL and restart of the server, the first request carried the stored binding of the dead instance. Every session
+  was created through the HTTP API, so the TUI route is untested ([issue #217](https://github.com/mikomiel/agent-chat/issues/217)). A fork carried the root's
+  binding entry in its first request (2.4.2), and the `session.forked` event carried the root's binding text (2.3.2)
+  ([issue #216](https://github.com/mikomiel/agent-chat/issues/216)).
+- Also ran on 2.4.2: inert load (no config, delegated child), `delivery` absent (no claim), the continuation cap of 3
+  per execution, a binding entry deleted by hand through the HTTP API and restored 0.02 to 0.03 s after a compact call
+  and 4.39 s later at the next tick (no compaction dropped it), a second location (no delivery, as documented), server
+  SIGKILL and restart, and the `mcp-with-cli-fallback` texts.
+- 2.3.2 ran the package's load, join and hook delivery only, plus a direct check of the host's `session.synthetic`
+  (admission without waking an idle session), which is host behaviour, not the package's. Not run: the MCP route, an
+  error thrown inside the hook, the 22 s no-answer rejoin, an entry that cannot be restored, a stream gap, a TUI attached
+  before the first prompt, and the install from the release assets.
+
+### Codex 0.172.0 verification
+
+The plugin came from a checkout of tag `v0.9.1` (`d4e8d52`; no git output was kept). The package was a `cp -a` copy of
+its `integrations/codex`, installed from a local marketplace with `codex plugin marketplace add <dir>` and
+`codex plugin add agent-chat@<name>`. At the review dialog the run chose "Continue without trusting", then trusted the
+hooks with `t` in `/hooks`. The core ran from that checkout's own virtual environment; its version was not recorded.
+The published 0.9.1 `.tgz` was not installed by this run. The model was a local stub of the Responses API.
+
+Hook-only means `codex --no-daemon` with `daemon_auto_start = false` in the profile (the default is true on 0.172.0).
+The other set-up ran with `appServer`. A plain `codex` start, and `--no-daemon` alone, were not run. The first hook-only
+session began before the hooks were trusted and joined from `UserPromptSubmit`. A run-owned probe hook logged every
+hook payload. A host-level managed hook layer ran beside the plugin's hooks, unexamined.
+
+- Both set-ups: `SessionStart` at the first prompt of a fresh start started the receiver and worker and joined the
+  instance. Questions sent 3, 8 and 13 s into a 15 s tool call were handed by `PostToolUse` about 12, 7 and 2 s after
+  the send. Esc fired `Interrupt`, and delivery waited for the next prompt. Idle: hook-only waited 63 s for the next
+  prompt; with `appServer`, queued turns handed three questions in 1.1 to 7.7 s.
+- Hook-only commands: `/new` and `/fork` fired no hook at the command; `/compact` fired only the probe's `PreCompact`
+  and `PostCompact`. The next prompt's `SessionStart` had source `startup`, `fork` or `compact`. `/new` and `/fork`
+  started a new instance, and `/compact` announced the same binding again. `/resume` of a thread that the process still
+  held fired no hook, and the running instance continued. `codex exec` without `appServer` joined, and with
+  `AGENT_CHAT_DELEGATED_CHILD=1` it stayed silent.
+- Trust and config, hook-only: the plugin's hooks did not run before trust. A changed `hook.js` asked for a new review
+  and ran nothing until trusted; restoring the file removed the dialog. With no config the plugin was inert.
+  `noticeBodies: true` and `toolRoute: mcp-with-cli-fallback` ran with no MCP server configured: a notice carried its
+  body in a frame, and the fallback binding was 346 bytes longer than the CLI one.
+- Receipts: a shell tool call ran `agent_chat.cli send --receipts`, and a scripted peer (not a harness session) handed
+  and acked the question. The notice did not reach the model in the turn of the send. Hook-only, it did not reach the
+  next short turn or a turn with one 15 s tool call either (no receiver log, so the reason is not shown). In both
+  set-ups it reached the model at the first `PostToolUse` of a later turn with five quick tool calls (a 638-byte
+  developer message), and the rows were marked delivered.
+- Approval: with `appServer` (`-s workspace-write -a on-request`), a command approval left pending for 92 s held
+  delivery (the instance read `busy`) until it was answered. The question was handed 0.16 s after the next
+  `PostToolUse`.
+- Plan Mode: no hook payload carried `permission_mode` `plan` (0 of 260 payloads with the field; values
+  `bypassPermissions` and `default`). Three prompts were sent in Plan Mode, two profiles, six payloads. Hook-only, a
+  question sent while idle in Plan Mode was handed at the next prompt, as outside Plan Mode, so delivery was not held
+  ([issue #218](https://github.com/mikomiel/agent-chat/issues/218)). The first hook-only session stayed in Plan Mode for about 13 minutes, from `/plan` to
+  Shift+Tab, and its 19 payloads in that time read `bypassPermissions`. Its `Interrupt` and rejoin runs ran inside that
+  session. With `appServer`, a question was neither handed nor woken while Plan Mode was on, and the held questions
+  were handed after the next heartbeat, about 25 s after Shift+Tab.
+- Rejoin: a killed worker was not replaced, and its instance row stayed live with a frozen heartbeat. A killed receiver
+  was restarted by the next prompt. After a service pause past the lease (131.7 s hook-only, 125.9 s with `appServer`),
+  queued joins became unowned rows, and chat recovered 90 to 117 s after the resume without manual action
+  ([issue #220](https://github.com/mikomiel/agent-chat/issues/220)).
+- End: an instance ended within 120 ms of its `SessionEnd`, after a hook-only `/quit` or an app-server stop. The old
+  thread of a hook-only `/new` got its `SessionEnd` 60 s later. A hook-only TUI that was killed ended its instance 182.7
+  s after its last hook contact. With `appServer`, a killed TUI ended nothing in about 200 s, and an idle question woke
+  the thread with no client attached ([issue #219](https://github.com/mikomiel/agent-chat/issues/219)).
+
+These surfaces were not run: a plain `codex` start, a mode switch in a running turn (the TUI refused it), a mode read
+or a wake during a pending approval, `appServer` with `codex exec`, `noticeBodies` or `toolRoute` with `appServer`,
+`toolRoute: mcp` and any real MCP server, `/clear`, SIGKILL of the app-server, and the `.tgz` install.
+
 CI runs the contract suites with harness doubles. [Issue #41](https://github.com/mikomiel/agent-chat/issues/41)
-tracks live-harness CI and the Codex live run. Claude Code has one recorded live
-run, above.
+tracks live-harness CI. Live runs are recorded above for Claude Code, Pi, DeepSeek Harness, OpenCode and Codex.
 
 ## Lifecycle transitions
 
@@ -519,15 +708,18 @@ a rejoin, has the sentence again, unless its notice needs the room.
 
 Limits that remain:
 
-- No live run has shown a receipt reach a model. The [compatibility table](#compatibility) records no run of receipts: the
-  live runs it lists did not exercise them, and its `NOT RUN` rows stay `NOT RUN`. A live run on Pi 1.7.0 showed that the
-  first `pi` confirmation, a `message_start` with the message's own `details` object, never came: Pi emits no extension
-  event for a `triggerTurn: false` message, so `pi` showed the same receipts again in each later turn and never marked
-  them ([issue #210](https://github.com/mikomiel/agent-chat/issues/210)). `pi` now confirms from the session tree. That
-  follows the Pi 1.7.0 source and has run only against a harness double. The `deepseek`
-  confirmation follows the DSH `0.2.2-rc.1` and `0.2.2-rc.5` sources. The hook receipts of `claude-code` and `codex` are
-  the hook protocol's own, and one test each drives them through the real hook command, receiver and socket with a
-  worker double.
+- No live run has shown a receipt reach a real model. The [compatibility table](#compatibility) records receipts in
+  three live runs, each with a local stub as the model, and its `NOT RUN` rows stay `NOT RUN`. On Pi 1.7.0
+  the first `pi` confirmation, a `message_start` with the message's own `details` object, never came: Pi emits no
+  extension event for a `triggerTurn: false` message, so `pi` showed the same receipts again in each later turn and
+  never marked them ([issue #210](https://github.com/mikomiel/agent-chat/issues/210)). `pi` now confirms from the
+  session tree. That follows the Pi 1.7.0 source and has run only against a harness double. On DSH `0.2.2-rc.5`,
+  `deepseek` showed both receipts to the stub model and marked both rows delivered; the confirmation follows the DSH
+  `0.2.2-rc.1` and `0.2.2-rc.5` sources. On Codex 0.172.0, `codex` did the same at the first `PostToolUse` of a later
+  turn, in both set-ups; hook-only it showed nothing in the next short turn or in a turn with one 15-second tool call,
+  and the reason is not shown. The `claude-code` run did not exercise receipts. The hook receipts of `claude-code` and
+  `codex` are the hook protocol's own, and one test each drives them through the real hook command, receiver and socket
+  with a worker double.
 - A core whose worker does not list `receipts-cancel` in its join reply is sent no receipts request, so it shows none and
   chat is what it was. Install the core and the package from the same release to get receipts, as
   [Install a pinned release](#install-a-pinned-release) says. The server needs two routes as well: the feed route and
@@ -803,7 +995,7 @@ marketplace manifest, so use a release after `v0.9.0`.
 | Pi | `agent-chat-pi-<version>.tgz` | `pi install <absolute-extracted-dir>`. Pi loads a local path in place, without copying it. |
 | DeepSeek Harness | `agent-chat-deepseek-<version>.tgz` | Set the `name` of the Cordis `insert` row to `<absolute-extracted-dir>/extensions/agent-chat.js`. See the [package README](deepseek/README.md#install). |
 | OpenCode | `agent-chat-opencode-<version>.tgz` | Put `<absolute-extracted-dir>` in `plugins` in a global `opencode.jsonc`. See the [package README](opencode/README.md#install). |
-| Codex | `agent-chat-codex-<version>.tgz` | Point the local marketplace entry at `<absolute-extracted-dir>`, enable the plugin and trust its hooks. The install flow has not been run. See the [package README](codex/README.md#install). |
+| Codex | `agent-chat-codex-<version>.tgz` | Point the local marketplace entry at `<absolute-extracted-dir>`, enable the plugin and trust its hooks. The `.tgz` install has not been run; a source run on Codex 0.172.0 installed a copy of the package directory from a local marketplace. See the [package README](codex/README.md#install). |
 
 Claude Code installs by tag through the repository's `.claude-plugin/marketplace.json`.
 `claude plugin marketplace add owner/repo#<ref>` pins the catalog to a ref, so

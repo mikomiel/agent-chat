@@ -724,7 +724,7 @@ In one instance, a heartbeat and a delivery poll MUST take turns, whether the wo
 - **AND** no binding is published
 
 ### Requirement: Compaction and tree navigation keep the `pi` binding
-Tree navigation and compaction MUST keep the `pi` binding and MUST NOT join again. While Pi is not idle, in a compaction or a tree summary, the package MUST report `busy` and claim nothing. `session_tree`, `session_compact` and `session_compact_failed` MUST make it read the state at once, with the context that the event carries.
+Tree navigation and compaction MUST keep the `pi` binding and MUST NOT join again. While Pi is not idle, in a compaction or a tree summary, the package MUST report `busy`, or `unknown` while the Plan Mode state is not known, and claim nothing. `session_tree`, `session_compact` and `session_compact_failed` MUST make it read the state at once, with the context that the event carries.
 
 #### Scenario: A compaction runs
 - **WHEN** a compaction or a tree summary runs while a message is pending
