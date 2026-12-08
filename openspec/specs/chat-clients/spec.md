@@ -448,8 +448,8 @@ The process that owns a `<boot_id>.json` record MUST hold a shared lock on it fr
 
 #### Scenario: Locks fail
 - **WHEN** the file system fails the lock call, as one without `flock` does
-- **THEN** the first join of a boot works and its secret holds no lock, and a retry of that boot is refused with the error of the lock call
-- **AND** a sweep removes nothing, and neither does the owner's own removal, so the record stays until it is removed by hand
+- **THEN** every join of that boot fails with the error of the lock call, and no join holds a record that nobody locks
+- **AND** a sweep that can lock removes the record that the failed join began once it is old
 
 ### Requirement: A join adopts a saved record only under a lock
 A join that finds a saved record MUST refuse a file that is not a regular file before it waits for any lock, MUST hold a shared lock on the record while it checks it and marks it live, MUST mark it only when it accepts it, and MUST fail when the lock or the mark fails.

@@ -6,7 +6,7 @@ That lock is the liveness of the record. A sweep removes a file only under an ex
 while an owner of this release holds the record, so the age of a file decides only about a record that nobody holds.
 A process of an earlier release takes no lock, so for its record the mtime that it refreshes at every heartbeat stays
 the only liveness. A sweep of an earlier release reads only the mtime of every record, a record of this release too. A
-file system without locks gives none: there the sweep of this release removes nothing.
+file system without locks gives none: there no join works, and the sweep of this release removes nothing.
 """
 
 import fcntl
@@ -38,8 +38,8 @@ class InstanceSecret:
     token: str = field(repr=False)
     server_origin: str
     # The shared lock of the process that owns the record, kept until `discard_instance` or `release_instance` closes
-    # it. None for a secret from `read_instance`, and for a record that was created where locks fail. A file object
-    # and not a bare number: closing it again cannot close a descriptor that something else has opened since.
+    # it. None for a secret from `read_instance`. A file object and not a bare number: closing it again cannot close a
+    # descriptor that something else has opened since.
     lock: io.FileIO | None = field(default=None, repr=False, compare=False)
 
 
@@ -53,6 +53,9 @@ def _directory(directory: Path) -> int:
         os.close(fd)
         raise
     return fd
+
+
+_CREATE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC  # a new record, never a link
 
 
 def _open(directory_fd: int, name: str) -> int:
@@ -185,32 +188,26 @@ def _adopt(directory_fd: int, name: str, native_session_id: str, server_origin: 
             owner.close()
 
 
-def _create(fd: int, secret: InstanceSecret, directory_fd: int, name: str) -> InstanceSecret | None:
-    """Write the record into the new file behind `fd`, which this owns, and hold it shared from before its first byte.
+def _create(directory_fd: int, name: str, secret: InstanceSecret) -> InstanceSecret | None:
+    """Create the record, and hold it shared from before its first byte; FileExistsError if it exists.
 
     A sweep can open the new file before this locks it, and then holds it exclusively for one check of its age, so the
     lock waits for it, as an adoption does. A creation that stalls before its lock can let the file age out, and the
     sweep then removes it: as an adoption does, this returns None when the name no longer refers to the locked file,
-    and the caller creates it again. A lock call that fails does not fail the join: the first join on a file system
-    without locks must work. The secret then holds no lock. The worker's
-    alarm is no such failure and ends the call. Any failure gives the descriptor up and leaves the file as it is: an
-    empty or partial file fails closed for a retry, which does not overwrite it, and the sweep removes it once it is
-    old.
+    and the caller creates it again. A lock that fails fails the join, the worker's alarm included: a record that
+    nobody holds is one that a sweep may remove. Any failure leaves the file as it is: an empty or partial file fails
+    closed for a retry, which does not overwrite it, and the sweep removes it once it is old.
+
+    The descriptor has one owner from its open, as in an adoption: any failure before the secret is built closes it.
     """
-    owner = io.FileIO(fd, "w")  # the one owner of the descriptor from here, so no path closes it twice
+    owner = io.FileIO(name, "x", opener=lambda path, _flags: os.open(path, _CREATE_FLAGS, 0o600, dir_fd=directory_fd))
+    created = None
     try:
+        fd = owner.fileno()
         os.fchmod(fd, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_SH)
-        except TimeoutError:
-            raise
-        except OSError:
-            locked = False
-        else:
-            locked = True
-            if not _names(directory_fd, name, os.fstat(fd)):
-                owner.close()
-                return None
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        if not _names(directory_fd, name, os.fstat(fd)):
+            return None
         with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as stream:
             json.dump(
                 {
@@ -223,13 +220,11 @@ def _create(fd: int, secret: InstanceSecret, directory_fd: int, name: str) -> In
             )
             stream.flush()
             os.fsync(fd)
-        if locked:
-            return replace(secret, lock=owner)
-    except BaseException:
-        owner.close()
-        raise
-    owner.close()
-    return secret
+        created = replace(secret, lock=owner)
+        return created
+    finally:
+        if created is None:
+            owner.close()
 
 
 def prepare_instance(directory: Path, native_session_id: str, boot_id: UUID, *, server_origin: str) -> InstanceSecret:
@@ -240,7 +235,7 @@ def prepare_instance(directory: Path, native_session_id: str, boot_id: UUID, *, 
 
     The secret holds a shared lock on its record until `discard_instance` or `release_instance`. A record that this
     creates is locked before its first byte. A retry that adopts the saved record locks it, checks it and marks it
-    live. Where locks fail, a created record has no lock and a retry is refused.
+    live. A lock that fails fails the join: a file system without locks is not supported.
     """
     validate_origin(server_origin)
     token = secrets.token_hex(32)
@@ -249,22 +244,15 @@ def prepare_instance(directory: Path, native_session_id: str, boot_id: UUID, *, 
     )
     name = f"{registration.boot_id}.json"
     directory_fd = _directory(directory)
+    record = InstanceSecret(native_session_id, registration.boot_id, token, server_origin)
     secret = None
     try:
         try:
             for _ in range(ADOPT_TRIES):
                 try:
-                    fd = os.open(
-                        name,
-                        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                        0o600,
-                        dir_fd=directory_fd,
-                    )
+                    secret = _create(directory_fd, name, record)
                 except FileExistsError:
                     secret = _adopt(directory_fd, name, native_session_id, server_origin)
-                else:
-                    record = InstanceSecret(native_session_id, registration.boot_id, token, server_origin)
-                    secret = _create(fd, record, directory_fd, name)
                 if secret is None:
                     continue  # a sweep removed it meanwhile: create it again
                 os.fsync(directory_fd)
@@ -294,9 +282,9 @@ def release_instance(secret: InstanceSecret) -> None:
 def _may_remove(directory_fd: int, name: str, lock: io.FileIO | None) -> bool:
     """Whether the owner of a record may remove it now: it holds the record alone, and the name still refers to it.
 
-    Only an exclusive lock proves the first. Without one the record stays: no lock (creation could not take one, and a
-    retry may have locked it since), another holder (a retry of this boot), or a lock call that fails (an exclusive
-    lock on a read-only descriptor fails on some network file systems, while a shared one works), the alarm included.
+    Only an exclusive lock proves the first. Without one the record stays: no lock (a secret that `read_instance`
+    returned), another holder (a retry of this boot), or a lock call that fails (an exclusive lock on a read-only
+    descriptor fails on some network file systems, while a shared one works), the alarm included.
     """
     if lock is None:
         return False

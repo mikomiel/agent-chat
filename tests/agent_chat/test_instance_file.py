@@ -827,9 +827,8 @@ def test_a_child_process_inherits_no_lock(tmp_path, how):
     [OSError(errno.ENOLCK, "no memory for a lock"), OSError(errno.EOPNOTSUPP, "not supported")],
     ids=["ENOLCK", "EOPNOTSUPP"],
 )
-def test_a_record_created_where_locks_fail_still_joins_without_a_lock_and_stays_after_its_discard(
-    tmp_path, monkeypatch, error
-):
+def test_a_creation_whose_lock_fails_fails_the_join_and_keeps_no_descriptor(tmp_path, monkeypatch, error):
+    """Fails on 4b061ef: a creation whose lock failed joined without one, so a sweep could remove its record."""
     boot, before = uuid4(), _descriptors(tmp_path)
     path = tmp_path / f"{boot}.json"
 
@@ -838,16 +837,13 @@ def test_a_record_created_where_locks_fail_still_joins_without_a_lock_and_stays_
 
     with monkeypatch.context() as patch:
         patch.setattr(fcntl, "flock", fail)
-        secret = prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
-        assert secret.lock is None and _descriptors(tmp_path) == before
-        assert instance_file.read_instance(path) == secret  # the record is complete
+        with pytest.raises(OSError) as refused:
+            prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
+        assert refused.value is error and _descriptors(tmp_path) == before
         with pytest.raises(OSError) as refused:  # a retry of the same boot cannot take it over without a lock
             prepare_instance(tmp_path, "native", boot, server_origin=ORIGIN)
-        assert refused.value is error and path.exists()
-        _age(path, 2 * instance_file.SWEEP_STALE_SECONDS)
-        assert instance_file.sweep_stale(tmp_path, uuid4()) == 0 and path.exists()  # and no sweep removes anything
-        instance_file.discard_instance(tmp_path, secret)
-    assert path.exists()  # no lock proves that nobody else holds it
+        assert refused.value is error and _descriptors(tmp_path) == before
+    assert path.read_bytes() == b""  # an empty record fails closed and the sweep removes it once it is old
 
 
 def test_a_creation_that_meets_a_sweeps_lock_waits_for_it_and_holds_the_record(tmp_path, monkeypatch):

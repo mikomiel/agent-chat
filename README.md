@@ -204,13 +204,10 @@ record for the sweep. A process of an earlier release holds no lock and its
 sweep takes none. In a directory that releases share, the heartbeat's touch is
 then the only protection of a record against the sweep of the other release: of
 an earlier owner's record against this sweep, and of this release's record
-against the earlier sweep. Where `flock` fails, for example on a file system
-without it, the first join of a boot works without protection, a retry of that
-boot is refused, and neither the sweep nor the worker's end removes the record:
-such records stay until they are removed by hand. Where it fails only at the
-join, as `ENOLCK` does when the kernel lacks memory for a lock, the record
-holds no lock, and a later sweep that can lock removes it once its owner has
-not refreshed it for an hour. An IP-literal origin
+against the earlier sweep. A join needs `flock` (a known limit): where it
+fails, on a file system without it or with `ENOLCK` when the kernel lacks
+memory for a lock, the join fails closed, and a sweep that can lock removes
+the record it began once that record is an hour old. An IP-literal origin
 is not resolved. Every
 later request of that
 binding connects only to the addresses found at join, in the resolver's order,
