@@ -260,6 +260,29 @@ def test_a_writer_replaces_only_its_own_origins_samples(monkeypatch):
     assert [sample.server_ms for sample in taken] == [5]
 
 
+@pytest.mark.parametrize("known", [False, True], ids=["new origin", "known origin"])
+def test_a_write_that_two_published_updates_overtook_stores_nothing_and_erases_neither(monkeypatch, known):
+    """Writer A has read the origin's samples when writer B publishes two more: A's older result replaces neither."""
+    origin = "http://127.0.0.1:8080"
+    if known:
+        client_module._record_sample(origin, "5", 0.0, 1.0)
+    real = ClockSample
+
+    def paused(*args: Any) -> ClockSample:
+        # A has read its samples and builds its new one; B runs now, with the real class, and publishes twice.
+        monkeypatch.setattr(client_module, "ClockSample", real)
+        client_module._record_sample(origin, "6", 2.0, 3.5)
+        client_module._record_sample(origin, "7", 4.0, 6.0)
+        return real(*args)
+
+    monkeypatch.setattr(client_module, "ClockSample", paused)
+    client_module._record_sample(origin, "8", 7.0, 9.5)  # writer A: older than B's two when it assigns
+    published = [5, 6, 7] if known else [6, 7]
+    assert [sample.server_ms for sample in client_module._clock_samples[origin]] == published
+    client_module._record_sample(origin, "9", 10.0, 13.0)  # the next write starts from B's samples and records
+    assert [sample.server_ms for sample in client_module._clock_samples[origin]] == [*published, 9]
+
+
 def test_an_exception_inside_a_write_leaves_every_entry_whole_and_the_next_write_records(monkeypatch):
     """A signal handler's exception, such as the worker's receipts cancel, can raise inside a write."""
     origin = "http://127.0.0.1:8080"
@@ -679,9 +702,20 @@ class _Parent:
         return json.loads(line)
 
 
+#: The worker with an alarm of `seconds` for each request instead of its 20, so that the alarm ends a claim before
+#: the client's own 3-second read timeout does.
+SHORT_ALARM_WORKER = (
+    "import agent_chat.instance_worker as worker; worker.REQUEST_SECONDS = {seconds}; raise SystemExit(worker.main())"
+)
+
+
+@pytest.mark.parametrize("alarm", [None, 2], ids=["the read timeout ends the wait", "the alarm ends the wait"])
 def test_a_claim_a_proxy_forwards_after_the_worker_gave_it_up_records_nothing_and_the_messages_are_offered_again(
-    process_api, proxy, credentials, send, db, tmp_path
+    process_api, proxy, credentials, send, db, tmp_path, alarm
 ):
+    command = [sys.executable, "-m", "agent_chat.instance_worker"]
+    if alarm is not None:
+        command = [sys.executable, "-c", SHORT_ALARM_WORKER.format(seconds=alarm)]
     directory = tmp_path / "binding"
     directory.mkdir(mode=0o700)
     join = {
@@ -689,8 +723,7 @@ def test_a_claim_a_proxy_forwards_after_the_worker_gave_it_up_records_nothing_an
         "boot_id": str(uuid4()), "server_origin": proxy.origin, "host_token": credentials.agent, "harness": "pi",
     }
     with subprocess.Popen(
-        [sys.executable, "-m", "agent_chat.instance_worker"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
     ) as process:
         try:
             parent = _Parent(process)
@@ -702,6 +735,7 @@ def test_a_claim_a_proxy_forwards_after_the_worker_gave_it_up_records_nothing_an
             assert parent.ask({"op": "pending"})["result"] == {"messages": [message]}
             # The proxy holds the claim, the worker gives it up as uncertain and asks to end the binding.
             answer = parent.ask({"op": "claim", "key": str(uuid4()), "messages": [message]})
+            gave_up = now_ms()  # the service shares this clock; the worker had stopped waiting before its answer came
             assert answer.get("error") == {"code": "REQUEST_UNCERTAIN"}, answer
             assert proxy.end_arrived.wait(30)
             # The binding is still live when the proxy forwards the claim.
@@ -716,6 +750,8 @@ def test_a_claim_a_proxy_forwards_after_the_worker_gave_it_up_records_nothing_an
             for held in proxy.claims:
                 assert (held.status, held.data["error"]["code"]) == (503, "DATABASE_UNAVAILABLE")
                 assert EXPIRES_HEADER.lower() in {name.lower() for name in held.headers}
+                (expiry,) = [value for name, value in held.headers.items() if name.lower() == EXPIRES_HEADER.lower()]
+                assert epoch_ms(expiry) <= gave_up  # no expiry after the moment the worker stopped waiting (#177)
             assert offered(process_api, token) == ([message], False)
             proxy.release_end.set()
             process.wait(timeout=30)

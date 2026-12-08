@@ -349,10 +349,14 @@ class ClockSample:
 #: The clock samples of each server origin, kept for the whole process: every request makes a new `Client`. Only
 #: `_record_sample` writes it, and only by one assignment of its own origin's tuple, so no lock is taken: no request
 #: waits on another's bookkeeping, a signal's exception cannot leave a lock held, and no write changes or removes
-#: another origin's samples. Two writers of one origin at once can drop one of their new samples, never a kept one. A
-#: reader takes an origin's tuple once. Only the first `MAX_ORIGINS` origins get samples; writers of new origins at
-#: one instant can each add one past the cap. A claim to any later origin carries no expiry and has only the server's
-#: own budget: a loss of protection, not only of precision.
+#: another origin's samples. A write assigns only if its origin still holds the tuple that the write started from;
+#: otherwise another writer published meanwhile, and the write stores nothing. Two writers of one origin at once can
+#: therefore drop the new sample of the one that was overtaken, and the other's samples stay. The check and the
+#: assignment are two steps, not one atomic step: a write overtaken between them still replaces what was published in
+#: that short gap, which does not include the build of the new tuple. A reader takes an origin's tuple once. Only the
+#: first `MAX_ORIGINS` origins get samples; writers of new origins at one instant can each add one past the cap. A
+#: claim to any later origin carries no expiry and has only the server's own budget: a loss of protection, not only
+#: of precision.
 _clock_samples: dict[str, tuple[ClockSample, ...]] = {}
 
 
@@ -373,7 +377,8 @@ def _record_sample(origin: str, header: str | None, sent: float, received: float
       oldest to the newest, so the cap drops the shortest one first. That is safe, because every sample's estimate is
       at or before the server's clock; the estimate then comes from another sample, and can move either way.
 
-    A new origin gets no sample once `MAX_ORIGINS` origins have samples. See `_clock_samples` for why no lock is taken.
+    A new origin gets no sample once `MAX_ORIGINS` origins have samples. A write that another writer of the origin
+    overtook stores nothing. See `_clock_samples` for why no lock is taken.
     """
     if header is None:
         return
@@ -383,7 +388,8 @@ def _record_sample(origin: str, header: str | None, sent: float, received: float
         return
     if origin not in _clock_samples and len(_clock_samples) >= MAX_ORIGINS:
         return
-    fresh = (sample for sample in _clock_samples.get(origin, ()) if received - sample.received <= SAMPLE_SECONDS)
+    started_from = _clock_samples.get(origin)
+    fresh = (sample for sample in started_from or () if received - sample.received <= SAMPLE_SECONDS)
     # This origin's samples from the newest to the oldest. A tie in `received` goes to the shorter round trip.
     newest_first = sorted(
         (*fresh, ClockSample(server_ms, sent, received)),
@@ -397,7 +403,11 @@ def _record_sample(origin: str, header: str | None, sent: float, received: float
         if trip < shortest:
             stays.append(sample)
             shortest = trip
-    _clock_samples[origin] = tuple(reversed(stays[:MAX_SAMPLES]))
+    kept = tuple(reversed(stays[:MAX_SAMPLES]))
+    # Another writer of this origin published while this one built `kept` from the samples it started from: `kept`
+    # would erase what that writer published, so it is not stored.
+    if _clock_samples.get(origin) is started_from:
+        _clock_samples[origin] = kept
 
 
 def server_time_at(origin: str, moment: float) -> int | None:

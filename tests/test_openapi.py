@@ -1,10 +1,11 @@
 """Checks for the filtered client/agent OpenAPI contract."""
 
 import json
+import re
 from pathlib import Path
 
 from agent_chat.openapi import build_openapi
-from agent_chat.protocol import EXPIRES_HEADER, SERVER_TIME_HEADER
+from agent_chat.protocol import EXPIRES_HEADER, MAX_EPOCH_MS, SERVER_TIME_HEADER, epoch_ms
 
 
 def test_openapi_is_filtered_to_client_and_agent_paths():
@@ -64,7 +65,9 @@ def test_every_response_of_every_operation_declares_the_server_time_header():
     header = spec["components"]["headers"][SERVER_TIME_HEADER]
     claim = spec["paths"]["/v1/instance/deliveries/claim"]["post"]
     (expiry,) = [parameter for parameter in claim["parameters"] if parameter["name"] == EXPIRES_HEADER]
-    assert header["schema"] == expiry["schema"] == {"type": "string", "pattern": "^[0-9]{1,16}$"}
+    # One constraint for both. What it admits is pinned against the parser, below.
+    assert header["schema"] == expiry["schema"]
+    assert header["schema"]["type"] == "string"
     reference = {"$ref": f"#/components/headers/{SERVER_TIME_HEADER}"}
     seen = set()
     for path, item in spec["paths"].items():
@@ -75,6 +78,42 @@ def test_every_response_of_every_operation_declares_the_server_time_header():
     # Not vacuous: success and error responses, and the event stream's own success response, were all visited.
     assert {status for _, _, status in seen} >= {"200", "401", "422", "503", "default"}
     assert ("get", "/v1/events", "200") in seen
+
+
+def _parser_accepts(value: str) -> bool:
+    try:
+        epoch_ms(value)
+    except ValueError:
+        return False
+    return True
+
+
+def test_the_pattern_of_the_epoch_milliseconds_admits_exactly_what_the_parser_accepts():
+    """A client reads the schema and the service parses with `epoch_ms`: both draw the line at the same value.
+
+    The pattern is matched whole, as a JSON Schema engine matches it with the anchors it carries, so a trailing newline
+    does not pass. The cases are the values around the maximum; the maximum with each digit changed to every other and
+    the rest filled with 0 or 9, which reaches the edge of every alternative; and the shapes that `epoch_ms` refuses.
+    """
+    pattern = build_openapi()["components"]["headers"][SERVER_TIME_HEADER]["schema"]["pattern"]
+    maximum = str(MAX_EPOCH_MS)
+    assert maximum == "9007199254740991"  # 2**53 - 1, the largest integer that a JavaScript number holds exactly
+    cases = {str(MAX_EPOCH_MS + offset) for offset in range(-12, 13)}
+    for position in range(len(maximum)):
+        for digit in "0123456789":
+            for fill in "09":
+                cases.add(maximum[:position] + digit + fill * (len(maximum) - position - 1))
+    cases |= {
+        "", "0", "7", "1700000000000", "0001700000000000", "999999999999999", "9999999999999999", "10000000000000000",
+        "-1", "+5", " 5", "5\n", "1_0", "1e3", "1.5", "0x10", "12, 13", "١٢",
+    }
+    for value in sorted(cases):
+        assert (re.fullmatch(pattern, value) is not None) == _parser_accepts(value), value
+    # Not vacuous: the largest value is admitted, and the first one above it is not.
+    assert re.fullmatch(pattern, maximum) is not None and _parser_accepts(maximum)
+    first_refused = str(MAX_EPOCH_MS + 1)
+    assert first_refused == "9007199254740992"
+    assert re.fullmatch(pattern, first_refused) is None and not _parser_accepts(first_refused)
 
 
 def test_static_openapi_snapshot_is_current():

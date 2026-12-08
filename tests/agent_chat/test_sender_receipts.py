@@ -986,19 +986,6 @@ def test_a_delivered_mark_breaks_an_expiry_tie_by_message_id(db, database, actor
 DELIVERED_ROUTES = ("/v1/instance/receipts/delivered", "/v1/instance/receipts/feed/delivered")
 
 
-def test_both_delivered_routes_are_one_handler():
-    from agent_chat.api import create_app
-
-    app = create_app("postgresql://unused", enabled=True)
-    endpoints = [
-        getattr(route, "endpoint")
-        for path in DELIVERED_ROUTES
-        for route in app.routes
-        if getattr(route, "path", None) == path and "POST" in getattr(route, "methods", ())
-    ]
-    assert len(endpoints) == 2 and endpoints[0] is endpoints[1]
-
-
 def test_both_delivered_routes_answer_alike_byte_for_byte_and_mark_the_same_owned_ids(
     process_api, credentials, register, db
 ):

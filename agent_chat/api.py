@@ -390,16 +390,23 @@ def create_app(
         # its router, while the route above keeps its released answer for the workers of those releases.
         return receipts.sender_feed(db, authenticate(db, token), with_muted=True)
 
-    # One mark under two names. The second is a name that a server of an earlier release lacks. That server answers
-    # NOT_FOUND from its router, so a mark kept across a rollback of the server never reaches the route that takes its
-    # clock. `name` keeps the contract's operation id and summary of each route.
     @app.post("/v1/instance/receipts/delivered")
-    @app.post("/v1/instance/receipts/feed/delivered", name="sender_receipts_feed_delivered")
     def sender_receipts_delivered(
         payload: ReceiptDelivery,
         token: Annotated[str, Depends(bearer)],
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
     ):
+        return receipts.mark_delivered(db, authenticate(db, token), payload)
+
+    @app.post("/v1/instance/receipts/feed/delivered")
+    def sender_receipts_feed_delivered(
+        payload: ReceiptDelivery,
+        token: Annotated[str, Depends(bearer)],
+        db: Annotated[Connection[dict[str, Any]], Depends(connection)],
+    ):
+        # The same mark as the route above, under a name that a server of an earlier release lacks. That server answers
+        # NOT_FOUND from its router, so a mark kept across a rollback of the server never reaches the route that takes
+        # its clock.
         return receipts.mark_delivered(db, authenticate(db, token), payload)
 
     @app.post("/v1/sessions/{session}/mute")

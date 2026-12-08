@@ -7,7 +7,25 @@ from .protocol import EXPIRES_HEADER, SERVER_TIME_HEADER
 
 CONTRACT_VERSION = "1.0.0"
 #: Integer Unix epoch milliseconds as ASCII digits: the form of `Agent-Chat-Server-Time` and `Agent-Chat-Expires-At`.
-EPOCH_MS_PATTERN = "^[0-9]{1,16}$"
+#: The pattern admits exactly what `protocol.epoch_ms` accepts, 1 to 16 digits with a value of at most `MAX_EPOCH_MS`
+#: (9007199254740991): up to 15 digits always fit. Of 16 digits, each alternative after the first keeps a prefix of
+#: the maximum and then a lower digit, so that the number is below it; the last one ends in the maximum itself.
+EPOCH_MS_PATTERN = (
+    "^(?:[0-9]{1,15}"
+    "|[0-8][0-9]{15}"
+    "|900[0-6][0-9]{12}"
+    "|90070[0-9]{11}"
+    "|90071[0-8][0-9]{10}"
+    "|900719[0-8][0-9]{9}"
+    "|9007199[01][0-9]{8}"
+    "|90071992[0-4][0-9]{7}"
+    "|900719925[0-3][0-9]{6}"
+    "|9007199254[0-6][0-9]{5}"
+    "|90071992547[0-3][0-9]{4}"
+    "|9007199254740[0-8][0-9]{2}"
+    "|90071992547409[0-8][0-9]"
+    "|900719925474099[01])$"
+)
 
 INCLUDED_PREFIXES = (
     "/v1/sessions",

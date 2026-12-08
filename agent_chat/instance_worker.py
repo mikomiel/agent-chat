@@ -251,14 +251,24 @@ def _delivery(
             "messages",
             "bodies",
         }:
+            # What is left of the alarm armed for this request, as in `_settle`: the expiry that the claim tells the
+            # server (#177) then never falls after the moment this worker stops waiting.
             return instance_client.claim(
-                instance, UUID(request["key"]), DeliveryClaim(messages=request["messages"]), _asks_bodies(request)
+                instance,
+                UUID(request["key"]),
+                DeliveryClaim(messages=request["messages"]),
+                _asks_bodies(request),
+                deadline=monotonic() + (signal.getitimer(signal.ITIMER_REAL)[0] or REQUEST_SECONDS),
             )
         if operation == "settle" and set(request) == {"id", "op", "attempt", "result"}:
             return _settle(
                 instance, UUID(request["attempt"]), DeliveryResult.model_validate(request["result"]), stopping
             )
     except ChatError as error:
+        # The client ends a claim that crosses its deadline with `CLI_INTERRUPTED`, which the parent does not know. It
+        # leaves as `REQUEST_UNCERTAIN`, the code of a request that may have been sent, as a settle's does (`_settle`).
+        if error.code == "CLI_INTERRUPTED":
+            raise ChatError("REQUEST_UNCERTAIN") from None
         # A definite refusal is the ledger's answer, not a failed transport, and that holds for settlement
         # too: a reservation that lapsed while the native send ran answers DELIVERY_CLOSED, and the server has
         # already settled the attempt as uncertain. Ending the worker there would disable chat for the whole

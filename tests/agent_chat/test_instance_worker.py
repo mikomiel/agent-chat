@@ -1329,6 +1329,41 @@ def test_a_claim_with_bodies_returns_the_grant_clock_and_a_plain_claim_does_not(
     assert "admitted_at" not in frames[2]["result"]
 
 
+@pytest.mark.parametrize("armed", [0.0, 7.0, 12.5])
+def test_the_deadline_of_a_claim_follows_the_alarm_that_is_armed(
+    monkeypatch: pytest.MonkeyPatch, armed: float,
+) -> None:
+    # A claim tells the server until when its client waits (#177). This worker stops waiting at its alarm, whatever the
+    # client's own 3-second step says, so the claim gets what is left of the alarm as its deadline, as a settle does:
+    # its expiry then never falls after the alarm. 0 means no alarm is armed, and the worker assumes a whole request.
+    clock = _Clock()
+    deadlines: list[float | None] = []
+
+    def claim(*_args: Any, deadline: float | None = None) -> dict[str, Any]:
+        deadlines.append(deadline)
+        return {"messages": []}
+
+    monkeypatch.setattr(instance_worker.instance_client, "claim", claim)
+    monkeypatch.setattr(instance_worker, "monotonic", clock)
+    monkeypatch.setattr(instance_worker.signal, "getitimer", lambda _which: (armed, 0.0))
+    frame = {"id": 1, "op": "claim", "key": str(uuid4()), "messages": [str(uuid4())]}
+    instance_worker._delivery(SimpleNamespace(), frame)
+    assert deadlines == [clock.start + (armed or instance_worker.REQUEST_SECONDS)]
+
+
+def test_a_claim_that_its_deadline_cut_short_is_answered_as_request_uncertain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The client ends such a claim with CLI_INTERRUPTED. The parent knows no such code, so it would fail where it
+    # rejoins for REQUEST_UNCERTAIN, the code of a request that may have been sent: the code the alarm gave before.
+    claim = {"op": "claim", "key": str(uuid4()), "messages": [str(uuid4())]}
+    code, frames, calls = _timed_worker(
+        monkeypatch, [(1, claim)], [], failures={"claim": [ChatError("CLI_INTERRUPTED")]}
+    )
+    assert code == 1 and frames[-1] == {"id": 1, "error": {"code": "REQUEST_UNCERTAIN"}}
+    assert [path.rsplit("/", 1)[-1] for _at, path in calls] == ["claim", "end"]
+
+
 def test_worker_reads_and_marks_sender_receipts_over_real_http(join_frame, db):
     foreign = str(uuid4())
     result = worker(

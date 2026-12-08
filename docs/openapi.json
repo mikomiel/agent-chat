@@ -5,7 +5,7 @@
         "description": "The server's wall clock when the application starts the response, in integer Unix epoch milliseconds, rounded down. Every response of the application carries it once, errors included; a response that the HTTP listener sends itself for a request it cannot parse has none. A claim's Agent-Chat-Expires-At is read on this clock.",
         "required": true,
         "schema": {
-          "pattern": "^[0-9]{1,16}$",
+          "pattern": "^(?:[0-9]{1,15}|[0-8][0-9]{15}|900[0-6][0-9]{12}|90070[0-9]{11}|90071[0-8][0-9]{10}|900719[0-8][0-9]{9}|9007199[01][0-9]{8}|90071992[0-4][0-9]{7}|900719925[0-3][0-9]{6}|9007199254[0-6][0-9]{5}|90071992547[0-3][0-9]{4}|9007199254740[0-8][0-9]{2}|90071992547409[0-8][0-9]|900719925474099[01])$",
           "type": "string"
         }
       }
@@ -1166,7 +1166,7 @@
             "name": "Agent-Chat-Expires-At",
             "required": false,
             "schema": {
-              "pattern": "^[0-9]{1,16}$",
+              "pattern": "^(?:[0-9]{1,15}|[0-8][0-9]{15}|900[0-6][0-9]{12}|90070[0-9]{11}|90071[0-8][0-9]{10}|900719[0-8][0-9]{9}|9007199[01][0-9]{8}|90071992[0-4][0-9]{7}|900719925[0-3][0-9]{6}|9007199254[0-6][0-9]{5}|90071992547[0-3][0-9]{4}|9007199254740[0-8][0-9]{2}|90071992547409[0-8][0-9]|900719925474099[01])$",
               "type": "string"
             }
           }
