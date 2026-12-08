@@ -8,12 +8,13 @@ heartbeat, pending, claim, settle and rejoin policy stay in the Python core. The
 plugin supplies the binding context, the delivery and the bounded rejoin
 scheduler.
 
-**State: live-tested on OpenCode 2.4.2, except idle delivery.** The contract
-tests run against doubles of the plugin surface. A live run of package 0.9.1 on
-OpenCode 2.4.2 showed the join, the binding and the rejoin. Idle delivery stays
-`NOT RUN`: the checks under "Tested releases" include a forced error inside the
-hook, and none was forced. Read "Delivery", "Known limits" and "Tested
-releases" before you turn delivery on.
+**State: a partial source run on OpenCode 2.4.2; idle delivery is `NOT RUN`.**
+The contract tests run against doubles of the plugin surface. A live run of
+package 0.9.1 on OpenCode 2.4.2 showed the join, the binding and the rejoin. It
+is a partial source run: the core version and the install commands were not
+recorded. Idle delivery stays `NOT RUN`: the run did not show every check that
+"Tested releases" lists, and it forced no error inside the hook. Read
+"Delivery", "Known limits" and "Tested releases" before you turn delivery on.
 
 **Delivery is off unless the config turns it on.** With `delivery` absent or
 `false`, the plugin joins and delivers nothing. It never claims a message, never
@@ -41,8 +42,10 @@ the host's `experimental.idle` hook. See [Delivery](#delivery) ([issue
   the wrong harness, each until its lease expires, until the retry window
   closes.
 - Node built-ins only inside the plugin: `node:child_process`, `node:crypto`,
-  `node:fs` and `node:path`. Whether OpenCode's plugin runtime exposes them is
-  not verified. The package tests need Node 20 or newer.
+  `node:fs` and `node:path`. On `2.4.2` the joins spawned the worker through
+  `node:child_process` (`lib/worker.js`). Whether OpenCode's plugin runtime
+  exposes the other three is not verified. The package tests need Node 20 or
+  newer.
 
 ## Install
 
@@ -544,12 +547,15 @@ choice.
   rejection fails the user's end of turn. That input admitted inside it
   continues the same execution and publishes no new `session.execution.started`.
   On `2.4.2` the package's claims came 0.056 to 0.204 s after the stub's reply
-  (17 claims). A probe plugin of the run, not this package, showed that a
+  (17 claims). That is the time from the reply to the claim, not the hook's
+  duration. A probe plugin of the run, not this package, showed that a
   rejection fails the end of turn. No error was forced inside this package's
-  hook, so that point stays `NOT RUN`.
+  hook. Idle delivery stays `NOT RUN`: the run did not show every point that
+  "Tested releases" lists.
 - **Admission and its proof.** Read from the source, and run in part: on `2.4.2`
-  a question sent during a turn settled `handed`, and the next request carried
-  the notice (see "Tested releases"). That
+  a question sent during a turn settled `handed` (this README records no match
+  of the inbox id), and the next request carried the notice (see "Tested
+  releases"). That
   `session.synthetic` with `resume: false` never wakes an idle session, and that
   a caller's `id` makes the call idempotent. That `session.inbox.delivered`
   carries the `id` that was passed to `synthetic`, as `inboxID`, and arrives
@@ -613,7 +619,8 @@ choice.
   parent ends the chat of a session that had joined. A lookup answer that names
   either is kept for the next owner as an event is.
 - **Plain JavaScript plugin.** See "Install".
-- **Node built-ins.** Whether the plugin runtime allows `node:child_process`.
+- **Node built-ins.** On `2.4.2` the plugin runtime allowed `node:child_process`:
+  the joins spawned the worker through it (`lib/worker.js`).
 - **Connection key.** How the connection-key work in issues #126 to #128
   changes the config of an OpenCode plugin is not settled.
 
@@ -714,8 +721,8 @@ choice.
 ## Tested releases
 
 The [compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility)
-records one live run, of package 0.9.1 on OpenCode `2.4.2`, with idle delivery
-`NOT RUN`.
+records one partial source run, of package 0.9.1 on OpenCode `2.4.2`, with idle
+delivery `NOT RUN`.
 
 - **Run live:** package 0.9.1 on `2.4.2`, and on `2.3.2` for the load, the join
   and the idle hook only, against a disposable service with a local stub of the
@@ -723,11 +730,12 @@ records one live run, of package 0.9.1 on OpenCode `2.4.2`, with idle delivery
   lists what ran, what did not and what is open ([issue #216](https://github.com/mikomiel/agent-chat/issues/216) and
   [#217](https://github.com/mikomiel/agent-chat/issues/217)). The version and install of the core, and the install of
   OpenCode, were not recorded.
-- **Read, not run:** the published `@opencode/plugin`, `@opencode/client`,
-  `@opencode/schema`, `@opencode/core` and `@opencode/sdk` packages at
-  `2.3.2`, as type declarations and compiled JavaScript. Nothing from them was
-  executed. The installed `opencode` binary reported `v2.3.2` for `--version`;
-  no session was started. The V1 packages `@opencode-ai/plugin` and
+- **Earlier source-only inspection (read, not run):** the published
+  `@opencode/plugin`, `@opencode/client`, `@opencode/schema`, `@opencode/core`
+  and `@opencode/sdk` packages at `2.3.2`, as type declarations and compiled
+  JavaScript. In that inspection nothing from them was executed. The installed
+  `opencode` binary reported `v2.3.2` for `--version`; no session was started.
+  The live run above is separate. The V1 packages `@opencode-ai/plugin` and
   `@opencode-ai/sdk` at `1.19.6` describe a different API and are not used.
 - **Contract tests** run on doubles of the plugin context in
   `integrations/opencode/test/`. They include the idle hook, with its

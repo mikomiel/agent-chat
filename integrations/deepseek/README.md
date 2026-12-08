@@ -10,9 +10,9 @@ the native state, the delivery fence and the bounded rejoin scheduler.
 ## Requirements
 
 - DeepSeek Harness `0.2.2-rc.1` or `0.2.2-rc.5` and Node 24.9.0 or newer.
-  Both ran live, `rc.1` with package 0.1.0 and `rc.5` with package 0.9.1. The
-  eligibility path for `0.2.2-rc.2` to `0.2.2-rc.4` is implemented from their
-  published type declarations and is `NOT RUN`; see the
+  Both ran live, `rc.1` with package 0.1.0 and `rc.5` with package 0.9.1 (a
+  partial source run). The eligibility path for `0.2.2-rc.2` to `0.2.2-rc.4` is
+  implemented from their published type declarations and is `NOT RUN`; see the
   [compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility).
   The Cordis plugin API is in developer preview. Re-verify the integration on
   each DSH upgrade.

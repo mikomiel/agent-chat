@@ -11,16 +11,17 @@ process: join, heartbeat, pending, claim, settle and rejoin policy stay in the
 Python core. The receiver supplies the native state, the hand-over to a hook and
 the bounded rejoin scheduler.
 
-**Status:** source present, contract-tested with doubles, and live-tested once in
-a source run of package 0.9.1 on Codex 0.172.0, with a local stub of the model.
+**Status:** source present, contract-tested with doubles, and run live once, as a
+partial source run of package 0.9.1 on Codex 0.172.0 (the core version was not
+recorded), with a local stub of the model.
 One app-server probe against codex-cli 0.171.0 had checked the wire shapes (see
 [Tested releases](#tested-releases)). The run joined through the hooks, delivered
 during a turn and, with `appServer`, woke an idle session (#154). The `.tgz`
 install and some other surfaces did not run; see [Tested
 releases](#tested-releases). Without `appServer`, or until a bind's queue probe
 passes, a session is woken only by its own next hook (a prompt or a tool event).
-Without `appServer` the plugin does not see Plan Mode
-([issue #218](https://github.com/mikomiel/agent-chat/issues/218)).
+In the 0.172.0 hook-only run, the hooks did not carry the `permission_mode`
+`plan` hint ([issue #218](https://github.com/mikomiel/agent-chat/issues/218)).
 
 ## Requirements
 

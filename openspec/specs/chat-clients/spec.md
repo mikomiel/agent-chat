@@ -728,8 +728,9 @@ Tree navigation and compaction MUST keep the `pi` binding and MUST NOT join agai
 
 #### Scenario: A compaction runs
 - **WHEN** a compaction or a tree summary runs while a message is pending
-- **THEN** the heartbeat says `busy` and no claim is sent
-- **AND** once Pi is idle again the claim is sent
+- **THEN** the heartbeat says `busy`, or `unknown` while the Plan Mode state is not known, and no claim is sent
+- **AND** a Plan Mode that is known to be on, and then a stop, take precedence: the state is `plan`, then `stopped`
+- **AND** once the work ends, a claim is sent only if the normal eligibility holds: Pi is idle, the Plan Mode state is known and off, and the session is not stopped
 
 #### Scenario: Compaction or navigation ends
 - **WHEN** `session_tree`, `session_compact` or `session_compact_failed` arrives
