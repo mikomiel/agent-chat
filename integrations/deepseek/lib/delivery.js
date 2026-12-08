@@ -296,7 +296,7 @@ export function createDelivery(ctx, agent, {
   }
 
   // `deadline` ends the reservation on this clock. `left`, when the lifecycle gives it, returns what is left of the
-  // reservation: the largest elapsed time since the claim on the wall, monotonic or uptime clock counts, and never shrinks.
+  // reservation, counted as `pollOnce` counts it: time that a clock counted is never given back.
   // The tighter of the two counts, so a wall clock that was stepped back extends nothing.
   function sendChat(token, { content, attemptId, deadline, left = null, muted } = {}) {
     const settled = (outcome, reason) => Promise.resolve({ outcome, reason })

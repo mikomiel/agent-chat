@@ -420,17 +420,24 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         // The floor is checked after the candidate packing, with no await before the claim is sent.
         if (short()) return false
         const started = now()
-        const startedMono = mono()
-        const startedUptime = uptime()
+        let lastMono = mono()
+        let lastUptime = uptime()
         const grant = await ask("claim", { key: randomUUID(), messages: claimIds, ...(bodies ? { bodies: true } : {}) })
         if (!live || check(grant, "claim")) return false
         if (grant.dispatch !== true || typeof grant.attempt_id !== "string") return false
         const reservation = Number(grant.reservation_ms)
-        // What is left of the reservation: the largest elapsed time since the claim on the wall, monotonic or uptime clock
-        // counts, and never shrinks.
+        // What is left of the reservation. The time used is the wall clock's elapsed time since the claim, or the time used at the
+        // last look plus the steady time since that look, whichever is more. Steady time is the larger advance, never negative, of
+        // the monotonic clock and of the uptime clock, which counts a suspend. Both are read after the wall clock of the same look,
+        // so a suspend counts once. A wall clock that stepped forward and is set back gives nothing back; what passes after it is added.
         let used = 0
         const left = () => {
-          used = Math.max(used, now() - started, mono() - startedMono, uptime() - startedUptime)
+          const wall = now() - started
+          const monoNow = mono()
+          const uptimeNow = uptime()
+          used = Math.max(wall, used + Math.max(0, monoNow - lastMono, uptimeNow - lastUptime))
+          lastMono = monoNow
+          lastUptime = uptimeNow
           return reservation - used
         }
         let result

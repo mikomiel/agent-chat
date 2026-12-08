@@ -390,6 +390,22 @@ test("a wall clock that counted a suspend and is then set back does not give the
   assert.deepEqual(run.settled, EXPIRED)
 })
 
+// A step forward of the wall clock while the claim runs shows 29.4 s of the 30 s used at the first look. The status request then takes
+// 800 ms on every clock, enough for the service to expire the attempt, and the wall clock is set back before the answer: all three
+// clocks read 800 ms since the claim. The time that passes after a look adds to what that look counted, so 30.2 s are used.
+test("a wall clock stepped forward and then set back does not hide the time that passes after it was read", async () => {
+  const run = await reservedPoll({
+    reservation: 30_000,
+    during: {
+      claim: time => { time.wall += 29_400 },
+      status: time => { time.wall += 800; time.mono += 800; time.wall -= 29_400 },
+    },
+  })
+  assert.equal(run.asked("status"), true, "600 ms are left at the first look: more than the floor")
+  assert.equal(run.delivery.calls.deliver.length, 0, "200 ms are over after the status request, not 600 ms left: the 800 ms add to the 29.4 s")
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
 // A suspend and a step back of the wall clock in one interval leave the wall and monotonic clocks near where they were. The uptime
 // clock counts the suspend, so a reservation of 30 s is spent by 35 s of suspend, whatever the wall clock is set back to.
 test("a suspend that a wall clock set back hides in the same interval still spends the reservation: the uptime clock counts it", async () => {
