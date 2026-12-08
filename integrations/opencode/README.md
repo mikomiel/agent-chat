@@ -42,9 +42,8 @@ the host's `experimental.idle` hook. See [Delivery](#delivery) ([issue
   the wrong harness, each until its lease expires, until the retry window
   closes.
 - Node built-ins only inside the plugin: `node:child_process`, `node:crypto`,
-  `node:fs` and `node:path`. On `2.4.2` the joins spawned the worker through
-  `node:child_process` (`lib/worker.js`). Whether OpenCode's plugin runtime
-  exposes the other three is not verified. The package tests need Node 20 or
+  `node:fs` and `node:path`. On `2.4.2` a configured join used all four on its
+  path; no other API of these modules was tested there. The package tests need Node 20 or
   newer.
 
 ## Install
@@ -619,8 +618,8 @@ choice.
   parent ends the chat of a session that had joined. A lookup answer that names
   either is kept for the next owner as an event is.
 - **Plain JavaScript plugin.** See "Install".
-- **Node built-ins.** On `2.4.2` the plugin runtime allowed `node:child_process`:
-  the joins spawned the worker through it (`lib/worker.js`).
+- **Node built-ins.** On `2.4.2` a configured join used all four built-ins on its
+  path; no other API of these modules was tested there.
 - **Connection key.** How the connection-key work in issues #126 to #128
   changes the config of an OpenCode plugin is not settled.
 

@@ -925,7 +925,7 @@ nothing below was exercised live.
   or the model provider is an incomplete record. Each of those leaves the
   reading unknown.
 - **The idle wake ran live with `appServer`.** A source run on codex-cli 0.172.0
-  woke an idle session in three runs, and each question was handed 1.1 to 7.7
+  woke an idle session for three questions, and each was handed 1.1 to 7.7
   seconds after the send (see [Tested releases](#tested-releases)). Its numbers
   are not tuned to the earlier live run, the 0.171.0 probe: a wake starts only
   with 500 ms of its reservation left after a 1-second settlement margin, and
