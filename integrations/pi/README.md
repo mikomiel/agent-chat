@@ -422,8 +422,8 @@ Limits:
 - The receipts confirmation from the session tree has run only against a harness
   double. A live run on Pi 1.7.0 showed that the earlier confirmation, a
   `message_start` for the notice, never came: Pi emits no extension event for a
-  `triggerTurn: false` message, so the notice was never marked and was shown again
-  in each later turn ([issue #210](https://github.com/mikomiel/agent-chat/issues/210)).
+  `triggerTurn: false` message, so the notice was never marked and the next notice
+  repeated `handed` and added `acked` ([issue #210](https://github.com/mikomiel/agent-chat/issues/210)).
   The tree check follows the Pi 1.7.0 source, and no live Pi run has shown it.
 - A receipts request is the last of the worker's requests: it goes only when
   neither a heartbeat nor a delivery poll is due, and a due heartbeat or a poll

@@ -1003,10 +1003,12 @@ nothing below was exercised live.
 - **The thread record fields.** The join check needs `ephemeral` as a boolean,
   `source` as a non-empty string or an object, a status of `idle`, `active` or
   `systemError`, and the model provider. They were read from the generated
-  protocol types, not from a live record. A release that omits one of them, or
+  protocol types. The 0.172.0 source run joined and woke with `appServer`, so a
+  record it read carried them; no record was logged field by field. A release that omits one of them, or
   reports another status, leaves the receiver at no join, and chat stays off.
 - **The WebSocket upgrade path.** The upgrade path `/rpc` is accepted by the
-  public server source, not confirmed against a release. The `thread/*`
+  public server source, and the 0.171.0 probe and the 0.172.0 source run connected
+  through it. The `thread/*`
   methods are experimental, so `initialize` declares `experimentalApi`; a
   release that refuses that capability fails the connection, and with it the
   bind (no join), the read (offline) and the wake (`failed`).
