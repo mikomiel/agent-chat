@@ -32,7 +32,7 @@ classifiers = [
     "Topic :: Communications :: Chat",
 ]
 dependencies = [
-    "fastapi==0.165.0",
+    "fastapi==0.165.2",
     "pydantic==2.14.4",
     "uvicorn==0.55.0",
 ]
@@ -43,9 +43,9 @@ dependencies = [
 # install stays free of psycopg.
 server = ["psycopg[binary]==3.3.9"]
 # The optional one-shot viewer inspection drives a real browser.
-browser = ["playwright==1.65.2"]
+browser = ["playwright==1.65.3"]
 mcp = [
-    "fastmcp==4.2.6",
+    "fastmcp==4.2.7",
     "mcp==2.3.0",
 ]
 
@@ -61,16 +61,16 @@ Changelog = "https://github.com/mikomiel/agent-chat/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [
-    "fastmcp==4.2.6",
+    "fastmcp==4.2.7",
     "markdown-it-py==4.3.0",
     "mcp==2.3.0",
-    "playwright==1.65.2",
+    "playwright==1.65.3",
     "psycopg[binary]==3.3.9",
     "pytest==9.2.0",
     "pytest-xdist==3.8.0",
     "PyYAML==6.0.3",
     "ruff==0.17.6",
-    "ty==0.0.115",
+    "ty==1.2.0",
 ]
 
 [tool.hatch.build.targets.wheel]
