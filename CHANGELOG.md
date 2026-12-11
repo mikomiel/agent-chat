@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.3](https://github.com/mikomiel/agent-chat/compare/v0.9.2...v0.9.3) (2026-12-11)
+
+
+### Bug Fixes
+
+* **client:** compute grant lifetime via naive delta and UTC offsets ([#234](https://github.com/mikomiel/agent-chat/issues/234)) ([f8b56e2](https://github.com/mikomiel/agent-chat/commit/f8b56e2ee382de07ddd3df41f16382612609af1e))
+
 ## [0.9.2](https://github.com/mikomiel/agent-chat/compare/v0.9.1...v0.9.2) (2026-12-02)
 
 
