@@ -283,9 +283,13 @@ def claim(
             raise ValueError("invalid grant identity")
         attempt_id = _uuid(attempt["id"])
         admitted, expires = (datetime.fromisoformat(attempt[field]) for field in ("admitted_at", "expires_at"))
-        if admitted.utcoffset() is None or expires.utcoffset() is None:
+        admitted_offset, expires_offset = admitted.utcoffset(), expires.utcoffset()
+        if admitted_offset is None or expires_offset is None:
             raise ValueError("invalid grant clock")
-        reservation_ms = (expires - admitted).total_seconds() * 1000
+        reservation_ms = (
+            (expires.replace(tzinfo=None) - admitted.replace(tzinfo=None))
+            - (expires_offset - admitted_offset)
+        ).total_seconds() * 1000
         if not 0 < reservation_ms <= 30_000:
             raise ValueError("invalid grant lifetime")
         messages = result["messages"]
