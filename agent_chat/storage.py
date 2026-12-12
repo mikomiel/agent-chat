@@ -8,13 +8,16 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import psycopg
+from psycopg.abc import PQGen
 from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 
 from .models import ChatError
+
+RV = TypeVar("RV")
 
 MIGRATIONS = (
     "001_core.sql", "002_coordination.sql", "003_harness_admission.sql", "004_session_titles.sql", "005_viewer.sql",
@@ -49,6 +52,10 @@ REQUEST_MARGIN_SECONDS = 0.75
 #: The session limits `connect` sets. A request deadline is measured from the lock limit.
 LOCK_TIMEOUT_MS = 3000
 STATEMENT_TIMEOUT_MS = 5000
+#: Client-side connect and TCP retransmission timeouts, plus margin above `statement_timeout` for client-side waits.
+CONNECT_TIMEOUT_SECONDS = 3
+TCP_USER_TIMEOUT_MS = 3000
+IO_TIMEOUT_MARGIN_SECONDS = 1.0
 
 
 class BoundedConnection(psycopg.Connection[dict[str, Any]]):
@@ -61,6 +68,8 @@ class BoundedConnection(psycopg.Connection[dict[str, Any]]):
 
     _deadline: float | None = None
     _lock_ms: int = 0
+    _statement_ms: int = 0
+    _io_timeout: float | None = None
 
     @contextmanager
     def request_deadline(self, accepted: float) -> Generator[None, None, None]:
@@ -74,6 +83,16 @@ class BoundedConnection(psycopg.Connection[dict[str, Any]]):
         finally:
             self._deadline = None
 
+    @contextmanager
+    def io_timeout(self, seconds: float) -> Generator[None, None, None]:
+        """Temporarily bound client-side database I/O waits on this connection."""
+        previous = self._io_timeout
+        self._io_timeout = seconds
+        try:
+            yield
+        finally:
+            self._io_timeout = previous
+
     def set_limits(self, lock_ms: int, statement_ms: int) -> None:
         """Set this session's lock and statement limits, and the request budget measured from them."""
         self.execute(
@@ -81,6 +100,17 @@ class BoundedConnection(psycopg.Connection[dict[str, Any]]):
             (f"{lock_ms}ms", f"{statement_ms}ms"),
         )
         self._lock_ms = lock_ms
+        self._statement_ms = statement_ms
+
+    def wait(self, gen: PQGen[RV], interval: float = 0.1, timeout: float | None = None) -> RV:
+        effective = self._io_timeout if timeout is None else timeout
+        try:
+            return super().wait(gen, interval=interval, timeout=effective)
+        except psycopg.OperationalError:
+            if not self.closed and self.pgconn.transaction_status == TransactionStatus.ACTIVE:
+                with contextlib.suppress(Exception):
+                    self.close()
+            raise
 
 
 def deadline_spent(db: psycopg.Connection[Any]) -> bool:
@@ -94,13 +124,19 @@ def connect(dsn: str) -> BoundedConnection:
         dsn,
         autocommit=True,
         row_factory=dict_row,
-        connect_timeout=3,
+        connect_timeout=CONNECT_TIMEOUT_SECONDS,
+        tcp_user_timeout=TCP_USER_TIMEOUT_MS,
+        keepalives=1,
+        keepalives_idle=2,
+        keepalives_interval=1,
+        keepalives_count=3,
         options=(
             f"-c timezone=UTC -c statement_timeout={STATEMENT_TIMEOUT_MS} -c lock_timeout={LOCK_TIMEOUT_MS} "
             "-c idle_in_transaction_session_timeout=15000"
         ),
     )
     db._lock_ms = LOCK_TIMEOUT_MS
+    db._statement_ms = STATEMENT_TIMEOUT_MS
     return db
 
 
@@ -158,24 +194,48 @@ class ConnectionPool:
             return False
         return not (readable or errored)
 
-    def _pop_idle(self) -> tuple[BoundedConnection, float] | None:
+    def _sweep_expired_locked(self, now: float) -> list[BoundedConnection]:
+        kept: list[tuple[BoundedConnection, float]] = []
+        expired: list[BoundedConnection] = []
+        for candidate, stored_at in self._idle:
+            if now - stored_at > self._max_idle_seconds:
+                expired.append(candidate)
+            else:
+                kept.append((candidate, stored_at))
+        self._idle = kept
+        return expired
+
+    def _pop_idle(self, now: float) -> tuple[tuple[BoundedConnection, float] | None, list[BoundedConnection]]:
         with self._lock:
+            expired = self._sweep_expired_locked(now)
             if not self._idle:
-                return None
-            return self._idle.pop()
+                return None, expired
+            return self._idle.pop(), expired
 
     def _release(self, db: BoundedConnection) -> None:
+        now = time.monotonic()
+        discard_db = False
         with self._lock:
+            expired = self._sweep_expired_locked(now)
             if not self._closed and len(self._idle) < self._max_size:
-                self._idle.append((db, time.monotonic()))
-                return
-        _close_quietly(db)
+                self._idle.append((db, now))
+            else:
+                discard_db = True
+        for stale in expired:
+            _close_quietly(stale)
+        if discard_db:
+            _close_quietly(db)
 
     @contextmanager
     def acquire(self) -> Generator[BoundedConnection, None, None]:
         db: BoundedConnection | None = None
         now = time.monotonic()
-        while (entry := self._pop_idle()) is not None:
+        while True:
+            entry, expired = self._pop_idle(now)
+            for stale in expired:
+                _close_quietly(stale)
+            if entry is None:
+                break
             candidate, stored_at = entry
             if self._is_usable(candidate, stored_at, now):
                 db = candidate
@@ -184,9 +244,15 @@ class ConnectionPool:
         if db is None:
             db = self._factory()
 
+        io_limit = (
+            db._statement_ms / 1000 + IO_TIMEOUT_MARGIN_SECONDS
+            if db._statement_ms
+            else STATEMENT_TIMEOUT_MS / 1000 + IO_TIMEOUT_MARGIN_SECONDS
+        )
         discard = False
         try:
-            yield db
+            with db.io_timeout(io_limit):
+                yield db
         except ChatError:
             # Normal domain refusal: any `db.transaction()` block already rolled back, and `transaction_status`
             # is still verified before reuse below.

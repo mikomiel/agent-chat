@@ -15,7 +15,7 @@ import threading
 import time
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
-from functools import lru_cache, partial
+from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -324,32 +324,6 @@ class _DeadlineWatchdog:
         self._timer.cancel()
 
 
-@lru_cache(maxsize=4)
-def _build_tls_context(
-    cert_file: str | None,
-    cert_dir: str | None,
-    cert_stat: tuple[int, int] | None,
-) -> ssl.SSLContext:
-    # Unlike create_default_context, this does not enable SSLKEYLOGFILE.
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.load_default_certs()
-    return context
-
-
-def _tls_context() -> ssl.SSLContext:
-    cert_file = os.environ.get("SSL_CERT_FILE")
-    cert_dir = os.environ.get("SSL_CERT_DIR")
-    cert_stat: tuple[int, int] | None = None
-    if cert_file:
-        try:
-            info = os.stat(cert_file)
-        except OSError:
-            cert_stat = None
-        else:
-            cert_stat = (info.st_mtime_ns, info.st_size)
-    return _build_tls_context(cert_file, cert_dir, cert_stat)
-
-
 class Client:
     def __init__(
         self,
@@ -403,7 +377,9 @@ class Client:
             left = check()
             timeout = 3.0 if left is None else max(0.001, min(3.0, left))
             if origin.scheme == "https":
-                context = _tls_context()
+                # Unlike create_default_context, this does not enable SSLKEYLOGFILE.
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                context.load_default_certs()
                 connection = http.client.HTTPSConnection(origin.hostname, port, timeout=timeout, context=context)
             else:
                 connection = http.client.HTTPConnection(origin.hostname, port, timeout=timeout)

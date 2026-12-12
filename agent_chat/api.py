@@ -59,7 +59,7 @@ from .models import (
 )
 from .protocol import cursor, validate_origin
 from .publication import publish
-from .storage import MIGRATIONS, BoundedConnection, ConnectionPool, connect
+from .storage import CONNECT_TIMEOUT_SECONDS, MIGRATIONS, BoundedConnection, ConnectionPool, connect
 
 # A free-text roster filter: bounded, and free of control characters, so a NUL never reaches the database.
 RosterText = Annotated[str | None, Query(max_length=128, pattern=r"^[^\x00-\x1f\x7f]+$")]
@@ -272,18 +272,18 @@ def create_app(
         return {"status": "ok"}
 
     @app.get("/readyz")
-    def ready(db: Annotated[Connection[dict[str, Any]], Depends(connection)]):
+    def ready(db: Annotated[BoundedConnection, Depends(connection)]):
         # Readiness requires the application schema, not merely a reachable PostgreSQL.
-        if (
-            db.execute(
+        # Bound client-side I/O to match connect_timeout on reused pooled sockets.
+        with db.io_timeout(CONNECT_TIMEOUT_SECONDS):
+            found = db.execute(
                 """
             SELECT 1 FROM agent_chat.event_clock WHERE singleton
             AND (SELECT array_agg(version ORDER BY version) FROM agent_chat.schema_migrations) = %s::integer[]
         """,
                 (list(range(1, len(MIGRATIONS) + 1)),),
             ).fetchone()
-            is None
-        ):
+        if found is None:
             raise ChatError("SCHEMA_MISMATCH")
         return {"status": "ready"}
 
