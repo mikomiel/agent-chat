@@ -1,13 +1,17 @@
 """Explicit migrations and bounded PostgreSQL connections, never implicit startup DDL."""
 
+import contextlib
+import select
+import threading
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
 import psycopg
+from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 
 from .models import ChatError
@@ -98,6 +102,117 @@ def connect(dsn: str) -> BoundedConnection:
     )
     db._lock_ms = LOCK_TIMEOUT_MS
     return db
+
+
+#: Bounds for the process-local idle PostgreSQL connection pool used by the HTTP API.
+DEFAULT_POOL_MAX_SIZE = 16
+DEFAULT_POOL_MAX_IDLE_SECONDS = 60.0
+
+
+def _close_quietly(db: BoundedConnection) -> None:
+    with contextlib.suppress(Exception):
+        db.close()
+
+
+class ConnectionPool:
+    """Bounded LIFO pool of idle PostgreSQL connections with lazy creation and zero-RT liveness checks.
+
+    No connection is opened until the first `acquire()`, so service startup and `/healthz` stay independent of
+    database availability. Checked-out connections are never shared across threads; overflow beyond `max_size`
+    opens a fresh connection and closes it on release rather than blocking callers.
+    """
+
+    def __init__(
+        self,
+        factory: Callable[[], BoundedConnection],
+        *,
+        max_size: int = DEFAULT_POOL_MAX_SIZE,
+        max_idle_seconds: float = DEFAULT_POOL_MAX_IDLE_SECONDS,
+    ) -> None:
+        if max_size < 1:
+            raise ValueError("max_size must be at least 1")
+        if max_idle_seconds <= 0:
+            raise ValueError("max_idle_seconds must be positive")
+        self._factory = factory
+        self._max_size = max_size
+        self._max_idle_seconds = max_idle_seconds
+        self._idle: list[tuple[BoundedConnection, float]] = []
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def _is_usable(self, db: BoundedConnection, stored_at: float, now: float) -> bool:
+        if now - stored_at > self._max_idle_seconds:
+            return False
+        if db.closed or db.broken:
+            return False
+        if db.info.transaction_status != TransactionStatus.IDLE:
+            return False
+        try:
+            fd = db.fileno()
+            if fd < 0:
+                return False
+            # An idle connection must have no unread bytes or socket error waiting; readable data means the server
+            # sent EOF, Terminate or a fatal error while the connection sat idle.
+            readable, _, errored = select.select([fd], [], [fd], 0)
+        except (OSError, ValueError):
+            return False
+        return not (readable or errored)
+
+    def _pop_idle(self) -> tuple[BoundedConnection, float] | None:
+        with self._lock:
+            if not self._idle:
+                return None
+            return self._idle.pop()
+
+    def _release(self, db: BoundedConnection) -> None:
+        with self._lock:
+            if not self._closed and len(self._idle) < self._max_size:
+                self._idle.append((db, time.monotonic()))
+                return
+        _close_quietly(db)
+
+    @contextmanager
+    def acquire(self) -> Generator[BoundedConnection, None, None]:
+        db: BoundedConnection | None = None
+        now = time.monotonic()
+        while (entry := self._pop_idle()) is not None:
+            candidate, stored_at = entry
+            if self._is_usable(candidate, stored_at, now):
+                db = candidate
+                break
+            _close_quietly(candidate)
+        if db is None:
+            db = self._factory()
+
+        discard = False
+        try:
+            yield db
+        except ChatError:
+            # Normal domain refusal: any `db.transaction()` block already rolled back, and `transaction_status`
+            # is still verified before reuse below.
+            raise
+        except BaseException:
+            discard = True
+            raise
+        finally:
+            db._deadline = None
+            if (
+                not discard
+                and not db.closed
+                and not db.broken
+                and db.info.transaction_status == TransactionStatus.IDLE
+            ):
+                self._release(db)
+            else:
+                _close_quietly(db)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            stale = self._idle
+            self._idle = []
+        for db, _ in stale:
+            _close_quietly(db)
 
 
 _APPLIED = "SELECT version, digest FROM agent_chat.schema_migrations ORDER BY version"
