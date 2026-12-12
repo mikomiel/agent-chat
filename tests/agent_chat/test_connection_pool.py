@@ -6,10 +6,10 @@ import json
 import os
 import signal
 import socket
+import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from http.client import HTTPConnection
-from threading import Thread
 from uuid import uuid4
 
 import psycopg
@@ -18,10 +18,76 @@ import uvicorn
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
-from agent_chat import api
+from agent_chat import api, storage
 from agent_chat.api import create_app
 from agent_chat.models import ChatError
 from agent_chat.storage import ConnectionPool, connect, migrate
+
+
+class _FakeTime:
+    def __init__(self, start: float = 1000.0) -> None:
+        self.now = start
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+class _HttpRequestTracker:
+    """ASGI wrapper that counts completed HTTP scopes (after FastAPI dependency teardown)."""
+
+    def __init__(self, app) -> None:
+        self._app = app
+        self._cond = threading.Condition()
+        self._completed = 0
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await self._app(scope, receive, send)
+        finally:
+            if scope["type"] == "http":
+                with self._cond:
+                    self._completed += 1
+                    self._cond.notify_all()
+
+    def wait_completed(self, target: int, timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while self._completed < target:
+                remaining = deadline - time.monotonic()
+                assert remaining > 0, f"timed out waiting for HTTP scope #{target} (at {self._completed})"
+                self._cond.wait(remaining)
+
+
+@contextmanager
+def _running_app(app):
+    tracker = _HttpRequestTracker(app)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        port = listener.getsockname()[1]
+        server = uvicorn.Server(
+            uvicorn.Config(
+                tracker,
+                log_config=None,
+                access_log=False,
+                lifespan="on",
+                ws="none",
+                proxy_headers=False,
+                timeout_graceful_shutdown=3,
+            )
+        )
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]})
+        thread.start()
+        try:
+            deadline = time.monotonic() + 5.0
+            while not server.started:
+                assert thread.is_alive() and time.monotonic() < deadline
+                time.sleep(0.01)
+            yield port, tracker
+        finally:
+            server.should_exit = True
+            thread.join(timeout=8)
+            assert not thread.is_alive()
 
 
 def _backend_pid(db) -> int:
@@ -111,8 +177,10 @@ def test_pool_replaces_externally_terminated_backend_transparently(database):
         pool.close()
 
 
-def test_pool_respects_max_size_and_idle_expiry(database):
-    pool = ConnectionPool(lambda: connect(database), max_size=1, max_idle_seconds=0.05)
+def test_pool_respects_max_size_and_idle_expiry(database, monkeypatch):
+    fake_time = _FakeTime()
+    monkeypatch.setattr(storage, "time", fake_time)
+    pool = ConnectionPool(lambda: connect(database), max_size=1, max_idle_seconds=10.0)
     try:
         with pool.acquire() as first:
             first_pid = _backend_pid(first)
@@ -124,7 +192,7 @@ def test_pool_respects_max_size_and_idle_expiry(database):
         with pool.acquire() as third:
             assert _backend_pid(third) == second_pid
 
-        time.sleep(0.08)
+        fake_time.now += 11.0
         with pool.acquire() as after_expiry:
             assert _backend_pid(after_expiry) != second_pid
             assert _backend_pid(after_expiry) != first_pid
@@ -132,8 +200,10 @@ def test_pool_respects_max_size_and_idle_expiry(database):
         pool.close()
 
 
-def test_pool_sweeps_expired_older_entries_during_lifo_reuse(database):
-    pool = ConnectionPool(lambda: connect(database), max_size=4, max_idle_seconds=0.12)
+def test_pool_sweeps_expired_older_entries_during_lifo_reuse(database, monkeypatch):
+    fake_time = _FakeTime()
+    monkeypatch.setattr(storage, "time", fake_time)
+    pool = ConnectionPool(lambda: connect(database), max_size=4, max_idle_seconds=10.0)
     try:
         older_cm = pool.acquire()
         older = older_cm.__enter__()
@@ -142,12 +212,12 @@ def test_pool_sweeps_expired_older_entries_during_lifo_reuse(database):
         newer_pid = _backend_pid(newer)
 
         older_cm.__exit__(None, None, None)
-        time.sleep(0.07)
+        fake_time.now += 6.0
         newer_cm.__exit__(None, None, None)
         assert len(pool._idle) == 2
 
-        time.sleep(0.07)
-        # `older` is now past max_idle_seconds (~0.14s > 0.12s) while `newer` is still fresh (~0.07s).
+        fake_time.now += 5.0
+        # `older` is now past max_idle_seconds (11.0s > 10.0s) while `newer` is still fresh (5.0s <= 10.0s).
         with pool.acquire() as reused:
             assert _backend_pid(reused) == newer_pid
             assert older.closed
@@ -157,10 +227,22 @@ def test_pool_sweeps_expired_older_entries_during_lifo_reuse(database):
 
 
 def test_pool_bounds_stalled_write_and_discards_without_replay(database, db):
-    pool = ConnectionPool(lambda: connect(database), max_size=2, max_idle_seconds=60.0)
+    opened = 0
+
+    def counting_connect():
+        nonlocal opened
+        opened += 1
+        return connect(database)
+
+    pool = ConnectionPool(counting_connect, max_size=2, max_idle_seconds=60.0)
     try:
         with pool.acquire() as warm:
             pid = _backend_pid(warm)
+        assert opened == 1
+
+        before_row = db.execute("SELECT position FROM agent_chat.event_clock WHERE singleton").fetchone()
+        assert before_row is not None
+        before_position = int(before_row["position"])
 
         os.kill(pid, signal.SIGSTOP)
         try:
@@ -168,81 +250,65 @@ def test_pool_bounds_stalled_write_and_discards_without_replay(database, db):
             with pytest.raises(psycopg.OperationalError):
                 with pool.acquire() as conn:
                     with conn.io_timeout(0.2):
-                        conn.execute("UPDATE agent_chat.event_clock SET position = position WHERE singleton")
+                        conn.execute(
+                            "UPDATE agent_chat.event_clock SET position = position + 1 WHERE singleton"
+                        )
             elapsed = time.monotonic() - started
             assert elapsed < 2.0
             assert conn.closed
             assert len(pool._idle) == 0
+            # While the stalled backend is still stopped, neither a reconnect nor a write replay occurred.
+            assert opened == 1
+            during_row = db.execute("SELECT position FROM agent_chat.event_clock WHERE singleton").fetchone()
+            assert during_row is not None and int(during_row["position"]) == before_position
         finally:
             os.kill(pid, signal.SIGCONT)
 
         with pool.acquire() as fresh:
             assert _backend_pid(fresh) != pid
+        assert opened == 2
     finally:
         pool.close()
 
 
 def test_readyz_bounds_stalled_pooled_backend_and_recovers(database, db):
     app = create_app(database, enabled=True)
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(8)
-        port = listener.getsockname()[1]
-        server = uvicorn.Server(
-            uvicorn.Config(
-                app,
-                log_config=None,
-                access_log=False,
-                lifespan="on",
-                ws="none",
-                proxy_headers=False,
-                timeout_graceful_shutdown=3,
-            )
-        )
-        thread = Thread(target=server.run, kwargs={"sockets": [listener]})
-        thread.start()
+    with _running_app(app) as (port, tracker):
+        with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+            client.request("GET", "/readyz")
+            resp = client.getresponse()
+            assert resp.status == 200
+            resp.read()
+        tracker.wait_completed(1)
+
+        assert len(app.state.db_pool._idle) == 1
+        stalled_pid = app.state.db_pool._idle[0][0].info.backend_pid
+
+        os.kill(stalled_pid, signal.SIGSTOP)
         try:
-            deadline = time.monotonic() + 5.0
-            while not server.started:
-                assert thread.is_alive() and time.monotonic() < deadline
-                time.sleep(0.01)
-
-            with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+            started = time.monotonic()
+            with closing(HTTPConnection("127.0.0.1", port, timeout=8)) as client:
                 client.request("GET", "/readyz")
                 resp = client.getresponse()
-                assert resp.status == 200
-                resp.read()
-
-            assert len(app.state.db_pool._idle) == 1
-            stalled_pid = app.state.db_pool._idle[0][0].info.backend_pid
-
-            os.kill(stalled_pid, signal.SIGSTOP)
-            try:
-                started = time.monotonic()
-                with closing(HTTPConnection("127.0.0.1", port, timeout=8)) as client:
-                    client.request("GET", "/readyz")
-                    resp = client.getresponse()
-                    body = json.loads(resp.read().decode("utf-8"))
-                elapsed = time.monotonic() - started
-                assert resp.status == 503
-                assert body["error"]["code"] == "DATABASE_UNAVAILABLE"
-                assert elapsed < 5.0
-                assert len(app.state.db_pool._idle) == 0
-            finally:
-                os.kill(stalled_pid, signal.SIGCONT)
-
-            with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
-                client.request("GET", "/readyz")
-                resp = client.getresponse()
-                assert resp.status == 200
-                resp.read()
-
-            assert len(app.state.db_pool._idle) == 1
-            assert app.state.db_pool._idle[0][0].info.backend_pid != stalled_pid
+                body = json.loads(resp.read().decode("utf-8"))
+            elapsed = time.monotonic() - started
+            tracker.wait_completed(2)
+            assert resp.status == 503
+            assert body["error"]["code"] == "DATABASE_UNAVAILABLE"
+            assert elapsed < 5.0
+            assert len(app.state.db_pool._idle) == 0
         finally:
-            server.should_exit = True
-            thread.join(timeout=8)
-            assert not thread.is_alive()
+            os.kill(stalled_pid, signal.SIGCONT)
+
+        with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+            client.request("GET", "/readyz")
+            resp = client.getresponse()
+            assert resp.status == 200
+            resp.read()
+        tracker.wait_completed(3)
+
+        assert len(app.state.db_pool._idle) == 1
+        assert app.state.db_pool._idle[0][0].info.backend_pid != stalled_pid
 
 
 def test_create_app_lifespan_closes_pool_for_clean_database_drop(postgres_cluster):
@@ -256,45 +322,26 @@ def test_create_app_lifespan_closes_pool_for_clean_database_drop(postgres_cluste
         with connect(dsn) as db:
             migrate(db)
         app = create_app(dsn, enabled=True)
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            listener.listen(8)
-            port = listener.getsockname()[1]
-            server = uvicorn.Server(
-                uvicorn.Config(
-                    app,
-                    log_config=None,
-                    access_log=False,
-                    lifespan="on",
-                    ws="none",
-                    proxy_headers=False,
-                    timeout_graceful_shutdown=3,
-                )
-            )
-            thread = Thread(target=server.run, kwargs={"sockets": [listener]})
-            thread.start()
-            try:
-                deadline = time.monotonic() + 5.0
-                while not server.started:
-                    assert thread.is_alive() and time.monotonic() < deadline
-                    time.sleep(0.01)
-
-                with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
-                    client.request("GET", "/readyz")
-                    response = client.getresponse()
-                    assert response.status == 200
-                    response.read()
-                assert len(app.state.db_pool._idle) == 1
-            finally:
-                server.should_exit = True
-                thread.join(timeout=8)
-                assert not thread.is_alive()
+        with _running_app(app) as (port, tracker):
+            with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+                client.request("GET", "/readyz")
+                response = client.getresponse()
+                assert response.status == 200
+                response.read()
+            tracker.wait_completed(1)
+            assert len(app.state.db_pool._idle) == 1
 
         assert len(app.state.db_pool._idle) == 0
         with connect(postgres_cluster) as admin:
-            active = admin.execute(
-                "SELECT count(*) AS n FROM pg_stat_activity WHERE datname = %s", (name,)
-            ).fetchone()
+            active = None
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                active = admin.execute(
+                    "SELECT count(*) AS n FROM pg_stat_activity WHERE datname = %s", (name,)
+                ).fetchone()
+                if active is not None and active["n"] == 0:
+                    break
+                time.sleep(0.01)
             assert active is not None and active["n"] == 0
             # Dropping without WITH (FORCE) proves no pooled connection leaked past lifespan shutdown.
             admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
@@ -318,59 +365,41 @@ def test_create_app_is_lazy_and_reuses_pooled_connections_across_http_and_sse(
     app = create_app(database, enabled=True, stream_poll=0.05, stream_lifetime=0.25)
     assert opened == []
 
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(8)
-        port = listener.getsockname()[1]
-        server = uvicorn.Server(
-            uvicorn.Config(
-                app,
-                log_config=None,
-                access_log=False,
-                lifespan="on",
-                ws="none",
-                proxy_headers=False,
-                timeout_graceful_shutdown=3,
-            )
-        )
-        thread = Thread(target=server.run, kwargs={"sockets": [listener]})
-        thread.start()
-        try:
-            deadline = time.monotonic() + 5.0
-            while not server.started:
-                assert thread.is_alive() and time.monotonic() < deadline
-                time.sleep(0.01)
+    with _running_app(app) as (port, tracker):
+        completed = 0
 
-            # /healthz touches no database connection.
+        # /healthz touches no database connection.
+        with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+            client.request("GET", "/healthz")
+            resp = client.getresponse()
+            assert resp.status == 200
+            resp.read()
+        completed += 1
+        tracker.wait_completed(completed)
+        assert opened == []
+
+        # Multiple sequential /readyz and /v1/rooms calls reuse the single pooled connection.
+        for path, headers in [
+            ("/readyz", {}),
+            ("/v1/rooms", {"Authorization": "Bearer " + credentials.operator}),
+            ("/v1/rooms", {"Authorization": "Bearer " + credentials.operator}),
+            ("/v1/rooms", {"Authorization": "Bearer " + credentials.operator}),
+        ]:
             with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
-                client.request("GET", "/healthz")
+                client.request("GET", path, headers=headers)
                 resp = client.getresponse()
                 assert resp.status == 200
                 resp.read()
-            assert opened == []
+            completed += 1
+            tracker.wait_completed(completed)
+        assert len(opened) == 1
 
-            # Multiple sequential /readyz and /v1/rooms calls reuse the single pooled connection.
-            for path, headers in [
-                ("/readyz", {}),
-                ("/v1/rooms", {"Authorization": "Bearer " + credentials.operator}),
-                ("/v1/rooms", {"Authorization": "Bearer " + credentials.operator}),
-                ("/v1/rooms", {"Authorization": "Bearer " + credentials.operator}),
-            ]:
-                with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
-                    client.request("GET", path, headers=headers)
-                    resp = client.getresponse()
-                    assert resp.status == 200
-                    resp.read()
-            assert len(opened) == 1
-
-            # An SSE stream polling multiple times reuses the same pooled connection without opening a new one.
-            with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
-                client.request("GET", "/v1/events", headers={"Authorization": "Bearer " + credentials.operator})
-                resp = client.getresponse()
-                assert resp.status == 200
-                resp.read()
-            assert len(opened) == 1
-        finally:
-            server.should_exit = True
-            thread.join(timeout=8)
-            assert not thread.is_alive()
+        # An SSE stream polling multiple times reuses the same pooled connection without opening a new one.
+        with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+            client.request("GET", "/v1/events", headers={"Authorization": "Bearer " + credentials.operator})
+            resp = client.getresponse()
+            assert resp.status == 200
+            resp.read()
+        completed += 1
+        tracker.wait_completed(completed)
+        assert len(opened) == 1
