@@ -269,11 +269,25 @@ def tool_call_counters(origin):
 
 @contextmanager
 def database_refusing_connections(cluster, db):
-    """As when PostgreSQL is stopped: a new connection to the test database fails at once."""
-    name = db.execute("SELECT current_database() AS name").fetchone()["name"]
+    """As when PostgreSQL is stopped: existing service sessions terminate and new ones fail at once."""
+    row = db.execute("SELECT current_database() AS name, pg_backend_pid() AS pid").fetchone()
+    name, keep_pid = row["name"], row["pid"]
     # PostgreSQL refuses to change the current database's setting, so a connection to the cluster's own does it.
     with connect(cluster) as admin:
         admin.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS false").format(sql.Identifier(name)))
+        admin.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> %s",
+            (name, keep_pid),
+        )
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            remaining = admin.execute(
+                "SELECT count(*) AS n FROM pg_stat_activity WHERE datname = %s AND pid <> %s",
+                (name, keep_pid),
+            ).fetchone()
+            if remaining is not None and remaining["n"] == 0:
+                break
+            time.sleep(0.01)
         try:
             yield
         finally:

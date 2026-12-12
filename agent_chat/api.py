@@ -6,7 +6,9 @@ import json
 import logging
 import secrets
 import time
+import weakref
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from http import HTTPStatus
 from importlib.resources import files
 from typing import Annotated, Any, Literal
@@ -57,7 +59,7 @@ from .models import (
 )
 from .protocol import cursor, validate_origin
 from .publication import publish
-from .storage import MIGRATIONS, BoundedConnection, connect
+from .storage import CONNECT_TIMEOUT_SECONDS, MIGRATIONS, BoundedConnection, ConnectionPool, connect
 
 # A free-text roster filter: bounded, and free of control characters, so a NUL never reaches the database.
 RosterText = Annotated[str | None, Query(max_length=128, pattern=r"^[^\x00-\x1f\x7f]+$")]
@@ -90,7 +92,18 @@ def create_app(
             raise ValueError("public_origin must be a canonical HTTPS origin") from None
     metrics = Metrics()
     metrics.gauge("agent_chat_sse_connections_active", 0)
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
+    pool = ConnectionPool(lambda: connect(dsn))
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            pool.close()
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False, lifespan=lifespan)
+    app.state.db_pool = pool
+    weakref.finalize(app, pool.close)
     app.add_middleware(RequestBoundary, public_origin=public_origin, metrics=metrics)
 
     @app.exception_handler(ChatError)
@@ -156,7 +169,7 @@ def create_app(
         return error_response("INTERNAL_ERROR", 500)
 
     def connection() -> Iterator[BoundedConnection]:
-        with connect(dsn) as db:
+        with pool.acquire() as db:
             yield db
 
     async def accepted() -> float:
@@ -259,18 +272,18 @@ def create_app(
         return {"status": "ok"}
 
     @app.get("/readyz")
-    def ready(db: Annotated[Connection[dict[str, Any]], Depends(connection)]):
+    def ready(db: Annotated[BoundedConnection, Depends(connection)]):
         # Readiness requires the application schema, not merely a reachable PostgreSQL.
-        if (
-            db.execute(
+        # Bound client-side I/O to match connect_timeout on reused pooled sockets.
+        with db.io_timeout(CONNECT_TIMEOUT_SECONDS):
+            found = db.execute(
                 """
             SELECT 1 FROM agent_chat.event_clock WHERE singleton
             AND (SELECT array_agg(version ORDER BY version) FROM agent_chat.schema_migrations) = %s::integer[]
         """,
                 (list(range(1, len(MIGRATIONS) + 1)),),
             ).fetchone()
-            is None
-        ):
+        if found is None:
             raise ChatError("SCHEMA_MISMATCH")
         return {"status": "ready"}
 
@@ -565,7 +578,7 @@ def create_app(
 
         def read_batch(cursor: int, expected: tuple[UUID, ...] | None):
             # Never suspend an HTTP stream with a database connection or row lock held.
-            with connect(dsn) as db:
+            with pool.acquire() as db:
                 return feed.events(db, current_actor(request, db), cursor, expected)
 
         batch = await run_in_threadpool(read_batch, position, None)
