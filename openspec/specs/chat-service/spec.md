@@ -470,13 +470,14 @@ The service MUST record a sender receipt, at most once per message, recipient an
 - **THEN** the read marks nothing delivered
 - **AND** ids that the instance later reports as delivered are marked once, and ids that are not its own are ignored without disclosure
 
-#### Scenario: A stalled receipts read does not delay an instance of another session
-- **WHEN** a sender's instance reads or marks its receipts, its transaction waits on a row lock, and no request that holds the event clock waits for that transaction, such as a request of the same session: its own send, a rejoin, a mute, or its status, pending or history read
+#### Scenario: A stalled read or receipts mark does not delay an instance of another session
+- **WHEN** an instance's read (`pending`, `status`, `history`, `events`, or receipts feed) or receipts mark waits on a row lock, and no clock-holding write of the same session (`send`, `rejoin`, `mute`, `end`, `claim`, `result`, or `ack`) waits for that transaction
 - **THEN** an event write by an instance of another session, such as the settlement of its delivery attempt, completes without waiting for that transaction
-- **AND** the write is recorded while the receipts transaction is still open
+- **AND** the write is recorded while the stalled transaction is still open
+- **AND** concurrent reads of the same instance share its instance row lock instead of blocking one another
 
 ### Requirement: The feed route reports the mute flag of its session
-`GET /v1/instance/receipts/feed` MUST answer the sender's undelivered receipts with the `muted` flag of the sender's own session, always present and read in the same transaction as the rows, so that a reader needs no `status` request, which takes the event clock. `GET /v1/instance/receipts` MUST keep its released answer, which has no `muted`.
+`GET /v1/instance/receipts/feed` MUST answer the sender's undelivered receipts with the `muted` flag of the sender's own session, always present and read in the same transaction as the rows, so that a reader needs no separate `status` request for it. `GET /v1/instance/receipts` MUST keep its released answer, which has no `muted`.
 
 #### Scenario: The feed route reports the mute flag
 - **WHEN** the sender's instance reads the feed route before its session is muted, and again after

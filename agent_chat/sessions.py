@@ -264,9 +264,8 @@ def end(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
 
 def status(db: Connection[dict[str, Any]], actor: Actor, *, delivery_enabled: bool = False) -> dict[str, Any]:
     with db.transaction():
-        events.read_clock(db)
-        lock_agent(db, actor)
-        allowed = visible(db, actor)
+        lock_agent(db, actor, read=True)
+        allowed = visible(db, actor, read=True)
         state = db.execute(
             """
             SELECT s.id AS session_id, s.label, s.title, s.muted, i.id AS instance_id,

@@ -1,31 +1,21 @@
 """Clock-first mutations share one allocator; no transport or model work occurs here."""
 
-from typing import Any, LiteralString
+from typing import Any
 from uuid import UUID
 
 from psycopg import Connection
 
 from .models import ChatError
 
-_SHARED = "SELECT position, retained_floor FROM agent_chat.event_clock WHERE singleton FOR SHARE"
 _EXCLUSIVE = "SELECT position, retained_floor FROM agent_chat.event_clock WHERE singleton FOR UPDATE"
-
-
-def _take(db: Connection[dict[str, Any]], query: LiteralString) -> dict[str, Any]:
-    row = db.execute(query).fetchone()
-    if row is None:
-        raise ChatError("SCHEMA_MISMATCH")
-    return row
-
-
-def read_clock(db: Connection[dict[str, Any]]) -> dict[str, Any]:
-    """Hold the clock shared: a stable position and floor through this read, with publication and pruning excluded."""
-    return _take(db, _SHARED)
 
 
 def lock(db: Connection[dict[str, Any]]) -> dict[str, Any]:
     """Hold the clock exclusively. Every event-writing mutation takes this before any other row lock."""
-    return _take(db, _EXCLUSIVE)
+    row = db.execute(_EXCLUSIVE).fetchone()
+    if row is None:
+        raise ChatError("SCHEMA_MISMATCH")
+    return row
 
 
 def append(

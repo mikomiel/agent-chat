@@ -1,0 +1,345 @@
+"""Lock and event_clock contention guards for clockless reads and shared instance locks (#176)."""
+
+from __future__ import annotations
+
+import secrets
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
+from hashlib import sha256
+from pathlib import Path
+from threading import Event
+from uuid import uuid4
+
+import pytest
+
+from agent_chat import deliveries, feed, sessions, state
+from agent_chat.auth import authenticate_producer
+from agent_chat.models import (
+    ChatError,
+    DeliveryClaim,
+    DeliveryResult,
+    Heartbeat,
+    Publication,
+    StateEntry,
+    StateUpsert,
+)
+from agent_chat.publication import publish
+from agent_chat.retention import prune
+from agent_chat.storage import connect
+
+ROOT = Path(__file__).resolve().parents[2]
+SETTLE_BOUND = 2.0
+
+
+def _ready(db, actor) -> None:
+    sessions.heartbeat(db, actor, Heartbeat(native_state="idle", stopped=False, plan_mode=False))
+
+
+def _send(db, sender, room, kind="question", recipients=()):
+    return publish(db, sender, room, uuid4(), Publication(kind=kind, body="synthetic", recipients=recipients))
+
+
+def _other_instance_attempt(db, room, operator, actor_factory):
+    other = actor_factory(room)
+    _ready(db, other)
+    question = _send(db, operator, room, "question", (other.session_id,))["id"]
+    grant = deliveries.claim(db, other, uuid4(), DeliveryClaim(messages=(question,)))
+    assert grant["dispatch"] is True
+    return other, grant["attempt"]["id"]
+
+
+def _settle_in_thread(pool, database, other, attempt):
+    def settle():
+        with connect(database) as connection:
+            return deliveries.result(connection, other, attempt, DeliveryResult(outcome="handed"))
+
+    return pool.submit(settle)
+
+
+def _assert_settled_within_bound(db, settling, attempt):
+    done, _ = wait({settling}, timeout=SETTLE_BOUND)
+    assert done, "the settle of another instance waited behind a stalled transaction"
+    assert settling.result()["outcome"] == "handed"
+    recorded = db.execute("SELECT outcome FROM agent_chat.delivery_attempts WHERE id = %s", (attempt,)).fetchone()
+    assert recorded == {"outcome": "handed"}
+
+
+def test_no_transaction_timeout_setting_used():
+    """PostgreSQL 16 compatibility guard (#176): core code must not depend on `transaction_timeout`."""
+    source_root = ROOT / "agent_chat"
+    for path in (*source_root.rglob("*.py"), *source_root.rglob("*.sql")):
+        assert "transaction_timeout" not in path.read_text(encoding="utf-8"), str(path)
+
+
+@pytest.mark.parametrize("operation", ["pending", "status", "history", "events"])
+def test_stalled_reads_do_not_delay_other_instance_settle(
+    db, database, actors, actor_factory, lock_wait, operation
+):
+    """None of `pending`, `status`, `history` or `events` holds `event_clock`, so a stall never delays writers."""
+    room, sender, _target, operator = actors
+    _ready(db, sender)
+    if operation == "pending":
+        _send(db, operator, room, "question", (sender.session_id,))
+    other, attempt = _other_instance_attempt(db, room, operator, actor_factory)
+
+    def run_read():
+        with connect(database) as reader:
+            if operation == "pending":
+                return deliveries.pending(reader, sender)
+            if operation == "status":
+                return sessions.status(reader, sender, delivery_enabled=True)
+            if operation == "history":
+                return feed.history(reader, sender, room)
+            return feed.events(reader, sender, 0)
+
+    hold_table = "agent_chat.principal_rooms" if operation in ("pending", "history") else "agent_chat.memberships"
+    hold_sql = (
+        "SELECT 1 FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s FOR UPDATE"
+        if operation in ("pending", "history")
+        else "SELECT 1 FROM agent_chat.memberships WHERE session_id = %s FOR UPDATE"
+    )
+    hold_params = (sender.principal_id, room) if operation in ("pending", "history") else (sender.session_id,)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with db.transaction():
+            db.execute(hold_sql, hold_params)
+            reading = pool.submit(run_read)
+            lock_wait(hold_table, timeout=5)
+            _assert_settled_within_bound(db, _settle_in_thread(pool, database, other, attempt), attempt)
+            assert not reading.done()
+        result = reading.result(timeout=5)
+    assert isinstance(result, dict)
+
+
+def test_concurrent_reads_of_same_instance_do_not_block_each_other(
+    db, database, actors, lock_wait, monkeypatch
+):
+    """Read-only instance operations take `instances FOR SHARE`, while writes still wait for open reads."""
+    _room, sender, _target, _operator = actors
+    _ready(db, sender)
+    entered, release = Event(), Event()
+    real_visible = sessions.visible
+
+    def paused_visible(connection, actor, **kwargs):
+        if actor.instance_id == sender.instance_id:
+            entered.set()
+            assert release.wait(timeout=10), "test never released paused_visible"
+        return real_visible(connection, actor, **kwargs)
+
+    monkeypatch.setattr(sessions, "visible", paused_visible)
+
+    def run_status():
+        with connect(database) as reader:
+            return sessions.status(reader, sender, delivery_enabled=True)
+
+    def end_instance():
+        with connect(database) as writer:
+            return writer.execute(
+                "UPDATE agent_chat.instances SET ended_at = clock_timestamp() WHERE id = %s",
+                (sender.instance_id,),
+            ).rowcount
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        try:
+            reading = pool.submit(run_status)
+            assert entered.wait(timeout=5), "status never reached visible()"
+            started = time.monotonic()
+            with connect(database) as probe:
+                pending_result = deliveries.pending(probe, sender)
+            assert pending_result["messages"] == []
+            assert time.monotonic() - started < SETTLE_BOUND
+
+            ending = pool.submit(end_instance)
+            lock_wait("UPDATE agent_chat.instances", timeout=5)
+            assert not ending.done(), "instance end overtook an open read holding FOR SHARE"
+        finally:
+            release.set()
+        assert reading.result(timeout=5)["instance_id"] == sender.instance_id
+        assert ending.result(timeout=5) == 1
+
+
+def test_pending_handles_concurrent_revocation_and_prune_cleanly(
+    db, database, actors, actor_factory, lock_wait, monkeypatch
+):
+    """Without `event_clock`, `pending` drops candidates removed by concurrent revocation or prune cleanly."""
+    room, sender, _target, operator = actors
+    _ready(db, sender)
+    _send(db, operator, room, "question", (sender.session_id,))
+
+    # 1. Room grant revoked while `pending` waits on `principal_rooms`.
+    def run_pending(actor):
+        with connect(database) as reader:
+            return deliveries.pending(reader, actor)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.transaction():
+            db.execute(
+                "SELECT 1 FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s FOR UPDATE",
+                (sender.principal_id, room),
+            )
+            polling = pool.submit(run_pending, sender)
+            lock_wait("agent_chat.principal_rooms", timeout=5)
+            db.execute(
+                "DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s",
+                (sender.principal_id, room),
+            )
+        assert polling.result(timeout=5)["messages"] == []
+
+    # 2. Message expires and `prune()` redacts it (deleting its recipient row) right before `_require_retained`.
+    second = actor_factory(room)
+    _ready(db, second)
+    msg_redacted = _send(db, operator, room, "question", (second.session_id,))["id"]
+    real_require_retained = deliveries._require_retained
+
+    def prune_then_check(connection, ids):
+        with connect(database) as pruner:
+            pruner.execute(
+                "UPDATE agent_chat.messages SET expires_at = clock_timestamp() - interval '1 hour' WHERE id = %s",
+                (msg_redacted,),
+            )
+            assert prune(pruner)["redacted"] == 1
+        return real_require_retained(connection, ids)
+
+    monkeypatch.setattr(deliveries, "_require_retained", prune_then_check)
+    assert deliveries.pending(db, second)["messages"] == []
+    monkeypatch.setattr(deliveries, "_require_retained", real_require_retained)
+
+    # 3. Recipient row disappears between `_require_retained` and `_recipient_state` (must not raise KeyError).
+    third = actor_factory(room)
+    _ready(db, third)
+    msg_vanished = _send(db, operator, room, "question", (third.session_id,))["id"]
+
+    def delete_recipient_after_check(connection, ids):
+        real_require_retained(connection, ids)
+        with connect(database) as remover:
+            remover.execute(
+                "DELETE FROM agent_chat.recipients WHERE message_id = %s AND session_id = %s",
+                (msg_vanished, third.session_id),
+            )
+
+    monkeypatch.setattr(deliveries, "_require_retained", delete_recipient_after_check)
+    assert deliveries.pending(db, third)["messages"] == []
+
+
+def test_prune_skips_locked_membership_and_expired_browser_session_without_blocking_settle(
+    db, database, actors, actor_factory
+):
+    """Prune skips memberships and expired browser sessions momentarily locked by clockless reads."""
+    room, sender, _target, operator = actors
+    db.execute(
+        "UPDATE agent_chat.instances SET ended_at = clock_timestamp() - interval '169 hours', "
+        "heartbeat_at = clock_timestamp() - interval '169 hours' WHERE id = %s",
+        (sender.instance_id,),
+    )
+    expired_hash = sha256(secrets.token_bytes(32)).hexdigest()
+    db.execute(
+        "INSERT INTO agent_chat.browser_sessions(token_hash, principal_id, created_at, expires_at) "
+        "VALUES (%s, %s, clock_timestamp() - interval '9 hours', clock_timestamp() - interval '1 hour')",
+        (expired_hash, operator.principal_id),
+    )
+    other, attempt = _other_instance_attempt(db, room, operator, actor_factory)
+
+    def run_prune():
+        with connect(database) as pruner:
+            return prune(pruner)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with db.transaction():
+            db.execute(
+                "SELECT 1 FROM agent_chat.memberships WHERE room_id = %s AND session_id = %s FOR SHARE",
+                (room, sender.session_id),
+            )
+            db.execute(
+                "SELECT 1 FROM agent_chat.browser_sessions WHERE token_hash = %s FOR UPDATE",
+                (expired_hash,),
+            )
+            pruning = pool.submit(run_prune)
+            done, _ = wait({pruning}, timeout=SETTLE_BOUND)
+            assert done, "prune waited on a locked membership or expired browser session"
+            first = pruning.result()
+            assert (first["memberships"], first["browser_sessions"]) == (0, 0)
+            _assert_settled_within_bound(db, _settle_in_thread(pool, database, other, attempt), attempt)
+
+    second = prune(db)
+    assert (second["memberships"], second["browser_sessions"]) == (1, 1)
+
+
+def test_heartbeat_title_update_does_not_block_prune_event_insert(db, database, actors, lock_wait):
+    """`heartbeat` locks `sessions FOR NO KEY UPDATE`, so `events` FK `KEY SHARE` inserts never wait on it."""
+    room, sender, _target, operator = actors
+    _ready(db, sender)
+    msg = _send(db, operator, room, "question", (sender.session_id,))["id"]
+    grant = deliveries.claim(db, sender, uuid4(), DeliveryClaim(messages=(msg,)))
+    db.execute(
+        "UPDATE agent_chat.delivery_attempts SET admitted_at = clock_timestamp() - interval '2 minutes', "
+        "expires_at = clock_timestamp() - interval '1 minute' WHERE id = %s",
+        (grant["attempt"]["id"],),
+    )
+
+    def run_heartbeat():
+        with connect(database) as writer:
+            return sessions.heartbeat(
+                writer,
+                sender,
+                Heartbeat(native_state="idle", stopped=False, plan_mode=False, title="updated-title"),
+            )
+
+    def run_prune():
+        with connect(database) as pruner:
+            return prune(pruner)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with db.transaction():
+            db.execute("SELECT id FROM agent_chat.instances WHERE id = %s FOR UPDATE", (sender.instance_id,))
+            beating = pool.submit(run_heartbeat)
+            # Heartbeat now holds `sessions FOR NO KEY UPDATE` while waiting on `instances`.
+            lock_wait("agent_chat.instances", timeout=5)
+            pruning = pool.submit(run_prune)
+            done, _ = wait({pruning}, timeout=SETTLE_BOUND)
+            assert done, "prune event insert blocked on heartbeat's session lock"
+            assert pruning.result()["reservations"] == 1
+        assert beating.result(timeout=5)["instance_id"] == sender.instance_id
+
+
+def test_history_and_events_snapshot_handles_empty_clock_and_cursor_bounds(db, actors, make_producer):
+    """Single-statement MVCC snapshots preserve control/state events, cursor errors, and SCHEMA_MISMATCH."""
+    room, sender, _target, operator = actors
+    _ready(db, sender)
+    _send(db, operator, room, "message")
+    sessions.mute(db, operator, sender.session_id, True)
+    producer = make_producer()
+    producer_actor = authenticate_producer(db, producer.token)
+    state.upsert(
+        db,
+        producer_actor,
+        room,
+        StateUpsert(entries=(StateEntry(state_key="validation-lease:node-a:c1", value={"ok": True}, ttl_seconds=60),)),
+    )
+
+    history_page = feed.history(db, operator, room)
+    assert len(history_page["messages"]) == 1
+    assert "clock_position" not in history_page["messages"][0]
+    assert "clock_retained_floor" not in history_page["messages"][0]
+
+    stream_page = feed.events(db, operator, 0)
+    assert [item["event"] for item in stream_page["events"]] == ["message", "control", "state"]
+    for item in stream_page["events"]:
+        assert "clock_position" not in item["data"]
+        assert "clock_retained_floor" not in item["data"]
+
+    with pytest.raises(ChatError, match="^INVALID_CURSOR$"):
+        feed.history(db, operator, room, after=1 << 63)
+    with pytest.raises(ChatError, match="^CURSOR_EXPIRED$"):
+        feed.history(db, operator, room, after=-(1 << 63) - 1)
+    with pytest.raises(ChatError, match="^INVALID_CURSOR$"):
+        feed.history(db, operator, room, before=1 << 63)
+    with pytest.raises(ChatError, match="^INVALID_CURSOR$"):
+        feed.events(db, operator, 1 << 63)
+    with pytest.raises(ChatError, match="^CURSOR_EXPIRED$"):
+        feed.events(db, operator, -(1 << 63) - 1)
+
+    db.execute("DELETE FROM agent_chat.event_clock")
+    with pytest.raises(ChatError, match="^SCHEMA_MISMATCH$"):
+        feed.history(db, operator, room)
+    with pytest.raises(ChatError, match="^SCHEMA_MISMATCH$"):
+        feed.events(db, operator, 0)

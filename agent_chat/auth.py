@@ -78,7 +78,7 @@ def lock_producer(db: Connection[dict[str, Any]], actor: ProducerActor, room: UU
 
 def lock_actor(
     db: Connection[dict[str, Any]], actor: Actor, *, allow_closed: bool = False,
-    exclusive_session: bool = False, read: bool = False,
+    exclusive_session: bool = False, read: bool = False, shared_instance: bool = False,
 ) -> Access:
     """Caller holds a transaction; lock principal, session, then instance in that order."""
     principal = db.execute(
@@ -113,16 +113,18 @@ def lock_actor(
         """
         SELECT id FROM agent_chat.sessions WHERE id = %s AND principal_id = %s
     """
-        + (" FOR UPDATE" if exclusive_session else " FOR SHARE"),
+        + (" FOR NO KEY UPDATE" if exclusive_session else " FOR SHARE"),
         (actor.session_id, actor.principal_id),
     ).fetchone()
     if session is None:
         raise ChatError("STALE_INSTANCE")
-    # Exclusive instance locking also serializes heartbeat/end without lock upgrades.
+    # Exclusive instance locking serializes instance writes (heartbeat/end/claims) without lock upgrades;
+    # read-only operations share the row so concurrent reads do not block one another while writes still wait.
     instance = db.execute(
         """
-        SELECT id FROM agent_chat.instances WHERE id = %s AND session_id = %s FOR UPDATE
-    """,
+        SELECT id FROM agent_chat.instances WHERE id = %s AND session_id = %s
+    """
+        + (" FOR SHARE" if (read or shared_instance) else " FOR UPDATE"),
         (actor.instance_id, actor.session_id),
     ).fetchone()
     if instance is None:
@@ -162,9 +164,11 @@ def require_live(db: Connection[dict[str, Any]], actor: Actor) -> None:
         raise ChatError("STALE_INSTANCE")
 
 
-def lock_agent(db: Connection[dict[str, Any]], actor: Actor, *, allow_closed: bool = False) -> None:
+def lock_agent(
+    db: Connection[dict[str, Any]], actor: Actor, *, allow_closed: bool = False, read: bool = False
+) -> None:
     """`lock_actor` for operations only an agent instance may perform."""
-    if lock_actor(db, actor, allow_closed=allow_closed) != "instance":
+    if lock_actor(db, actor, allow_closed=allow_closed, shared_instance=read) != "instance":
         raise ChatError("SESSION_FORBIDDEN")
 
 
@@ -215,11 +219,11 @@ def member(db: Connection[dict[str, Any]], room: UUID, session: UUID) -> bool:
 
 
 def authorize_message_room(
-    db: Connection[dict[str, Any]], actor: Actor, room: UUID
+    db: Connection[dict[str, Any]], actor: Actor, room: UUID, *, read: bool = False
 ) -> Access:
     """`authorize_room` for a room learned from a message ID: a refusal reads as NOT_FOUND, never as existence."""
     try:
-        return authorize_room(db, actor, room)
+        return authorize_room(db, actor, room, read=read)
     except ChatError as error:
         if error.code == "ROOM_FORBIDDEN":
             raise ChatError("NOT_FOUND") from None

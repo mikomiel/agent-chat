@@ -14,11 +14,13 @@ def prune(db: Connection[dict[str, Any]], limit: int = 100) -> dict[str, int]:
     with db.transaction():
         clock = events.lock(db)
         # The clock is held to the commit, so a wait in this transaction stalls every event writer. Prune therefore
-        # never waits for a clockless receipts transaction (`receipts.sender_feed`, `receipts.mark_delivered`). The
-        # end of a lapsed instance and the leaf delete skip a row such a transaction holds (`SKIP LOCKED`) and leave
-        # it to a later pass; the redaction takes `FOR NO KEY UPDATE`, which the `KEY SHARE` of a mark does not
-        # conflict with. The membership step selects only sessions with no open instance, and a receipts call locks
-        # the memberships of its session only after `lock_agent` has found its own instance live.
+        # never waits for a clockless transaction (`pending`, `status`, `history`, `events`, `rooms.visible`,
+        # `rooms.participants`, `state.read`, `receipts.sender_feed`, `receipts.mark_delivered`, `heartbeat`):
+        # - `memberships`, `ended_instances`, `leaves`, `browser_sessions`, and `room_state` use `SKIP LOCKED` so any
+        #   row momentarily held by a clockless read or mark is left to a later pass;
+        # - redaction takes `FOR NO KEY UPDATE`, which does not conflict with `KEY SHARE` from `mark_delivered`;
+        # - `heartbeat` locks `sessions` with `FOR NO KEY UPDATE`, which does not conflict with `KEY SHARE` from event
+        #   inserts referencing `session_id`.
         # Age out memberships first so a session whose instance is ended below keeps its membership for this pass:
         # a message addressed to the session stays acceptable for a week after its last heartbeat. The 168 hours
         # (seven days) far exceed the lease; rejoining recreates the row (`INSERT ... ON CONFLICT DO NOTHING`).
@@ -32,7 +34,7 @@ def prune(db: Connection[dict[str, Any]], limit: int = 100) -> dict[str, int]:
                 ) seen ON true
                 WHERE NOT COALESCE(seen.open, false)
                   AND COALESCE(seen.last_seen <= clock_timestamp() - interval '168 hours', true)
-                ORDER BY seen.last_seen NULLS FIRST, m.room_id, m.session_id LIMIT %s FOR UPDATE OF m
+                ORDER BY seen.last_seen NULLS FIRST, m.room_id, m.session_id LIMIT %s FOR UPDATE OF m SKIP LOCKED
             )
         """,
             (limit,),
@@ -133,7 +135,8 @@ def prune(db: Connection[dict[str, Any]], limit: int = 100) -> dict[str, int]:
             """
             DELETE FROM agent_chat.browser_sessions WHERE token_hash IN (
                 SELECT token_hash FROM agent_chat.browser_sessions
-                WHERE expires_at <= clock_timestamp() ORDER BY expires_at, token_hash LIMIT %s FOR UPDATE
+                WHERE expires_at <= clock_timestamp() ORDER BY expires_at, token_hash LIMIT %s
+                FOR UPDATE SKIP LOCKED
             )
         """,
             (limit,),
@@ -144,7 +147,7 @@ def prune(db: Connection[dict[str, Any]], limit: int = 100) -> dict[str, int]:
             DELETE FROM agent_chat.room_state WHERE (room_id, state_key) IN (
                 SELECT room_id, state_key FROM agent_chat.room_state
                 WHERE expires_at <= clock_timestamp() - interval '720 hours'
-                ORDER BY expires_at, room_id, state_key LIMIT %s FOR UPDATE
+                ORDER BY expires_at, room_id, state_key LIMIT %s FOR UPDATE SKIP LOCKED
             )
         """,
             (limit,),

@@ -84,19 +84,19 @@ def sender_feed(db: Connection[dict[str, Any]], actor: Actor, *, with_muted: boo
 
     `with_muted` adds the session's `muted` flag, because a receipt waits while its session is muted. The flag is read
     under the session row lock that `lock_agent` holds, so it cannot change before this read ends, and a reader needs
-    no `status` request for it, which takes the event clock. `GET /v1/instance/receipts/feed` asks for it. The route
-    of the released workers, `GET /v1/instance/receipts`, keeps its answer without it.
+    no separate `status` request for it. `GET /v1/instance/receipts/feed` asks for it. The route of the released
+    workers, `GET /v1/instance/receipts`, keeps its answer without it.
 
-    It takes no event clock, which a stalled read would hold against every event writer (#176): the row locks of
-    `lock_agent` and `visible` carry the authorization, so a revocation still waits for this read and a read that
-    waited re-evaluates the rows. A request that targets this same session takes the clock first and then waits on
-    the instance or session row held here, so it can still hold the clock while a read of that session stalls. Such a
-    request is a write (its own send, a rejoin, a mute) or a read (`status`, `pending`, `history`), whose shared clock
-    blocks every writer all the same.
+    It takes no event clock, which a stalled read would hold against every event writer (#176): the shared row locks
+    of `lock_agent(..., read=True)` and `visible(..., read=True)` carry the authorization, so a revocation still waits
+    for this read and a read that waited re-evaluates the rows, while concurrent reads of the same instance (`pending`,
+    `status`, `history`, `events`) do not block one another. A clock-holding write of the same session (`send`,
+    `rejoin`, `mute`, `end`, `claim`, `result`, `ack`) takes the clock first and then waits on the instance or session
+    row held here.
     """
     with db.transaction():
-        lock_agent(db, actor)
-        rooms = [room["id"] for room in visible(db, actor)]
+        lock_agent(db, actor, read=True)
+        rooms = [room["id"] for room in visible(db, actor, read=True)]
         rows = db.execute(_UNDELIVERED, (actor.session_id, rooms, RECEIPT_FEED_LIMIT)).fetchall()
         feed: dict[str, Any] = {"session_id": actor.session_id, "instance_id": actor.instance_id, "receipts": rows}
         if with_muted:
@@ -152,7 +152,7 @@ def mark_delivered(db: Connection[dict[str, Any]], actor: Actor, request: Receip
 
 
 def snapshots(db: Connection[dict[str, Any]], messages: list[UUID]) -> dict[UUID, list[dict[str, Any]]]:
-    # Callers supply only authorized message IDs while holding the read/write clock.
+    # Callers supply only authorized message IDs.
     # An unsettled claim whose reservation expired or whose instance ended is shown as the outcome
     # `deliveries.reconcile` will persist, so a dead adapter never leaves a receipt `claimed`.
     rows = db.execute(
