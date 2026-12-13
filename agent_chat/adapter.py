@@ -268,6 +268,22 @@ class Adapter:
         self._next_poll = None
         self.delivery.context(None)
 
+    def _join_boot_id(self) -> UUID:
+        boot_id = self._pending_boot_id
+        if boot_id is None:
+            return uuid4()
+        try:
+            instance_file.read_instance(self.config.directory / f"{boot_id}.json")
+        except ChatError as error:
+            if error.code == "BINDING_FILE_MISSING":
+                # A sweep during suspension can remove the secret. Reusing the ID with
+                # a new secret would conflict even after the old lease expires.
+                return uuid4()
+            raise
+        # An active retry episode can outlast the age limit of a sibling's sweep.
+        instance_file.touch_instance(self.config.directory, boot_id)
+        return boot_id
+
     def _join(self, now: float) -> None:
         self._next_join = None
         if self._episode_started is not None and now - self._episode_started >= REJOIN_EPISODE_S:
@@ -276,12 +292,7 @@ class Adapter:
         assert self.native_session_id is not None
         try:
             deadline = self._request_deadline()
-            if self._pending_boot_id is None:
-                self._pending_boot_id = uuid4()
-            else:
-                # A lost reply can leave a live registration. Keep its saved secret through
-                # retries, even when the episode outlasts the age limit of a sibling's sweep.
-                instance_file.touch_instance(self.config.directory, self._pending_boot_id)
+            self._pending_boot_id = self._join_boot_id()
             joined = self.operations.join_instance(
                 self.config.directory,
                 self.native_session_id,

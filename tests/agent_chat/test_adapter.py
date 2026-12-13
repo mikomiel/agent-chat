@@ -223,6 +223,18 @@ def test_a_long_join_episode_keeps_the_pending_record_live_for_the_sweep(tmp_pat
     assert Path(adapter.binding()["instance_file"]) == record
 
 
+def test_missing_pending_record_requires_a_new_boot(tmp_path):
+    adapter, operations, _delivery = make_adapter(tmp_path)
+    operations.join_errors = ["REQUEST_UNCERTAIN"]
+    adapter.start("native-a")
+    (record,) = tmp_path.glob("*.json")
+    record.unlink()
+
+    adapter.tick(2.5)
+    assert adapter.available
+    assert adapter.joined.binding.boot_id != UUID(record.stem)
+
+
 def test_unsafe_pending_record_stops_the_retry(tmp_path):
     adapter, operations, _delivery = make_adapter(tmp_path)
     operations.join_errors = ["REQUEST_UNCERTAIN"]
