@@ -5,14 +5,15 @@ from __future__ import annotations
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from threading import Event
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
-from agent_chat import deliveries, feed, sessions, state
+from agent_chat import deliveries, feed, receipts, sessions, state
 from agent_chat.auth import authenticate_producer
 from agent_chat.models import (
     ChatError,
@@ -343,3 +344,54 @@ def test_history_and_events_snapshot_handles_empty_clock_and_cursor_bounds(db, a
         feed.history(db, operator, room)
     with pytest.raises(ChatError, match="^SCHEMA_MISMATCH$"):
         feed.events(db, operator, 0)
+
+
+def test_history_and_events_fetch_receipts_in_same_statement_snapshot(db, actors, monkeypatch):
+    """History and SSE project receipts inside their single-statement MVCC CTE with exact Python types."""
+    room, sender, target, _operator = actors
+    _ready(db, sender)
+    _ready(db, target)
+    question = _send(db, sender, room, "question", (target.session_id,))["id"]
+    grant = deliveries.claim(db, target, uuid4(), DeliveryClaim(messages=(question,)))
+    deliveries.result(db, target, grant["attempt"]["id"], DeliveryResult(outcome="handed"))
+    receipts.acknowledge(db, target, question)
+    reply = publish(
+        db,
+        target,
+        room,
+        uuid4(),
+        Publication(kind="reply", body="answered", reply_to=question),
+    )["id"]
+
+    expected = receipts.snapshots(db, [question])[question]
+    assert len(expected) == 1
+    assert expected[0]["replying_message_id"] == reply
+
+    def forbid_second_query(*_args, **_kwargs):
+        raise AssertionError("receipts.snapshots must not run as a second query from feed reads")
+
+    monkeypatch.setattr(receipts, "snapshots", forbid_second_query)
+
+    history_page = feed.history(db, sender, room)
+    assert [msg["id"] for msg in history_page["messages"]] == [question, reply]
+    question_receipts = history_page["messages"][0]["receipts"]
+    assert question_receipts == expected
+    receipt = question_receipts[0]
+    assert isinstance(receipt["message_id"], UUID)
+    assert isinstance(receipt["session_id"], UUID)
+    assert isinstance(receipt["replying_message_id"], UUID)
+    assert isinstance(receipt["stored_at"], datetime)
+    assert isinstance(receipt["handed_at"], datetime)
+    assert isinstance(receipt["acknowledged_at"], datetime)
+    assert "receipt_message_id" not in history_page["messages"][0]
+
+    stream_page = feed.events(db, sender, 0)
+    message_event = next(
+        item for item in stream_page["events"] if item["event"] == "message" and item["data"]["message_id"] == question
+    )
+    assert message_event["data"]["message"]["receipts"] == expected
+    assert "receipt_message_id" not in message_event["data"]["message"]
+    receipt_events = [
+        item for item in stream_page["events"] if item["event"] == "receipt" and item["data"]["message_id"] == question
+    ]
+    assert receipt_events and receipt_events[-1]["data"]["receipt"] == expected[0]

@@ -38,7 +38,7 @@ _HISTORY_HEAD = """
     WITH clock AS (
         SELECT position, retained_floor FROM agent_chat.event_clock WHERE singleton
     ), page AS (
-        SELECT e.position, m.id, m.room_id, m.thread_id, m.reply_to, m.body, m.kind,
+        SELECT e.position, m.id, m.id AS receipt_message_id, m.room_id, m.thread_id, m.reply_to, m.body, m.kind,
                m.sender_principal_id, m.sender_session_id, m.sender_role, m.created_at,
                sender.title AS sender_title, sender.native_session_id AS sender_native_session_id,
                principal.harness AS sender_harness, principal.host AS sender_host,
@@ -60,21 +60,27 @@ _HISTORY_HEAD = """
           AND (%(ref_key)s::text IS NULL OR t.ref_key = %(ref_key)s)
           AND (%(sender_role)s::text IS NULL OR m.sender_role = %(sender_role)s)
 """
-_HISTORY_TAIL = """
+_HISTORY_TAIL = (
+    """
     )
-    SELECT clock.position AS clock_position, clock.retained_floor AS clock_retained_floor, page.*
+    SELECT clock.position AS clock_position, clock.retained_floor AS clock_retained_floor, page.*,
+"""
+    + receipts.SNAPSHOT_JSON_SQL
+    + """ AS receipts
     FROM clock LEFT JOIN page ON true
 """
+)
 _OLDEST_FIRST = _HISTORY_HEAD + " ORDER BY e.position LIMIT %(limit)s" + _HISTORY_TAIL + " ORDER BY page.position"
 _NEWEST_FIRST = (
     _HISTORY_HEAD + " ORDER BY e.position DESC LIMIT %(limit)s" + _HISTORY_TAIL + " ORDER BY page.position DESC"
 )
-_EVENTS = """
+_EVENTS = (
+    """
     WITH clock AS (
         SELECT position, retained_floor FROM agent_chat.event_clock WHERE singleton
     ), page AS (
         SELECT e.position, e.kind AS event_kind, e.room_id AS event_room, e.message_id,
-               e.session_id AS event_session,
+               e.message_id AS receipt_message_id, e.session_id AS event_session,
                CASE WHEN EXISTS (
                    SELECT 1 FROM agent_chat.memberships member
                    JOIN agent_chat.principal_rooms grant_row ON grant_row.room_id = member.room_id
@@ -103,10 +109,15 @@ _EVENTS = """
         WHERE %(after)s::bigint BETWEEN clock.retained_floor AND clock.position
         ORDER BY e.position LIMIT %(limit)s
     )
-    SELECT clock.position AS clock_position, clock.retained_floor AS clock_retained_floor, page.*
+    SELECT clock.position AS clock_position, clock.retained_floor AS clock_retained_floor, page.*,
+"""
+    + receipts.SNAPSHOT_JSON_SQL
+    + """ AS receipts
     FROM clock LEFT JOIN page ON true
     ORDER BY page.position
 """
+)
+_SNAPSHOT_META_KEYS = ("clock_position", "clock_retained_floor", "receipt_message_id")
 _MIN_BIGINT = -(1 << 63)
 _NO_UPPER_BOUND = 9223372036854775807
 EVENT_PAGE = 16
@@ -163,7 +174,7 @@ def history(
         start = clock["retained_floor"] if after is None else after
         _check_cursor(start, clock)
         matched = [
-            {key: value for key, value in row.items() if key not in ("clock_position", "clock_retained_floor")}
+            {key: value for key, value in row.items() if key not in _SNAPSHOT_META_KEYS}
             for row in rows
             if row["id"] is not None
         ]
@@ -179,10 +190,9 @@ def history(
             next_cursor = page[0]["position"] if page else clock["position"]
         else:
             next_cursor = page[-1]["position"] if more else clock["position"]
-        receipt_rows = receipts.snapshots(db, [row["id"] for row in page]) if page else {}
         for row in page:
             row["cursor"] = str(row.pop("position"))
-            row["receipts"] = receipt_rows.get(row["id"], [])
+            row["receipts"] = [receipts.hydrate_snapshot(item) for item in row.pop("receipts") or ()]
         return {
             "messages": [message_view(row) for row in page],
             "next_cursor": str(next_cursor),
@@ -213,12 +223,10 @@ def events(
         clock = {"position": rows[0]["clock_position"], "retained_floor": rows[0]["clock_retained_floor"]}
         _check_cursor(after, clock)
         matched = [
-            {key: value for key, value in row.items() if key not in ("clock_position", "clock_retained_floor")}
+            {key: value for key, value in row.items() if key not in _SNAPSHOT_META_KEYS}
             for row in rows
             if row["position"] is not None
         ]
-        message_ids = [row["message_id"] for row in matched if row["message_id"] is not None]
-        receipt_rows = receipts.snapshots(db, message_ids) if message_ids else {}
         result: list[dict[str, Any]] = []
         for row in matched:
             position, kind, room, message_id = (
@@ -226,6 +234,7 @@ def events(
             )
             session, muted = row.pop("event_session"), row.pop("current_muted")
             state_key, state_ref = row.pop("event_state_key"), row.pop("state_ref_key")
+            raw_receipts = row.pop("receipts") or ()
             data = {"room_id": room, "message_id": message_id}
             if kind == "state":
                 # An invalidation only: the value is read from the state table, never from the replay log. The key
@@ -234,14 +243,13 @@ def events(
             elif kind == "thread":
                 data = {"room_id": room, "thread_id": row["thread_id"]}
             elif kind == "message":
-                row["receipts"] = receipt_rows.get(message_id, [])
+                row["receipts"] = [receipts.hydrate_snapshot(item) for item in raw_receipts]
                 data["message"] = message_view(row) if row["body"] is not None else None
             elif kind == "receipt":
+                hydrated = [receipts.hydrate_snapshot(item) for item in raw_receipts]
                 data.update(
                     session_id=session,
-                    receipt=next(
-                        (item for item in receipt_rows.get(message_id, []) if item["session_id"] == session), None
-                    ),
+                    receipt=next((item for item in hydrated if item["session_id"] == session), None),
                 )
             else:
                 data.update(session_id=session, muted=muted)
