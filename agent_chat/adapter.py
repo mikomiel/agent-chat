@@ -158,6 +158,7 @@ class Adapter:
         self._next_heartbeat: float | None = None
         self._next_poll: float | None = None
         self._next_join: float | None = None
+        self._pending_boot_id: UUID | None = None
         self._episode_started: float | None = None
         self._attempt = 0
         self._rejoins: deque[float] = deque()
@@ -259,6 +260,7 @@ class Adapter:
         self._next_heartbeat = None
         self._next_poll = None
         self._next_join = None
+        self._pending_boot_id = None
 
     def _clear_binding(self) -> None:
         self.joined = None
@@ -273,22 +275,32 @@ class Adapter:
             return
         assert self.native_session_id is not None
         try:
+            deadline = self._request_deadline()
+            if self._pending_boot_id is None:
+                self._pending_boot_id = uuid4()
+            else:
+                # A lost reply can leave a live registration. Keep its saved secret through
+                # retries, even when the episode outlasts the age limit of a sibling's sweep.
+                instance_file.touch_instance(self.config.directory, self._pending_boot_id)
             joined = self.operations.join_instance(
                 self.config.directory,
                 self.native_session_id,
-                uuid4(),
+                self._pending_boot_id,
                 server_origin=self.config.server_origin,
                 host_token=self.config.host_token,
                 harness=self.config.harness,
                 enabled=self.config.enabled,
-                deadline=self._request_deadline(),
+                deadline=deadline,
             )
         except ChatError as error:
+            if error.code == "STALE_INSTANCE":
+                self._pending_boot_id = None  # The server cannot revive an expired boot.
             self._failed_operation(error.code, now, joining=True)
             return
         except OSError:
             self._fail("BINDING_FILE_UNSAFE")
             return
+        self._pending_boot_id = None
         self.joined = joined
         instance_file.sweep_stale(self.config.directory, joined.binding.boot_id)
         if self._episode_started is not None:

@@ -51,9 +51,9 @@ class FakeOperations:
         assert host_token == "host-token"
         assert enabled is True
         self.joins += 1
+        secret = prepare_instance(directory, native_session_id, boot_id, server_origin=server_origin)
         if self.join_errors:
             raise ChatError(self.join_errors.pop(0))
-        secret = prepare_instance(directory, native_session_id, boot_id, server_origin=server_origin)
         joined = JoinedInstance(secret, uuid4(), uuid4(), uuid4(), "host", harness)
         self.last_joined = joined
         return joined
@@ -185,11 +185,15 @@ def test_heartbeat_runs_on_its_own_interval(tmp_path):
     assert adapter.available
 
 
-def test_join_conflict_waits_for_the_lease_and_retries(tmp_path):
+@pytest.mark.parametrize("code", [
+    "BINDING_CONFLICT", "REQUEST_UNCERTAIN", "CLI_INTERRUPTED", "TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE",
+])
+def test_join_retries_the_pending_boot_after_backoff(tmp_path, code):
     adapter, operations, delivery = make_adapter(tmp_path)
-    operations.join_errors = ["BINDING_CONFLICT"]
+    operations.join_errors = [code]
 
     adapter.start("native-a")
+    (record,) = tmp_path.glob("*.json")
     assert operations.joins == 1
     assert not adapter.available
     assert adapter.joined is None
@@ -199,14 +203,98 @@ def test_join_conflict_waits_for_the_lease_and_retries(tmp_path):
     assert adapter.tick(2.5) is not None
     assert operations.joins == 2
     assert adapter.available
-    assert adapter.binding() is not None
+    assert Path(adapter.binding()["instance_file"]) == record
 
 
-def test_stale_instance_rejoins_with_a_new_boot_id(tmp_path):
+def test_a_long_join_episode_keeps_the_pending_record_live_for_the_sweep(tmp_path):
+    adapter, operations, _delivery = make_adapter(tmp_path)
+    operations.join_errors = ["TRANSPORT_UNAVAILABLE", "REQUEST_UNCERTAIN"]
+    adapter.start("native-a")
+    (record,) = tmp_path.glob("*.json")
+    age = instance_file.SWEEP_STALE_SECONDS + 60
+    old = time.time() - age
+    os.utime(record, (old, old))
+
+    retry = adapter.tick(age)
+    assert retry == age + 5
+    instance_file.sweep_stale(tmp_path, uuid4())
+    assert record.exists()
+    adapter.tick(retry)
+    assert Path(adapter.binding()["instance_file"]) == record
+
+
+def test_unsafe_pending_record_stops_the_retry(tmp_path):
+    adapter, operations, _delivery = make_adapter(tmp_path)
+    operations.join_errors = ["REQUEST_UNCERTAIN"]
+    adapter.start("native-a")
+    (record,) = tmp_path.glob("*.json")
+    record.chmod(0o644)
+
+    assert adapter.tick(2.5) is None
+    assert adapter.failed == "BINDING_FILE_UNSAFE"
+    assert adapter.binding() is None
+    assert list(tmp_path.glob("*.json")) == [record]
+
+
+def test_stale_join_retry_needs_a_fresh_boot(tmp_path):
+    adapter, operations, _delivery = make_adapter(tmp_path)
+    operations.join_errors = ["REQUEST_UNCERTAIN", "STALE_INSTANCE"]
+    adapter.start("native-a")
+    assert adapter.tick(2.5) == pytest.approx(7.5)
+    assert adapter.binding() is None
+    (expired,) = tmp_path.glob("*.json")
+    adapter.tick(7.5)
+    assert adapter.available
+    assert adapter.joined.binding.boot_id != UUID(expired.stem)
+
+
+def test_stop_during_a_pending_join_leaves_the_unconfirmed_record(tmp_path):
+    adapter, operations, _delivery = make_adapter(tmp_path)
+    operations.join_errors = ["REQUEST_UNCERTAIN"]
+    adapter.start("native-a")
+    (record,) = tmp_path.glob("*.json")
+    adapter.stop()
+    assert adapter.tick(2.5) is None
+    assert operations.joins == 1 and operations.ends == 0
+    assert record.exists()
+
+
+@pytest.mark.parametrize("delivery_enabled", [True])
+def test_retry_adopts_the_live_instance_after_a_lost_join_reply(tmp_path, process_api, credentials, db):
+    config = AdapterConfig(
+        directory=tmp_path, server_origin=process_api.origin, host_token=credentials.agent,
+        python="python3", harness="pi", enabled=True,
+    )
+    delivery = FakeDelivery()
+    adapter = Adapter(config, delivery, clock=lambda: 0.0, rng=FixedRandom())
+
+    def lose_reply(*args, **kwargs):
+        instance_client.join_instance(*args, **kwargs)
+        raise ChatError("REQUEST_UNCERTAIN")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(adapter.operations, "join_instance", lose_reply)
+        adapter.start("native-a")
+
+    assert adapter.binding() is None and delivery.contexts == [None]
+    query = "SELECT id, boot_id, heartbeat_at, ended_at FROM agent_chat.instances"
+    (committed,) = db.execute(query).fetchall()
+    assert committed["ended_at"] is None
+    adapter.tick(2.5)
+    assert adapter.available
+    assert adapter.joined.instance_id == committed["id"]
+    assert adapter.joined.binding.boot_id == committed["boot_id"]
+    assert list(tmp_path.glob("*.json")) == [Path(adapter.binding()["instance_file"])]
+    assert db.execute(query).fetchall() == [committed]
+    adapter.stop()
+
+
+@pytest.mark.parametrize("code", ["STALE_INSTANCE", "TRANSPORT_UNAVAILABLE"])
+def test_failed_heartbeat_rejoins_with_a_new_boot_id(tmp_path, code):
     adapter, operations, delivery = make_adapter(tmp_path)
     adapter.start("native-a")
     first = adapter.joined.binding.boot_id
-    operations.heartbeat_errors = ["STALE_INSTANCE"]
+    operations.heartbeat_errors = [code]
 
     adapter.tick(30.0)
     assert adapter.joined is None
