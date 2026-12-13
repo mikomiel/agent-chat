@@ -10,7 +10,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
 from . import deliveries, events
-from .auth import lock_actor, lock_agent, require_current
+from .auth import lock_actor, lock_agent, require_current, require_live
 from .models import (
     LEASE_SECONDS,
     MAX_LIVE_INSTANCES_PER_PRINCIPAL,
@@ -296,6 +296,8 @@ def status(db: Connection[dict[str, Any]], actor: Actor, *, delivery_enabled: bo
             delivery_supported=delivery_enabled,
             wake_budget=deliveries.budget(db, actor.session_id) if delivery_enabled else None,
         )
+        # Fence against time-based lease expiry before the counts/budget queries ran while locks are still held.
+        require_live(db, actor)
         return state
 
 

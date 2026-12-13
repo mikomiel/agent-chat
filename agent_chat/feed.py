@@ -8,7 +8,7 @@ from uuid import UUID
 from psycopg import Connection
 
 from . import receipts
-from .auth import authorize_room
+from .auth import authorize_room, lock_actor, require_current
 from .models import ROLE_FILTER_STAMPS, Actor, ChatError
 from .rooms import visible
 
@@ -35,9 +35,11 @@ def _check_cursor(after: int, clock: dict[str, Any]) -> None:
 
 
 _HISTORY_HEAD = """
-    WITH clock AS (
+    WITH instant AS MATERIALIZED (
+        SELECT clock_timestamp() AS now
+    ), clock AS (
         SELECT position, retained_floor FROM agent_chat.event_clock WHERE singleton
-    ), page AS (
+    ), page AS MATERIALIZED (
         SELECT e.position, m.id, m.id AS receipt_message_id, m.room_id, m.thread_id, m.reply_to, m.body, m.kind,
                m.sender_principal_id, m.sender_session_id, m.sender_role, m.created_at,
                sender.title AS sender_title, sender.native_session_id AS sender_native_session_id,
@@ -45,7 +47,7 @@ _HISTORY_HEAD = """
                t.ref_key AS thread_ref_key, t.resolved_at AS thread_resolved_at,
                ARRAY(SELECT r.session_id FROM agent_chat.recipients r
                      WHERE r.message_id = m.id ORDER BY r.session_id) AS recipients
-        FROM clock
+        FROM clock CROSS JOIN instant
         JOIN agent_chat.events e ON e.kind = 'message' AND e.room_id = %(room)s
          AND e.position > COALESCE(%(after)s::bigint, clock.retained_floor)
          AND e.position < %(before)s::bigint
@@ -55,19 +57,22 @@ _HISTORY_HEAD = """
         LEFT JOIN agent_chat.sessions sender ON sender.id = m.sender_session_id
         JOIN agent_chat.principals principal ON principal.id = m.sender_principal_id
         WHERE COALESCE(%(after)s::bigint, clock.retained_floor) BETWEEN clock.retained_floor AND clock.position
-          AND m.body IS NOT NULL AND m.expires_at > clock_timestamp()
+          AND m.body IS NOT NULL AND m.expires_at > instant.now
           AND (%(thread)s::uuid IS NULL OR m.thread_id = %(thread)s)
           AND (%(ref_key)s::text IS NULL OR t.ref_key = %(ref_key)s)
           AND (%(sender_role)s::text IS NULL OR m.sender_role = %(sender_role)s)
 """
 _HISTORY_TAIL = (
     """
-    )
-    SELECT clock.position AS clock_position, clock.retained_floor AS clock_retained_floor, page.*,
+    ),
 """
-    + receipts.SNAPSHOT_JSON_SQL
-    + """ AS receipts
-    FROM clock LEFT JOIN page ON true
+    + receipts.RECEIPT_MAP_CTE_SQL
+    + """
+    SELECT clock.position AS clock_position, clock.retained_floor AS clock_retained_floor,
+           page.*, COALESCE(receipt_map.receipts, '[]'::jsonb) AS receipts
+    FROM clock
+    LEFT JOIN page ON true
+    LEFT JOIN receipt_map ON receipt_map.message_id = page.receipt_message_id
 """
 )
 _OLDEST_FIRST = _HISTORY_HEAD + " ORDER BY e.position LIMIT %(limit)s" + _HISTORY_TAIL + " ORDER BY page.position"
@@ -76,9 +81,11 @@ _NEWEST_FIRST = (
 )
 _EVENTS = (
     """
-    WITH clock AS (
+    WITH instant AS MATERIALIZED (
+        SELECT clock_timestamp() AS now
+    ), clock AS (
         SELECT position, retained_floor FROM agent_chat.event_clock WHERE singleton
-    ), page AS (
+    ), page AS MATERIALIZED (
         SELECT e.position, e.kind AS event_kind, e.room_id AS event_room, e.message_id,
                e.message_id AS receipt_message_id, e.session_id AS event_session,
                CASE WHEN EXISTS (
@@ -91,13 +98,13 @@ _EVENTS = (
                e.state_key AS event_state_key, state.ref_key AS state_ref_key,
                t.ref_key AS thread_ref_key, t.resolved_at AS thread_resolved_at,
                m.id, m.room_id, m.thread_id, m.reply_to, m.kind,
-               CASE WHEN m.expires_at > clock_timestamp() THEN m.body ELSE NULL END AS body,
+               CASE WHEN m.expires_at > instant.now THEN m.body ELSE NULL END AS body,
                m.sender_principal_id, m.sender_session_id, m.sender_role, m.created_at,
                sender.title AS sender_title, sender.native_session_id AS sender_native_session_id,
                principal.harness AS sender_harness, principal.host AS sender_host,
                ARRAY(SELECT r.session_id FROM agent_chat.recipients r
                      WHERE r.message_id = m.id ORDER BY r.session_id) AS recipients
-        FROM clock
+        FROM clock CROSS JOIN instant
         JOIN agent_chat.events e ON e.room_id = ANY(%(allowed)s::uuid[])
          AND e.position > %(after)s::bigint AND e.position <= clock.position
         LEFT JOIN agent_chat.messages m ON m.id = e.message_id
@@ -108,12 +115,15 @@ _EVENTS = (
         LEFT JOIN agent_chat.room_state state ON state.room_id = e.room_id AND state.state_key = e.state_key
         WHERE %(after)s::bigint BETWEEN clock.retained_floor AND clock.position
         ORDER BY e.position LIMIT %(limit)s
-    )
-    SELECT clock.position AS clock_position, clock.retained_floor AS clock_retained_floor, page.*,
+    ),
 """
-    + receipts.SNAPSHOT_JSON_SQL
-    + """ AS receipts
-    FROM clock LEFT JOIN page ON true
+    + receipts.RECEIPT_MAP_CTE_SQL
+    + """
+    SELECT clock.position AS clock_position, clock.retained_floor AS clock_retained_floor,
+           page.*, COALESCE(receipt_map.receipts, '[]'::jsonb) AS receipts
+    FROM clock
+    LEFT JOIN page ON true
+    LEFT JOIN receipt_map ON receipt_map.message_id = page.receipt_message_id
     ORDER BY page.position
 """
 )
@@ -146,7 +156,7 @@ def history(
         if stamp is None:
             raise ChatError("INVALID_REQUEST")
     with db.transaction():
-        authorize_room(db, actor, room, read=True)
+        access = authorize_room(db, actor, room, read=True)
         if after is not None:
             if after < _MIN_BIGINT:
                 raise ChatError("CURSOR_EXPIRED")
@@ -168,6 +178,8 @@ def history(
                 "limit": limit + 1,
             },
         ).fetchall()
+        # Fence against time-based expiry between authorization and the payload snapshot while locks are still held.
+        require_current(db, actor, access)
         if not rows:
             raise ChatError("SCHEMA_MISMATCH")
         clock = {"position": rows[0]["clock_position"], "retained_floor": rows[0]["clock_retained_floor"]}
@@ -206,6 +218,7 @@ def events(
     db: Connection[dict[str, Any]], actor: Actor, after: int, expected_rooms: tuple[UUID, ...] | None = None
 ) -> dict[str, Any]:
     with db.transaction():
+        access = lock_actor(db, actor, allow_closed=True, read=True)
         allowed = tuple(sorted(row["id"] for row in visible(db, actor, read=True)))
         if expected_rooms is not None and allowed != expected_rooms:
             # A new room may contain history older than this cursor. Close on additions too.
@@ -218,6 +231,8 @@ def events(
             _EVENTS,
             {"allowed": list(allowed), "after": after, "limit": EVENT_PAGE},
         ).fetchall()
+        # Fence against time-based expiry between authorization and the payload snapshot while locks are still held.
+        require_current(db, actor, access)
         if not rows:
             raise ChatError("SCHEMA_MISMATCH")
         clock = {"position": rows[0]["clock_position"], "retained_floor": rows[0]["clock_retained_floor"]}

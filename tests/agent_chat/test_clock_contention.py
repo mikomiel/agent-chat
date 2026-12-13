@@ -13,9 +13,10 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from agent_chat import deliveries, feed, receipts, sessions, state
+from agent_chat import browser, deliveries, feed, receipts, sessions, state
 from agent_chat.auth import authenticate_producer
 from agent_chat.models import (
+    LEASE_SECONDS,
     ChatError,
     DeliveryClaim,
     DeliveryResult,
@@ -395,3 +396,143 @@ def test_history_and_events_fetch_receipts_in_same_statement_snapshot(db, actors
         item for item in stream_page["events"] if item["event"] == "receipt" and item["data"]["message_id"] == question
     ]
     assert receipt_events and receipt_events[-1]["data"]["receipt"] == expected[0]
+
+
+def _wait_until(database: str, query: str, params: tuple, timeout: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout
+    with connect(database) as probe:
+        while time.monotonic() < deadline:
+            row = probe.execute(query, params).fetchone()
+            if row is not None and row["expired"]:
+                return
+            time.sleep(0.01)
+    raise AssertionError("timed out waiting for credential expiry")
+
+
+def test_expired_credential_after_auth_cannot_read_newly_published_content(
+    db, database, actors, make_viewer, monkeypatch
+):
+    """Time-based expiry between authorization and payload snapshot discards post-expiry writes."""
+    room, sender, _target, operator = actors
+    _ready(db, sender)
+    viewer = make_viewer(room)
+    login_session = browser.login(db, viewer.token)
+    viewer_actor = browser.authenticate_cookie(db, login_session.token)
+    assert viewer_actor.browser_session_hash is not None
+
+    def arm_cookie_expiry() -> None:
+        db.execute(
+            "UPDATE agent_chat.browser_sessions SET expires_at = clock_timestamp() + interval '0.2 seconds' "
+            "WHERE token_hash = %s",
+            (viewer_actor.browser_session_hash,),
+        )
+
+    def expire_cookie_and_publish() -> None:
+        _wait_until(
+            database,
+            "SELECT expires_at <= clock_timestamp() AS expired FROM agent_chat.browser_sessions WHERE token_hash = %s",
+            (viewer_actor.browser_session_hash,),
+        )
+        with connect(database) as writer:
+            _send(writer, operator, room, "message")
+
+    real_authorize_room = feed.authorize_room
+
+    def paused_history_auth(*args, **kwargs):
+        result = real_authorize_room(*args, **kwargs)
+        expire_cookie_and_publish()
+        return result
+
+    arm_cookie_expiry()
+    with monkeypatch.context() as patch:
+        patch.setattr(feed, "authorize_room", paused_history_auth)
+        with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
+            feed.history(db, viewer_actor, room)
+
+    real_feed_visible = feed.visible
+
+    def paused_events_visible(*args, **kwargs):
+        result = real_feed_visible(*args, **kwargs)
+        expire_cookie_and_publish()
+        return result
+
+    arm_cookie_expiry()
+    with monkeypatch.context() as patch:
+        patch.setattr(feed, "visible", paused_events_visible)
+        with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
+            feed.events(db, viewer_actor, 0)
+
+    def arm_lease_expiry() -> None:
+        db.execute(
+            "UPDATE agent_chat.instances "
+            "SET heartbeat_at = clock_timestamp() - make_interval(secs => %s) + interval '0.2 seconds' "
+            "WHERE id = %s",
+            (LEASE_SECONDS, sender.instance_id),
+        )
+
+    def expire_lease_and_publish() -> None:
+        _wait_until(
+            database,
+            "SELECT heartbeat_at <= clock_timestamp() - make_interval(secs => %s) AS expired "
+            "FROM agent_chat.instances WHERE id = %s",
+            (LEASE_SECONDS, sender.instance_id),
+        )
+        with connect(database) as writer:
+            _send(writer, operator, room, "question", (sender.session_id,))
+
+    for target_mod, attr, call in (
+        (feed, "authorize_room", lambda: feed.history(db, sender, room)),
+        (feed, "visible", lambda: feed.events(db, sender, 0)),
+        (sessions, "visible", lambda: sessions.status(db, sender, delivery_enabled=True)),
+        (deliveries, "budget", lambda: deliveries.pending(db, sender)),
+    ):
+        real_fn = getattr(target_mod, attr)
+
+        def make_hook(fn):
+            def wrapped(*args, **kwargs):
+                result = fn(*args, **kwargs)
+                expire_lease_and_publish()
+                return result
+
+            return wrapped
+
+        arm_lease_expiry()
+        with monkeypatch.context() as patch:
+            patch.setattr(target_mod, attr, make_hook(real_fn))
+            with pytest.raises(ChatError, match="^STALE_INSTANCE$"):
+                call()
+
+
+def test_sse_batch_reports_consistent_receipt_state_for_same_message(db, actors):
+    """One SSE batch reuses a single materialized receipt projection per message against one `instant` cutoff."""
+    assert "instant AS MATERIALIZED" in feed._EVENTS
+    assert "receipt_map AS MATERIALIZED" in feed._EVENTS
+    assert "instant AS MATERIALIZED" in feed._OLDEST_FIRST
+    assert "receipt_map AS MATERIALIZED" in feed._OLDEST_FIRST
+
+    room, sender, target, _operator = actors
+    _ready(db, sender)
+    _ready(db, target)
+    question = _send(db, sender, room, "question", (target.session_id,))["id"]
+    grant = deliveries.claim(db, target, uuid4(), DeliveryClaim(messages=(question,)))
+
+    def assert_frames_agree(expected_outcome: str, expected_reason: str | None) -> None:
+        batch = feed.events(db, sender, 0)["events"]
+        msg_frame = next(
+            item for item in batch if item["event"] == "message" and item["data"]["message_id"] == question
+        )
+        rcpt_frame = next(
+            item for item in batch if item["event"] == "receipt" and item["data"]["message_id"] == question
+        )
+        (msg_receipt,) = msg_frame["data"]["message"]["receipts"]
+        assert msg_receipt == rcpt_frame["data"]["receipt"]
+        assert msg_receipt["delivery"]["outcome"] == expected_outcome
+        assert msg_receipt["delivery"]["reason"] == expected_reason
+
+    assert_frames_agree("claimed", None)
+    db.execute(
+        "UPDATE agent_chat.delivery_attempts SET admitted_at = clock_timestamp() - interval '2 minutes', "
+        "expires_at = clock_timestamp() - interval '1 second' WHERE id = %s",
+        (grant["attempt"]["id"],),
+    )
+    assert_frames_agree("uncertain", "claim_expired")

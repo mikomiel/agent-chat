@@ -233,6 +233,8 @@ def pending(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
             # Read-only sizing for the adapter's packing; an empty answer carries nothing more.
             response["sizes"] = sizes
             response["retry"] = retry
+        # Fence against time-based lease expiry between authorization and candidate selection while locks are held.
+        require_live(db, actor)
         return response
 
 

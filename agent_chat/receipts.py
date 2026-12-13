@@ -152,46 +152,46 @@ def mark_delivered(db: Connection[dict[str, Any]], actor: Actor, request: Receip
         }
 
 
-#: Correlated JSONB projection matching `snapshots()`, evaluated inside a single-statement CTE against
-#: `page.receipt_message_id` so history and event streams read clock, events and receipts from one MVCC snapshot.
-SNAPSHOT_JSON_SQL: LiteralString = """
-    COALESCE(
-        (
-            SELECT jsonb_agg(
-                jsonb_build_object(
-                    'message_id', r.message_id,
-                    'session_id', r.session_id,
-                    'stored_at', r.stored_at,
-                    'handed_at', r.handed_at,
-                    'acknowledged_at', r.acknowledged_at,
-                    'replying_message_id', r.replying_message_id,
-                    'uncertainty_reason', r.uncertainty_reason,
-                    'title', s.title,
-                    'harness', p.harness,
-                    'host', p.host,
-                    'native_session_id', s.native_session_id,
-                    'delivery', CASE WHEN a.id IS NOT NULL THEN jsonb_build_object(
-                        'attempt', a.ordinal,
-                        'outcome', CASE WHEN a.outcome IS NOT NULL THEN a.outcome
-                                        WHEN a.lapsed THEN 'uncertain' ELSE 'claimed' END,
-                        'reason', CASE WHEN a.outcome IS NULL AND a.lapsed THEN 'claim_expired' ELSE a.reason END
-                    ) END
-                ) ORDER BY r.session_id
-            )
-            FROM agent_chat.recipients r
-            JOIN agent_chat.messages rm ON rm.id = r.message_id
-            JOIN agent_chat.sessions s ON s.id = r.session_id
-            JOIN agent_chat.principals p ON p.id = s.principal_id
-            LEFT JOIN LATERAL (
-                SELECT d.id, d.ordinal, d.outcome, d.reason,
-                       d.expires_at <= clock_timestamp() OR i.ended_at IS NOT NULL AS lapsed
-                FROM agent_chat.delivery_attempts d JOIN agent_chat.instances i ON i.id = d.instance_id
-                WHERE d.batch_id = r.delivery_batch_id ORDER BY d.ordinal DESC LIMIT 1
-            ) a ON true
-            WHERE r.message_id = page.receipt_message_id
-              AND rm.expires_at > clock_timestamp() AND rm.body IS NOT NULL
-        ),
-        '[]'::jsonb
+#: Materialized CTE matching `snapshots()`, evaluated once per distinct `page.receipt_message_id` against a single
+#: `instant.now` cutoff so history and SSE frames share one consistent receipt projection in the same MVCC snapshot.
+RECEIPT_MAP_CTE_SQL: LiteralString = """
+    receipt_map AS MATERIALIZED (
+        SELECT r.message_id,
+               jsonb_agg(
+                   jsonb_build_object(
+                       'message_id', r.message_id,
+                       'session_id', r.session_id,
+                       'stored_at', r.stored_at,
+                       'handed_at', r.handed_at,
+                       'acknowledged_at', r.acknowledged_at,
+                       'replying_message_id', r.replying_message_id,
+                       'uncertainty_reason', r.uncertainty_reason,
+                       'title', s.title,
+                       'harness', p.harness,
+                       'host', p.host,
+                       'native_session_id', s.native_session_id,
+                       'delivery', CASE WHEN a.id IS NOT NULL THEN jsonb_build_object(
+                           'attempt', a.ordinal,
+                           'outcome', CASE WHEN a.outcome IS NOT NULL THEN a.outcome
+                                           WHEN a.lapsed THEN 'uncertain' ELSE 'claimed' END,
+                           'reason', CASE WHEN a.outcome IS NULL AND a.lapsed THEN 'claim_expired' ELSE a.reason END
+                       ) END
+                   ) ORDER BY r.session_id
+               ) AS receipts
+        FROM (SELECT DISTINCT receipt_message_id FROM page WHERE receipt_message_id IS NOT NULL) ids
+        CROSS JOIN instant
+        JOIN agent_chat.recipients r ON r.message_id = ids.receipt_message_id
+        JOIN agent_chat.messages rm ON rm.id = r.message_id
+        JOIN agent_chat.sessions s ON s.id = r.session_id
+        JOIN agent_chat.principals p ON p.id = s.principal_id
+        LEFT JOIN LATERAL (
+            SELECT d.id, d.ordinal, d.outcome, d.reason,
+                   d.expires_at <= instant.now OR i.ended_at IS NOT NULL AS lapsed
+            FROM agent_chat.delivery_attempts d JOIN agent_chat.instances i ON i.id = d.instance_id
+            WHERE d.batch_id = r.delivery_batch_id ORDER BY d.ordinal DESC LIMIT 1
+        ) a ON true
+        WHERE rm.expires_at > instant.now AND rm.body IS NOT NULL
+        GROUP BY r.message_id
     )
 """
 
@@ -200,7 +200,7 @@ _SNAPSHOT_TIME_FIELDS = ("stored_at", "handed_at", "acknowledged_at")
 
 
 def hydrate_snapshot(raw: dict[str, Any]) -> dict[str, Any]:
-    """Convert JSONB string fields from `SNAPSHOT_JSON_SQL` back to the Python types `snapshots()` returns."""
+    """Convert JSONB string fields from `RECEIPT_MAP_CTE_SQL` back to the Python types `snapshots()` returns."""
     row = dict(raw)
     for key in _SNAPSHOT_UUID_FIELDS:
         if row[key] is not None:
