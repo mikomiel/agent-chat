@@ -204,6 +204,9 @@ def test_join_retries_the_pending_boot_after_backoff(tmp_path, code):
     assert operations.joins == 2
     assert adapter.available
     assert Path(adapter.binding()["instance_file"]) == record
+    assert not operations.heartbeats
+    adapter.tick(30.0)
+    assert len(operations.heartbeats) == 1
 
 
 def test_a_long_join_episode_keeps_the_pending_record_live_for_the_sweep(tmp_path):
@@ -255,9 +258,10 @@ def test_stale_join_retry_needs_a_fresh_boot(tmp_path):
     assert adapter.tick(2.5) == pytest.approx(7.5)
     assert adapter.binding() is None
     (expired,) = tmp_path.glob("*.json")
-    adapter.tick(7.5)
+    adapter.tick(64.0)
     assert adapter.available
     assert adapter.joined.binding.boot_id != UUID(expired.stem)
+    assert not operations.heartbeats
 
 
 def test_stop_during_a_pending_join_leaves_the_unconfirmed_record(tmp_path):
@@ -272,7 +276,8 @@ def test_stop_during_a_pending_join_leaves_the_unconfirmed_record(tmp_path):
 
 
 @pytest.mark.parametrize("delivery_enabled", [True])
-def test_retry_adopts_the_live_instance_after_a_lost_join_reply(tmp_path, process_api, credentials, db):
+@pytest.mark.parametrize("retry_at", [2.5, 64.0])
+def test_retry_adopts_the_live_instance_after_a_lost_join_reply(tmp_path, process_api, credentials, db, retry_at):
     config = AdapterConfig(
         directory=tmp_path, server_origin=process_api.origin, host_token=credentials.agent,
         python="python3", harness="pi", enabled=True,
@@ -289,15 +294,23 @@ def test_retry_adopts_the_live_instance_after_a_lost_join_reply(tmp_path, proces
         adapter.start("native-a")
 
     assert adapter.binding() is None and delivery.contexts == [None]
+    db.execute(
+        "UPDATE agent_chat.instances SET heartbeat_at = heartbeat_at - make_interval(secs => %s)", (retry_at,)
+    )
     query = "SELECT id, boot_id, heartbeat_at, ended_at FROM agent_chat.instances"
     (committed,) = db.execute(query).fetchall()
     assert committed["ended_at"] is None
-    adapter.tick(2.5)
+    adapter.tick(retry_at)
     assert adapter.available
     assert adapter.joined.instance_id == committed["id"]
     assert adapter.joined.binding.boot_id == committed["boot_id"]
     assert list(tmp_path.glob("*.json")) == [Path(adapter.binding()["instance_file"])]
-    assert db.execute(query).fetchall() == [committed]
+    (recovered,) = db.execute(query).fetchall()
+    assert recovered["id"] == committed["id"] and recovered["ended_at"] is None
+    if retry_at < config.heartbeat_seconds:
+        assert recovered == committed
+    else:
+        assert recovered["heartbeat_at"] > committed["heartbeat_at"]
     adapter.stop()
 
 
