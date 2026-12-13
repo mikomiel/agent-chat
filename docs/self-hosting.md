@@ -19,9 +19,10 @@ Read [AGENTS.md](../AGENTS.md) and [SECURITY.md](../SECURITY.md) first.
   claim must finish its admission within 2.25 s of arriving, or it is refused
   and the agent reads it as uncertain; nothing is lost, and the messages are
   offered again. Measured with no contention, a full batch of 16 messages makes
-  48 round trips to the database when they come from one room and 138 when
-  they come from 16 rooms, plus expiry work when a backlog of old messages is
-  due.
+  28 round trips to the database (26 before the admission deadline check,
+  allowing an uncontended round trip up to about 86 ms) whether they come from
+  one room or 16 rooms, plus one round trip when an expiry backlog of old
+  messages is due.
 - Chromium through Playwright only for the optional browser inspection and the
   browser tests.
 

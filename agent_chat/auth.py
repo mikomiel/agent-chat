@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any, Literal
 from uuid import UUID
 
@@ -172,31 +173,40 @@ def lock_agent(
         raise ChatError("SESSION_FORBIDDEN")
 
 
+def _lock_room_grants(db: Connection[dict[str, Any]], actor: Actor, access: Access, rooms: list[UUID]) -> None:
+    """Lock the grants of `rooms`, then an instance's memberships of them, each in room order, and refuse unless all
+    exist. Grants come before memberships, as `rooms.visible` locks them. The expiry check precedes the refusal, so a
+    credential that lapsed during a lock wait is reported as lapsed."""
+    allowed = db.execute(
+        """
+        SELECT 1 FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = ANY(%s::uuid[])
+        ORDER BY room_id FOR SHARE
+    """,
+        (actor.principal_id, rooms),
+    ).fetchall()
+    joined = (
+        db.execute(
+            """
+            SELECT 1 FROM agent_chat.memberships WHERE session_id = %s AND room_id = ANY(%s::uuid[])
+            ORDER BY room_id FOR SHARE
+        """,
+            (actor.session_id, rooms),
+        ).fetchall()
+        if access == "instance"
+        else None
+    )
+    require_current(db, actor, access)
+    if len(allowed) != len(rooms) or (joined is not None and len(joined) != len(rooms)):
+        raise ChatError("ROOM_FORBIDDEN")
+
+
 def authorize_room(db: Connection[dict[str, Any]], actor: Actor, room: UUID, *, read: bool = False) -> Access:
     """Viewer authority is opt-in for reads; every default path still refuses viewer operations.
 
     Always derive access from locked rows, never from a caller-supplied operator shortcut.
     """
     access = lock_actor(db, actor, allow_closed=True, read=read)
-    allowed = db.execute(
-        """
-        SELECT 1 FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s FOR SHARE
-    """,
-        (actor.principal_id, room),
-    ).fetchone()
-    member = (
-        access in ("operator", "viewer")
-        or db.execute(
-            """
-        SELECT 1 FROM agent_chat.memberships WHERE session_id = %s AND room_id = %s FOR SHARE
-    """,
-            (actor.session_id, room),
-        ).fetchone()
-        is not None
-    )
-    require_current(db, actor, access)
-    if allowed is None or not member:
-        raise ChatError("ROOM_FORBIDDEN")
+    _lock_room_grants(db, actor, access, [room])
     return access
 
 
@@ -228,3 +238,31 @@ def authorize_message_room(
         if error.code == "ROOM_FORBIDDEN":
             raise ChatError("NOT_FOUND") from None
         raise
+
+
+def authorize_message_rooms(
+    db: Connection[dict[str, Any]], actor: Actor, rooms: Iterable[UUID], *, agent_locked: bool = False
+) -> Access:
+    """`authorize_message_room` for every room of a batch of messages, with one grant and one membership statement.
+
+    A refusal reads as NOT_FOUND. `agent_locked` says the caller already holds `lock_agent` in this transaction, so
+    the principal, session and instance rows are not locked again; it admits an instance only, never an operator or
+    a viewer, and its memberships and lease are still checked.
+    """
+    unique = sorted(set(rooms))
+    if agent_locked:
+        if actor.session_id is None or actor.instance_id is None:
+            raise ChatError("SESSION_FORBIDDEN")
+        access: Access = "instance"
+    else:
+        access = lock_actor(db, actor, allow_closed=True)
+    if not unique:
+        require_current(db, actor, access)
+        return access
+    try:
+        _lock_room_grants(db, actor, access, unique)
+    except ChatError as error:
+        if error.code == "ROOM_FORBIDDEN":
+            raise ChatError("NOT_FOUND") from None
+        raise
+    return access

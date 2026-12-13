@@ -55,15 +55,20 @@ def record(
         ).fetchall()
         if eligible(row["kind"], row["receipts_requested"], row["sender_session_id"])
     }
-    for message, recipient in pairs:
-        if message in senders:
-            db.execute(
-                """
-                INSERT INTO agent_chat.sender_receipts(id, message_id, sender_session_id, state, recipient_session_id)
-                VALUES (%s, %s, %s, %s, %s) ON CONFLICT (message_id, recipient_session_id, state) DO NOTHING
-            """,
-                (uuid4(), message, senders[message], state, recipient),
-            )
+    rows = [(uuid4(), message, senders[message], recipient) for message, recipient in pairs if message in senders]
+    if not rows:
+        return
+    db.execute(
+        """
+        INSERT INTO agent_chat.sender_receipts(id, message_id, sender_session_id, state, recipient_session_id)
+        SELECT item.id, item.message_id, item.sender_session_id, %s, item.recipient_session_id
+        FROM unnest(%s::uuid[], %s::uuid[], %s::uuid[], %s::uuid[])
+             WITH ORDINALITY AS item(id, message_id, sender_session_id, recipient_session_id, ord)
+        ORDER BY item.ord
+        ON CONFLICT (message_id, recipient_session_id, state) DO NOTHING
+    """,
+        (state, *(list(column) for column in zip(*rows, strict=True))),
+    )
 
 
 _UNDELIVERED = """
