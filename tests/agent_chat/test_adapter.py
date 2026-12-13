@@ -51,9 +51,9 @@ class FakeOperations:
         assert host_token == "host-token"
         assert enabled is True
         self.joins += 1
+        secret = prepare_instance(directory, native_session_id, boot_id, server_origin=server_origin)
         if self.join_errors:
             raise ChatError(self.join_errors.pop(0))
-        secret = prepare_instance(directory, native_session_id, boot_id, server_origin=server_origin)
         joined = JoinedInstance(secret, uuid4(), uuid4(), uuid4(), "host", harness)
         self.last_joined = joined
         return joined
@@ -185,28 +185,146 @@ def test_heartbeat_runs_on_its_own_interval(tmp_path):
     assert adapter.available
 
 
-def test_join_conflict_waits_for_the_lease_and_retries(tmp_path):
-    adapter, operations, delivery = make_adapter(tmp_path)
-    operations.join_errors = ["BINDING_CONFLICT"]
-
+def _pending_join(tmp_path, code="REQUEST_UNCERTAIN", *, clock=None):
+    adapter, operations, delivery = make_adapter(tmp_path, clock=clock)
+    operations.join_errors = [code]
     adapter.start("native-a")
+    assert delivery.contexts[-1] is None
+    (record,) = tmp_path.glob("*.json")
+    return adapter, operations, record
+
+
+@pytest.mark.parametrize("code", [
+    "BINDING_CONFLICT", "REQUEST_UNCERTAIN", "CLI_INTERRUPTED", "TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE",
+])
+def test_join_retries_the_pending_boot_after_backoff(tmp_path, code):
+    adapter, operations, record = _pending_join(tmp_path, code)
     assert operations.joins == 1
     assert not adapter.available
     assert adapter.joined is None
-    assert delivery.contexts[-1] is None
     assert adapter.tick(2.4) == pytest.approx(2.5)
 
     assert adapter.tick(2.5) is not None
     assert operations.joins == 2
     assert adapter.available
-    assert adapter.binding() is not None
+    assert Path(adapter.binding()["instance_file"]) == record
+    assert not operations.heartbeats
+    adapter.tick(30.0)
+    assert len(operations.heartbeats) == 1
 
 
-def test_stale_instance_rejoins_with_a_new_boot_id(tmp_path):
+@pytest.mark.parametrize("now", [None, 29.0])
+def test_slow_join_replay_heartbeats_before_polling(tmp_path, monkeypatch, now):
+    clock = [0.0]
+    adapter, operations, _record = _pending_join(tmp_path, clock=lambda: clock[0])
+    join = operations.join_instance
+    calls = []
+    operations.on_call = calls.append
+
+    def slow_join(*args, **kwargs):
+        clock[0] += 2.0
+        return join(*args, **kwargs)
+
+    monkeypatch.setattr(operations, "join_instance", slow_join)
+    # An explicit tick supplies the start time. The injected clock only measures the two seconds spent joining.
+    clock[0] = 29.0 if now is None else 0.0
+    assert adapter.tick(now) == 33.0
+    assert calls == ["heartbeat", "pending"]
+
+
+def test_a_long_join_episode_keeps_the_pending_record_live_for_the_sweep(tmp_path):
+    adapter, operations, record = _pending_join(tmp_path, "TRANSPORT_UNAVAILABLE")
+    operations.join_errors = ["REQUEST_UNCERTAIN"]
+    age = instance_file.SWEEP_STALE_SECONDS + 60
+    old = time.time() - age
+    os.utime(record, (old, old))
+
+    retry = adapter.tick(age)
+    assert retry == age + 5
+    instance_file.sweep_stale(tmp_path, uuid4())
+    assert record.exists()
+    adapter.tick(retry)
+    assert Path(adapter.binding()["instance_file"]) == record
+
+
+@pytest.mark.parametrize("reason", ["missing", "stale"])
+def test_replacement_boot_starts_a_new_heartbeat_interval(tmp_path, reason):
+    adapter, operations, record = _pending_join(tmp_path)
+    if reason == "missing":
+        record.unlink()
+    else:
+        operations.join_errors = ["STALE_INSTANCE"]
+        assert adapter.tick(2.5) == pytest.approx(7.5)
+        assert adapter.binding() is None
+    adapter.tick(64.0)
+    assert adapter.available
+    assert adapter.joined.binding.boot_id != UUID(record.stem)
+    assert not operations.heartbeats
+
+
+def test_unsafe_pending_record_stops_the_retry(tmp_path):
+    adapter, _operations, record = _pending_join(tmp_path)
+    record.chmod(0o644)
+
+    assert adapter.tick(2.5) is None
+    assert adapter.failed == "BINDING_FILE_UNSAFE"
+    assert adapter.binding() is None
+    assert list(tmp_path.glob("*.json")) == [record]
+
+
+def test_stop_during_a_pending_join_leaves_the_unconfirmed_record(tmp_path):
+    adapter, operations, record = _pending_join(tmp_path)
+    adapter.stop()
+    assert adapter.tick(2.5) is None
+    assert operations.joins == 1 and operations.ends == 0
+    assert record.exists()
+
+
+@pytest.mark.parametrize("delivery_enabled", [True])
+@pytest.mark.parametrize("retry_at", [2.5, 64.0])
+def test_retry_adopts_the_live_instance_after_a_lost_join_reply(tmp_path, process_api, credentials, db, retry_at):
+    config = AdapterConfig(
+        directory=tmp_path, server_origin=process_api.origin, host_token=credentials.agent,
+        python="python3", harness="pi", enabled=True,
+    )
+    delivery = FakeDelivery()
+    adapter = Adapter(config, delivery, clock=lambda: 0.0, rng=FixedRandom())
+
+    def lose_reply(*args, **kwargs):
+        instance_client.join_instance(*args, **kwargs)
+        raise ChatError("REQUEST_UNCERTAIN")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(adapter.operations, "join_instance", lose_reply)
+        adapter.start("native-a")
+
+    assert adapter.binding() is None and delivery.contexts == [None]
+    db.execute(
+        "UPDATE agent_chat.instances SET heartbeat_at = heartbeat_at - make_interval(secs => %s)", (retry_at,)
+    )
+    query = "SELECT id, boot_id, heartbeat_at, ended_at FROM agent_chat.instances"
+    (committed,) = db.execute(query).fetchall()
+    assert committed["ended_at"] is None
+    adapter.tick(retry_at)
+    assert adapter.available
+    assert adapter.joined.instance_id == committed["id"]
+    assert adapter.joined.binding.boot_id == committed["boot_id"]
+    assert list(tmp_path.glob("*.json")) == [Path(adapter.binding()["instance_file"])]
+    (recovered,) = db.execute(query).fetchall()
+    assert recovered["id"] == committed["id"] and recovered["ended_at"] is None
+    if retry_at < config.heartbeat_seconds:
+        assert recovered == committed
+    else:
+        assert recovered["heartbeat_at"] > committed["heartbeat_at"]
+    adapter.stop()
+
+
+@pytest.mark.parametrize("code", ["STALE_INSTANCE", "TRANSPORT_UNAVAILABLE"])
+def test_failed_heartbeat_rejoins_with_a_new_boot_id(tmp_path, code):
     adapter, operations, delivery = make_adapter(tmp_path)
     adapter.start("native-a")
     first = adapter.joined.binding.boot_id
-    operations.heartbeat_errors = ["STALE_INSTANCE"]
+    operations.heartbeat_errors = [code]
 
     adapter.tick(30.0)
     assert adapter.joined is None
