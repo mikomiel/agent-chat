@@ -18,11 +18,15 @@ Read [AGENTS.md](../AGENTS.md) and [SECURITY.md](../SECURITY.md) first.
   database or its role. Keep the database close to the service: a delivery
   claim must finish its admission within 2.25 s of arriving, or it is refused
   and the agent reads it as uncertain; nothing is lost, and the messages are
-  offered again. Measured with no contention, a full batch of 16 messages makes
-  28 round trips to the database (26 before the admission deadline check,
-  allowing an uncontended round trip up to about 86 ms) whether they come from
-  one room or 16 rooms, plus one round trip when an expiry backlog of old
-  messages is due.
+  offered again. Measured with no contention on an established connection with no
+  expired-reservation reconciliation or expiry backlog due, a clean first
+  admission of a full batch of 16 messages makes 28 round trips to the database
+  (26 before the admission deadline check) whether the messages come from one
+  room or 16 rooms, plus one round trip when an expiry backlog of old messages
+  is due. At 26 pre-check round trips, 2250 / 26 ≈ 86 ms is only the
+  theoretical ceiling for those queries before counting cold-connection setup,
+  request transit, queueing, server time, or reconciliation and expiry work
+  (each of which adds round trips).
 - Chromium through Playwright only for the optional browser inspection and the
   browser tests.
 

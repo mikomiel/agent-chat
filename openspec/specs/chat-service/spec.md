@@ -590,10 +590,10 @@ Taking and checking the claim deadline MUST NOT add a round trip to the database
 - **THEN** both make the same number of round trips to the database
 
 ### Requirement: Batch claim round trips stay bounded across messages and rooms
-A delivery claim MUST authorize every room of its batch in one batched grant and membership check and MUST append its receipt events in one statement, keeping one receipt event per message in message order with contiguous clock positions. Measured without contention, a full batch of 16 messages MUST make the same bounded number of database round trips whether its messages come from one room or 16 rooms (at most 28 round trips, supporting a higher database round-trip latency under the 2.25 s claim deadline).
+A delivery claim MUST authorize every room of its batch in one batched grant and membership check and MUST append its receipt events in one statement, keeping one receipt event per message in message order with contiguous clock positions. Measured without contention on an established database connection for a clean first admission (with no expired-reservation reconciliation or expiry backlog due), a full batch of 16 messages MUST make the same bounded number of database round trips whether its messages come from one room or 16 rooms (28 round trips total, 26 before the 2.25 s claim deadline check).
 
 #### Scenario: Full batch across one room or sixteen rooms
-- **WHEN** live instances claim an uncontended full batch of 16 messages from one room and from 16 rooms
+- **WHEN** live instances claim an uncontended clean first admission of a full batch of 16 messages on an established connection with no reconciliation or expiry backlog due, from one room and from 16 rooms
 - **THEN** both claims make the same bounded number of database round trips
 - **AND** each appends one receipt event per message in exact message order with contiguous clock positions
 

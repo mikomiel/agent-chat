@@ -21,7 +21,7 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 
-from agent_chat import deliveries, storage
+from agent_chat import deliveries, events, storage
 from agent_chat.auth import authenticate
 from agent_chat.models import DELIVERY_MAX_AGE_SECONDS, ChatError, DeliveryClaim, DeliveryResult
 from agent_chat.storage import connect
@@ -581,9 +581,9 @@ def test_settling_and_expiring_a_full_batch_append_their_events_and_receipts_in_
             bounded, authenticate(bounded, token), granted["attempt"]["id"], DeliveryResult(outcome="handed")
         )
     assert len(trips) == SETTLED_FULL_BATCH_ROUND_TRIPS, len(trips)
-    events = receipt_events(db, before)
-    assert [event[0] for event in events] == list(range(before + 1, before + 17))
-    assert {event[2] for event in events} == set(request.messages)
+    recorded = receipt_events(db, before)
+    assert [event[0] for event in recorded] == list(range(before + 1, before + 17))
+    assert {event[2] for event in recorded} == set(request.messages)
     assert clock_position(db) == before + 16
     handed = db.execute("SELECT count(*) AS n FROM agent_chat.sender_receipts WHERE state = 'handed'").fetchone()
     assert handed["n"] == 16
@@ -596,9 +596,11 @@ def test_settling_and_expiring_a_full_batch_append_their_events_and_receipts_in_
         (DELIVERY_MAX_AGE_SECONDS + 60, binding["session_id"]),
     )
     before = clock_position(db)
-    with connect(database) as bounded, monkeypatch.context() as patched:
-        _, trips = charged(patched, bounded, 0)
-        assert deliveries.expire_undelivered(bounded) == 20
+    with connect(database) as bounded, bounded.transaction():
+        events.lock(bounded)
+        with monkeypatch.context() as patched:
+            _, trips = charged(patched, bounded, 0)
+            assert deliveries.expire_undelivered(bounded) == 20
     assert len(trips) == 2, len(trips)
     assert [event[0] for event in receipt_events(db, before)] == list(range(before + 1, before + 21))
     assert clock_position(db) == before + 20
