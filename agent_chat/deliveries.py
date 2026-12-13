@@ -11,7 +11,7 @@ from psycopg.errors import DeadlockDetected, LockNotAvailable, QueryCanceled
 from psycopg.pq import TransactionStatus
 
 from . import events, receipts
-from .auth import authorize_message_room, lock_agent, require_live
+from .auth import authorize_message_rooms, lock_agent, require_live
 from .models import (
     BACKOFF_SECONDS,
     COUNTED_ATTEMPT_LIMIT,
@@ -212,7 +212,7 @@ def pending(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
             # Without the event clock, a concurrent prune or revocation can remove a candidate between selection
             # and authorization; drop the batch rather than surfacing NOT_FOUND or MESSAGE_EXPIRED on a poll.
             try:
-                checked = _targets(db, actor, tuple(ids), read=True)
+                checked = _recipient_state(db, actor, _targets(db, actor, tuple(ids)))
             except ChatError as error:
                 if error.code in ("NOT_FOUND", "MESSAGE_EXPIRED"):
                     ids = []
@@ -248,11 +248,10 @@ def _blocked(db: Connection[dict[str, Any]], actor: Actor) -> bool:
     return bool(state["muted"] or state["stopped"] or state["plan_mode"] or state["native_state"] == "unknown")
 
 
-def _targets(
-    db: Connection[dict[str, Any]], actor: Actor, ids: tuple[UUID, ...], *, read: bool = False
-) -> list[dict[str, Any]]:
+def _targets(db: Connection[dict[str, Any]], actor: Actor, ids: tuple[UUID, ...]) -> list[dict[str, Any]]:
     # Resolve ownership before disclosing message existence. Writers hold the exclusive event clock;
-    # clockless `pending` reads handle concurrent expiry or revocation at the caller.
+    # clockless `pending` reads handle concurrent expiry or revocation at the caller. Every caller holds
+    # `lock_agent` in this transaction, which locks the shared or exclusive instance row it needs.
     rows = db.execute(
         """
         SELECT m.*, r.delivery_batch_id, r.handed_at, r.acknowledged_at, r.replying_message_id,
@@ -265,11 +264,11 @@ def _targets(
     ).fetchall()
     if len(rows) != len(ids):
         raise ChatError("NOT_FOUND")
-    # Each authorization rechecks the lease after its grant locks, which can block without changing any row.
-    for room in sorted({row["room_id"] for row in rows}):
-        authorize_message_room(db, actor, room, read=read)
+    # One statement locks the grants of every room and one the memberships, then the lease is rechecked: those
+    # locks can block without changing any row.
+    authorize_message_rooms(db, actor, {row["room_id"] for row in rows}, agent_locked=True)
     _require_retained(db, ids)
-    return _recipient_state(db, actor, rows)
+    return rows
 
 
 def _require_retained(db: Connection[dict[str, Any]], ids: tuple[UUID, ...]) -> None:
@@ -303,6 +302,12 @@ def _recipient_state(db: Connection[dict[str, Any]], actor: Actor, rows: list[di
     return rows
 
 
+def _append_receipts(db: Connection[dict[str, Any]], changed: list[dict[str, Any]]) -> None:
+    """One `receipt` event per changed recipient entry, in the order given, in one statement."""
+    items = [(row["room_id"], "receipt", row["message_id"], row["session_id"], None) for row in changed]
+    events.append_many(db, items)
+
+
 def _finish(
     db: Connection[dict[str, Any]], attempt: dict[str, Any], outcome: str, reason: str | None
 ) -> dict[str, Any]:
@@ -326,8 +331,7 @@ def _finish(
     """,
         (outcome, updated["completed_at"], outcome, reason, attempt["batch_id"]),
     ).fetchall()
-    for row in changed:
-        events.append(db, row["room_id"], "receipt", row["message_id"], row["session_id"])
+    _append_receipts(db, changed)
     if outcome == "handed":
         # RETURNING lists every retained member of the batch whatever the outcome; only a handoff is a receipt.
         receipts.record(db, "handed", [(row["message_id"], row["session_id"]) for row in changed])
@@ -380,8 +384,7 @@ def expire_undelivered(db: Connection[dict[str, Any]], limit: int = 100, session
     """,
         {"max_age": DELIVERY_MAX_AGE_SECONDS, "session": session, "limit": limit},
     ).fetchall()
-    for row in changed:
-        events.append(db, row["room_id"], "receipt", row["message_id"], row["session_id"])
+    _append_receipts(db, changed)
     return len(changed)
 
 
@@ -513,7 +516,7 @@ def _claim(
         content["history_after"] = str(row["position"] - 1)
         content["sender"] = {"principal_id": row["sender_principal_id"], "session_id": row["sender_session_id"]}
         messages.append(content)
-        events.append(db, row["room_id"], "receipt", row["id"], actor.session_id)
+    events.append_many(db, [(row["room_id"], "receipt", row["id"], actor.session_id, None) for row in rows])
     return {"dispatch": True, "attempt": _view(attempt), "messages": messages}
 
 
