@@ -6,23 +6,25 @@ invalidates a reader's view. The server clock stamps every time, so a producer's
 
 from __future__ import annotations
 
-from datetime import timedelta
+from collections.abc import Sequence
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 from psycopg import Connection
 from psycopg.errors import CheckViolation
+from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 
 from . import events
-from .auth import authorize_room, lock_producer
-from .models import Actor, ChatError, ProducerActor, StateUpsert
+from .auth import authorize_room, lock_producer, require_current
+from .models import Actor, ChatError, ProducerActor, StateEntry, StateUpsert
 
 
-def _namespace(actor: ProducerActor, request: StateUpsert) -> None:
+def _namespace(actor: ProducerActor, entries: Sequence[StateEntry]) -> None:
     prefix = f"{actor.producer}:{actor.host}:"
     resource = f"resource:{actor.host}:"
-    for entry in request.entries:
+    for entry in entries:
         if actor.producer == "validation-lease" and (
             entry.state_key not in {prefix + name for name in ("leaf", "c1", "shared")}
             or entry.ref_key not in (None, resource + "ci-validation")
@@ -34,38 +36,97 @@ def _namespace(actor: ProducerActor, request: StateUpsert) -> None:
             raise ChatError("STATE_KEY_FORBIDDEN")
 
 
+def _now(db: Connection[dict[str, Any]]) -> datetime:
+    row = db.execute("SELECT clock_timestamp() AS now").fetchone()
+    assert row is not None
+    return row["now"]
+
+
+def _lock_entry(
+    db: Connection[dict[str, Any]], actor: ProducerActor, room: UUID, entry: StateEntry, value: Jsonb
+) -> dict[str, Any] | None:
+    """Lock one state row and compare it with the request. The database compares the jsonb, never Python."""
+    return db.execute(
+        """
+        SELECT value = %s AS same_value, ref_key IS NOT DISTINCT FROM %s AS same_ref,
+               producer_principal_id = %s AS same_producer, expires_at
+        FROM agent_chat.room_state WHERE room_id = %s AND state_key = %s FOR UPDATE
+    """,
+        (value, entry.ref_key, actor.principal_id, room, entry.state_key),
+    ).fetchone()
+
+
+def _unchanged(previous: dict[str, Any]) -> bool:
+    return bool(previous["same_value"] and previous["same_ref"] and previous["same_producer"])
+
+
+def _try_silent_refresh(
+    db: Connection[dict[str, Any]], actor: ProducerActor, room: UUID, entries: list[StateEntry]
+) -> dict[str, Any] | None:
+    """Refresh a batch whose every entry is an identical value on a fresh row, without the event clock.
+
+    A silent refresh appends no event, so it needs no clock. It locks the same rows in the same order as the
+    clock-first path (producer, grant, then `room_state` by key), so the two cannot deadlock. Anything else, a new
+    key, a change, a different credential or a row that expired, returns `None` having written nothing, and the
+    caller runs the clock-first path.
+    """
+    with db.transaction():
+        actor = lock_producer(db, actor, room)
+        _namespace(actor, entries)
+        locked: list[tuple[StateEntry, dict[str, Any]]] = []
+        for entry in entries:
+            previous = _lock_entry(db, actor, room, entry, Jsonb(entry.value))
+            if previous is None or not _unchanged(previous):
+                return None
+            locked.append((entry, previous))
+        # Read after every row lock: a wait on a row cannot leave the freshness check or the stamp behind it.
+        observed = _now(db)
+        if any(previous["expires_at"] <= observed for _, previous in locked):
+            return None
+        results: list[dict[str, Any]] = []
+        for entry, _previous in locked:
+            expires = observed + timedelta(seconds=entry.ttl_seconds)
+            db.execute(
+                """
+                UPDATE agent_chat.room_state SET observed_at = %s, expires_at = %s
+                WHERE room_id = %s AND state_key = %s
+            """,
+                (observed, expires, room, entry.state_key),
+            )
+            results.append(
+                {"state_key": entry.state_key, "changed": False, "observed_at": observed, "expires_at": expires}
+            )
+        return {"entries": results}
+
+
 def upsert(db: Connection[dict[str, Any]], actor: ProducerActor, room: UUID, request: StateUpsert) -> dict[str, Any]:
+    entries = sorted(request.entries, key=lambda item: item.state_key)
     try:
+        # Only a top-level call may try the clockless path: inside a caller's transaction the rows it locks would
+        # be held past a return of `None`, and the clock-first path would then take the clock after them.
+        if db.info.transaction_status == TransactionStatus.IDLE:
+            refreshed = _try_silent_refresh(db, actor, room, entries)
+            if refreshed is not None:
+                return refreshed
         with db.transaction():
             events.lock(db)
             actor = lock_producer(db, actor, room)
             # The whole batch is refused before any row is written.
-            _namespace(actor, request)
-            # One reading stamps the batch, so no entry's expiry can exceed its own observation by more than its TTL.
-            now = db.execute("SELECT clock_timestamp() AS now").fetchone()
-            assert now is not None
-            observed = now["now"]
-            results: list[dict[str, Any]] = []
-            for entry in sorted(request.entries, key=lambda item: item.state_key):
-                expires = observed + timedelta(seconds=entry.ttl_seconds)
+            _namespace(actor, entries)
+            # Lock every row before the one reading that stamps the batch, so a wait on a row cannot leave the
+            # stamp behind a concurrent refresh, and no entry's expiry can exceed its own observation by more than
+            # its TTL.
+            locked: list[tuple[StateEntry, Jsonb, dict[str, Any] | None]] = []
+            for entry in entries:
                 value = Jsonb(entry.value)
-                previous = db.execute(
-                    """
-                    SELECT value = %s AS same_value, ref_key IS NOT DISTINCT FROM %s AS same_ref,
-                           producer_principal_id = %s AS same_producer, expires_at > %s AS fresh
-                    FROM agent_chat.room_state WHERE room_id = %s AND state_key = %s FOR UPDATE
-                """,
-                    (value, entry.ref_key, actor.principal_id, observed, room, entry.state_key),
-                ).fetchone()
+                locked.append((entry, value, _lock_entry(db, actor, room, entry, value)))
+            observed = _now(db)
+            results: list[dict[str, Any]] = []
+            for entry, value, previous in locked:
+                expires = observed + timedelta(seconds=entry.ttl_seconds)
                 # A new key, a changed value or ref_key, a different credential, or a return from stale is a
                 # change. Only an identical value on a fresh row is a silent refresh.
-                changed = not (
-                    previous is not None
-                    and previous["fresh"]
-                    and previous["same_value"]
-                    and previous["same_ref"]
-                    and previous["same_producer"]
-                )
+                changed = previous is None or not _unchanged(previous) or previous["expires_at"] <= observed
                 if previous is None:
                     db.execute(
                         """
@@ -116,7 +177,7 @@ def read(
     if not 1 <= limit <= 100:
         raise ChatError("INVALID_REQUEST")
     with db.transaction():
-        authorize_room(db, actor, room, read=True)
+        access = authorize_room(db, actor, room, read=True)
         clock = db.execute("SELECT clock_timestamp() AS now").fetchone()
         assert clock is not None
         rows = db.execute(
@@ -132,6 +193,8 @@ def read(
         """,
             {"now": clock["now"], "room": room, "ref": ref_key, "after": after_key, "limit": limit + 1},
         ).fetchall()
+        # Credential expiry can pass during the wait for the authorization locks or the read itself.
+        require_current(db, actor, access)
         page = rows[:limit]
         entries = []
         for row in page:

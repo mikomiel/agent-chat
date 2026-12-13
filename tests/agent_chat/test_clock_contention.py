@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from agent_chat import browser, deliveries, feed, receipts, sessions, state
+from agent_chat import browser, deliveries, feed, receipts, roles, rooms, sessions, state
 from agent_chat.auth import authenticate_producer
 from agent_chat.models import (
     LEASE_SECONDS,
@@ -436,31 +436,30 @@ def test_expired_credential_after_auth_cannot_read_newly_published_content(
         with connect(database) as writer:
             _send(writer, operator, room, "message")
 
-    real_authorize_room = feed.authorize_room
+    def assert_fenced(target, attr, call, arm, expire_and_publish, code):
+        real = getattr(target, attr)
+        fired = []
 
-    def paused_history_auth(*args, **kwargs):
-        result = real_authorize_room(*args, **kwargs)
-        expire_cookie_and_publish()
-        return result
+        def hook(*args, **kwargs):
+            result = real(*args, **kwargs)
+            fired.append(True)
+            expire_and_publish()
+            return result
 
-    arm_cookie_expiry()
-    with monkeypatch.context() as patch:
-        patch.setattr(feed, "authorize_room", paused_history_auth)
-        with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
-            feed.history(db, viewer_actor, room)
+        arm()
+        with monkeypatch.context() as patch:
+            patch.setattr(target, attr, hook)
+            with pytest.raises(ChatError, match=f"^{code}$"):
+                call()
+        assert fired, f"{target.__name__}.{attr} was never reached"
 
-    real_feed_visible = feed.visible
-
-    def paused_events_visible(*args, **kwargs):
-        result = real_feed_visible(*args, **kwargs)
-        expire_cookie_and_publish()
-        return result
-
-    arm_cookie_expiry()
-    with monkeypatch.context() as patch:
-        patch.setattr(feed, "visible", paused_events_visible)
-        with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
-            feed.events(db, viewer_actor, 0)
+    for target_mod, attr, call in (
+        (feed, "authorize_room", lambda: feed.history(db, viewer_actor, room)),
+        (feed, "visible", lambda: feed.events(db, viewer_actor, 0)),
+        (state, "authorize_room", lambda: state.read(db, viewer_actor, room)),
+        (roles, "current_all", lambda: rooms.participants(db, viewer_actor, room)),
+    ):
+        assert_fenced(target_mod, attr, call, arm_cookie_expiry, expire_cookie_and_publish, "UNAUTHENTICATED")
 
     def arm_lease_expiry() -> None:
         db.execute(
@@ -480,27 +479,18 @@ def test_expired_credential_after_auth_cannot_read_newly_published_content(
         with connect(database) as writer:
             _send(writer, operator, room, "question", (sender.session_id,))
 
+    # A pending question makes `pending` reach its target check, which precedes its final lease fence.
+    _send(db, operator, room, "question", (sender.session_id,))
     for target_mod, attr, call in (
         (feed, "authorize_room", lambda: feed.history(db, sender, room)),
         (feed, "visible", lambda: feed.events(db, sender, 0)),
         (sessions, "visible", lambda: sessions.status(db, sender, delivery_enabled=True)),
-        (deliveries, "budget", lambda: deliveries.pending(db, sender)),
+        (deliveries, "_targets", lambda: deliveries.pending(db, sender)),
+        (state, "authorize_room", lambda: state.read(db, sender, room)),
+        (roles, "current_all", lambda: rooms.participants(db, sender, room)),
+        (receipts, "visible", lambda: receipts.sender_feed(db, sender, with_muted=True)),
     ):
-        real_fn = getattr(target_mod, attr)
-
-        def make_hook(fn):
-            def wrapped(*args, **kwargs):
-                result = fn(*args, **kwargs)
-                expire_lease_and_publish()
-                return result
-
-            return wrapped
-
-        arm_lease_expiry()
-        with monkeypatch.context() as patch:
-            patch.setattr(target_mod, attr, make_hook(real_fn))
-            with pytest.raises(ChatError, match="^STALE_INSTANCE$"):
-                call()
+        assert_fenced(target_mod, attr, call, arm_lease_expiry, expire_lease_and_publish, "STALE_INSTANCE")
 
 
 def test_sse_batch_reports_consistent_receipt_state_for_same_message(db, actors):

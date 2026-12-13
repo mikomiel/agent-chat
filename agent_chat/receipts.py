@@ -104,6 +104,8 @@ def sender_feed(db: Connection[dict[str, Any]], actor: Actor, *, with_muted: boo
             session = db.execute("SELECT muted FROM agent_chat.sessions WHERE id = %s", (actor.session_id,)).fetchone()
             assert session is not None  # `lock_agent` holds the row
             feed["muted"] = session["muted"]
+        # The lease can lapse during the wait for the shared locks or the reads above.
+        require_live(db, actor)
         return feed
 
 

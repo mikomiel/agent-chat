@@ -56,7 +56,7 @@ def authenticate_producer(db: Connection[dict[str, Any]], token: str) -> Produce
 
 
 def lock_producer(db: Connection[dict[str, Any]], actor: ProducerActor, room: UUID) -> ProducerActor:
-    """Caller holds the event clock. Lock the live principal, then its grant to the room, and return the
+    """Caller holds a transaction. Lock the live principal, then its grant to the room, and return the
     identity those locked rows carry."""
     principal = db.execute(
         """
