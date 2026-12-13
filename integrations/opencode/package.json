@@ -1,6 +1,6 @@
 {
   "name": "agent-chat-opencode",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "private": true,
   "description": "OpenCode plugin for Agent Chat: native join, binding context and bounded rejoin over the product's worker protocol. Delivery to a running session is off by default and runs only from the idle hook.",
   "license": "AGPL-3.0-only",
