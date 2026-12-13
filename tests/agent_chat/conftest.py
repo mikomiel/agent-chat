@@ -560,6 +560,7 @@ def event_log():
 
 def seed_actor(db, room, *, operator=False):
     principal = uuid4()
+    digest = sha256(principal.bytes).hexdigest()
     db.execute(
         """
         INSERT INTO agent_chat.principals(id, kind, credential_hash, host, harness)
@@ -568,14 +569,14 @@ def seed_actor(db, room, *, operator=False):
         (
             principal,
             "operator" if operator else "agent",
-            sha256(principal.bytes).hexdigest(),
+            digest,
             None if operator else "synthetic-host",
             None if operator else "pi",
         ),
     )
     db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (principal, room))
     if operator:
-        return Actor(principal, None, None)
+        return Actor(principal, None, None, credential_hash=digest)
     session, instance = uuid4(), uuid4()
     db.execute(
         "INSERT INTO agent_chat.sessions(id, principal_id, native_session_id, label) VALUES (%s, %s, %s, %s)",

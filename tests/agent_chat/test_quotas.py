@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from agent_chat import sessions, storage
+from agent_chat.auth import authenticate
 from agent_chat.models import (
     MAX_LIVE_INSTANCES_PER_PRINCIPAL,
     MAX_MESSAGES_PER_SESSION_HOUR,
@@ -27,14 +28,14 @@ LIVE, HOURLY, MESSAGES = 32, 120, 120
 
 def agent_principal(db) -> Actor:
     room = db.execute("SELECT id FROM agent_chat.rooms WHERE slug = 'homelab'").fetchone()["id"]
-    principal = uuid4()
+    principal, digest = uuid4(), secrets.token_hex(32)
     db.execute(
         """INSERT INTO agent_chat.principals(id, kind, credential_hash, host, harness)
         VALUES (%s, 'agent', %s, 'h', 'pi')""",
-        (principal, secrets.token_hex(32)),
+        (principal, digest),
     )
     db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (principal, room))
-    return Actor(principal, None, None)
+    return Actor(principal, None, None, credential_hash=digest)
 
 
 def register(db, actor: Actor, native: str | None = None) -> dict:
@@ -274,7 +275,7 @@ def test_hourly_registration_cap_counts_ended_instances_and_rolls_over(db):
 
 
 def test_registration_refusals_use_429_and_fixed_codes_over_http(http_api, credentials, db):
-    actor = Actor(UUID(credentials.principal), None, None)
+    actor = authenticate(db, credentials.agent, registration=True)
     for _ in range(LIVE):
         register(db, actor)
     payload = {

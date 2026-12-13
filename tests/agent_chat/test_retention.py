@@ -376,7 +376,10 @@ def test_a_registration_waits_for_the_event_clock_before_it_writes(database, db,
         "heartbeat_at = clock_timestamp() - interval '8 days' WHERE session_id = %s",
         (target.session_id,),
     )
-    actor = Actor(target.principal_id, None, None)
+    digest = db.execute(
+        "SELECT credential_hash FROM agent_chat.principals WHERE id = %s", (target.principal_id,)
+    ).fetchone()["credential_hash"]
+    actor = Actor(target.principal_id, None, None, credential_hash=digest)
     registration = Registration(
         native_session_id=native, boot_id=uuid4(), instance_token_hash=secrets.token_hex(32)
     )
