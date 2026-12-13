@@ -133,6 +133,8 @@ def pending(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
         allowances = budget(db, actor.session_id)
         open_other, open_direct = allowances["remaining"] > 0, allowances["direct"]["remaining"] > 0
         if _blocked(db, actor) or not (open_other or open_direct):
+            # Lease expiry can pass during the budget or blocked checks; refuse a stale instance consistently.
+            require_live(db, actor)
             return response
         # A candidate whose allowance is spent is dropped before the limit, so it never starves the other class.
         # A retry batch is charged as a whole: to `direct` only when every member's thread is direct now.
@@ -494,6 +496,11 @@ def _claim(
                LEAST(instant.now + interval '30 seconds', i.heartbeat_at + make_interval(secs => %s)), %s
         FROM agent_chat.instances i CROSS JOIN instant WHERE i.id = %s AND i.ended_at IS NULL
           AND i.heartbeat_at > instant.now - make_interval(secs => %s)
+          AND NOT EXISTS (
+              SELECT 1 FROM agent_chat.recipients r
+              WHERE r.session_id = %s AND r.message_id = ANY(%s::uuid[])
+                AND r.stored_at <= instant.now - make_interval(secs => %s)
+          )
         RETURNING *
     """,
         (
@@ -506,10 +513,14 @@ def _claim(
             allowance,
             actor.instance_id,
             LEASE_SECONDS,
+            actor.session_id,
+            list(request.messages),
+            DELIVERY_MAX_AGE_SECONDS,
         ),
     ).fetchone()
     if attempt is None:
-        raise ChatError("STALE_INSTANCE")
+        require_live(db, actor)
+        raise ChatError("DELIVERY_INELIGIBLE")
     messages = []
     for row in rows:
         content = {key: row[key] for key in ("id", "room_id", "thread_id", "reply_to", "body", "kind", "created_at")}

@@ -24,9 +24,10 @@ Read [AGENTS.md](../AGENTS.md) and [SECURITY.md](../SECURITY.md) first.
   (26 before the admission deadline check) whether the messages come from one
   room or 16 rooms, plus one round trip when an expiry backlog of old messages
   is due. At 26 pre-check round trips, 2250 / 26 ≈ 86 ms is only the
-  theoretical ceiling for those queries before counting cold-connection setup,
-  request transit, queueing, server time, or reconciliation and expiry work
-  (each of which adds round trips).
+  theoretical ceiling for those queries alone, before counting elapsed-time
+  overhead (request transit, queueing, and server execution) or extra database
+  exchanges (cold-connection setup, expired-reservation reconciliation, and
+  expiry sweeps).
 - Chromium through Playwright only for the optional browser inspection and the
   browser tests.
 

@@ -4,6 +4,7 @@ import json
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
+from hashlib import sha256
 from http.cookies import SimpleCookie
 from threading import Event
 from types import SimpleNamespace
@@ -672,10 +673,58 @@ def test_a_revocation_in_flight_refuses_a_refresh_before_it_writes(db, database,
     assert rows(db)[KEY]["observed_at"] == before
 
 
-def test_an_upsert_inside_a_callers_transaction_never_tries_the_clockless_path(db, make_producer):
+def test_an_upsert_inside_a_callers_transaction_never_tries_the_clockless_path(db, database, make_producer, lock_wait):
     producer, room = make_producer(), homelab(db)
     actor = authenticate_producer(db, producer.token)
     state.upsert(db, actor, room, batch(entry(KEY)))
-    with db.transaction():
-        result = state.upsert(db, actor, room, batch(entry(KEY)))
+
+    def nested():
+        with connect(database) as caller, caller.transaction():
+            return state.upsert(caller, authenticate_producer(caller, producer.token), room, batch(entry(KEY)))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.transaction():
+            hold_clock(db)
+            waiting = pool.submit(nested)
+            lock_wait("agent_chat.event_clock", timeout=5)
+            assert not waiting.done(), "a nested upsert bypassed the caller-transaction guard"
+        result = waiting.result(timeout=5)
     assert result["entries"][0]["changed"] is False and state_events(db) == 1
+
+
+@pytest.mark.parametrize("clock_first", [False, True], ids=["silent_refresh", "clock_first"])
+def test_a_rotated_producer_token_in_flight_is_refused_on_both_upsert_paths(
+    db, database, make_producer, lock_wait, clock_first
+):
+    producer, room = make_producer(), homelab(db)
+    old_actor = authenticate_producer(db, producer.token)
+    state.upsert(db, old_actor, room, batch(entry(KEY, {"v": 1})))
+    before = rows(db)[KEY]
+    rotated_token = secrets.token_hex(32)
+    rotated_hash = sha256(rotated_token.encode()).hexdigest()
+
+    def write_as_stale():
+        with connect(database) as writer:
+            if clock_first:
+                with writer.transaction():
+                    return state.upsert(writer, old_actor, room, batch(entry(KEY, {"v": 2})))
+            return state.upsert(writer, old_actor, room, batch(entry(KEY, {"v": 1})))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.transaction():
+            db.execute("SELECT 1 FROM agent_chat.principals WHERE id = %s FOR UPDATE", (producer.principal,))
+            writing = pool.submit(write_as_stale)
+            lock_wait("agent_chat.principals", timeout=5)
+            db.execute(
+                "UPDATE agent_chat.principals SET credential_hash = %s WHERE id = %s",
+                (rotated_hash, producer.principal),
+            )
+        with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
+            writing.result(timeout=5)
+    assert rows(db)[KEY]["observed_at"] == before["observed_at"]
+    assert rows(db)[KEY]["value"] == {"v": 1}
+    assert state_events(db) == 1
+
+    new_actor = authenticate_producer(db, rotated_token)
+    assert state.upsert(db, new_actor, room, batch(entry(KEY, {"v": 1})))["entries"][0]["changed"] is False
+    assert state.upsert(db, new_actor, room, batch(entry(KEY, {"v": 2})))["entries"][0]["changed"] is True
