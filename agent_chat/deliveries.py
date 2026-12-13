@@ -419,6 +419,7 @@ def _claim(
         (actor.session_id, key),
     ).fetchone()
     if previous is not None:
+        require_live(db, actor)
         if tuple(previous["message_ids"]) != request.messages:
             raise ChatError("IDEMPOTENCY_CONFLICT")
         if previous["instance_id"] != actor.instance_id:
@@ -603,6 +604,7 @@ def result(db: Connection[dict[str, Any]], actor: Actor, attempt_id: UUID, reque
             current = db.execute("SELECT * FROM agent_chat.delivery_attempts WHERE id = %s", (attempt_id,)).fetchone()
             assert current is not None
             if current["outcome"] is not None:
+                require_live(db, actor)
                 if (current["outcome"], current["reason"]) != (request.outcome, request.reason):
                     raise ChatError("DELIVERY_CLOSED")
                 return _view(current)

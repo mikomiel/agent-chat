@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 from collections.abc import Iterable
 from typing import Any, Literal
 from uuid import UUID
@@ -24,7 +25,7 @@ def authenticate(db: Connection[dict[str, Any]], token: str, *, registration: bo
         (digest, "agent" if registration else "operator"),
     ).fetchone()
     if principal is not None:
-        return Actor(principal["id"], None, None)
+        return Actor(principal["id"], None, None, credential_hash=digest)
     if not registration:
         instance = db.execute(
             """
@@ -84,7 +85,7 @@ def lock_actor(
 ) -> Access:
     """Caller holds a transaction; lock principal, session, then instance in that order."""
     principal = db.execute(
-        "SELECT kind FROM agent_chat.principals WHERE id = %s AND NOT revoked FOR SHARE",
+        "SELECT kind, credential_hash FROM agent_chat.principals WHERE id = %s AND NOT revoked FOR SHARE",
         (actor.principal_id,),
     ).fetchone()
     if principal is None:
@@ -95,9 +96,9 @@ def lock_actor(
     if kind in ("operator", "viewer"):
         if actor.session_id is not None or actor.instance_id is not None:
             raise ChatError("SESSION_FORBIDDEN")
-        if kind == "viewer" and actor.browser_session_hash is None:
-            raise ChatError("UNAUTHENTICATED")
         if actor.browser_session_hash is not None:
+            if actor.credential_hash is not None:
+                raise ChatError("UNAUTHENTICATED")
             binding = db.execute(
                 """
                 SELECT token_hash FROM agent_chat.browser_sessions
@@ -108,8 +109,16 @@ def lock_actor(
             if binding is None:
                 raise ChatError("UNAUTHENTICATED")
             require_current(db, actor, kind)
+            return kind
+        if kind == "viewer":
+            raise ChatError("UNAUTHENTICATED")
+        if (
+            actor.credential_hash is None
+            or not hmac.compare_digest(principal["credential_hash"], actor.credential_hash)
+        ):
+            raise ChatError("UNAUTHENTICATED")
         return kind
-    if kind != "agent" or actor.browser_session_hash is not None:
+    if kind != "agent" or actor.browser_session_hash is not None or actor.credential_hash is not None:
         raise ChatError("SESSION_FORBIDDEN")
     session = db.execute(
         """

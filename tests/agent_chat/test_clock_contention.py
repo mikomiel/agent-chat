@@ -14,14 +14,17 @@ from uuid import UUID, uuid4
 import pytest
 
 from agent_chat import browser, deliveries, feed, receipts, roles, rooms, sessions, state
-from agent_chat.auth import authenticate_producer
+from agent_chat.auth import authenticate, authenticate_producer
 from agent_chat.models import (
+    DIRECT_WAKE_LIMIT,
     LEASE_SECONDS,
+    WAKE_LIMIT,
     ChatError,
     DeliveryClaim,
     DeliveryResult,
     Heartbeat,
     Publication,
+    Registration,
     StateEntry,
     StateUpsert,
 )
@@ -531,6 +534,39 @@ def test_expired_credential_after_auth_cannot_read_newly_published_content(
     finally:
         sessions.mute(db, operator, sender.session_id, False)
 
+    exhaust_batch = uuid4()
+    db.execute(
+        "INSERT INTO agent_chat.delivery_batches(id, session_id, message_ids) VALUES (%s, %s, ARRAY[%s::uuid])",
+        (exhaust_batch, sender.session_id, uuid4()),
+    )
+    for ordinal in range(1, WAKE_LIMIT + DIRECT_WAKE_LIMIT + 1):
+        allowance = "other" if ordinal <= WAKE_LIMIT else "direct"
+        db.execute(
+            "INSERT INTO agent_chat.delivery_attempts("
+            "id, batch_id, session_id, instance_id, request_key, ordinal, "
+            "admitted_at, expires_at, outcome, reason, completed_at, allowance) "
+            "VALUES (%s, %s, %s, %s, %s, %s, clock_timestamp(), clock_timestamp() + interval '30 seconds', "
+            "'deferred', 'busy', clock_timestamp(), %s)",
+            (uuid4(), exhaust_batch, sender.session_id, sender.instance_id, uuid4(), ordinal, allowance),
+        )
+    spend = deliveries.budget(db, sender.session_id)
+    assert spend["remaining"] == 0 and spend["direct"]["remaining"] == 0
+    real_blocked = deliveries._blocked
+    blocked_values = []
+
+    def unmuted_then_expire(*args, **kwargs):
+        res = real_blocked(*args, **kwargs)
+        blocked_values.append(res)
+        expire_lease_and_publish()
+        return res
+
+    arm_lease_expiry()
+    with monkeypatch.context() as patch:
+        patch.setattr(deliveries, "_blocked", unmuted_then_expire)
+        with pytest.raises(ChatError, match="^STALE_INSTANCE$"):
+            deliveries.pending(db, sender)
+    assert blocked_values == [False]
+
 
 def test_sse_batch_reports_consistent_receipt_state_for_same_message(db, actors):
     """One SSE batch reuses a single materialized receipt projection per message against one `instant` cutoff."""
@@ -565,3 +601,59 @@ def test_sse_batch_reports_consistent_receipt_state_for_same_message(db, actors)
         (grant["attempt"]["id"],),
     )
     assert_frames_agree("uncertain", "claim_expired")
+
+
+def test_rotated_operator_and_agent_tokens_in_flight_are_refused(db, database, actors, lock_wait):
+    """Rotating an operator or agent credential refuses in-flight calls that still carry the old digest."""
+    room, _sender, _target, operator = actors
+    rotated_op = secrets.token_hex(32)
+    rotated_op_hash = sha256(rotated_op.encode()).hexdigest()
+
+    def publish_as_stale_operator():
+        with connect(database) as writer:
+            return publish(writer, operator, room, uuid4(), Publication(kind="message", body="stale-op"))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.transaction():
+            db.execute("SELECT 1 FROM agent_chat.principals WHERE id = %s FOR UPDATE", (operator.principal_id,))
+            writing = pool.submit(publish_as_stale_operator)
+            lock_wait("agent_chat.principals", timeout=5)
+            db.execute(
+                "UPDATE agent_chat.principals SET credential_hash = %s WHERE id = %s",
+                (rotated_op_hash, operator.principal_id),
+            )
+        with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
+            writing.result(timeout=5)
+    assert db.execute("SELECT 1 FROM agent_chat.messages WHERE body = 'stale-op'").fetchone() is None
+    assert publish(db, authenticate(db, rotated_op), room, uuid4(), Publication(kind="message", body="fresh-op"))
+
+    agent_principal = uuid4()
+    old_agent, rotated_agent = secrets.token_hex(32), secrets.token_hex(32)
+    db.execute(
+        "INSERT INTO agent_chat.principals(id, kind, credential_hash, host, harness) "
+        "VALUES (%s, 'agent', %s, 'synthetic-host', 'pi')",
+        (agent_principal, sha256(old_agent.encode()).hexdigest()),
+    )
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (agent_principal, room))
+    old_reg = authenticate(db, old_agent, registration=True)
+    request = Registration(
+        native_session_id="rot-agent", boot_id=uuid4(), instance_token_hash=secrets.token_hex(32)
+    )
+
+    def register_as_stale_agent():
+        with connect(database) as writer:
+            return sessions.register(writer, old_reg, request)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.transaction():
+            db.execute("SELECT 1 FROM agent_chat.principals WHERE id = %s FOR UPDATE", (agent_principal,))
+            registering = pool.submit(register_as_stale_agent)
+            lock_wait("agent_chat.principals", timeout=5)
+            db.execute(
+                "UPDATE agent_chat.principals SET credential_hash = %s WHERE id = %s",
+                (sha256(rotated_agent.encode()).hexdigest(), agent_principal),
+            )
+        with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
+            registering.result(timeout=5)
+    assert db.execute("SELECT 1 FROM agent_chat.sessions WHERE native_session_id = 'rot-agent'").fetchone() is None
+    assert sessions.register(db, authenticate(db, rotated_agent, registration=True), request)["session_id"]

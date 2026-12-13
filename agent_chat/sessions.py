@@ -54,14 +54,16 @@ def _quota(db: Connection[dict[str, Any]], principal: UUID) -> None:
 def register(db: Connection[dict[str, Any]], actor: Actor, request: Registration) -> dict[str, Any]:
     if actor.session_id is not None or actor.instance_id is not None:
         raise ChatError("SESSION_FORBIDDEN")
+    if actor.browser_session_hash is not None or actor.credential_hash is None:
+        raise ChatError("UNAUTHENTICATED")
     try:
         with db.transaction():
             principal = db.execute(
                 """
                 SELECT host, harness FROM agent_chat.principals
-                WHERE id = %s AND kind = 'agent' AND NOT revoked FOR SHARE
+                WHERE id = %s AND kind = 'agent' AND credential_hash = %s AND NOT revoked FOR SHARE
             """,
-                (actor.principal_id,),
+                (actor.principal_id, actor.credential_hash),
             ).fetchone()
             if principal is None:
                 raise ChatError("UNAUTHENTICATED")
