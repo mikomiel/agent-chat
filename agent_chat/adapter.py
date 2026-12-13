@@ -200,10 +200,14 @@ class Adapter:
         if self._stopped or self.failed is not None:
             return None
         if self.joined is None:
-            if self._next_join is not None and current >= self._next_join:
-                self._join(current)
+            if self._next_join is None or current < self._next_join:
+                return self._next_join
+            started = current if now is None else self._clock()
+            self._join(current)
             if self.joined is None:
                 return self._next_join
+            # A replay can cross the heartbeat deadline. Add elapsed time even with an explicit tick(now).
+            current += self._clock() - started
         if self._next_heartbeat is not None and current >= self._next_heartbeat:
             self._heartbeat(current)
         if self.joined is None:

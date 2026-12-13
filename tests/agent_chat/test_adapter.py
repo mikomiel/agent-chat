@@ -185,19 +185,23 @@ def test_heartbeat_runs_on_its_own_interval(tmp_path):
     assert adapter.available
 
 
+def _pending_join(tmp_path, code="REQUEST_UNCERTAIN", *, clock=None):
+    adapter, operations, delivery = make_adapter(tmp_path, clock=clock)
+    operations.join_errors = [code]
+    adapter.start("native-a")
+    assert delivery.contexts[-1] is None
+    (record,) = tmp_path.glob("*.json")
+    return adapter, operations, record
+
+
 @pytest.mark.parametrize("code", [
     "BINDING_CONFLICT", "REQUEST_UNCERTAIN", "CLI_INTERRUPTED", "TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE",
 ])
 def test_join_retries_the_pending_boot_after_backoff(tmp_path, code):
-    adapter, operations, delivery = make_adapter(tmp_path)
-    operations.join_errors = [code]
-
-    adapter.start("native-a")
-    (record,) = tmp_path.glob("*.json")
+    adapter, operations, record = _pending_join(tmp_path, code)
     assert operations.joins == 1
     assert not adapter.available
     assert adapter.joined is None
-    assert delivery.contexts[-1] is None
     assert adapter.tick(2.4) == pytest.approx(2.5)
 
     assert adapter.tick(2.5) is not None
@@ -209,11 +213,28 @@ def test_join_retries_the_pending_boot_after_backoff(tmp_path, code):
     assert len(operations.heartbeats) == 1
 
 
+@pytest.mark.parametrize("now", [None, 29.0])
+def test_slow_join_replay_heartbeats_before_polling(tmp_path, monkeypatch, now):
+    clock = [0.0]
+    adapter, operations, _record = _pending_join(tmp_path, clock=lambda: clock[0])
+    join = operations.join_instance
+    calls = []
+    operations.on_call = calls.append
+
+    def slow_join(*args, **kwargs):
+        clock[0] += 2.0
+        return join(*args, **kwargs)
+
+    monkeypatch.setattr(operations, "join_instance", slow_join)
+    # An explicit tick supplies the start time. The injected clock only measures the two seconds spent joining.
+    clock[0] = 29.0 if now is None else 0.0
+    assert adapter.tick(now) == 33.0
+    assert calls == ["heartbeat", "pending"]
+
+
 def test_a_long_join_episode_keeps_the_pending_record_live_for_the_sweep(tmp_path):
-    adapter, operations, _delivery = make_adapter(tmp_path)
-    operations.join_errors = ["TRANSPORT_UNAVAILABLE", "REQUEST_UNCERTAIN"]
-    adapter.start("native-a")
-    (record,) = tmp_path.glob("*.json")
+    adapter, operations, record = _pending_join(tmp_path, "TRANSPORT_UNAVAILABLE")
+    operations.join_errors = ["REQUEST_UNCERTAIN"]
     age = instance_file.SWEEP_STALE_SECONDS + 60
     old = time.time() - age
     os.utime(record, (old, old))
@@ -226,23 +247,23 @@ def test_a_long_join_episode_keeps_the_pending_record_live_for_the_sweep(tmp_pat
     assert Path(adapter.binding()["instance_file"]) == record
 
 
-def test_missing_pending_record_requires_a_new_boot(tmp_path):
-    adapter, operations, _delivery = make_adapter(tmp_path)
-    operations.join_errors = ["REQUEST_UNCERTAIN"]
-    adapter.start("native-a")
-    (record,) = tmp_path.glob("*.json")
-    record.unlink()
-
-    adapter.tick(2.5)
+@pytest.mark.parametrize("reason", ["missing", "stale"])
+def test_replacement_boot_starts_a_new_heartbeat_interval(tmp_path, reason):
+    adapter, operations, record = _pending_join(tmp_path)
+    if reason == "missing":
+        record.unlink()
+    else:
+        operations.join_errors = ["STALE_INSTANCE"]
+        assert adapter.tick(2.5) == pytest.approx(7.5)
+        assert adapter.binding() is None
+    adapter.tick(64.0)
     assert adapter.available
     assert adapter.joined.binding.boot_id != UUID(record.stem)
+    assert not operations.heartbeats
 
 
 def test_unsafe_pending_record_stops_the_retry(tmp_path):
-    adapter, operations, _delivery = make_adapter(tmp_path)
-    operations.join_errors = ["REQUEST_UNCERTAIN"]
-    adapter.start("native-a")
-    (record,) = tmp_path.glob("*.json")
+    adapter, _operations, record = _pending_join(tmp_path)
     record.chmod(0o644)
 
     assert adapter.tick(2.5) is None
@@ -251,24 +272,8 @@ def test_unsafe_pending_record_stops_the_retry(tmp_path):
     assert list(tmp_path.glob("*.json")) == [record]
 
 
-def test_stale_join_retry_needs_a_fresh_boot(tmp_path):
-    adapter, operations, _delivery = make_adapter(tmp_path)
-    operations.join_errors = ["REQUEST_UNCERTAIN", "STALE_INSTANCE"]
-    adapter.start("native-a")
-    assert adapter.tick(2.5) == pytest.approx(7.5)
-    assert adapter.binding() is None
-    (expired,) = tmp_path.glob("*.json")
-    adapter.tick(64.0)
-    assert adapter.available
-    assert adapter.joined.binding.boot_id != UUID(expired.stem)
-    assert not operations.heartbeats
-
-
 def test_stop_during_a_pending_join_leaves_the_unconfirmed_record(tmp_path):
-    adapter, operations, _delivery = make_adapter(tmp_path)
-    operations.join_errors = ["REQUEST_UNCERTAIN"]
-    adapter.start("native-a")
-    (record,) = tmp_path.glob("*.json")
+    adapter, operations, record = _pending_join(tmp_path)
     adapter.stop()
     assert adapter.tick(2.5) is None
     assert operations.joins == 1 and operations.ends == 0
