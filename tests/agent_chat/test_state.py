@@ -2,19 +2,24 @@
 
 import json
 import secrets
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from http.cookies import SimpleCookie
+from threading import Event
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.routing import APIRoute
+from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
-from agent_chat import browser, feed
+from agent_chat import browser, feed, state
 from agent_chat.api import create_app
-from agent_chat.auth import authenticate
-from agent_chat.models import StateEntry
+from agent_chat.auth import authenticate, authenticate_producer
+from agent_chat.models import ChatError, StateEntry, StateUpsert
 from agent_chat.retention import prune
+from agent_chat.storage import connect
 
 ORIGIN = "https://chat.test"
 KEY = "validation-lease:node-a:c1"
@@ -474,3 +479,203 @@ def test_prune_deletes_old_expired_rows_in_bounded_batches_and_keeps_its_counts(
     prune(db, limit=1)
     remaining = {row["state_key"] for row in db.execute("SELECT state_key FROM agent_chat.room_state").fetchall()}
     assert remaining == {recent, keys[3]}
+
+
+# Silent refresh and the event clock: an identical value on a fresh row appends no event, so it takes no clock.
+BOUND = 2.0
+
+
+def homelab(db):
+    return db.execute("SELECT id FROM agent_chat.rooms WHERE slug = 'homelab'").fetchone()["id"]
+
+
+def batch(*entries):
+    return StateUpsert.model_validate({"entries": list(entries)})
+
+
+def hold_clock(db):
+    db.execute("SELECT position FROM agent_chat.event_clock WHERE singleton FOR UPDATE")
+
+
+def refresh_in_thread(pool, database, producer, room, *entries):
+    def run():
+        with connect(database) as connection:
+            return state.upsert(connection, authenticate_producer(connection, producer.token), room, batch(*entries))
+
+    return pool.submit(run)
+
+
+def rows(db):
+    return {row["state_key"]: row for row in db.execute("SELECT * FROM agent_chat.room_state").fetchall()}
+
+
+def test_a_silent_refresh_completes_while_the_event_clock_is_locked(db, database, make_producer):
+    producer, room = make_producer(), homelab(db)
+    first = batch(entry(KEY, ref=RESOURCE), entry(OTHER_KEY))
+    state.upsert(db, authenticate_producer(db, producer.token), room, first)
+    before, position = rows(db), db.execute("SELECT position FROM agent_chat.event_clock").fetchone()["position"]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.transaction():
+            hold_clock(db)
+            refreshing = refresh_in_thread(
+                pool, database, producer, room, entry(OTHER_KEY, ttl=300), entry(KEY, ref=RESOURCE, ttl=300)
+            )
+            done, _ = wait({refreshing}, timeout=BOUND)
+            assert done, "a silent refresh waited for the event clock"
+            result = refreshing.result()
+    assert [(row["state_key"], row["changed"]) for row in result["entries"]] == [(KEY, False), (OTHER_KEY, False)]
+    after = rows(db)
+    for key in (KEY, OTHER_KEY):
+        assert after[key]["changed_at"] == before[key]["changed_at"]
+        assert after[key]["observed_at"] > before[key]["observed_at"]
+        assert (after[key]["expires_at"] - after[key]["observed_at"]).total_seconds() == 300
+    assert db.execute("SELECT position FROM agent_chat.event_clock").fetchone()["position"] == position
+
+
+def test_a_change_or_a_stale_return_takes_the_clock_and_releases_the_rows_it_tried(
+    db, database, make_producer, lock_wait
+):
+    producer, room = make_producer(), homelab(db)
+    actor = authenticate_producer(db, producer.token)
+    state.upsert(db, actor, room, batch(entry(KEY), entry(OTHER_KEY)))
+    assert state_events(db) == 2
+    # KEY sorts first and is unchanged, so the clockless attempt locks it before it meets the change of OTHER_KEY.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.transaction():
+            hold_clock(db)
+            writing = refresh_in_thread(pool, database, producer, room, entry(KEY), entry(OTHER_KEY, {"scan": "bad"}))
+            lock_wait("agent_chat.event_clock", timeout=5)
+            db.execute(
+                "SELECT 1 FROM agent_chat.room_state WHERE state_key = %s FOR UPDATE NOWAIT", (KEY,)
+            )
+        result = writing.result(timeout=5)
+    assert [(row["state_key"], row["changed"]) for row in result["entries"]] == [(KEY, False), (OTHER_KEY, True)]
+    assert result["entries"][0]["observed_at"] == result["entries"][1]["observed_at"]
+    assert state_events(db) == 3
+    # Return from stale: the same value after expiry is news again, and needs the clock.
+    age(db, 1000)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.transaction():
+            hold_clock(db)
+            returning = refresh_in_thread(pool, database, producer, room, entry(KEY))
+            lock_wait("agent_chat.event_clock", timeout=5)
+        assert returning.result(timeout=5)["entries"][0]["changed"] is True
+    assert state_events(db) == 4
+
+
+def test_a_value_the_database_refuses_on_an_existing_row_leaves_it_untouched(http_api, credentials, make_producer, db):
+    producer = make_producer()
+    assert post(http_api, credentials.room, producer, entry())[0] == 200
+    position = db.execute("SELECT position FROM agent_chat.event_clock").fetchone()["position"]
+    value = {f"k{i}": 1e308 for i in range(20)}
+    assert code(post(http_api, credentials.room, producer, entry(value=value))) == (422, "INVALID_REQUEST")
+    assert rows(db)[KEY]["value"] == {"scan": "ok"}
+    assert db.execute("SELECT position FROM agent_chat.event_clock").fetchone()["position"] == position
+
+
+def test_a_refresh_that_waited_for_its_row_judges_the_row_as_it_then_is(db, database, make_producer, lock_wait):
+    producer, room = make_producer(), homelab(db)
+    state.upsert(db, authenticate_producer(db, producer.token), room, batch(entry(KEY, {"v": 1})))
+    # The row changed while the refresh waited: the refresh is now a change, never a silent one.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.transaction():
+            db.execute(
+                """UPDATE agent_chat.room_state SET value = %s, changed_at = clock_timestamp(),
+                observed_at = clock_timestamp(), expires_at = clock_timestamp() + interval '90 seconds'
+                WHERE state_key = %s""",
+                (Jsonb({"v": 2}), KEY),
+            )
+            refreshing = refresh_in_thread(pool, database, producer, room, entry(KEY, {"v": 1}))
+            lock_wait("agent_chat.room_state", timeout=5)
+        assert refreshing.result(timeout=5)["entries"][0]["changed"] is True
+    assert rows(db)[KEY]["value"] == {"v": 1} and state_events(db) == 2
+    # The row expired while the refresh waited: the same value after expiry is news again.
+    db.execute("UPDATE agent_chat.room_state SET expires_at = clock_timestamp() + interval '0.3 seconds'")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.transaction():
+            db.execute("SELECT 1 FROM agent_chat.room_state WHERE state_key = %s FOR UPDATE", (KEY,))
+            refreshing = refresh_in_thread(pool, database, producer, room, entry(KEY, {"v": 1}))
+            lock_wait("agent_chat.room_state", timeout=5)
+            time.sleep(0.5)
+        assert refreshing.result(timeout=5)["entries"][0]["changed"] is True
+    assert state_events(db) == 3
+
+
+def test_prune_skips_a_state_row_that_a_refresh_holds(db, database, make_producer):
+    producer, room = make_producer(), homelab(db)
+    state.upsert(db, authenticate_producer(db, producer.token), room, batch(entry(KEY)))
+    age(db, 722 * 3600)
+
+    def run_prune():
+        with connect(database) as pruner:
+            return prune(pruner)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.transaction():
+            db.execute("SELECT 1 FROM agent_chat.room_state WHERE state_key = %s FOR UPDATE", (KEY,))
+            pruning = pool.submit(run_prune)
+            done, _ = wait({pruning}, timeout=BOUND)
+            assert done, "prune waited for a state row"
+            assert pruning.result()["room_state"] == 0
+    assert prune(db)["room_state"] == 1
+
+
+def test_a_revocation_waits_for_a_refresh_in_flight_and_then_refuses_the_next(
+    db, database, make_producer, lock_wait, monkeypatch
+):
+    producer, room = make_producer(), homelab(db)
+    actor = authenticate_producer(db, producer.token)
+    state.upsert(db, actor, room, batch(entry(KEY)))
+    entered, release, real = Event(), Event(), state._lock_entry
+
+    def paused(*args, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(timeout=10), "test never released the refresh"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(state, "_lock_entry", paused)
+
+    def revoke():
+        with connect(database) as admin:
+            return admin.execute(
+                "UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (producer.principal,)
+            ).rowcount
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            refreshing = refresh_in_thread(pool, database, producer, room, entry(KEY))
+            assert entered.wait(timeout=5)
+            revoking = pool.submit(revoke)
+            lock_wait("UPDATE agent_chat.principals", timeout=5)
+            assert not revoking.done(), "a revocation overtook a refresh holding the producer row"
+        finally:
+            release.set()
+        assert refreshing.result(timeout=5)["entries"][0]["changed"] is False
+        assert revoking.result(timeout=5) == 1
+    with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
+        state.upsert(db, actor, room, batch(entry(KEY)))
+
+
+def test_a_revocation_in_flight_refuses_a_refresh_before_it_writes(db, database, make_producer, lock_wait):
+    producer, room = make_producer(), homelab(db)
+    state.upsert(db, authenticate_producer(db, producer.token), room, batch(entry(KEY)))
+    before = rows(db)[KEY]["observed_at"]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.transaction():
+            db.execute("SELECT 1 FROM agent_chat.principals WHERE id = %s FOR UPDATE", (producer.principal,))
+            refreshing = refresh_in_thread(pool, database, producer, room, entry(KEY))
+            lock_wait("agent_chat.principals", timeout=5)
+            db.execute("UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (producer.principal,))
+        with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
+            refreshing.result(timeout=5)
+    assert rows(db)[KEY]["observed_at"] == before
+
+
+def test_an_upsert_inside_a_callers_transaction_never_tries_the_clockless_path(db, make_producer):
+    producer, room = make_producer(), homelab(db)
+    actor = authenticate_producer(db, producer.token)
+    state.upsert(db, actor, room, batch(entry(KEY)))
+    with db.transaction():
+        result = state.upsert(db, actor, room, batch(entry(KEY)))
+    assert result["entries"][0]["changed"] is False and state_events(db) == 1

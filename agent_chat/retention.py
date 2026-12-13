@@ -15,7 +15,8 @@ def prune(db: Connection[dict[str, Any]], limit: int = 100) -> dict[str, int]:
         clock = events.lock(db)
         # The clock is held to the commit, so a wait in this transaction stalls every event writer. Prune therefore
         # never waits for a clockless transaction (`pending`, `status`, `history`, `events`, `rooms.visible`,
-        # `rooms.participants`, `state.read`, `receipts.sender_feed`, `receipts.mark_delivered`, `heartbeat`):
+        # `rooms.participants`, `state.read`, `state.upsert` (silent refresh), `receipts.sender_feed`,
+        # `receipts.mark_delivered`, `heartbeat`):
         # - `memberships`, `ended_instances`, `leaves`, `browser_sessions`, and `room_state` use `SKIP LOCKED` so any
         #   row momentarily held by a clockless read or mark is left to a later pass;
         # - redaction takes `FOR NO KEY UPDATE`, which does not conflict with `KEY SHARE` from `mark_delivered`;
