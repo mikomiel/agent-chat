@@ -132,8 +132,11 @@ def test_open_stream_rechecks_authority(process_api, credentials, db, change, co
         assert response.read() == b""
 
 
-def test_sse_has_no_uncommitted_events_or_database_connection_while_suspended(process_api, credentials, db, event):
+def test_sse_has_no_uncommitted_events_or_database_connection_while_suspended(
+    process_api, database, credentials, db, event
+):
     actor = authenticate(db, credentials.operator)
+    process_api.restart(stream_poll=0.1)
     with process_api.stream(token=credentials.operator) as response, ThreadPoolExecutor(max_workers=1) as pool:
         assert response.readline() == b": connected\n"
         assert response.readline() == b"\n"
@@ -148,18 +151,19 @@ def test_sse_has_no_uncommitted_events_or_database_connection_while_suspended(pr
             stored = publish(
                 db, actor, UUID(credentials.room), uuid4(), Publication(kind="message", body="held commit")
             )
+            # Without a clock lock, a concurrent poll completes at once and exposes no uncommitted event.
+            with storage.connect(database) as probe:
+                assert feed.events(probe, actor, 0)["events"] == []
             pending = pool.submit(event, response)
-            deadline = time.monotonic() + 2.5
-            while True:
-                db.execute("SELECT pg_stat_clear_snapshot()")
-                if db.execute(
+            time.sleep(0.35)
+            db.execute("SELECT pg_stat_clear_snapshot()")
+            assert (
+                db.execute(
                     "SELECT count(*) AS n FROM pg_stat_activity "
-                    "WHERE datname = current_database() AND wait_event_type = 'Lock'"
-                ).fetchone()["n"]:
-                    break
-                if time.monotonic() > deadline:
-                    pytest.fail("SSE reader did not wait for the commit-order clock")
-                time.sleep(0.01)
+                    "WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%event_clock%'"
+                ).fetchone()["n"]
+                == 0
+            )
             assert not pending.done()
         assert pending.result(timeout=5)["data"]["message"]["id"] == str(stored["id"])
 

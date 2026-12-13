@@ -90,7 +90,7 @@ def consultations(
 
 
 def budget(db: Connection[dict[str, Any]], session: UUID) -> dict[str, Any]:
-    """Caller holds the event clock; admissions are never refunded.
+    """Admissions are never refunded. Writers hold the exclusive event clock; read callers hold the instance lock.
 
     The top level is the allowance of threads that are not direct, unchanged for older readers; `direct` nests the
     separate allowance of direct 1:1 threads in the same shape.
@@ -127,8 +127,7 @@ def budget(db: Connection[dict[str, Any]], session: UUID) -> dict[str, Any]:
 def pending(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
     """Read candidates, not a reservation or receipt; never advance a history cursor."""
     with db.transaction():
-        events.read_clock(db)
-        lock_agent(db, actor)
+        lock_agent(db, actor, read=True)
         assert actor.session_id is not None
         response = {"session_id": actor.session_id, "instance_id": actor.instance_id, "messages": []}
         allowances = budget(db, actor.session_id)
@@ -209,14 +208,33 @@ def pending(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
             ids.append(row["message_id"])
             sizes[str(row["message_id"])] = row["body_bytes"]
         if ids:
-            # Lock selected grants; the lease, retention and age are rechecked after those waits.
-            if any(row["too_old"] for row in _targets(db, actor, tuple(ids))):
-                ids = []  # never split a batch; the next poll no longer selects the old item
+            # Lock selected grants; recheck lease, retention, eligibility and age after those waits.
+            # Without the event clock, a concurrent prune or revocation can remove a candidate between selection
+            # and authorization; drop the batch rather than surfacing NOT_FOUND or MESSAGE_EXPIRED on a poll.
+            try:
+                checked = _targets(db, actor, tuple(ids), read=True)
+            except ChatError as error:
+                if error.code in ("NOT_FOUND", "MESSAGE_EXPIRED"):
+                    ids = []
+                else:
+                    raise
+            else:
+                if any(
+                    row["too_old"]
+                    or any(
+                        row[field] is not None
+                        for field in ("handed_at", "acknowledged_at", "replying_message_id", "uncertainty_reason")
+                    )
+                    for row in checked
+                ):
+                    ids = []  # never split a batch; the next poll no longer selects the old or settled item
         response["messages"] = ids
         if ids:
             # Read-only sizing for the adapter's packing; an empty answer carries nothing more.
             response["sizes"] = sizes
             response["retry"] = retry
+        # Fence against time-based lease expiry between authorization and candidate selection while locks are held.
+        require_live(db, actor)
         return response
 
 
@@ -230,9 +248,11 @@ def _blocked(db: Connection[dict[str, Any]], actor: Actor) -> bool:
     return bool(state["muted"] or state["stopped"] or state["plan_mode"] or state["native_state"] == "unknown")
 
 
-def _targets(db: Connection[dict[str, Any]], actor: Actor, ids: tuple[UUID, ...]) -> list[dict[str, Any]]:
-    # Resolve ownership before disclosing message existence. The clock excludes
-    # publication/pruning; grant locks then protect every selected room.
+def _targets(
+    db: Connection[dict[str, Any]], actor: Actor, ids: tuple[UUID, ...], *, read: bool = False
+) -> list[dict[str, Any]]:
+    # Resolve ownership before disclosing message existence. Writers hold the exclusive event clock;
+    # clockless `pending` reads handle concurrent expiry or revocation at the caller.
     rows = db.execute(
         """
         SELECT m.*, r.delivery_batch_id, r.handed_at, r.acknowledged_at, r.replying_message_id,
@@ -247,7 +267,7 @@ def _targets(db: Connection[dict[str, Any]], actor: Actor, ids: tuple[UUID, ...]
         raise ChatError("NOT_FOUND")
     # Each authorization rechecks the lease after its grant locks, which can block without changing any row.
     for room in sorted({row["room_id"] for row in rows}):
-        authorize_message_room(db, actor, room)
+        authorize_message_room(db, actor, room, read=read)
     _require_retained(db, ids)
     return _recipient_state(db, actor, rows)
 
@@ -276,7 +296,10 @@ def _recipient_state(db: Connection[dict[str, Any]], actor: Actor, rows: list[di
         ).fetchall()
     }
     for row in rows:
-        row.update({key: value for key, value in fresh[row["id"]].items() if key != "message_id"})
+        current = fresh.get(row["id"])
+        if current is None:
+            raise ChatError("MESSAGE_EXPIRED")
+        row.update({key: value for key, value in current.items() if key != "message_id"})
     return rows
 
 
