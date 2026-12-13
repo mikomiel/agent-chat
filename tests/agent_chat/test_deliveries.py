@@ -6,7 +6,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 from http.client import HTTPConnection
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from psycopg.errors import QueryCanceled
@@ -14,7 +14,7 @@ from psycopg.pq import TransactionStatus
 
 from agent_chat import auth, deliveries, events, models, sessions, storage
 from agent_chat.deliveries import expire_undelivered
-from agent_chat.models import DELIVERY_MAX_AGE_SECONDS
+from agent_chat.models import DELIVERY_MAX_AGE_SECONDS, LEASE_SECONDS
 from agent_chat.retention import prune
 from agent_chat.storage import connect
 from tests.agent_chat.conftest import seed_actor
@@ -1506,3 +1506,80 @@ def test_multi_room_claim_refuses_not_found_without_all_grants_or_memberships_an
     operator_actor = auth.authenticate(db, credentials.operator)
     with pytest.raises(models.ChatError, match="^SESSION_FORBIDDEN$"), db.transaction():
         auth.authorize_message_rooms(db, operator_actor, [uuid4()], agent_locked=True)
+
+
+def test_claim_refuses_when_age_limit_or_lease_crosses_after_recipient_refresh(
+    process_api, credentials, target, send, db, database, monkeypatch
+):
+    token, binding = target
+
+    def wait_until_true(query, params):
+        deadline = time.monotonic() + 2.0
+        with connect(database) as probe:
+            while time.monotonic() < deadline:
+                row = probe.execute(query, params).fetchone()
+                if row is not None and row["ready"]:
+                    return
+                time.sleep(0.01)
+        raise AssertionError("timed out waiting for cutoff crossing")
+
+    aged_id = question(process_api, credentials, send, binding)["id"]
+    db.execute(
+        "UPDATE agent_chat.recipients "
+        "SET stored_at = clock_timestamp() - interval '24 hours' + interval '0.2 seconds' "
+        "WHERE message_id = %s AND session_id = %s",
+        (aged_id, binding["session_id"]),
+    )
+    real_consultations = deliveries.consultations
+    fired = []
+
+    def cross_age_then_consult(*args, **kwargs):
+        wait_until_true(
+            "SELECT stored_at <= clock_timestamp() - make_interval(secs => %s) AS ready "
+            "FROM agent_chat.recipients WHERE message_id = %s AND session_id = %s",
+            (DELIVERY_MAX_AGE_SECONDS, aged_id, binding["session_id"]),
+        )
+        fired.append(True)
+        return real_consultations(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(deliveries, "consultations", cross_age_then_consult)
+        with pytest.raises(models.ChatError, match="^DELIVERY_INELIGIBLE$"):
+            deliveries.claim(
+                db, auth.authenticate(db, token), uuid4(), models.DeliveryClaim(messages=(UUID(aged_id),))
+            )
+    assert fired
+    assert db.execute("SELECT count(*) AS n FROM agent_chat.delivery_attempts").fetchone()["n"] == 0
+    assert db.execute("SELECT count(*) AS n FROM agent_chat.delivery_batches").fetchone()["n"] == 0
+    reason = db.execute(
+        "SELECT uncertainty_reason FROM agent_chat.recipients WHERE message_id = %s AND session_id = %s",
+        (aged_id, binding["session_id"]),
+    ).fetchone()
+    assert reason == {"uncertainty_reason": "expired_undelivered"}
+
+    fresh_id = question(process_api, credentials, send, binding)["id"]
+    db.execute(
+        "UPDATE agent_chat.instances "
+        "SET heartbeat_at = clock_timestamp() - make_interval(secs => %s) + interval '0.2 seconds' "
+        "WHERE id = %s",
+        (LEASE_SECONDS, binding["instance_id"]),
+    )
+    fired.clear()
+
+    def cross_lease_then_consult(*args, **kwargs):
+        wait_until_true(
+            "SELECT heartbeat_at <= clock_timestamp() - make_interval(secs => %s) AS ready "
+            "FROM agent_chat.instances WHERE id = %s",
+            (LEASE_SECONDS, binding["instance_id"]),
+        )
+        fired.append(True)
+        return real_consultations(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(deliveries, "consultations", cross_lease_then_consult)
+        with pytest.raises(models.ChatError, match="^STALE_INSTANCE$"):
+            deliveries.claim(
+                db, auth.authenticate(db, token), uuid4(), models.DeliveryClaim(messages=(UUID(fresh_id),))
+            )
+    assert fired
+    assert db.execute("SELECT count(*) AS n FROM agent_chat.delivery_attempts").fetchone()["n"] == 0

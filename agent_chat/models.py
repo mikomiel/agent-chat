@@ -119,6 +119,7 @@ class ProducerActor:
     principal_id: UUID
     host: str
     producer: str
+    credential_hash: str = field(repr=False)
 
 
 class Publication(BaseModel):

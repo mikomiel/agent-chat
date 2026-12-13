@@ -18,8 +18,8 @@ from psycopg import Connection, sql
 
 from agent_chat import roles, sessions, state, threads
 from agent_chat.api import create_app
-from agent_chat.auth import authenticate
-from agent_chat.models import Heartbeat, ProducerActor, Publication, RoomCreation, StateEntry, StateUpsert
+from agent_chat.auth import authenticate, authenticate_producer
+from agent_chat.models import Heartbeat, Publication, RoomCreation, StateEntry, StateUpsert
 from agent_chat.publication import publish
 from agent_chat.receipts import acknowledge
 from agent_chat.retention import prune
@@ -1908,7 +1908,7 @@ LEASE = {
 def seed_state(db, room, producer, key, value, *, ttl=90, ref=None):
     entry = StateEntry(state_key=key, value=value, ttl_seconds=ttl, ref_key=ref)
     return state.upsert(
-        db, ProducerActor(UUID(producer.principal), producer.host, producer.producer), UUID(room),
+        db, authenticate_producer(db, producer.token), UUID(room),
         StateUpsert(entries=(entry,)),
     )
 

@@ -44,27 +44,28 @@ def authenticate(db: Connection[dict[str, Any]], token: str, *, registration: bo
 def authenticate_producer(db: Connection[dict[str, Any]], token: str) -> ProducerActor:
     """Match only a live producer credential. `authenticate` never accepts one, so a producer token reaches
     no route except the one that calls this."""
+    digest = token_digest(token)
     principal = db.execute(
         """
         SELECT id, host, producer FROM agent_chat.principals
         WHERE credential_hash = %s AND kind = 'producer' AND NOT revoked
     """,
-        (token_digest(token),),
+        (digest,),
     ).fetchone()
     if principal is None:
         raise ChatError("UNAUTHENTICATED")
-    return ProducerActor(principal["id"], principal["host"], principal["producer"])
+    return ProducerActor(principal["id"], principal["host"], principal["producer"], digest)
 
 
 def lock_producer(db: Connection[dict[str, Any]], actor: ProducerActor, room: UUID) -> ProducerActor:
-    """Caller holds a transaction. Lock the live principal, then its grant to the room, and return the
-    identity those locked rows carry."""
+    """Caller holds a transaction. Lock the live principal still bearing the authenticated credential digest, then its
+    grant to the room, and return the identity those locked rows carry."""
     principal = db.execute(
         """
         SELECT host, producer FROM agent_chat.principals
-        WHERE id = %s AND kind = 'producer' AND NOT revoked FOR SHARE
+        WHERE id = %s AND kind = 'producer' AND credential_hash = %s AND NOT revoked FOR SHARE
     """,
-        (actor.principal_id,),
+        (actor.principal_id, actor.credential_hash),
     ).fetchone()
     if principal is None:
         raise ChatError("UNAUTHENTICATED")
@@ -74,7 +75,7 @@ def lock_producer(db: Connection[dict[str, Any]], actor: ProducerActor, room: UU
     ).fetchone()
     if allowed is None:
         raise ChatError("ROOM_FORBIDDEN")
-    return ProducerActor(actor.principal_id, principal["host"], principal["producer"])
+    return ProducerActor(actor.principal_id, principal["host"], principal["producer"], actor.credential_hash)
 
 
 def lock_actor(

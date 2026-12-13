@@ -134,7 +134,7 @@ def test_granted_reads_use_shared_views_without_presence_or_receipt_effects(
     producer = make_producer()
     state.upsert(
         db,
-        ProducerActor(UUID(producer.principal), producer.host, producer.producer),
+        auth.authenticate_producer(db, producer.token),
         room,
         StateUpsert(
             entries=(StateEntry(state_key="validation-lease:node-a:leaf", value={"synthetic": True}, ttl_seconds=60),),
@@ -398,7 +398,7 @@ def test_direct_domain_operations_refuse_viewer_before_effects(
         "result": lambda: deliveries.result(db, actor, uuid4(), DeliveryResult(outcome="handed")),
         "producer": lambda: state.upsert(
             db,
-            ProducerActor(viewer.principal, "node-a", "validation-lease"),
+            ProducerActor(viewer.principal, "node-a", "validation-lease", sha256(viewer.token.encode()).hexdigest()),
             room,
             StateUpsert(
                 entries=(

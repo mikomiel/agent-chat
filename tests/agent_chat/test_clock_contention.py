@@ -453,13 +453,38 @@ def test_expired_credential_after_auth_cannot_read_newly_published_content(
                 call()
         assert fired, f"{target.__name__}.{attr} was never reached"
 
+    def assert_fenced_after_query(fragment, call, arm, expire_and_publish, code):
+        conn_cls = type(db)
+        real_execute = conn_cls.execute
+        fired = []
+
+        def execute_hook(conn, query, *args, **kwargs):
+            result = real_execute(conn, query, *args, **kwargs)
+            if not fired and conn is db and isinstance(query, str) and fragment in query:
+                fired.append(True)
+                expire_and_publish()
+            return result
+
+        arm()
+        with monkeypatch.context() as patch:
+            patch.setattr(conn_cls, "execute", execute_hook)
+            with pytest.raises(ChatError, match=f"^{code}$"):
+                call()
+        assert fired, f"{fragment!r} was never executed"
+
     for target_mod, attr, call in (
         (feed, "authorize_room", lambda: feed.history(db, viewer_actor, room)),
         (feed, "visible", lambda: feed.events(db, viewer_actor, 0)),
-        (state, "authorize_room", lambda: state.read(db, viewer_actor, room)),
         (roles, "current_all", lambda: rooms.participants(db, viewer_actor, room)),
     ):
         assert_fenced(target_mod, attr, call, arm_cookie_expiry, expire_cookie_and_publish, "UNAUTHENTICATED")
+    assert_fenced_after_query(
+        "FROM agent_chat.room_state",
+        lambda: state.read(db, viewer_actor, room),
+        arm_cookie_expiry,
+        expire_cookie_and_publish,
+        "UNAUTHENTICATED",
+    )
 
     def arm_lease_expiry() -> None:
         db.execute(
@@ -485,12 +510,26 @@ def test_expired_credential_after_auth_cannot_read_newly_published_content(
         (feed, "authorize_room", lambda: feed.history(db, sender, room)),
         (feed, "visible", lambda: feed.events(db, sender, 0)),
         (sessions, "visible", lambda: sessions.status(db, sender, delivery_enabled=True)),
-        (deliveries, "_targets", lambda: deliveries.pending(db, sender)),
-        (state, "authorize_room", lambda: state.read(db, sender, room)),
+        (deliveries, "_recipient_state", lambda: deliveries.pending(db, sender)),
         (roles, "current_all", lambda: rooms.participants(db, sender, room)),
-        (receipts, "visible", lambda: receipts.sender_feed(db, sender, with_muted=True)),
     ):
         assert_fenced(target_mod, attr, call, arm_lease_expiry, expire_lease_and_publish, "STALE_INSTANCE")
+    for fragment, call in (
+        ("FROM agent_chat.room_state", lambda: state.read(db, sender, room)),
+        ("FROM agent_chat.sender_receipts", lambda: receipts.sender_feed(db, sender, with_muted=False)),
+        ("SELECT muted FROM agent_chat.sessions", lambda: receipts.sender_feed(db, sender, with_muted=True)),
+    ):
+        assert_fenced_after_query(fragment, call, arm_lease_expiry, expire_lease_and_publish, "STALE_INSTANCE")
+
+    # Blocked/out-of-budget `pending` also rechecks the lease before returning empty.
+    sessions.mute(db, operator, sender.session_id, True)
+    try:
+        assert_fenced(
+            deliveries, "_blocked", lambda: deliveries.pending(db, sender),
+            arm_lease_expiry, expire_lease_and_publish, "STALE_INSTANCE",
+        )
+    finally:
+        sessions.mute(db, operator, sender.session_id, False)
 
 
 def test_sse_batch_reports_consistent_receipt_state_for_same_message(db, actors):
