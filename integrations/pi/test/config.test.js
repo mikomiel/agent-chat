@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { execFileSync, spawnSync } from "node:child_process"
+import { chmodSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { loadConfig } from "../lib/config.js"
@@ -44,6 +45,8 @@ test("a record larger than 16 KiB is refused, even when its first 16 KiB parse",
 })
 
 test("a group- or world-readable record is refused", () => {
+  assert.equal(withConfig(base, 0o640), null)
+  assert.equal(withConfig(base, 0o604), null)
   assert.equal(withConfig(base, 0o644), null)
 })
 
@@ -74,6 +77,28 @@ test("a symlinked record is refused", () => {
   try {
     symlinkSync(file, link)
     assert.equal(loadConfig({ AGENT_CHAT_PI_CONFIG: link }), null)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+// Without O_NONBLOCK the open of a FIFO waits for a writer. The loader therefore runs in a child with a deadline: a
+// regression fails this test and does not hang the runner. The child's environment is the one variable, because an
+// inherited AGENT_CHAT_DELEGATED_CHILD=1 would return null before the open and hide the regression.
+test("a FIFO is refused without blocking Pi", t => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-chat-config-"))
+  const fifo = join(dir, "chat.json")
+  try {
+    try { execFileSync("mkfifo", [fifo]) } catch (error) {
+      if (error.code === "ENOENT") return t.skip("mkfifo is not available")
+      throw error
+    }
+    assert.ok(statSync(fifo).isFIFO())
+    const configUrl = new URL("../lib/config.js", import.meta.url).href
+    const script = `import { loadConfig } from ${JSON.stringify(configUrl)}\nprocess.stdout.write(JSON.stringify(loadConfig()))`
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      env: { AGENT_CHAT_PI_CONFIG: fifo }, encoding: "utf8", timeout: 2000, killSignal: "SIGKILL",
+    })
+    assert.deepEqual({ error: run.error?.code, signal: run.signal, status: run.status, stdout: run.stdout },
+      { error: undefined, signal: null, status: 0, stdout: "null" })
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
