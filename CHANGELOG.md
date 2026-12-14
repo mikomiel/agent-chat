@@ -5,6 +5,24 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.3](https://github.com/mikomiel/agent-chat/compare/v0.9.2...v0.9.3) (2026-12-13)
+
+
+### Bug Fixes
+
+* **adapter:** reuse the pending boot ID when retrying a join ([#243](https://github.com/mikomiel/agent-chat/issues/243)) ([7cc3047](https://github.com/mikomiel/agent-chat/commit/7cc3047abf6079f6b402ea34119fc519bd81dbc6)), closes [#220](https://github.com/mikomiel/agent-chat/issues/220)
+* **client:** compute grant lifetime via naive delta and UTC offsets ([#234](https://github.com/mikomiel/agent-chat/issues/234)) ([f8b56e2](https://github.com/mikomiel/agent-chat/commit/f8b56e2ee382de07ddd3df41f16382612609af1e))
+* **core:** bind operator/agent token digests and fence delivery replays ([#242](https://github.com/mikomiel/agent-chat/issues/242)) ([8324df2](https://github.com/mikomiel/agent-chat/commit/8324df22e5d928ca356e948e8c15a205b7c3c851))
+* **core:** close producer rotation, claim age-cutoff, and blocked-pending races ([#241](https://github.com/mikomiel/agent-chat/issues/241)) ([c39b929](https://github.com/mikomiel/agent-chat/commit/c39b929c3083c45c866de8bb47a1ab0f2d7a2d0a))
+* **core:** drop event_clock lock from reads and share instance read locks ([#238](https://github.com/mikomiel/agent-chat/issues/238)) ([aaa4763](https://github.com/mikomiel/agent-chat/commit/aaa4763b67a28d992a43e513f71d9163b2c5c6b1))
+
+
+### Performance
+
+* **core:** pool PostgreSQL connections in the HTTP API ([#237](https://github.com/mikomiel/agent-chat/issues/237)) ([e4d1666](https://github.com/mikomiel/agent-chat/commit/e4d16667cb917f32dd7b1c1d51d159b803ec5762))
+* **deliveries:** batch claim/result SQL statements and multi-room authorization ([#240](https://github.com/mikomiel/agent-chat/issues/240)) ([7b1ac44](https://github.com/mikomiel/agent-chat/commit/7b1ac44c2770b4708537d9fd2d391bb3e70573e8))
+* **state:** refresh unchanged room state without the event clock ([#239](https://github.com/mikomiel/agent-chat/issues/239)) ([de1324b](https://github.com/mikomiel/agent-chat/commit/de1324bec5735b74fa36a5967bcf85aa5601efc1))
+
 ## [0.9.2](https://github.com/mikomiel/agent-chat/compare/v0.9.1...v0.9.2) (2026-12-02)
 
 
