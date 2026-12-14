@@ -53,7 +53,8 @@ export function startWorker(config, { nativeSessionId, bootId, harness = "pi" },
 } = {}) {
   if (![config.python, config.directory].every(value => typeof value === "string" && isAbsolute(value)) ||
       typeof nativeSessionId !== "string" || !nativeSessionId ||
-      typeof bootId !== "string" || !bootId) {
+      typeof bootId !== "string" || !bootId ||
+      harness !== "pi") {
     throw failure("CHAT_CONFIGURATION_INVALID")
   }
   const child = spawnImpl(config.python, ["-I", "-m", "agent_chat.instance_worker"], {

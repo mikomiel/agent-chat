@@ -26,9 +26,15 @@ function harness() {
 
 test("the join frame carries the binding, never argv", async () => {
   const { child, frames } = harness()
-  const worker = startWorker(config, { nativeSessionId: "native-1", bootId: "boot-1" },
-    { spawnImpl: () => child })
+  const captured = {}
+  const spawnImpl = (command, args, options) => { Object.assign(captured, { command, args, options }); return child }
+  const worker = startWorker(config, { nativeSessionId: "native-1", bootId: "boot-1" }, { spawnImpl })
   await Promise.resolve()
+  assert.equal(captured.command, config.python)
+  assert.deepEqual(captured.args, ["-I", "-m", "agent_chat.instance_worker"])
+  assert.equal(captured.options.cwd, config.directory)
+  assert.deepEqual(captured.options.env, {})
+  assert.deepEqual(captured.options.stdio, ["pipe", "pipe", "ignore"])
   assert.equal(frames.length, 1)
   assert.equal(frames[0].op, "join")
   assert.equal(frames[0].enabled, true)
@@ -70,6 +76,18 @@ test("a malformed frame is refused and the worker is stopped", async () => {
     { spawnImpl: () => child })
   child.stdout.write(`${JSON.stringify({ id: 0 })}\n`)
   await assert.rejects(worker.ready, { code: "CHAT_PROTOCOL_INVALID" })
+})
+
+test("a relative directory or an unexpected harness is refused before spawn", () => {
+  const { child } = harness()
+  let spawns = 0
+  const spawnImpl = () => { spawns += 1; return child }
+  const identity = { nativeSessionId: "native-1", bootId: "boot-1" }
+  assert.throws(() => startWorker({ ...config, directory: "state" }, identity, { spawnImpl }), { code: "CHAT_CONFIGURATION_INVALID" })
+  for (const other of ["claude", "Pi", "", null]) {
+    assert.throws(() => startWorker(config, { ...identity, harness: other }, { spawnImpl }), { code: "CHAT_CONFIGURATION_INVALID" }, JSON.stringify(other))
+  }
+  assert.equal(spawns, 0)
 })
 
 // The node:test timer mock needs Node 20.11, and the package supports 20.0. This stub records each timer, fires one on demand
