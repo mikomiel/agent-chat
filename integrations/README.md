@@ -568,19 +568,21 @@ Limits that remain:
   taking the clock, and carry `muted` so no extra `status` read is needed). A busy session polls receipts at most every
   5 seconds (`POLL_MS` in `shared/receipts.js`), up to 12 reads per minute, versus 7 to 9 `pending` reads per minute
   after empty-poll backoff (`pending_delay` in `agent_chat/instance_worker.py`). Closed in #176.
-- **A claim can run on the server and still be reported uncertain (#177, narrowed, not closed).** The client's request
+- **A claim can run on the server and still be reported uncertain (#177, accepted known limit).** The client's request
   timeout is 3.0 seconds, and the server's `lock_timeout` is 3 seconds. The server stamps a `claim` when it reaches
   the route, and refuses an admission that ends 2.25 seconds or more after that stamp: the lock limit less 0.75
   seconds (`REQUEST_MARGIN_SECONDS`), kept for the commit, the response and its transit. It rolls that admission back
-  and answers 503 `DATABASE_UNAVAILABLE`, which the client reports as `REQUEST_UNCERTAIN`. No attempt is recorded
-  after the client has given up, so the message is offered again after the rejoin. The expiry and reconciliation done
+  and answers 503 `DATABASE_UNAVAILABLE`, which the client reports as `REQUEST_UNCERTAIN`. That refused admission
+  records no attempt, so the message is offered again after the rejoin. The expiry and reconciliation done
   before the admission still commit (`agent_chat/api.py`, `agent_chat/storage.py`, `agent_chat/deliveries.py`). What
   remains is an admission that ends before the 2.25 seconds and is followed by a commit, a response and a transit that
   together take longer than the 0.75 seconds left. The client counts its 3 seconds from its send and the server counts
   from the arrival of the request at the route, so the margin also pays for the transit of the request. That `claim`
   runs on the server and is still reported `REQUEST_UNCERTAIN`. Nobody settles that attempt, so it closes as
   `uncertain` with `claim_expired`, and that message is not offered again (#174). A `settle` has no such bound: a late
-  one commits the outcome the worker reported. Issue #177 stays open.
+  one commits the outcome the worker reported. Issue #177 is closed with this remainder as an accepted known limit,
+  of unmeasured frequency. A change to `REQUEST_MARGIN_SECONDS`, to the lock limit or to the client's 3-second step,
+  a proxy in front of the service or its database, a synchronous standby, or one confirmed late commit reopens it.
 - A receipt that waits while the session is muted, idle, stopped or in Plan Mode is not lost: it stays on the server until
   a later poll finds the session able to show it, or the message expires.
 - `codex` reads Plan Mode from its app-server, and only with `appServer` and a bound thread. That read gives the thread's
