@@ -7,7 +7,7 @@
 //
 // The sender receipt notice (renderReceiptNotice in notice.js) is tested here too, against integrations/receipt-vectors.json,
 // and runReceiptsSuite does the same for the offer and mark state machine (receipts.js) in the packages that copy it.
-// runReservationSuite tests the reservation clock (reservation.js) the same way, in the three packages that copy it.
+// runReservationSuite tests the reservation clock (reservation.js) the same way, in each package that copies it.
 import test from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"

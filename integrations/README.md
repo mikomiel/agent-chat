@@ -613,8 +613,8 @@ counts a suspend, with two guards that fail closed. `deepseek` and `claude-code`
 
 - **The clock.** `since` is a reading in milliseconds that counts time spent suspended. On macOS it is
   `process.hrtime.bigint()` in milliseconds, which libuv reads from `mach_continuous_time`. On every other platform it is
-  `os.uptime() * 1000`; on Linux that is `CLOCK_BOOTTIME`, read from `/proc/uptime` in steps of 10 ms. Each package has its
-  own default reader, `sinceReader`, and takes `since` and `mono` (its monotonic clock) as options beside `now`. The wall clock
+  `os.uptime() * 1000`; on Linux that is `CLOCK_BOOTTIME`, read from `/proc/uptime` in steps of 10 ms. Each package that uses it
+  has its own default reader, `sinceReader`, and takes `since` and `mono` (its monotonic clock) as options beside `now`. The wall clock
   counts nothing of the reservation. It still serves the rejoin policy, the receipts cadence, the notice age and, in `pi`, the
   end of the reservation that the replay guard keeps for an attempt id. That end only refuses a repeated
   attempt id; it never authorizes a send.
