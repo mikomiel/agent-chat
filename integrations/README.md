@@ -582,7 +582,7 @@ Limits that remain:
   `uncertain` with `claim_expired`, and that message is not offered again (#174). A `settle` has no such bound: a late
   one commits the outcome the worker reported. Issue #177 is closed with this remainder as an accepted known limit,
   of unmeasured frequency. A change to `REQUEST_MARGIN_SECONDS`, to the lock limit or to the client's 3-second step,
-  a proxy or synchronous standby in front of the service, or one confirmed late commit reopens it.
+  a proxy in front of the service or its database, a synchronous standby, or one confirmed late commit reopens it.
 - A receipt that waits while the session is muted, idle, stopped or in Plan Mode is not lost: it stays on the server until
   a later poll finds the session able to show it, or the message expires.
 - `codex` reads Plan Mode from its app-server, and only with `appServer` and a bound thread. That read gives the thread's
