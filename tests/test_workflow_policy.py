@@ -177,7 +177,7 @@ def test_every_required_check_always_reports_on_a_pull_request() -> None:
     # would block every merge. Each required check is a job of ci.yml that runs on every pull request.
     document = workflow("ci.yml")
     pull_request = triggers(document)["pull_request"] or {}
-    assert not {"paths", "paths-ignore", "branches", "branches-ignore"} & set(pull_request)
+    assert not {"types", "paths", "paths-ignore", "branches", "branches-ignore"} & set(pull_request)
     jobs = {job.get("name"): job for job in document["jobs"].values()}
     for name in policy_module().REQUIRED_CHECKS:
         job = jobs[name]
