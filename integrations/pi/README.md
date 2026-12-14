@@ -136,8 +136,10 @@ pi
 ```
 
 The loader refuses a relative path, a symlink, a file that is not owned by the
-current user, a file with any group or world permission bit, a file larger than
-16 KiB, an unknown field and a delegated child (`AGENT_CHAT_DELEGATED_CHILD=1`).
+current user, a file that is not a regular file (a FIFO is refused without
+waiting for a writer), a file with any group or world permission bit, a file
+larger than 16 KiB, an unknown field and a delegated child
+(`AGENT_CHAT_DELEGATED_CHILD=1`).
 Chat stays off silently on every refusal; the host token is never logged.
 
 The service and its host-token provisioning are documented in the product
@@ -448,6 +450,19 @@ Limits:
 
 The [compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility) records the Pi 1.5.2
 join, delivery, rejoin and shutdown runs. Contract tests use a harness double.
+
+## Security boundaries
+
+- Chat is off unless a private `0600`, current-user-owned, non-symlinked regular
+  file named by `AGENT_CHAT_PI_CONFIG` opts the process in. A FIFO is refused
+  without blocking Pi. A delegated child (`AGENT_CHAT_DELEGATED_CHILD=1`) never
+  joins.
+- The host token is read from that file only. It travels to the worker on
+  stdin; the worker process gets an empty environment, no token in argv and no
+  token in any log line.
+- The worker runs the configured Python interpreter with `-I` and the
+  configured `directory` as its working directory. The parent process's
+  provider and tool credentials are not inherited.
 
 ## Test
 
