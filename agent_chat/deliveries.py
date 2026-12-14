@@ -549,8 +549,9 @@ def claim(db: Connection[dict[str, Any]], actor: Actor, key: UUID, request: Deli
             with db.transaction():
                 granted = _claim(db, actor, key, request, rows)
                 # Issue #177: an admission that ends past the request deadline is refused after its last statement,
-                # so its attempt never commits after the client gave the claim up. The reconciliation and expiry above
-                # are true whenever they commit, and they stay.
+                # so it records no attempt. One that passes the check records its attempt even when its commit,
+                # response and transit outlast the client: the accepted limit in `REQUEST_MARGIN_SECONDS`. The
+                # reconciliation and expiry above are true whenever they commit, and they stay.
                 if deadline_spent(db):
                     raise _LateAdmission
                 return granted

@@ -342,10 +342,11 @@ def create_app(
             raise ChatError("DELIVERY_DISABLED")
         return deliveries.pending(db, actor)
 
-    # A claim the client gives up as uncertain must not record its attempt (issue #177): the claim carries one deadline
+    # A claim whose admission ends past its deadline records no attempt (issue #177): the claim carries one deadline
     # from `accepted`, declared first so it is read before the connection is made, and `deliveries.claim` refuses an
-    # admission that ends past it. A result is not bounded so: a late settle commits the outcome the worker reported,
-    # and `/end` then finds it settled.
+    # admission that ends past it. An admission inside the deadline can still commit after the client gave up, when
+    # its commit, response and transit outlast `REQUEST_MARGIN_SECONDS`; that is the accepted limit. A result is not
+    # bounded so: a late settle commits the outcome the worker reported, and `/end` then finds it settled.
     @app.post("/v1/instance/deliveries/claim")
     def claim_delivery(
         started: Annotated[float, Depends(accepted)],

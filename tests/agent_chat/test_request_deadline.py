@@ -1,4 +1,7 @@
-"""Issue #177: a claim never commits after the client has given the request up as uncertain.
+"""Issue #177: a claim whose admission ends past its deadline records no attempt.
+
+The accepted limit is an admission inside the deadline whose commit, response and transit outlast the margin; these
+tests add no delay after the check or before the stamp, so they do not exercise it.
 
 These tests run under the production limits: none requests `expiry_margin`, so the service child keeps the lock
 and statement limits of `agent_chat.storage.connect`. A test transaction holds a lock that the request waits on
@@ -214,7 +217,7 @@ def test_claim_held_past_the_deadline_commits_nothing(process_api, credentials, 
     [SERVER_BUDGET - 1.0, SERVER_BUDGET - 0.05, SERVER_BUDGET + 0.05, 2.98, 3.2],
     ids=lambda offset: f"release_{offset:.2f}s",
 )
-def test_claim_lock_release_sweep_never_leaves_an_attempt_the_client_saw_as_uncertain(
+def test_claim_lock_release_sweep_leaves_no_attempt_the_client_saw_as_uncertain(
     process_api, credentials, target, send, db, database, lock_wait, offset
 ):
     token, binding = target
