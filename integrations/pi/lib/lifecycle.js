@@ -11,12 +11,14 @@
 // A heartbeat and a delivery poll take turns, so neither holds the other back (`nextRequest`); the receipts request is the last of
 // the three. What is due is read from facts when a request is chosen (`due`), never from a flag that an earlier request left set.
 import { randomUUID } from "node:crypto"
+import os from "node:os"
 import { loadConfig, PI_CHAT_CONFIG_ENV } from "./config.js"
 import { CHAT_PREFIX, MAX_CONTEXT_BYTES, NOTICE_BOUND } from "./channel.js"
 import { createLease } from "./lease.js"
 import { bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
 import * as receipts from "./receipts.js"
+import { startReservation } from "./reservation.js"
 import { CLOSE_MS, cancelsReceipts, describeFailure, startWorker } from "./worker.js"
 
 const HEARTBEAT_MS = 30_000
@@ -70,9 +72,17 @@ function safeTitle(value) {
   return out.trim() || undefined
 }
 
+// The clock that counts a reservation (reservation.js): milliseconds on a clock that counts time spent suspended, which neither the wall
+// clock (a step moves it) nor `performance.now` (on Linux a suspend stops it) does. On macOS it is process.hrtime, which libuv reads from
+// mach_continuous_time, a clock that counts sleep. Elsewhere it is os.uptime: on Linux CLOCK_BOOTTIME, read from /proc/uptime in steps
+// of 10 ms.
+export const sinceReader = platform => (platform === "darwin" ? () => Number(process.hrtime.bigint()) / 1e6 : () => os.uptime() * 1000)
+
 export function createAgentChat(pi, config, {
   startProcess = startWorker,
   now = Date.now,
+  since = sinceReader(process.platform), // the reservation's clock: it counts a suspend, and the wall clock counts nothing of it
+  mono = () => performance.now(), // monotonic: it only checks that `since` runs
   random = Math.random,
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
@@ -580,7 +590,8 @@ export function createAgentChat(pi, config, {
     const claimIds = bodies
       ? packCandidates({ messages: ids, sizes: candidates.sizes, retry: candidates.retry }, { joined, python: config.python, bound: NOTICE_BOUND, route: config.toolRoute })
       : ids
-    const started = now()
+    const started = now() // the replay guard's end of the reservation (sendNative); it counts nothing
+    const reserve = startReservation({ since, mono }) // before the claim is sent, so that the claim's own round trip counts
     const grant = await request(record, "claim", {
       key: randomUUID(),
       messages: claimIds,
@@ -593,9 +604,11 @@ export function createAgentChat(pi, config, {
       return
     }
     if (grant.dispatch !== true || typeof grant.attempt_id !== "string") return
-    const remaining = Number(grant.reservation_ms) - (now() - started)
+    const reservation = Number(grant.reservation_ms)
+    // What is left of the reservation, in milliseconds, on the reservation clock (reservation.js): -Infinity when it cannot be trusted.
+    const left = reserve(reservation)
     let result
-    if (!(remaining > 500)) result = { outcome: "uncertain", reason: "transport_ambiguous" }
+    if (!(left() > 500)) result = { outcome: "uncertain", reason: "transport_ambiguous" }
     else {
       const state = await request(record, "status")
       if (live !== record) return
@@ -604,7 +617,7 @@ export function createAgentChat(pi, config, {
         if (REJOIN_AFTER.has(stateRefusal)) throw Object.assign(new Error(stateRefusal), { code: stateRefusal, operation: "status" })
         result = { outcome: "deferred", reason: stateRefusal }
       } else if (state.muted !== false) result = { outcome: "deferred", reason: state.muted === true ? "muted" : "unknown" }
-      else if (started + Number(grant.reservation_ms) - now() <= 500) {
+      else if (left() <= 500) {
         // The status round trip can consume the reservation; an expired
         // reservation is uncertain, never a retryable native failure.
         result = { outcome: "uncertain", reason: "transport_ambiguous" }
@@ -614,7 +627,7 @@ export function createAgentChat(pi, config, {
         })
         result = content === null
           ? { outcome: "deferred", reason: "offline" }
-          : await sendNative(content, grant.attempt_id, started + Number(grant.reservation_ms))
+          : await sendNative(content, grant.attempt_id, left, started + reservation)
       }
     }
     if (live !== record) return
@@ -624,14 +637,17 @@ export function createAgentChat(pi, config, {
       throw Object.assign(new Error(settleRefusal), { code: settleRefusal, operation: "settle" })
   }
 
-  function sendNative(content, attemptId, deadline) {
+  // `left` returns what is left of the reservation in milliseconds, counted as pollOnce counts it: every check of the budget here weighs
+  // it, and the wall clock counts nothing of it. `deadline` is the end of the reservation on the wall clock: the replay guard keeps
+  // the attempt id until then, as defence in depth, and it never authorizes a send.
+  function sendNative(content, attemptId, left, deadline) {
     const state = chatState()
     if (state) return Promise.resolve({ outcome: "deferred", reason: state })
     if (typeof content !== "string" || !content || Buffer.byteLength(CHAT_PREFIX + content, "utf8") > MAX_CONTEXT_BYTES ||
         typeof attemptId !== "string" || !Number.isFinite(deadline)) {
       return Promise.resolve({ outcome: "failed", reason: "native_unavailable" })
     }
-    if (deadline <= now()) return Promise.resolve({ outcome: "uncertain", reason: "transport_ambiguous" })
+    if (left() <= 0) return Promise.resolve({ outcome: "uncertain", reason: "transport_ambiguous" })
     for (const [id, expires] of attempts) if (expires <= now()) attempts.delete(id)
     if (attempts.has(attemptId)) return Promise.resolve({ outcome: "uncertain", reason: "transport_ambiguous" })
     if (attempts.size >= 128) return Promise.resolve({ outcome: "failed", reason: "native_unavailable" })
@@ -642,7 +658,9 @@ export function createAgentChat(pi, config, {
       const marker = Object.freeze({ attemptId })
       pendingNative = { marker, resolve }
       pendingNative.timer = setTimeoutImpl(() => finishNative("uncertain", "transport_ambiguous"),
-        Math.min(HANDOFF_MS, deadline - now()))
+        Math.max(0, Math.min(HANDOFF_MS, left())))
+      // The last look at the budget, with nothing between it and the send: a pause since the entry check can have spent it.
+      if (left() <= 0) return finishNative("uncertain", "transport_ambiguous")
       try {
         pi.sendMessage({ customType: "agent-chat", content: CHAT_PREFIX + content, display: true, details: marker },
           { deliverAs: "steer", triggerTurn: true })

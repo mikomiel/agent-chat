@@ -6,10 +6,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
 import agentChatExtension from "../extensions/agent-chat.js"
-import { createAgentChat, nextRequest } from "../lib/lifecycle.js"
+import { createAgentChat, nextRequest, sinceReader } from "../lib/lifecycle.js"
 import { startWorker } from "../lib/worker.js"
 import { MAX_CONTEXT_BYTES, NOTICE_BOUND } from "../lib/channel.js"
 import { renderNotice } from "../lib/notice.js"
+import { withHostClocks } from "../../shared/notice-suite.mjs"
 
 const config = {
   chatEnabled: true,
@@ -866,7 +867,7 @@ test("an unusable title never invalidates the heartbeat", async () => {
 
 test("a mutating status request that consumes the reservation settles uncertain", async () => {
   const { pi, emit, ctx, sent } = fakePi()
-  let clock = 1000
+  let clock = 1000.5 // not a whole second: a reservation clock in whole seconds keeps back a second more
   const worker = fakeWorker({
     answer: op => {
       if (op === "pending") return { messages: [message.id] }
@@ -875,7 +876,8 @@ test("a mutating status request that consumes the reservation settles uncertain"
       return {}
     },
   })
-  const lifecycle = createAgentChat(pi, config, { ...timers, startProcess: () => worker, now: () => clock })
+  // The reservation counts on `since` and `mono`, not on the wall clock: all three move together here.
+  const lifecycle = createAgentChat(pi, config, { ...timers, startProcess: () => worker, now: () => clock, since: () => clock, mono: () => clock })
   emit("session_start", {}, ctx)
   await flush()
   emit("input", { source: "interactive" }, ctx)
@@ -883,6 +885,152 @@ test("a mutating status request that consumes the reservation settles uncertain"
   assert.equal(sent.length, 0)
   assert.deepEqual(worker.requests.find(row => row.op === "settle").fields.result,
     { outcome: "uncertain", reason: "transport_ambiguous" })
+})
+
+// A reservation counts on `since`, the clock that a suspend does not stop, and on nothing else: `mono` only checks that `since` runs,
+// and the wall clock (`now`) counts nothing of it. `time` holds the three, and `time.reads` counts the readings of `since`: the first
+// is the baseline and each later one is a look at the budget, and `read` runs at each. `during` moves the clocks inside a worker
+// request. The hand-off timers are recorded in `delays`. `options` replaces any option of the lifecycle.
+async function reservedPoll({ reservation = 30_000, since = 60_000.5, during = {}, read, options = {} } = {}) {
+  const { pi, emit, ctx, sent } = fakePi()
+  const time = { wall: 1000, since, mono: 5000, reads: 0 }
+  const delays = []
+  const worker = fakeWorker({
+    answer: op => {
+      if (op === "pending") return { messages: [message.id] }
+      if (op === "claim") { during.claim?.(time); return { dispatch: true, attempt_id: attempt, reservation_ms: reservation, messages: [message] } }
+      if (op === "status") { during.status?.(time); return { muted: false } }
+      return {}
+    },
+  })
+  const lifecycle = createAgentChat(pi, config, {
+    ...timers, setTimeoutImpl: (_fn, ms) => { delays.push(ms); return 0 },
+    startProcess: () => worker, now: () => time.wall, mono: () => time.mono,
+    since: () => { time.reads += 1; read?.(time); return time.since },
+    ...options,
+  })
+  emit("session_start", {}, ctx)
+  await flush()
+  emit("input", { source: "interactive" }, ctx)
+  await lifecycle.poll()
+  return {
+    lifecycle, sent, delays, time, asked: op => worker.requests.some(row => row.op === op),
+    get settles() { return worker.requests.filter(row => row.op === "settle").map(row => row.fields.result) },
+  }
+}
+
+const EXPIRED = { outcome: "uncertain", reason: "transport_ambiguous" }
+const HANDED = { outcome: "handed", reason: null }
+// The host sleeps: the wall clock and `since` count it and the monotonic clock does not. A pause is time that every clock counts.
+const suspend = (time, ms) => { time.wall += ms; time.since += ms }
+const pause = (time, ms) => { suspend(time, ms); time.mono += ms }
+
+test("a poll that nothing disturbs looks at the budget five times and hands the notice over", async () => {
+  const run = await reservedPoll()
+  assert.equal(run.time.reads, 6, "the baseline, then before the status request, after it, at the entry of the send, when the hand-off timer is set, and right before the send")
+  assert.equal(run.sent.length, 1)
+  assert.deepEqual(run.settles, [HANDED])
+})
+
+// A suspend of 35 s, which the monotonic clock does not count, before each look in turn. The fifth is the last look, right before the send.
+for (let look = 1; look <= 5; look += 1) {
+  test(`a suspend of 35 s before look ${look} at the budget leaves nothing sent`, async () => {
+    const run = await reservedPoll({ read: time => { if (time.reads === look + 1) suspend(time, 35_000) } })
+    assert.equal(run.sent.length, 0)
+    assert.deepEqual(run.settles, [EXPIRED])
+  })
+}
+
+test("a suspend during the claim request counts: the baseline is read before the claim is sent", async () => {
+  const run = await reservedPoll({ during: { claim: time => suspend(time, 35_000) } })
+  assert.equal(run.sent.length, 0)
+  assert.deepEqual(run.settles, [EXPIRED])
+})
+
+// The reservation is 3 s and the status request takes 1 s of every clock but the wall clock, which is stepped 35 s as well.
+for (const step of [-35_000, 35_000]) {
+  test(`a wall clock stepped ${step < 0 ? "back" : "forward"} 35 s changes nothing: the notice is sent, and waited on for what the reservation clock leaves`, async () => {
+    const run = await reservedPoll({ reservation: 3_000, during: { status: time => { pause(time, 1_000); time.wall += step } } })
+    assert.equal(run.sent.length, 1)
+    assert.deepEqual(run.delays, [1_990], "2,000 ms are left, and 10 ms are kept back")
+    assert.deepEqual(run.settles, [HANDED])
+  })
+}
+
+test("a wall clock stepped back does not give time back: a reservation that the reservation clock shows as spent sends nothing", async () => {
+  const run = await reservedPoll({ during: { status: time => { pause(time, 31_000); time.wall -= 35_000 } } })
+  assert.equal(run.sent.length, 0)
+  assert.deepEqual(run.settles, [EXPIRED])
+})
+
+test("a reservation clock that stands while the monotonic clock runs on is stuck: nothing is sent", async () => {
+  const run = await reservedPoll({ during: { status: time => { time.mono += 2_000 } } })
+  assert.equal(run.sent.length, 0)
+  assert.deepEqual(run.settles, [EXPIRED])
+})
+
+test("a reservation clock in whole seconds keeps back a second, one in steps keeps back 10 ms", async () => {
+  const coarse = await reservedPoll({ reservation: 1_400, since: 60_000 })
+  assert.equal(coarse.asked("status"), false, "400 ms are left, under the 500 ms floor")
+  assert.deepEqual(coarse.settles, [EXPIRED])
+  const fine = await reservedPoll({ reservation: 1_400, since: 60_000.5 })
+  assert.equal(fine.sent.length, 1, "1,390 ms are left")
+})
+
+// The replay guard keeps the end of the reservation on the wall clock, as defence in depth. It only ever refuses.
+test("an attempt id that was handed over is refused again until the wall-clock end of its reservation", async () => {
+  const run = await reservedPoll({ reservation: 3_000 })
+  pause(run.time, 2_000)
+  await run.lifecycle.poll()
+  assert.equal(run.sent.length, 1, "the reservation clock shows time left, and the same attempt id is not handed over again")
+  assert.deepEqual(run.settles, [HANDED, EXPIRED])
+})
+
+test("the reservation clock is the uptime in milliseconds, and on macOS the high-resolution clock", async () => {
+  await withHostClocks({ uptime: 4321.5, hrtime: 7 }, () => {
+    for (const platform of ["linux", "win32"]) assert.equal(sinceReader(platform)(), 4_321_500, platform)
+    assert.equal(sinceReader("darwin")(), 7_000)
+  })
+})
+
+test("by default a lifecycle counts a reservation on that clock: a suspend that only it shows sends nothing", async () => {
+  const host = { uptime: 987.5, hrtime: 987.5 }
+  await withHostClocks(host, async () => {
+    const run = await reservedPoll({ options: { since: undefined }, during: { status: () => { host.uptime += 35; host.hrtime += 35 } } })
+    assert.equal(run.sent.length, 0)
+    assert.deepEqual(run.settles, [EXPIRED])
+  })
+})
+
+test("by default a lifecycle checks the reservation clock against performance.now: one that stands while it runs on is stuck", async () => {
+  const host = { uptime: 987.5, hrtime: 987.5, performance: 5_000 }
+  await withHostClocks(host, async () => {
+    const run = await reservedPoll({ options: { since: undefined, mono: undefined }, during: { status: () => { host.performance += 2_000 } } })
+    assert.equal(run.sent.length, 0)
+    assert.deepEqual(run.settles, [EXPIRED])
+  })
+})
+
+// The count starts at each claim: time that passed before the claim, here before the first poll, is no part of its reservation.
+test("a reservation is counted from its own claim, not from the making of the lifecycle", async () => {
+  const { pi, emit, ctx, sent } = fakePi()
+  let clock = 1000.5 // not a whole second: a reservation clock in whole seconds keeps back a second more
+  const worker = fakeWorker({
+    answer: op => {
+      if (op === "pending") return { messages: [message.id] }
+      if (op === "claim") return { dispatch: true, attempt_id: attempt, reservation_ms: 20_000, messages: [message] }
+      if (op === "status") return { muted: false }
+      return {}
+    },
+  })
+  const lifecycle = createAgentChat(pi, config, { ...timers, startProcess: () => worker, now: () => clock, since: () => clock, mono: () => clock })
+  emit("session_start", {}, ctx)
+  await flush()
+  clock += 60_000 // three times the reservation
+  emit("input", { source: "interactive" }, ctx)
+  await lifecycle.poll()
+  assert.equal(sent.length, 1)
+  assert.deepEqual(worker.requests.find(row => row.op === "settle").fields.result, HANDED)
 })
 
 test("a throwing native sender settles uncertain, never handed", async () => {
