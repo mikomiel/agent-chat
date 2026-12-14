@@ -235,6 +235,64 @@ test("an expired reservation is uncertain and never steers", async () => {
   assert.equal(steers.length, 0)
 })
 
+// The lifecycle counts a reservation on a clock that a suspend does not stop and hands the delivery that count as `left()`, beside
+// `deadline`, the end of the reservation on the wall clock, which only the replay guard keeps. `left` alone bounds the hand-over.
+test("a reservation that the lifecycle counts as spent never steers, whatever the deadline on the wall clock says", async () => {
+  const { delivery, agent, steers } = setup()
+  delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
+  let probes = 0
+  const { runMaintenance } = agent
+  agent.runMaintenance = task => { probes += 1; return runMaintenance(task) }
+  const result = delivery.deliver({ content: "notice", attemptId: ATTEMPT }, DEADLINE, () => 0)
+  assert.equal(steers.length, 0)
+  assert.equal(probes, 0, "the entry check refuses before the phase is probed")
+  assert.deepEqual(await result, { outcome: "uncertain", reason: "transport_ambiguous" })
+})
+
+test("a deadline that is past on the wall clock does not end a reservation that the lifecycle counts as running", async () => {
+  const { delivery, steers } = setup()
+  delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
+  const result = delivery.deliver({ content: "notice", attemptId: ATTEMPT }, 500, () => 5_000)
+  assert.equal(steers.length, 1)
+  delivery.onClaimed({ id: steers[0].id })
+  assert.deepEqual(await result, { outcome: "handed", reason: null })
+})
+
+// The wall clock counts only when no `left` is given. Any other `left` that is no function is a wiring mistake: it fails, it never falls back.
+test("a left that is no function fails the delivery and steers nothing", async () => {
+  const { delivery, steers } = setup()
+  delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
+  for (const left of [5_000, "5000", {}, 0, false]) {
+    const result = delivery.deliver({ content: "notice", attemptId: ATTEMPT }, DEADLINE, left)
+    assert.equal(steers.length, 0, `left ${JSON.stringify(left)}`)
+    assert.deepEqual(await result, { outcome: "failed", reason: "native_unavailable" }, `left ${JSON.stringify(left)}`)
+  }
+})
+
+test("the wait for the claim event ends with what the lifecycle counts as left, not with a deadline that is further away", async () => {
+  const delays = []
+  const fake = fakeAgent()
+  const delivery = createDelivery(fakeCtx(fake.agent), fake.agent, {
+    now: () => 1000, setTimeoutImpl: (_fn, ms) => { delays.push(ms); return 1 }, clearTimeoutImpl: () => {},
+  })
+  delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
+  void delivery.deliver({ content: "notice", attemptId: ATTEMPT }, DEADLINE, () => 2_000)
+  assert.deepEqual(delays, [2_000], "the 5 seconds that the deadline leaves are cut to what is left")
+})
+
+// The last look at the budget comes inside the task that steers. A pause that spends the reservation after the entry check, here
+// while the phase is probed, leaves nothing steered, and the batch settles as an expired reservation does.
+test("a pause that spends the reservation after the entry check steers nothing", async () => {
+  const { delivery, agent, steers } = setup()
+  delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
+  let spent = false
+  const { runMaintenance } = agent
+  agent.runMaintenance = task => { spent = true; return runMaintenance(task) }
+  const result = delivery.deliver({ content: "notice", attemptId: ATTEMPT }, DEADLINE, () => (spent ? 0 : 5_000))
+  assert.equal(steers.length, 0)
+  assert.deepEqual(await result, { outcome: "uncertain", reason: "transport_ambiguous" })
+})
+
 test("an attempt id is never replayed", async () => {
   const fake = setup()
   const { delivery, steers } = fake
