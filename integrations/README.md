@@ -193,10 +193,11 @@ In every package, `lib/worker.js` only fixes the harness name with `workerFor` f
 ([#250](https://github.com/mikomiel/agent-chat/issues/250)). A package passes the worker suite its harness name and
 whether its worker serves the receipts mark and cancel; `opencode`'s does not. It passes the config suite the
 variable its loader reads and the optional keys its record takes, and the suite checks that the record takes exactly
-those. In `claude-code`, `deepseek`, `opencode` and `pi`, `lib/config.js` names the variable, keeps the
+those. In every package, `lib/config.js` names the variable, keeps the
 `AGENT_CHAT_DELEGATED_CHILD` opt-out, and passes `readerFor` from its copy of `config-core.js` the shared optional
-keys it takes (`noticeBodies`, `toolRoute`) and a test for each key that only it takes. `codex` keeps its own loader,
-with the check of the directories on the way to the file, until it adopts the core.
+keys it takes (`noticeBodies`, `toolRoute`) and a test for each key that only it takes. `codex` also passes its check
+of the directories on the way to the file (`lib/trust.js`), which the core runs before the open; the core then
+refuses a file whose identity is not the one that was checked.
 `tests/test_shared_copies.py` also fails on a file in `shared/` that it does not list, on an import in a shared
 module that is neither a `node:` module nor a relative file, on a `package.json` that declares a dependency, is not an
 ES module package or does not test with `node --test`, and on a `lib/` file name that two packages ship without sharing
