@@ -756,8 +756,8 @@ keeps a harness process that a session starts on purpose from joining chat.
 `tests/test_release_artifacts.py` pins this rule for every directory under
 `integrations/` except `shared/`, which holds the sources of the modules that
 packages copy into their own `lib/` (`notice.js`, `receipts.js`, `reservation.js`, `worker-core.js`,
-`config-core.js`) and the suites that the packages' tests run, and is never packed alone. `scripts/check_release_artifacts.py` packs the directories and
-checks the built artifacts. The pack step refuses a link or special file in a
+`config-core.js`, `policy.js`) and the suites that the packages' tests run, and is never packed alone.
+`scripts/check_release_artifacts.py` packs the directories and checks the built artifacts. The pack step refuses a link or special file in a
 package directory, and the output directory must hold no link. The checks:
 
 - The sdist holds every tracked integration file as a regular file, and the
