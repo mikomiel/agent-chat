@@ -100,7 +100,7 @@ def project_version(root: Path) -> str:
     return tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 
 
-# Sources of the modules that packages copy into their own lib/, and their test suite: never packed, no package.json.
+# Sources of the modules that packages copy into their own lib/, and the test suites: never packed, no package.json.
 SOURCE_ONLY = frozenset({"shared"})
 
 
@@ -108,7 +108,7 @@ def package_directories(root: Path) -> list[Path]:
     """Every ``integrations/<harness>/`` directory, found by listing, never from a fixed list.
 
     The one named exception is ``SOURCE_ONLY``: ``integrations/shared`` holds the modules (``notice.js``,
-    ``receipts.js``, ``reservation.js``) that packages keep byte-identical copies of, and their test suite, so the code
+    ``receipts.js``, ``reservation.js``) that packages keep byte-identical copies of, and the test suites, so the code
     ships inside those tarballs, never alone. ``tests/test_shared_copies.py`` guards the copies.
     """
     base = root / INTEGRATIONS
