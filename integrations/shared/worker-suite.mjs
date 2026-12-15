@@ -201,6 +201,19 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
     assert.deepEqual(await heartbeat, {})
   })
 
+  if (!receipts) {
+    it("a worker without the receipts mark refuses receipts_delivered and writes nothing", async () => {
+      const { child, frames } = fakeChild()
+      const started = startWorker(config, identity, { spawnImpl: () => child })
+      child.stdout.write(reply(0, joinedRecord))
+      await started.ready
+      await assert.rejects(started.request("receipts_delivered", { receipts: [] }),
+        { code: "CHAT_REQUEST_INVALID", operation: "receipts_delivered" })
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(frames.length, 1, "only the join was written")
+    })
+  }
+
   it("a frame for another request id is refused", async () => {
     const { child } = fakeChild()
     const started = startWorker(config, identity, { spawnImpl: () => child })

@@ -24,14 +24,13 @@ MANIFEST = {
     "notice.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
     "receipts.js": ["claude-code", "codex", "deepseek", "pi"],
     "reservation.js": ["claude-code", "deepseek", "pi"],
-    "worker-core.js": ["claude-code", "codex", "deepseek", "pi"],
+    "worker-core.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
 }
 # A package that ships no copy of a shared source, and why.
 NO_COPY = {
     ("receipts.js", "opencode"): "shows no sender receipts; its worker only lists receipts as a keepalive",
     ("reservation.js", "codex"): "a hook counts the monotonic clock; a wake, the larger of it and the wall clock",
     ("reservation.js", "opencode"): "counts the reservation on the monotonic clock",
-    ("worker-core.js", "opencode"): "keeps its own worker, without the receipts mark and cancel, until #250 PR 7",
 }
 # The other files in integrations/shared/: the suites that each package's tests run. They are never copied.
 SUPPORT = {"notice-suite.mjs", "worker-suite.mjs"}
@@ -45,7 +44,7 @@ EXEMPT = {
     "lifecycle.js": "package-specific host integration",
     "policy.js": "shared policy optional (#250 PR 11)",
     "receiver.js": "package-specific host integration",
-    "worker.js": "fixes the package's harness name over lib/worker-core.js; opencode's is a whole worker (#250 PR 7)",
+    "worker.js": "fixes the package's harness name over lib/worker-core.js; opencode's also narrows its operations",
 }
 # npm reads bundledDependencies as bundleDependencies.
 DEPENDENCY_FIELDS = set(
