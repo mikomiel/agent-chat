@@ -184,7 +184,13 @@ the same vectors in [`notice-vectors.json`](notice-vectors.json): the Python ref
 [`shared/notice.js`](shared/notice.js). A package keeps no dependency and reads nothing outside its own directory
 at run time, so each package ships a byte-identical copy as `lib/notice.js`. OpenCode uses its copy for the
 [tool route](#tool-route) lines of its binding and for the metadata notice of its idle delivery. A test in each package
-fails when its copy differs from the shared source.
+fails when its copy differs from the shared source, and so does `tests/test_shared_copies.py` in the required `checks`
+job. `shared/` holds the sources of the byte-identical modules, `notice.js`, `receipts.js` and `reservation.js`,
+and `notice-suite.mjs`, the suite that each package's tests run against its copy. `tests/test_shared_copies.py` also
+fails on a file in `shared/` that it does not list, on an import in a shared module that is neither a `node:` module
+nor a relative file, on a `package.json` that declares a dependency, is not an ES module package or does not test with
+`node --test`, and on a `lib/` file name that two packages ship without sharing it or listing the reason it is not
+shared.
 After you edit `shared/notice.js`, copy it over each `lib/notice.js`. The normative text is the notice requirements in
 [`openspec/specs/chat-clients/spec.md`](../openspec/specs/chat-clients/spec.md).
 
@@ -371,7 +377,8 @@ One source. [`shared/receipts.js`](shared/receipts.js) is the state machine: whe
 may be shown, which ids to mark and which ids are tracked. It is pure and does no I/O.
 `renderReceiptNotice(rows, budget)` in [`shared/notice.js`](shared/notice.js) writes the text and returns
 `{ text, ids }`, or `null` when no row fits. Each of the four packages ships byte-identical copies as `lib/receipts.js`
-and `lib/notice.js`, and a test in the package fails on a difference. `opencode` keeps its `lib/notice.js` copy only.
+and `lib/notice.js`, and a test in the package and `tests/test_shared_copies.py` fail on a difference. `opencode` keeps
+its `lib/notice.js` copy only.
 [`receipt-vectors.json`](receipt-vectors.json) pins the notice text, and the shared suite reads it. After you edit a
 shared file, copy it over each copy. A package keeps only the parts that depend on its harness: the native output, its
 confirmation, and the two worker requests, `receipts` and `receipts_delivered`.
@@ -634,9 +641,9 @@ clock that counts a suspend, with two guards that fail closed. `claude-code` sti
   back 10 ms.
 
 One source. [`shared/reservation.js`](shared/reservation.js) is dependency-free and imports nothing. `pi` and `deepseek`
-ship byte-identical copies as `lib/reservation.js`, and a test in the package fails on a difference. After you
-edit the shared file, copy it over each copy. The shared suite tests the count once; each package tests where it reads the
-clocks and where it looks at the budget. `codex` and `opencode` do not use it.
+ship byte-identical copies as `lib/reservation.js`, and a test in the package and `tests/test_shared_copies.py` fail
+on a difference. After you edit the shared file, copy it over each copy. The shared suite tests the count once; each
+package tests where it reads the clocks and where it looks at the budget. `codex` and `opencode` do not use it.
 
 Residual cases. In each, the ledger still closes an attempt whose reservation expired as `uncertain`, and offers it no more.
 
@@ -732,8 +739,9 @@ The variable names the private `0600` config file. `AGENT_CHAT_DELEGATED_CHILD=1
 keeps a harness process that a session starts on purpose from joining chat.
 
 `tests/test_release_artifacts.py` pins this rule for every directory under
-`integrations/` except `shared/`, which holds the notice source that the
-delivering packages copy into their own `lib/` and is never packed alone. `scripts/check_release_artifacts.py` packs the directories and
+`integrations/` except `shared/`, which holds the sources of the modules that
+packages copy into their own `lib/` (`notice.js`, `receipts.js`, `reservation.js`) and the suite that tests them,
+and is never packed alone. `scripts/check_release_artifacts.py` packs the directories and
 checks the built artifacts. The pack step refuses a link or special file in a
 package directory, and the output directory must hold no link. The checks:
 
