@@ -615,8 +615,8 @@ A claim grants `reservation_ms`: the time that the service waits for the settlem
 on running. A package hands a notice over only while that time is not used up, and the ledger closes an attempt whose reservation
 expired as `uncertain`. No clock that a package already had says how much is used: the wall clock is stepped, either way, and
 on Linux the monotonic clock stops while the host is suspended, so a notice could leave long after the service ended the
-reservation ([#226](https://github.com/mikomiel/agent-chat/issues/226)). `pi` and `deepseek` count the reservation on one
-clock that counts a suspend, with two guards that fail closed. `claude-code` still counts it on the wall clock.
+reservation ([#226](https://github.com/mikomiel/agent-chat/issues/226)). `pi`, `deepseek` and `claude-code` count the
+reservation on one clock that counts a suspend, with two guards that fail closed.
 
 - **The clock.** `since` is a reading in milliseconds that counts time spent suspended. On macOS it is
   `process.hrtime.bigint()` in milliseconds, which libuv reads from `mach_continuous_time`. On every other platform it is
@@ -630,8 +630,10 @@ clock that counts a suspend, with two guards that fail closed. `claude-code` sti
   and then `mono` again and returns the milliseconds that are left: the reservation, less the time on `since`, less a
   margin. It returns `-Infinity` when it cannot trust the count, and every check refuses on `-Infinity`. The checks before and
   after the status request and at the entry of the hand-over existed before, and they now read `left()`. Two looks are new:
-  right before `pi.sendMessage` in `pi`, and inside `admit`, right before `agent.steer`, in `deepseek`. The 500 ms margins
-  and the outcomes (`uncertain`, `deferred`, `failed`) are unchanged. `left()` also keeps back 10 ms or 1,000 ms (guard 2).
+  right before `pi.sendMessage` in `pi`, and inside `admit`, right before `agent.steer`, in `deepseek`. The write to the hook
+  in `claude-code` already had its entry look, with nothing awaited before the write; the wait for the hook's write receipt
+  now ends with `left()` as well, where it read the wall clock. The 500 ms margins and the outcomes (`uncertain`,
+  `deferred`, `failed`) are unchanged. `left()` also keeps back 10 ms or 1,000 ms (guard 2).
 - **Guard 1, a stuck clock.** `mono` takes no part in the count. It checks that `since` runs: a container file system can
   answer a constant uptime. When the monotonic clock has run more than 1,500 ms beyond `since`, `left()` is `-Infinity`. On
   macOS `mono` and `since` read the same libuv clock, so guard 1 cannot trip there. `left()` is also `-Infinity` when `since`
@@ -640,10 +642,11 @@ clock that counts a suspend, with two guards that fail closed. `claude-code` sti
   answers whole seconds when it cannot read `/proc/uptime`), and `left()` keeps back 1,000 ms. A clock in steps of 10 ms keeps
   back 10 ms.
 
-One source. [`shared/reservation.js`](shared/reservation.js) is dependency-free and imports nothing. `pi` and `deepseek`
-ship byte-identical copies as `lib/reservation.js`, and a test in the package and `tests/test_shared_copies.py` fail
-on a difference. After you edit the shared file, copy it over each copy. The shared suite tests the count once; each
-package tests where it reads the clocks and where it looks at the budget. `codex` and `opencode` do not use it.
+One source. [`shared/reservation.js`](shared/reservation.js) is dependency-free and imports nothing. `pi`, `deepseek` and
+`claude-code` ship byte-identical copies as `lib/reservation.js`, and a test in the package and
+`tests/test_shared_copies.py` fail on a difference. After you edit the shared file, copy it over each copy. The shared
+suite tests the count once; each package tests where it reads the clocks and where it looks at the budget. `codex` and
+`opencode` do not use it.
 
 Residual cases. In each, the ledger still closes an attempt whose reservation expired as `uncertain`, and offers it no more.
 

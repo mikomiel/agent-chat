@@ -27,17 +27,27 @@ const settle = async () => {
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 // A manual scheduler: nothing runs until the test advances the clock. `clock` is the monotonic clock and drives the
-// timers; the wall clock is `clock` plus a `skew` that only `stepWall` moves, as an NTP step would.
+// timers; the wall clock is `clock` plus a `skew` that only `stepWall` moves, as an NTP step would. `since`, the clock that counts a
+// reservation, moves with `clock` unless a test suspends or stalls it, and stands half a millisecond off whole seconds, as a real
+// one does. `reads` counts its readings since `onSince` was set, and `onSince` runs at each, with that count.
 function scheduler() {
   let clock = 1_000_000
   let skew = 0
+  let asleep = 0 // what `since` has counted that `clock` has not: more in a suspend, less while `since` stands
+  let reads = 0
+  let onSince = null
   let next = 1
   const timers = new Map()
   const add = (fn, ms, repeat) => { const id = next++; timers.set(id, { fn, at: clock + ms, ms, repeat }); return id }
   return {
     now: () => clock + skew,
+    since: () => { reads += 1; onSince?.(reads); return clock + asleep + 0.5 },
     mono: () => clock,
     stepWall: ms => { skew += ms },
+    suspend: ms => { asleep += ms; skew += ms }, // the host sleeps: `since` and the wall clock count it, the monotonic clock does not
+    stall: ms => { clock += ms; asleep -= ms }, // the monotonic clock runs on and `since` stands still
+    get reads() { return reads },
+    set onSince(fn) { onSince = fn; reads = 0 },
     setTimeoutImpl: (fn, ms) => add(fn, ms, false),
     clearTimeoutImpl: id => { timers.delete(id) },
     setIntervalImpl: (fn, ms) => add(fn, ms, true),
@@ -98,14 +108,17 @@ function workerDouble({ handlers = {}, joinErrors = [], joinHold = () => undefin
 }
 
 // The hook end of one connection, as a double. A context frame with `ack` is
-// answered with the configured write receipt, like a hook that wrote the output.
+// answered with the configured write receipt, like a hook that wrote the output. `waits` holds the time that each wait for a
+// receipt was given.
 function hookDouble({ receipt = "written", answer = true, sendOk = true } = {}) {
   const sent = []
+  const waits = []
   const queue = []
   const listeners = []
   let closed = false
   return {
     sent,
+    waits,
     get closed() { return closed },
     onClose: fn => listeners.push(fn),
     close() { if (!closed) { closed = true; for (const fn of listeners) fn() } },
@@ -116,7 +129,7 @@ function hookDouble({ receipt = "written", answer = true, sendOk = true } = {}) 
       if (value.ack === true && answer) queue.push({ op: "done", outcome: receipt })
       return true
     },
-    async next() { return queue.shift() ?? null },
+    async next(ms) { waits.push(ms); return queue.shift() ?? null },
   }
 }
 
@@ -126,6 +139,7 @@ async function rig({ handlers, joinErrors, joinHold, config = {} } = {}) {
   const receiver = createReceiver({ ...baseConfig, ...config }, { sessionId: "session-1", ownerPid: 4242 }, {
     startProcess: worker.startProcess,
     now: clock.now,
+    since: clock.since,
     mono: clock.mono,
     random: () => 0.5,
     setTimeoutImpl: clock.setTimeoutImpl,
@@ -552,6 +566,81 @@ for (const [branch, reservation, setup] of [
     })
   }
 }
+
+// A reservation counts on `since`, the clock that a suspend does not stop, and on nothing else: `mono` only checks that `since` runs,
+// and the wall clock counts nothing of it. The waiter holds for an hour, so its hold ends nothing here. The poll at +2,000 ms
+// claims. `onSince(clock, reads)` runs at each reading of `since`: the first is the baseline and each later one is a look at
+// the budget. `onStatus(clock)` runs inside the status call, as time that passes there.
+async function reservedWait({ reservation = 30_000, onSince, onClaim, onStatus } = {}) {
+  const r = await rig({
+    handlers: {
+      pending: () => ({ messages: ["m1"] }),
+      claim: fields => { onClaim?.(r.clock); return { dispatch: true, attempt_id: "attempt-1", reservation_ms: reservation, messages: fields.messages.map(row) } },
+      status: () => { onStatus?.(r.clock); return { muted: false } },
+    },
+  })
+  await idle(r) // its turn delivers the pending message too; the count of readings starts after it
+  r.clock.onSince = reads => onSince?.(r.clock, reads)
+  const wake = hookDouble()
+  const waiting = r.receiver.handle({ op: "wait", hold_ms: 3_600_000 }, wake)
+  await r.clock.advance(2000)
+  await drain()
+  const run = { wake, reads: r.clock.reads, settled: r.worker.ops("settle").map(entry => entry.result) }
+  wake.close()
+  await waiting
+  return run
+}
+
+const EXPIRED = [{ outcome: "uncertain", reason: "transport_ambiguous" }]
+const HANDED = [{ outcome: "handed", reason: null }]
+
+test("a poll that nothing disturbs looks at the budget four times and writes the notice", async () => {
+  const run = await reservedWait()
+  assert.equal(run.reads, 5, "the baseline, then before the status call, after it, at the entry of the write, and for the wait for its receipt")
+  assert.equal(run.wake.sent.length, 1)
+  assert.deepEqual(run.settled, HANDED)
+})
+
+for (let look = 1; look <= 3; look += 1) {
+  test(`a suspend of 35 s before look ${look} at the budget writes nothing`, async () => {
+    const run = await reservedWait({ onSince: (clock, reads) => { if (reads === look + 1) clock.suspend(35_000) } })
+    assert.deepEqual(run.wake.sent, [])
+    assert.deepEqual(run.settled, EXPIRED)
+  })
+}
+
+test("a suspend of 35 s before look 4, the wait for the receipt, leaves that wait no time", async () => {
+  const run = await reservedWait({ onSince: (clock, reads) => { if (reads === 5) clock.suspend(35_000) } })
+  assert.equal(run.wake.sent.length, 1, "the notice was written before the suspend")
+  assert.deepEqual(run.wake.waits, [0], "the wait for the receipt is what the reservation clock leaves: nothing")
+})
+
+test("a suspend during the claim call counts: the baseline is read before the claim is sent", async () => {
+  const run = await reservedWait({ onClaim: clock => clock.suspend(35_000) })
+  assert.deepEqual(run.wake.sent, [])
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+for (const step of [-35_000, 35_000]) {
+  test(`a wall clock stepped ${step < 0 ? "back" : "forward"} 35 s while the status call runs changes nothing: the notice is written`, async () => {
+    const run = await reservedWait({ reservation: 3_000, onStatus: clock => clock.stepWall(step) })
+    assert.equal(run.wake.sent.length, 1)
+    assert.deepEqual(run.wake.waits, [2_990], "the wait for the receipt is what the reservation clock leaves, under the 5 s cap")
+    assert.deepEqual(run.settled, HANDED)
+  })
+}
+
+test("a suspend that a wall clock set back hides in the same call still spends the reservation: nothing is written", async () => {
+  const run = await reservedWait({ onStatus: clock => { clock.suspend(31_000); clock.stepWall(-35_000) } })
+  assert.deepEqual(run.wake.sent, [])
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+test("a reservation clock that stands while the monotonic clock runs on is stuck: nothing is written", async () => {
+  const run = await reservedWait({ onStatus: clock => clock.stall(2_000) })
+  assert.deepEqual(run.wake.sent, [])
+  assert.deepEqual(run.settled, EXPIRED)
+})
 
 // The waiter's hold. The receiver learns it from the wait frame (`hold_ms`) and, before any write, treats a waiter whose
 // hold has ended like one whose socket closed: the hook has left, so nothing can have been shown and the batch settles
