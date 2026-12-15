@@ -33,11 +33,11 @@ NO_COPY = {
     ("reservation.js", "opencode"): "counts the reservation on the monotonic clock",
 }
 # The other files in integrations/shared/: the suites that each package's tests run. They are never copied.
-SUPPORT = {"notice-suite.mjs", "worker-suite.mjs"}
+SUPPORT = {"config-suite.mjs", "notice-suite.mjs", "worker-suite.mjs"}
 # A lib/ file name that two or more packages ship and that is not shared, and why.
 EXEMPT = {
     "channel.js": "per-package constants (harness limits; Codex also holds its wake text)",
-    "config.js": "shared config core planned (#250 PR 8-10)",
+    "config.js": "shared config core planned (#250 PR 9-10)",
     "delivery.js": "package-specific host integration",
     "hook.js": "package-specific host integration",
     "ipc.js": "security-relevant differences between the copies, needs its own fix first",
