@@ -46,6 +46,10 @@ An opt-in stdio mode in `agent_chat.mcp` MUST run one instance through `agent_ch
 - **AND** after `UNAUTHENTICATED` the adapter does not rejoin, and every such tool call fails with `UNAUTHENTICATED` for the life of the process
 - **AND** in both cases the stdio server keeps serving and returns no credential
 
+#### Scenario: The adapter's poll stays on by default
+- **WHEN** a caller builds an `Adapter` without the new option
+- **THEN** the adapter polls and claims as before
+
 ### Requirement: Fallback configuration fails closed
 The stdio mode MUST start an instance only when an environment variable names a private configuration file that sets `chatEnabled: true`, and MUST send no request otherwise. It MUST open that file with the rules of the integration packages' `config-core.js`, MUST accept only the fallback's own keys, and MUST NOT pass `hostToken` to a tool handler.
 
@@ -64,6 +68,3 @@ The stdio mode MUST start an instance only when an environment variable names a 
 - **THEN** the server sends no request
 - **AND** every tool call that needs an instance fails with `INTEGRATION_DISABLED`
 
-#### Scenario: The adapter's poll stays on by default
-- **WHEN** a native package or other caller builds an `Adapter` without the new option
-- **THEN** the adapter polls and claims as before
