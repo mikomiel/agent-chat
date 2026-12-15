@@ -1,6 +1,6 @@
-// The product's stdin/stdout lifecycle worker, shared by the packages whose worker serves the receipts mark and cancel.
-// This file is the source; each of those packages ships a byte-identical copy as lib/worker-core.js, and its
-// lib/worker.js fixes the harness name with workerFor (#250).
+// The product's stdin/stdout lifecycle worker, shared by every package. This file is the source; each package ships a
+// byte-identical copy as lib/worker-core.js, and its lib/worker.js fixes the harness name, and may narrow the
+// operations, with workerFor (#250).
 //
 // This module owns process lifetime, one in-flight request and frame validation.
 // It owns no chat policy: join, heartbeat, pending, claim and settle are the
@@ -47,16 +47,23 @@ export function describeFailure(error) {
 }
 
 // The start function of one package's worker. The package's lib/worker.js calls this once with its own harness name:
-// the worker joins as that name and refuses any other, so a caller can choose no other harness.
-export function workerFor(expected) {
-  return (config, identity, impls) => start(expected, config, identity, impls)
+// the worker joins as that name and refuses any other, so a caller can choose no other harness. `operations` narrows
+// the requests the worker takes to some of OPERATIONS: a package may drop an operation and add none, and a name
+// outside OPERATIONS throws here, when the package loads. The list is copied: a later change to the caller's array
+// changes nothing.
+export function workerFor(expected, operations = OPERATIONS) {
+  const allowed = new Set(operations)
+  for (const op of allowed) {
+    if (!OPERATIONS.has(op)) throw new TypeError("workerFor may narrow the worker's operations, never add one")
+  }
+  return (config, identity, impls) => start(expected, allowed, config, identity, impls)
 }
 
 // The worker is a Python program in the configured interpreter. The worker
 // environment is deliberately empty: the harness process carries provider and
 // tool credentials that do not belong in it. The host token travels on stdin
 // after imports; -I keeps the working directory off sys.path.
-function start(expected, config, { nativeSessionId, bootId, harness = expected }, {
+function start(expected, allowed, config, { nativeSessionId, bootId, harness = expected }, {
   spawnImpl = spawn, setIntervalImpl = setInterval, clearIntervalImpl = clearInterval,
 } = {}) {
   if (![config.python, config.directory].every(value => typeof value === "string" && isAbsolute(value)) ||
@@ -172,7 +179,7 @@ function start(expected, config, { nativeSessionId, bootId, harness = expected }
   function request(op, fields = {}) {
     if (stopping || exited) return Promise.reject(failure("CHAT_WORKER_CLOSED", op))
     if (pending) return Promise.reject(failure("CHAT_WORKER_BUSY", op))
-    if (!OPERATIONS.has(op)) return Promise.reject(failure("CHAT_REQUEST_INVALID", op))
+    if (!allowed.has(op)) return Promise.reject(failure("CHAT_REQUEST_INVALID", op))
     let frame
     try { frame = JSON.stringify({ ...fields, op, id: sequence++ }) + "\n" }
     catch { return Promise.reject(failure("CHAT_REQUEST_INVALID", op)) }

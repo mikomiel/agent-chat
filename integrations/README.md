@@ -187,10 +187,11 @@ at run time, so each package ships a byte-identical copy as `lib/notice.js`. Ope
 fails when its copy differs from the shared source, and so does `tests/test_shared_copies.py` in the required `checks`
 job. `shared/` holds the sources of the byte-identical modules, `notice.js`, `receipts.js`, `reservation.js` and
 `worker-core.js`, and two suites that each package's tests run: `notice-suite.mjs` against its copies, and
-`worker-suite.mjs` against its own `lib/worker.js`. In `claude-code`, `codex`, `deepseek` and `pi`, `lib/worker.js` only
-fixes the harness name with `workerFor` from its copy of `worker-core.js`; `opencode` keeps its own worker until
-[#250](https://github.com/mikomiel/agent-chat/issues/250) decides otherwise. A package passes the worker suite its
-harness name and whether its worker serves the receipts mark and cancel; `opencode`'s does not.
+`worker-suite.mjs` against its own `lib/worker.js`. In every package, `lib/worker.js` only fixes the harness name with
+`workerFor` from its copy of `worker-core.js`. `opencode` also passes the operations it takes, without
+`receipts_delivered`, and never calls the handle's `cancel`
+([#250](https://github.com/mikomiel/agent-chat/issues/250)). A package passes the worker suite its harness name and
+whether its worker serves the receipts mark and cancel; `opencode`'s does not.
 `tests/test_shared_copies.py` also fails on a file in `shared/` that it does not list, on an import in a shared
 module that is neither a `node:` module nor a relative file, on a `package.json` that declares a dependency, is not an
 ES module package or does not test with `node --test`, and on a `lib/` file name that two packages ship without sharing
