@@ -18,7 +18,9 @@ const SHARED = new Map([
 ])
 
 // A reader for a package's record: `shared` names the shared optional keys it takes, and `own` maps each key that only
-// this package takes to the test of its value. Neither may replace a required or a shared key.
+// this package takes to the test of its value. Neither may replace a required or a shared key. The reader takes the
+// path and, optionally, `locate`: a check of the way to the file that runs before the open and returns the path to
+// open with the file's dev and ino, or throws. codex passes its directory check (lib/trust.js) there.
 export function readerFor(shared, own = {}) {
   const optional = new Map()
   for (const key of shared) {
@@ -31,20 +33,25 @@ export function readerFor(shared, own = {}) {
     }
     optional.set(key, valid)
   }
-  return path => read(path, optional)
+  return (path, locate) => read(path, optional, locate)
 }
 
-function read(path, optional) {
+function read(path, optional, locate) {
   if (typeof path !== "string" || !path || !isAbsolute(path)) return null
+  let located
   let descriptor
   try {
+    located = locate ? locate(path) : null
     // O_NONBLOCK keeps a FIFO from blocking the host process before fstat can refuse it; the regular-file check below
     // is still the gate.
-    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const target = located ? located.path : path
+    descriptor = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   } catch { return null }
   let data
   try {
     const info = fstatSync(descriptor)
+    // What was opened must be the file that was located: one swapped in between has another identity.
+    if (located && (info.dev !== located.dev || info.ino !== located.ino)) return null
     if (!info.isFile() || info.uid !== process.geteuid() || (info.mode & 0o077) !== 0 || info.size > MAX_BYTES) return null
     const buffer = Buffer.alloc(MAX_BYTES)
     const length = readSync(descriptor, buffer, 0, MAX_BYTES, 0)
