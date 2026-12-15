@@ -71,7 +71,7 @@ def test_a_package_ships_a_byte_identical_copy_or_is_listed_without_one(name: st
     copy = INTEGRATIONS / package / "lib" / name
     fix = f"copy integrations/shared/{name} over integrations/{package}/lib/{name}"
     if (name, package) in NO_COPY:
-        assert not copy.exists(), (
+        assert not copy.exists() and not copy.is_symlink(), (
             f"integrations/{package}/lib/{name} exists, but NO_COPY says the package ships none: "
             "delete the file, or list the package in MANIFEST and drop its NO_COPY row"
         )
