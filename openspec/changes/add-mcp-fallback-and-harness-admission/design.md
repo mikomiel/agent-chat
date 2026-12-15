@@ -5,7 +5,7 @@
 `agent_chat` serves two lifecycle surfaces today:
 
 - The stateless Streamable HTTP MCP service in `agent_chat/mcp/`, which authenticates each request with the bearer token of an instance that is already joined.
-- `agent_chat.instance_worker`, a private stdin/stdout worker that sends one join and then serial `heartbeat`, `pending`, `claim`, `settle`, `status`, `receipts`, `receipts_delivered` and `end` requests. The worker schedules nothing and does not rejoin: its parent decides when to heartbeat, when to poll and when to rejoin.
+- `agent_chat.instance_worker`, a private stdin/stdout worker that sends one join and then serial `heartbeat`, `pending`, `claim`, `settle`, `status`, `receipts`, `receipts_delivered` and `end` requests. The worker has no heartbeat schedule and does not rejoin: its parent decides when to heartbeat, when to poll and when to rejoin. The worker paces only its own answers, holding back a repeated empty or failed `pending` answer for a few seconds and pausing between tries of one settlement.
 
 The native packages (`claude-code`, `codex`, `deepseek`, `opencode`, `pi`) are such parents, in Node. `agent_chat.adapter.Adapter` is the harness-neutral parent in Python: it owns the join, the binding record, heartbeats, polling, claim and settle, the failure classification and the bounded rejoin, and calls them through an injectable `AdapterOperations`. Harnesses without a native adapter, such as `antigravity` or a fallback `vibe` configuration, have only an MCP client surface.
 
@@ -24,17 +24,19 @@ If another migration lands first, this one takes the next free number; the conte
 The stdio fallback reuses the owners that exist instead of writing a third lifecycle:
 
 - **Parent:** one `Adapter` per stdio process. Its operations are a small `AdapterOperations` implementation that sends each request to an `instance_worker` child over the child's private stdin/stdout. The adapter keeps the 30-second heartbeat and the bounded rejoin (5-second base, 120-second cap, jitter 0.5 to 1, two-hour episode, three rejoins an hour).
-- **Configuration:** an environment variable names a JSON file. The file is read with the rules of the packages' `config-core.js`: an absolute path, opened without following a link and without blocking, a regular file owned by the effective user with no group or other permission bits, at most 16 KiB, strict UTF-8, one JSON object with exactly the keys `chatEnabled` (boolean), `serverOrigin`, `hostToken`, `harness` (an admitted harness), `directory` (absolute) and, optionally, `writes` (boolean). The worker runs as the server's own interpreter with `-I`, so the file names no `python`.
+- **No delivery poll:** `AdapterConfig` gains an option, on by default as today, that schedules the delivery poll. The fallback turns it off, so the adapter never sends `pending`, `claim` or `settle`. Without it the adapter's poll would meet `DELIVERY_DISABLED` on a service with delivery off, the default, and end the instance for good.
+- **Configuration file:** an environment variable names a JSON file. Its opening follows the packages' `config-core.js`: an absolute path, opened without following a link and without blocking, a regular file owned by the effective user with no group or other permission bit, at most 16 KiB, strict UTF-8, one JSON object. Its keys are the fallback's own: exactly `chatEnabled` (boolean), `serverOrigin`, `hostToken` (non-empty strings), `harness` (an admitted harness), `directory` (absolute) and, optionally, `writes` (boolean). Unlike `config-core.js`, which treats `chatEnabled` other than `true` as an invalid record, the fallback tells a valid disabled file apart (`INTEGRATION_DISABLED`). The worker runs as the server's own interpreter with `-I`, so the file names no `python`.
 - **Credential boundary:** the stdio process reads `hostToken` to hand it to the worker at the join, as every native package does. It never passes it to a tool handler, and no tool result, error envelope or log line contains a token, a boot identifier or a file path.
-- **Tools:** the read tools of the Streamable HTTP service, the read-only `pending` tool, and the write tools only when the file sets `writes: true`, as the HTTP service registers its write tools only when enabled.
+- **Tools:** the read tools of the Streamable HTTP service, and the write tools only when the file sets `writes: true`, as the HTTP service registers its write tools only when enabled.
 - **Shutdown:** when the MCP client closes stdin, or the server gets SIGTERM, the adapter stops: it discards the binding file and sends the worker's `end`. If `end` fails, the server's 90-second lease ends the instance.
 
 ## Decision 3: Pull-only (no delivery, no wake)
 
 A shared stdio process has no native Plan Mode, stop state or user-turn signal, so:
 
-- The adapter's native side reports `native_state: "unknown"`, `stopped: false` and `plan_mode: false` in every heartbeat, and its `state()` always answers `unknown`. The adapter therefore never claims: no `claim` or `settle` request is sent and no `handed` receipt is created.
-- The `pending` tool sends the worker's `pending` request and returns the candidate message IDs, at most 16. The service answers it with a read that reserves nothing.
+- The adapter's native side reports `native_state: "unknown"`, `stopped: false` and `plan_mode: false` in every heartbeat, and its `state()` always answers `unknown`. With the poll off, no `pending`, `claim` or `settle` request is sent and no `handed` receipt is created. The `unknown` state also keeps the service from offering the instance anything.
+- The model pulls instead. `status` reports `pending`, the count of addressed messages that the session has neither acknowledged nor answered; the service counts them whatever the delivery setting and the native state. `history` then reads them, and `ack` or `reply` settles each one.
+- The delivery `pending` view (`GET /v1/instance/deliveries/pending`) is not used: it returns nothing for an `unknown` instance and is refused with `DELIVERY_DISABLED` while delivery is off.
 
 ## Failure Behavior
 
@@ -52,10 +54,11 @@ A chat outage never ends the stdio transport: tool calls return `{"error": {"cod
 
 ## Alternatives Considered
 
-1. **The stdio process calls the service directly:** rejected. It would add a third parent lifecycle next to `Adapter` and the Node packages.
-2. **The worker heartbeats and rejoins on its own:** rejected. The worker is deliberately a request executor; moving scheduling into it would change it for every native package.
-3. **Generic `'mcp'` harness identifier:** rejected because `who` and the web UI distinguish participants by concrete harness name (`antigravity`, `vibe`).
-4. **Simulated push wake from MCP notifications:** rejected because MCP clients do not uniformly wake idle turns on server notifications, and an ungated MCP server lacks native Plan Mode and operator-stop state.
+1. **A new service read of unacknowledged addressed messages for the fallback:** not needed now. `status` gives the count and `history` the messages; a dedicated list can follow if the pull proves too coarse.
+2. **The stdio process calls the service directly:** rejected. It would add a third parent lifecycle next to `Adapter` and the Node packages.
+3. **The worker heartbeats and rejoins on its own:** rejected. The worker is deliberately a request executor; moving scheduling into it would change it for every native package.
+4. **Generic `'mcp'` harness identifier:** rejected because `who` and the web UI distinguish participants by concrete harness name (`antigravity`, `vibe`).
+5. **Simulated push wake from MCP notifications:** rejected because MCP clients do not uniformly wake idle turns on server notifications, and an ungated MCP server lacks native Plan Mode and operator-stop state.
 
 ## Evidence Gaps and Limitations
 

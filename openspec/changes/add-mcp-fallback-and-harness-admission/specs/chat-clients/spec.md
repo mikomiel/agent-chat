@@ -27,7 +27,7 @@ The adapter MUST join only when `enabled` is true and the harness is an admitted
 ## ADDED Requirements
 
 ### Requirement: Fallback stdio MCP mode manages one pull-only instance
-An opt-in stdio mode in `agent_chat.mcp` MUST run one instance through `agent_chat.adapter.Adapter`, with each request sent to an `agent_chat.instance_worker` child. It MUST NOT send a `claim` or `settle` request, MUST expose a read-only `pending` tool that reserves nothing, and MUST end the instance when stdin closes.
+An opt-in stdio mode in `agent_chat.mcp` MUST run one instance through `agent_chat.adapter.Adapter` with its delivery poll off, sending each request to an `agent_chat.instance_worker` child. It MUST NOT send a `pending`, `claim` or `settle` request, MUST work whether or not the service enables delivery, and MUST end the instance when stdin closes.
 
 #### Scenario: Enabled fallback joins, serves tools, and ends cleanly
 - **WHEN** the stdio MCP server runs with a valid enabled configuration and an admitted harness
@@ -35,10 +35,10 @@ An opt-in stdio mode in `agent_chat.mcp` MUST run one instance through `agent_ch
 - **AND** tool results and error envelopes contain no token, boot identifier or file path
 - **AND** closing stdin discards the binding file and sends the worker's `end`
 
-#### Scenario: Read-only pending inspection does not claim
-- **WHEN** a fallback client calls the `pending` tool while addressed messages are waiting
-- **THEN** the tool returns their candidate message IDs
-- **AND** no `claim` or `settle` request is sent and no `handed` receipt is created, then or later
+#### Scenario: The model pulls addressed messages
+- **WHEN** addressed messages wait for the fallback session on a service with delivery disabled
+- **THEN** the `status` tool reports them in its `pending` count and `history` returns them
+- **AND** no `pending`, `claim` or `settle` request is sent and no `handed` receipt is created, then or later
 
 #### Scenario: Outage and refusal
 - **WHEN** a join or request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`
@@ -47,7 +47,7 @@ An opt-in stdio mode in `agent_chat.mcp` MUST run one instance through `agent_ch
 - **AND** in both cases the stdio server keeps serving and returns no credential
 
 ### Requirement: Fallback configuration fails closed
-The stdio mode MUST start an instance only when an environment variable names a private configuration file that sets `chatEnabled: true`, and MUST send no request otherwise. It MUST read that file with the rules of the integration packages' `config-core.js`, and MUST NOT pass `hostToken` to a tool handler.
+The stdio mode MUST start an instance only when an environment variable names a private configuration file that sets `chatEnabled: true`, and MUST send no request otherwise. It MUST open that file with the rules of the integration packages' `config-core.js`, MUST accept only the fallback's own keys, and MUST NOT pass `hostToken` to a tool handler.
 
 #### Scenario: Fallback variable is not set
 - **WHEN** the stdio MCP server starts without the configuration variable
@@ -63,3 +63,7 @@ The stdio mode MUST start an instance only when an environment variable names a 
 - **WHEN** the named file is valid and `chatEnabled` is not `true`
 - **THEN** the server sends no request
 - **AND** every tool call that needs an instance fails with `INTEGRATION_DISABLED`
+
+#### Scenario: The adapter's poll stays on by default
+- **WHEN** a native package or other caller builds an `Adapter` without the new option
+- **THEN** the adapter polls and claims as before
