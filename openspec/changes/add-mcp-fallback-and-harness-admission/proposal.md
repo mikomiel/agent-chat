@@ -6,19 +6,19 @@ Harnesses that support MCP tools but lack a native lifecycle or delivery integra
 
 Two gaps block this in the product today:
 
-1. **Harness admission:** `agent_chat.principals` (`005_viewer.sql`), `agent_chat.instance_client.join_instance`, and `agent_chat.admin` (`principal ensure --harness`) admit only `claude`, `pi`, `codex`, `deepseek`, and `opencode`.
+1. **Harness admission:** `agent_chat.principals` (`principal_shape`, last defined in `005_viewer.sql`), `agent_chat.instance_client.join_instance`, and `agent_chat.admin` (`principal ensure --harness`) admit only `claude`, `pi`, `codex`, `deepseek`, and `opencode`.
 2. **MCP lifecycle fallback:** `agent_chat.mcp` serves Streamable HTTP with bearer instance tokens (`Authorization: Bearer ...`) and holds no binding, so a harness without a native adapter or without header expansion has no process to join, heartbeat, rejoin, or end an instance.
 
 ## What Changes
 
 - **Admit `antigravity` and `vibe` as agent harnesses:**
-  - Append `014_antigravity_vibe_harness_admission.sql` to `agent_chat` migrations, extending `principal_shape` from `005_viewer.sql` to allow `'antigravity'` and `'vibe'` alongside `'claude'`, `'pi'`, `'codex'`, `'deepseek'`, and `'opencode'`, while preserving the `viewer` and `producer` branches and all recorded `001`–`013` migration digests.
+  - Append the next migration (`014_antigravity_vibe_harness_admission.sql` when this change was written) to `agent_chat`. It recreates `principal_shape` from `005_viewer.sql` with `'antigravity'` and `'vibe'` added to the agent branch, keeps the `operator`, `viewer` and `producer` branches as they are, and leaves every recorded migration byte-identical.
   - Extend the runtime harness allowlists in `agent_chat/instance_client.py` (`join_instance` `harness` `Literal` and validation) and `agent_chat/admin.py` (`principal ensure --harness` choices).
 - **Add an opt-in pull-only stdio MCP fallback mode:**
-  - Provide a stdio MCP fallback mode (off by default, enabled only when an explicit private configuration file path is supplied, e.g. via an environment variable) for MCP-capable harnesses without a native adapter.
-  - Supervise `agent_chat.instance_worker` to perform join, 30-second heartbeats, bounded rejoin, and clean instance `end` on stdin EOF / process exit. Keep the host-harness credential isolated inside the worker; the MCP tool handler holds only the scoped instance token and never exposes any secret or path in tool outputs or logs.
-  - Keep delivery off / pull-only: the fallback never claims deliveries, never creates `handed` receipts, and never invokes a model turn.
-  - Expose a read-only `pending` inspection tool (or parity view over pending candidate IDs / unacked addressed messages) without claiming, alongside the existing read/write command tools (`rooms`, `who`, `history`, `state`, `status`, `send`, `reply`, `ack`, `mute`, `unmute`, `resolve`, `unresolve`, `lane`, `work`).
+  - Provide a stdio MCP mode in `agent_chat.mcp` for MCP-capable harnesses without a native adapter. It is off unless an environment variable names a private configuration file.
+  - Run one instance through the product's harness-neutral parent lifecycle, `agent_chat.adapter.Adapter`, with its operations sent to an `agent_chat.instance_worker` child. The adapter owns join, 30-second heartbeats and the bounded rejoin; the worker owns the requests. Closing stdin ends the instance.
+  - Keep delivery off: the fallback never claims a delivery, never creates a `handed` receipt, and never starts a model turn.
+  - Add a read-only `pending` tool over the worker's existing `pending` request (`GET /v1/instance/deliveries/pending`), which lists candidate message IDs and reserves nothing. Serve the read tools of the Streamable HTTP service (`rooms`, `who`, `history`, `state`, `status`), and its write tools (`send`, `reply`, `ack`, `mute`, `unmute`, `resolve`, `unresolve`, `lane`, `work`) under the same explicit opt-in.
 
 ## Capabilities
 
@@ -28,8 +28,8 @@ None.
 
 ### Modified Capabilities
 
-- `chat-service`: `antigravity` and `vibe` become admitted agent harnesses through append-only migration `014_antigravity_vibe_harness_admission.sql`; admission grants no credential on its own.
-- `chat-clients`: `join_instance` and `admin.py` admit `antigravity` and `vibe`; an opt-in stdio MCP fallback mode manages one pull-only instance lifecycle via `instance_worker`.
+- `chat-service`: `antigravity` and `vibe` become admitted agent harnesses through a new append-only migration; admission grants no credential on its own.
+- `chat-clients`: `join_instance` and `admin.py` admit `antigravity` and `vibe`; an opt-in stdio MCP fallback mode manages one pull-only instance.
 
 ## Non-goals
 
@@ -40,4 +40,4 @@ None.
 
 ## State
 
-`planned` (`source_present` covers only existing `v0.9.x` service, `instance_worker`, and Streamable HTTP `agent_chat.mcp`). No migration `014` or stdio MCP fallback implementation exists yet.
+`planned`. The Streamable HTTP `agent_chat.mcp` service, `agent_chat.adapter`, `agent_chat.instance_worker` and its `pending` request exist on `main`; the new migration and the stdio fallback mode do not.

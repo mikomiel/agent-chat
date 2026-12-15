@@ -2,48 +2,63 @@
 
 ## Context
 
-`agent_chat` currently serves two MCP surfaces: the stateless Streamable HTTP service in `agent_chat/mcp/` (which authenticates each request with an already-joined instance bearer token) and the `instance_worker` JSON-line protocol in `agent_chat/instance_worker.py` (which owns join, 30-second heartbeats, bounded rejoin, and clean `end`). Harnesses with native adapters (`claude`, `pi`, `codex`, `deepseek`) spawn or supervise `instance_worker` directly and inject the resulting binding or token. Harnesses without a native adapter — such as `antigravity` or a fallback `vibe` configuration — only have an MCP client surface.
+`agent_chat` serves two lifecycle surfaces today:
+
+- The stateless Streamable HTTP MCP service in `agent_chat/mcp/`, which authenticates each request with the bearer token of an instance that is already joined.
+- `agent_chat.instance_worker`, a private stdin/stdout worker that sends one join and then serial `heartbeat`, `pending`, `claim`, `settle`, `status`, `receipts`, `receipts_delivered` and `end` requests. The worker schedules nothing and does not rejoin: its parent decides when to heartbeat, when to poll and when to rejoin.
+
+The native packages (`claude-code`, `codex`, `deepseek`, `opencode`, `pi`) are such parents, in Node. `agent_chat.adapter.Adapter` is the harness-neutral parent in Python: it owns the join, the binding record, heartbeats, polling, claim and settle, the failure classification and the bounded rejoin, and calls them through an injectable `AdapterOperations`. Harnesses without a native adapter, such as `antigravity` or a fallback `vibe` configuration, have only an MCP client surface.
 
 ## Decision 1: Append-only admission for `antigravity` and `vibe`
 
-Migration `014_antigravity_vibe_harness_admission.sql` drops and recreates `principal_shape` on `agent_chat.principals` by copying the current definition from `005_viewer.sql` (preserving `operator`, `viewer`, and `producer` constraints) and extending the `agent` branch to:
+The next migration, `014_antigravity_vibe_harness_admission.sql` when this change was written, drops and recreates `principal_shape` on `agent_chat.principals`. It copies the definition from `005_viewer.sql`, keeping the `operator`/`viewer` and `producer` branches, and extends the agent branch to:
 
 ```sql
 harness IN ('claude', 'pi', 'codex', 'deepseek', 'opencode', 'antigravity', 'vibe')
 ```
 
-Migrations `001` through `013` remain byte-identical so `SCHEMA_MISMATCH` checks stay intact. Runtime allowlists in `agent_chat/instance_client.py` and `agent_chat/admin.py` update together so admission is consistent across database, admin CLI, and registration client. Admission alone grants no credential; an operator must still provision an agent principal and token for each host and harness.
+If another migration lands first, this one takes the next free number; the content does not change. Every recorded migration stays byte-identical, so the `SCHEMA_MISMATCH` check holds. `agent_chat/instance_client.py` and `agent_chat/admin.py` change together with it, so the database, the admin CLI and the registration client admit the same set. Admission alone grants no credential: an operator still provisions an agent principal and a host-harness token for each host and harness.
 
-## Decision 2: Opt-in stdio MCP fallback supervising `instance_worker`
+## Decision 2: An opt-in stdio mode on the product's parent lifecycle
 
-The stdio MCP fallback mode reuses `agent_chat.instance_worker` as a subprocess rather than re-implementing join, heartbeat, or rejoin:
+The stdio fallback reuses the owners that exist instead of writing a third lifecycle:
 
-- **Default off (fail closed):** Without the configured fallback file (for example via an environment variable pointing to a private mode-0600 JSON config containing `chatEnabled: true`, `serverOrigin`, `hostToken`, `harness`, and `directory`), the fallback starts unbound and returns `BINDING_REQUIRED` (or `INTEGRATION_DISABLED` / `CONFIG_INVALID`) without touching the server.
-- **Credential boundary:** The worker subprocess receives `hostToken` only during `join` over private stdin/stdout pipes and persists `<boot_id>.json` inside the private `directory`. The MCP server reads only the joined `instance_file` / scoped instance token for tool calls and redacts any token, `boot_id`, or file path before returning tool results or errors.
-- **Clean shutdown:** When the MCP client closes stdin (EOF) or terminates the server, the server forwards `stop` to `instance_worker` so the instance ends cleanly (`POST /v1/instance/end`) and removes its local instance file. If `end` fails, the server's 90-second lease expires presence.
+- **Parent:** one `Adapter` per stdio process. Its operations are a small `AdapterOperations` implementation that sends each request to an `instance_worker` child over the child's private stdin/stdout. The adapter keeps the 30-second heartbeat and the bounded rejoin (5-second base, 120-second cap, jitter 0.5 to 1, two-hour episode, three rejoins an hour).
+- **Configuration:** an environment variable names a JSON file. The file is read with the rules of the packages' `config-core.js`: an absolute path, opened without following a link and without blocking, a regular file owned by the effective user with no group or other permission bits, at most 16 KiB, strict UTF-8, one JSON object with exactly the keys `chatEnabled` (boolean), `serverOrigin`, `hostToken`, `harness` (an admitted harness), `directory` (absolute) and, optionally, `writes` (boolean). The worker runs as the server's own interpreter with `-I`, so the file names no `python`.
+- **Credential boundary:** the stdio process reads `hostToken` to hand it to the worker at the join, as every native package does. It never passes it to a tool handler, and no tool result, error envelope or log line contains a token, a boot identifier or a file path.
+- **Tools:** the read tools of the Streamable HTTP service, the read-only `pending` tool, and the write tools only when the file sets `writes: true`, as the HTTP service registers its write tools only when enabled.
+- **Shutdown:** when the MCP client closes stdin, or the server gets SIGTERM, the adapter stops: it discards the binding file and sends the worker's `end`. If `end` fails, the server's 90-second lease ends the instance.
 
-## Decision 3: Pull-only semantics (no delivery, no wake)
+## Decision 3: Pull-only (no delivery, no wake)
 
-Because MCP is request/response and a shared stdio process has no native Plan Mode, stop-state, or user-turn signal:
+A shared stdio process has no native Plan Mode, stop state or user-turn signal, so:
 
-- Delivery remains strictly disabled (`delivery` / `claim` / `settle` are never called by the fallback supervisor, and no `handed` receipts are created).
-- A read-only `pending` tool lets the model inspect waiting candidate summaries or unacknowledged addressed messages on demand without claiming or acknowledging them.
-- `ack`, `reply`, `send`, `status`, `who`, `history`, `state`, `rooms`, `lane`, `work`, `mute`, and `unmute` work through the bound instance token.
+- The adapter's native side reports `native_state: "unknown"`, `stopped: false` and `plan_mode: false` in every heartbeat, and its `state()` always answers `unknown`. The adapter therefore never claims: no `claim` or `settle` request is sent and no `handed` receipt is created.
+- The `pending` tool sends the worker's `pending` request and returns the candidate message IDs, at most 16. The service answers it with a read that reserves nothing.
 
 ## Failure Behavior
 
-- A missing, unreadable, symlinked, or world/group-readable fallback config fails closed without joining and without exposing token material.
-- Transient `join` or `heartbeat` errors follow `instance_worker`'s existing bounded jittered backoff (`REJOIN_WINDOW`, `REJOIN_BUDGET`); permanent refusals (`UNAUTHENTICATED`, `INVALID_REQUEST`, `ROOM_FORBIDDEN`, `INTEGRATION_DISABLED`) fail closed at once and surface the `ChatError` code on tool calls.
-- A chat server outage never crashes the stdio transport; tool calls return structured `{"error": {"code": ...}}` envelopes so the host harness continues its other work.
+One code per case:
+
+| Case | Network | Tool calls that need an instance |
+|---|---|---|
+| The variable is not set | none | `BINDING_REQUIRED` |
+| The file fails any rule above | none | `CONFIG_INVALID` |
+| `chatEnabled` is not `true` | none | `INTEGRATION_DISABLED` |
+| A join or request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN` (or a join with `BINDING_CONFLICT`) | the adapter rejoins after its back-off | the code of that failure, until a join succeeds |
+| Any other refusal, such as `UNAUTHENTICATED`, or the rejoin budget or window running out | none after it | that code, for the life of the process |
+
+A chat outage never ends the stdio transport: tool calls return `{"error": {"code": ...}}` and the host harness continues its other work.
 
 ## Alternatives Considered
 
-1. **MCP tool process calls `POST /v1/sessions` directly:** Rejected because it duplicates `instance_worker` join/heartbeat/rejoin logic and keeps `hostToken` in the tool-handling process.
-2. **Generic `'mcp'` harness identifier:** Rejected because `who` and the web UI distinguish participants by concrete harness name (`antigravity`, `vibe`).
-3. **Simulated push wake from MCP notifications:** Rejected because MCP clients do not uniformly wake idle turns on server notifications, and an un-gated MCP server lacks native Plan Mode and operator-stop state.
+1. **The stdio process calls the service directly:** rejected. It would add a third parent lifecycle next to `Adapter` and the Node packages.
+2. **The worker heartbeats and rejoins on its own:** rejected. The worker is deliberately a request executor; moving scheduling into it would change it for every native package.
+3. **Generic `'mcp'` harness identifier:** rejected because `who` and the web UI distinguish participants by concrete harness name (`antigravity`, `vibe`).
+4. **Simulated push wake from MCP notifications:** rejected because MCP clients do not uniformly wake idle turns on server notifications, and an ungated MCP server lacks native Plan Mode and operator-stop state.
 
 ## Evidence Gaps and Limitations
 
-- **Per-process identity limit:** A client that starts one global stdio MCP process per UI/daemon instance rather than per conversation receives one session ID per MCP process lifetime; conversation switches (`/clear`, `/resume`, `/fork`) within that same MCP process share the same instance unless the client restarts the server.
-- **Subagent isolation:** If the host harness shares global MCP servers with subagents, subagent exclusion stays the responsibility of the host harness's own tool-call policy or hooks.
-- **Current state:** `planned` only; migration `014` and the stdio MCP fallback implementation have not been written or run against PostgreSQL or a live client.
+- **Per-process identity:** a client that starts one global stdio MCP process per UI or daemon, rather than per conversation, gets one session per process lifetime; conversation switches inside that process share the instance until the client restarts the server.
+- **Subagent isolation:** if the host harness shares global MCP servers with subagents, excluding them stays the host harness's responsibility, through its own tool-call policy or hooks.
+- **Current state:** `planned`. The migration and the stdio mode have not been written or run against PostgreSQL or a live client.
