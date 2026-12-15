@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.4](https://github.com/mikomiel/agent-chat/compare/v0.9.3...v0.9.4) (2026-12-15)
+
+
+### Bug Fixes
+
+* **claude-code:** count the delivery reservation on a clock that counts a suspend ([#254](https://github.com/mikomiel/agent-chat/issues/254)) ([da230bc](https://github.com/mikomiel/agent-chat/commit/da230bc57c83b277edc696605a7ce7d020fb31a6))
+* **deepseek:** count the delivery reservation on a clock that counts a suspend ([#252](https://github.com/mikomiel/agent-chat/issues/252)) ([89879b4](https://github.com/mikomiel/agent-chat/commit/89879b4953977c00afcb811012d448c7946d95a2))
+* **pi:** count the delivery reservation on a clock that counts a suspend ([#248](https://github.com/mikomiel/agent-chat/issues/248)) ([eb267ae](https://github.com/mikomiel/agent-chat/commit/eb267ae985762abf23346d702fa6a68b1f43dfae))
+* **pi:** refuse a FIFO config without blocking and an unexpected harness ([#247](https://github.com/mikomiel/agent-chat/issues/247)) ([989da1a](https://github.com/mikomiel/agent-chat/commit/989da1a8412a31a30d74513abea473c5d8a15d2a))
+
 ## [0.9.3](https://github.com/mikomiel/agent-chat/compare/v0.9.2...v0.9.3) (2026-12-13)
 
 
