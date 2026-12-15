@@ -84,6 +84,8 @@ def test_a_package_ships_a_byte_identical_copy_or_is_listed_without_one(name: st
 def test_the_manifest_names_only_real_packages() -> None:
     named = {package for packages in MANIFEST.values() for package in packages} | {package for _, package in NO_COPY}
     assert named <= set(PACKAGES), f"MANIFEST or NO_COPY names {sorted(named - set(PACKAGES))}, which is not a package"
+    unknown = sorted({name for name, _ in NO_COPY} - set(MANIFEST))
+    assert not unknown, f"NO_COPY names {unknown}, which is not in MANIFEST: fix the name or drop the row"
     both = sorted((name, package) for name, package in NO_COPY if package in MANIFEST.get(name, []))
     assert not both, f"{both} are in MANIFEST and in NO_COPY: keep one"
     reasons = [*NO_COPY.values(), *EXEMPT.values()]
