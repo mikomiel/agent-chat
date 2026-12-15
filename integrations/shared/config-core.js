@@ -1,0 +1,66 @@
+// The config core: reads and checks the private JSON record that opts a host process into Agent Chat. Node builtins
+// only. Each package ships a byte-identical copy as lib/config-core.js; its lib/config.js names the variable, keeps the
+// delegated-child opt-out and fixes the optional keys its record takes with readerFor (#250).
+//
+// There is no default path and no credential on a command line. Every failure returns null: chat stays off and nothing
+// is logged, so the host token never reaches a log line.
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs"
+import { isAbsolute } from "node:path"
+import { TOOL_ROUTES } from "./notice.js"
+
+const MAX_BYTES = 16 * 1024
+const REQUIRED = ["chatEnabled", "directory", "serverOrigin", "hostToken", "python"]
+// The optional keys that more than one package takes, each with the test of its value. A key that only one package
+// takes is tested in that package's lib/config.js.
+const SHARED = new Map([
+  ["noticeBodies", value => typeof value === "boolean"],
+  ["toolRoute", value => TOOL_ROUTES.includes(value)],
+])
+
+// A reader for a package's record: `shared` names the shared optional keys it takes, and `own` maps each key that only
+// this package takes to the test of its value. Neither may replace a required or a shared key.
+export function readerFor(shared, own = {}) {
+  const optional = new Map()
+  for (const key of shared) {
+    if (!SHARED.has(key)) throw new TypeError(`readerFor: ${key} is not a shared optional key`)
+    optional.set(key, SHARED.get(key))
+  }
+  for (const [key, valid] of Object.entries(own)) {
+    if (REQUIRED.includes(key) || SHARED.has(key) || typeof valid !== "function") {
+      throw new TypeError(`readerFor: ${key} cannot be a package's own key`)
+    }
+    optional.set(key, valid)
+  }
+  return path => read(path, optional)
+}
+
+function read(path, optional) {
+  if (typeof path !== "string" || !path || !isAbsolute(path)) return null
+  let descriptor
+  try {
+    // O_NONBLOCK keeps a FIFO from blocking the host process before fstat can refuse it; the regular-file check below
+    // is still the gate.
+    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch { return null }
+  let data
+  try {
+    const info = fstatSync(descriptor)
+    if (!info.isFile() || info.uid !== process.geteuid() || (info.mode & 0o077) !== 0 || info.size > MAX_BYTES) return null
+    const buffer = Buffer.alloc(MAX_BYTES)
+    const length = readSync(descriptor, buffer, 0, MAX_BYTES, 0)
+    data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, length)))
+  } catch { return null }
+  finally {
+    try { closeSync(descriptor) } catch { /* nothing to recover */ }
+  }
+  if (data === null || typeof data !== "object" || Array.isArray(data)) return null
+  if (!REQUIRED.every(key => key in data)) return null
+  if (!Object.keys(data).every(key => REQUIRED.includes(key) || optional.has(key))) return null
+  if (data.chatEnabled !== true) return null
+  for (const [key, valid] of optional) {
+    if (key in data && valid(data[key]) !== true) return null
+  }
+  if (!REQUIRED.slice(1).every(key => typeof data[key] === "string" && data[key])) return null
+  if (!["python", "directory"].every(key => isAbsolute(data[key]))) return null
+  return data
+}

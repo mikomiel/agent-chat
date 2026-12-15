@@ -25,9 +25,11 @@ MANIFEST = {
     "receipts.js": ["claude-code", "codex", "deepseek", "pi"],
     "reservation.js": ["claude-code", "deepseek", "pi"],
     "worker-core.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
+    "config-core.js": ["claude-code", "deepseek", "opencode", "pi"],
 }
 # A package that ships no copy of a shared source, and why.
 NO_COPY = {
+    ("config-core.js", "codex"): "keeps its own loader with the directory-trust check until #250 PR 10",
     ("receipts.js", "opencode"): "shows no sender receipts; its worker only lists receipts as a keepalive",
     ("reservation.js", "codex"): "a hook counts the monotonic clock; a wake, the larger of it and the wall clock",
     ("reservation.js", "opencode"): "counts the reservation on the monotonic clock",
@@ -37,7 +39,7 @@ SUPPORT = {"config-suite.mjs", "notice-suite.mjs", "worker-suite.mjs"}
 # A lib/ file name that two or more packages ship and that is not shared, and why.
 EXEMPT = {
     "channel.js": "per-package constants (harness limits; Codex also holds its wake text)",
-    "config.js": "shared config core planned (#250 PR 9-10)",
+    "config.js": "names the variable and keeps the delegated-child opt-out over lib/config-core.js; codex: #250 PR 10",
     "delivery.js": "package-specific host integration",
     "hook.js": "package-specific host integration",
     "ipc.js": "security-relevant differences between the copies, needs its own fix first",
