@@ -1,7 +1,8 @@
-// The product core owns the rejoin policy; this module mirrors it for the one
-// lifecycle that runs in a Node process. `test/policy.test.js` reads the
-// constants back from `agent_chat/models.py`, so drift fails CI instead of
-// changing behaviour silently.
+// The product core owns the rejoin policy; this module mirrors it for the
+// package's Node process. `shared/policy-suite.mjs`, which each package's
+// `test/policy.test.js` runs, reads the constants back from
+// `agent_chat/models.py`, so drift fails CI instead of changing behaviour
+// silently.
 export const REJOIN_CODES = new Set(["STALE_INSTANCE", "SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "REQUEST_UNCERTAIN"])
 export const REJOIN_BACKOFF_BASE_MS = 5_000
 export const REJOIN_BACKOFF_CAP_MS = 120_000
