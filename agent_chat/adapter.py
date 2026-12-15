@@ -158,6 +158,7 @@ class Adapter:
         self._next_heartbeat: float | None = None
         self._next_poll: float | None = None
         self._next_join: float | None = None
+        self._pending_boot: tuple[UUID, float] | None = None
         self._episode_started: float | None = None
         self._attempt = 0
         self._rejoins: deque[float] = deque()
@@ -199,10 +200,14 @@ class Adapter:
         if self._stopped or self.failed is not None:
             return None
         if self.joined is None:
-            if self._next_join is not None and current >= self._next_join:
-                self._join(current)
+            if self._next_join is None or current < self._next_join:
+                return self._next_join
+            started = current if now is None else self._clock()
+            self._join(current)
             if self.joined is None:
                 return self._next_join
+            # A replay can cross the heartbeat deadline. Add elapsed time even with an explicit tick(now).
+            current += self._clock() - started
         if self._next_heartbeat is not None and current >= self._next_heartbeat:
             self._heartbeat(current)
         if self.joined is None:
@@ -259,12 +264,29 @@ class Adapter:
         self._next_heartbeat = None
         self._next_poll = None
         self._next_join = None
+        self._pending_boot = None
 
     def _clear_binding(self) -> None:
         self.joined = None
         self._next_heartbeat = None
         self._next_poll = None
         self.delivery.context(None)
+
+    def _join_boot(self, now: float) -> tuple[UUID, float]:
+        if self._pending_boot is None:
+            return uuid4(), now
+        boot_id, first_attempt = self._pending_boot
+        try:
+            instance_file.read_instance(self.config.directory / f"{boot_id}.json")
+        except ChatError as error:
+            if error.code == "BINDING_FILE_MISSING":
+                # A sweep during suspension can remove the secret. Reusing the ID with
+                # a new secret would conflict even after the old lease expires.
+                return uuid4(), now
+            raise
+        # An active retry episode can outlast the age limit of a sibling's sweep.
+        instance_file.touch_instance(self.config.directory, boot_id)
+        return boot_id, first_attempt
 
     def _join(self, now: float) -> None:
         self._next_join = None
@@ -273,29 +295,36 @@ class Adapter:
             return
         assert self.native_session_id is not None
         try:
+            deadline = self._request_deadline()
+            self._pending_boot = self._join_boot(now)
+            boot_id, first_attempt = self._pending_boot
             joined = self.operations.join_instance(
                 self.config.directory,
                 self.native_session_id,
-                uuid4(),
+                boot_id,
                 server_origin=self.config.server_origin,
                 host_token=self.config.host_token,
                 harness=self.config.harness,
                 enabled=self.config.enabled,
-                deadline=self._request_deadline(),
+                deadline=deadline,
             )
         except ChatError as error:
+            if error.code == "STALE_INSTANCE":
+                self._pending_boot = None  # The server cannot revive an expired boot.
             self._failed_operation(error.code, now, joining=True)
             return
         except OSError:
             self._fail("BINDING_FILE_UNSAFE")
             return
+        self._pending_boot = None
         self.joined = joined
         instance_file.sweep_stale(self.config.directory, joined.binding.boot_id)
         if self._episode_started is not None:
             self._rejoins.append(now)
             self._episode_started = None
             self._attempt = 0
-        self._next_heartbeat = now + self.config.heartbeat_seconds
+        # A replay does not renew the lease. A heartbeat already due runs in this tick before polling.
+        self._next_heartbeat = first_attempt + self.config.heartbeat_seconds
         self._next_poll = now
         self.delivery.context(self.context())
 

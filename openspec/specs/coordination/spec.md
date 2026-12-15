@@ -180,6 +180,11 @@ For each room and key the service MUST hold one latest value with its producer, 
 - **WHEN** a producer upserts the identical value for an entry that has not expired
 - **THEN** the observation time and the expiry are reset from the server clock and the TTL of this request, which can give an earlier expiry than before, and no event is appended
 
+#### Scenario: Silent refresh does not hold the event clock
+- **WHEN** a producer repeats an identical value for fresh entries while another writer holds the event clock
+- **THEN** the refresh completes without waiting for the event clock
+- **AND** no `state` event is appended
+
 #### Scenario: Return from staleness
 - **WHEN** a producer upserts the same value after the entry expired
 - **THEN** the service counts it as a change and appends one `state` event

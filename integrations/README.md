@@ -184,7 +184,25 @@ the same vectors in [`notice-vectors.json`](notice-vectors.json): the Python ref
 [`shared/notice.js`](shared/notice.js). A package keeps no dependency and reads nothing outside its own directory
 at run time, so each package ships a byte-identical copy as `lib/notice.js`. OpenCode uses its copy for the
 [tool route](#tool-route) lines of its binding and for the metadata notice of its idle delivery. A test in each package
-fails when its copy differs from the shared source.
+fails when its copy differs from the shared source, and so does `tests/test_shared_copies.py` in the required `checks`
+job. `shared/` holds the sources of the byte-identical modules, `notice.js`, `receipts.js`, `reservation.js`,
+`worker-core.js`, `config-core.js` and `policy.js`, and four suites that each package's tests run: `notice-suite.mjs`
+against its copies, `worker-suite.mjs` against its own `lib/worker.js`, `config-suite.mjs` against its own
+`lib/config.js`, and `policy-suite.mjs` against its copy of the rejoin policy, `lib/policy.js`.
+In every package, `lib/worker.js` only fixes the harness name with `workerFor` from its copy of `worker-core.js`.
+`opencode` also passes the operations it takes, without `receipts_delivered`, and never calls the handle's `cancel`
+([#250](https://github.com/mikomiel/agent-chat/issues/250)). A package passes the worker suite its harness name and
+whether its worker serves the receipts mark and cancel; `opencode`'s does not. It passes the config suite the
+variable its loader reads and the optional keys its record takes, and the suite checks that the record takes exactly
+those. In every package, `lib/config.js` names the variable, keeps the
+`AGENT_CHAT_DELEGATED_CHILD` opt-out, and passes `readerFor` from its copy of `config-core.js` the shared optional
+keys it takes (`noticeBodies`, `toolRoute`) and a test for each key that only it takes. `codex` also passes its check
+of the directories on the way to the file (`lib/trust.js`), which the core runs before the open; the core then
+refuses a file whose identity is not the one that was checked.
+`tests/test_shared_copies.py` also fails on a file in `shared/` that it does not list, on an import in a shared
+module that is neither a `node:` module nor a relative file, on a `package.json` that declares a dependency, is not an
+ES module package or does not test with `node --test`, and on a `lib/` file name that two packages ship without sharing
+it or listing the reason it is not shared.
 After you edit `shared/notice.js`, copy it over each `lib/notice.js`. The normative text is the notice requirements in
 [`openspec/specs/chat-clients/spec.md`](../openspec/specs/chat-clients/spec.md).
 
@@ -371,7 +389,8 @@ One source. [`shared/receipts.js`](shared/receipts.js) is the state machine: whe
 may be shown, which ids to mark and which ids are tracked. It is pure and does no I/O.
 `renderReceiptNotice(rows, budget)` in [`shared/notice.js`](shared/notice.js) writes the text and returns
 `{ text, ids }`, or `null` when no row fits. Each of the four packages ships byte-identical copies as `lib/receipts.js`
-and `lib/notice.js`, and a test in the package fails on a difference. `opencode` keeps its `lib/notice.js` copy only.
+and `lib/notice.js`, and a test in the package and `tests/test_shared_copies.py` fail on a difference. `opencode` keeps
+its `lib/notice.js` copy only.
 [`receipt-vectors.json`](receipt-vectors.json) pins the notice text, and the shared suite reads it. After you edit a
 shared file, copy it over each copy. A package keeps only the parts that depend on its harness: the native output, its
 confirmation, and the two worker requests, `receipts` and `receipts_delivered`.
@@ -541,67 +560,48 @@ Limits that remain:
   and sends the mark again at its next pass. No receipts request takes the clock of that server, since the worker falls
   back to neither older receipts route nor `status`, and it remembers no missing route (see the item on the shared event
   clock below).
-- **Server serialization (residual, #175).** The core takes the row of the instance for every authenticated request of
-  that instance, so a receipts request that stalls inside the server holds the row, and the next request of the same
-  instance waits for it on the server. A cancel and the worker's deadline end only the package's wait: the server
-  finishes the request. So "a receipts request gives way" holds client-side only. The wait is bounded by the server's
-  `lock_timeout`, 3 seconds. Measured against a real server with a receipts transaction held open: released after 1
+- **Server serialization (narrowed, #175 / #176).** Read-only instance operations (`receipts`, `pending`, `status`,
+  `history`, `events`) share the instance row (`FOR SHARE`), so a stalled receipts read no longer blocks a concurrent
+  `pending` read of the same instance; writes of that instance (`heartbeat`, `claim`, `settle`, `end`, `send`, `ack`,
+  `receipts_delivered`) still take `FOR UPDATE` and wait behind an open read. A cancel and the worker's deadline end
+  only the package's wait: the server finishes the request. The wait is bounded by the server's `lock_timeout`, 3
+  seconds. Historical measurement (before #176, when reads took `FOR UPDATE` on the instance row): released after 1
   second, a concurrent `pending` waited 1.04 seconds and answered normally; never released, it answered 503
-  `DATABASE_UNAVAILABLE` after 3.01 seconds, which the worker reports as `SERVICE_UNAVAILABLE`. That is a brief outage
-  on `pending`: no rejoin, chat stays on, and the next poll asks again, and the hook or the delivery poll that sent it
-  delivers nothing. A POST that meets the same timeout, a `claim` or a `settle`, answers `REQUEST_UNCERTAIN` by the
-  client's mapping of a 5xx on a submitted request (`agent_chat/client.py`). A `claim` is not sent again: the worker
-  that gets it exits, so the package rejoins. A `settle` that gets a 5xx or no status is sent again every 0.5 seconds
-  until 1 second before the worker's 20 second request deadline (#188), so it fails only behind a stall longer than
-  that. That is why no package sends one first after a cancel. The next item measures the same wait for a read of
-  another instance. A receipts request takes milliseconds when the server is healthy, so this needs a stall in the
-  server itself. The packages cannot end work on the server, and this change does not remove it.
-- **A stalled server read blocks the event-writing requests of every instance.** A read of the core holds the event
-  clock shared until its transaction ends: `pending`, `status` and `history` do. A `claim`, a `settle` and a `send` of
-  any instance need the clock exclusively. A read that stalls for more than 3 seconds, the server's `lock_timeout`,
-  therefore holds them until each is refused with 503 `DATABASE_UNAVAILABLE`, which the client reports as
-  `REQUEST_UNCERTAIN` for a POST. The `pending`, the heartbeat and the `status` of other instances pass. A worker that
-  gets `REQUEST_UNCERTAIN` for a `claim` exits, and its package rejoins. A `claim` leaves no row, and the message is
-  offered again after the rejoin. The worker sends a refused `settle` again until its deadline, about 19 seconds after
-  it started (#188). Only a stall that outlasts that ends the worker and leaves the attempt to close as `uncertain` with
-  `claim_expired`, and that message is not offered again (#174). The in-process `Adapter` (`agent_chat/adapter.py`)
-  sends a settlement once, so for it a refusal after 3 seconds already does that. This exists without receipts. Measured
-  once on `main` (`6f3b1dd`, before #188), outside the test suite, through the real worker, with a `pending` of one
-  instance stalled for 3.5 to 8.3 seconds: a second instance with a message waiting got `REQUEST_UNCERTAIN` 3.01 seconds
-  after its request in 12 of 12 trials, 6 `claim` and 6 `settle`. `status` and `history` take the same lock and were not
-  stalled in that run. A stalled receipts read gave the same result in 12 of 12 on that commit. Since #189 the receipts
-  reads take no clock, so a stalled one no longer delays another session. It still holds its own session's rows, and a
-  request of that session that takes the clock first (its own send, a rejoin, a mute, or its `status`, `pending` or
-  `history` read) waits on them and carries the stall to every writer. #189 is in no release up to `v0.8.0`: every
-  server from `v0.1.0` to `v0.8.0` has both older receipts routes and takes the shared clock in them, so a released
-  worker, which reads the older route, still delays every writer with a stalled receipts read there, as it did on
-  `6f3b1dd`. A worker of this change reads only the feed route and marks only at the mark route of the feed, and those
-  servers lack both: it gets `404 NOT_FOUND` at once for either and takes no clock, so it adds no such stall, even for a
-  mark kept across a rollback of the server. `receipts-cancel` is a capability of the worker,
-  not of the server, so it says nothing about the server a worker talks to. Receipts add requests, though not clock
-  holders. A busy session polls at most every 5 seconds (`POLL_MS` in `shared/receipts.js`), so it sends at most 12 receipts
-  requests per minute. A driver on schedules modelled on the packages', with an empty feed, sent 9 to 12 per minute, and
-  the worker let 7 to 9 `pending` reads per minute through to the server, because it answers an empty `pending` from
-  memory for 2, 4 and then 8 seconds (`pending_delay` in `agent_chat/instance_worker.py`). On those numbers receipts are
-  more than half of the reads of a busy session. A receipts request is one request to the server: its answer carries
-  the `muted` flag of the session, so it adds no `status` read, which takes the clock. A shown notice adds one
-  `receipts_delivered`. `status` is read only inside a delivery, and no package sends `history`. A worker that reads the
-  feed route of a server up to `v0.8.0` gets `404 NOT_FOUND` and answers `refused`: its package shows no notice, the
-  rows wait on the server, and the worker asks neither `status` for the flag nor the older route. A mark that the
-  package kept gets the same answer from the mark route of the feed. Tracked in #176.
-- **A claim can run on the server and still be reported uncertain (#177, narrowed, not closed).** The client's request
+  `DATABASE_UNAVAILABLE` after 3.01 seconds, which the worker reports as `SERVICE_UNAVAILABLE`. On a write (`claim` or
+  `settle`), a 5xx maps to `REQUEST_UNCERTAIN` (`agent_chat/client.py`): a `claim` exits so the package rejoins, while
+  a `settle` retries every 0.5 seconds until 1 second before the worker's 20 second request deadline (#188). A receipts
+  request takes milliseconds when the server is healthy, so this needs a stall in the server itself.
+- **Cross-session read stalls (resolved in #176; historical behavior on older releases).** Previously, core reads
+  (`pending`, `status`, `history`, `events`, and before #189 receipts) held `event_clock FOR SHARE` for their whole
+  transaction, so a read stalled past the 3 second `lock_timeout` delayed every instance's `claim`, `settle`, and
+  `send` with 503 `DATABASE_UNAVAILABLE` (`REQUEST_UNCERTAIN`). Historical measurement on `main` (`6f3b1dd`, before
+  #188 and #189), outside the test suite, through the real worker, with a `pending` or receipts read of one instance
+  stalled for 3.5 to 8.3 seconds: a second instance got `REQUEST_UNCERTAIN` 3.01 seconds after its request in 12 of 12
+  trials (6 `claim`, 6 `settle`). Current `main` takes no `event_clock` lock on any read (`pending`, `status`,
+  `history`, `events`, or receipts), reading history and event streams from single-statement MVCC snapshots, and
+  `retention.prune` skips rows held by clockless reads (`SKIP LOCKED`) so a stalled read no longer delays writers of
+  other sessions. The only remaining cross-session path is a clock-holding write of the *same* session (`send`,
+  `rejoin`, `mute`, `end`, `claim`, `result`, `ack`) waiting behind that session's own stalled read. Older servers
+  (`v0.1.0` to `v0.8.0`) still hold the shared clock on the older receipts routes and `status`; current workers call
+  only the `/v1/instance/receipts/feed` routes (which return `404 NOT_FOUND` immediately on `v0.1.0`..`v0.8.0` without
+  taking the clock, and carry `muted` so no extra `status` read is needed). A busy session polls receipts at most every
+  5 seconds (`POLL_MS` in `shared/receipts.js`), up to 12 reads per minute, versus 7 to 9 `pending` reads per minute
+  after empty-poll backoff (`pending_delay` in `agent_chat/instance_worker.py`). Closed in #176.
+- **A claim can run on the server and still be reported uncertain (#177, accepted known limit).** The client's request
   timeout is 3.0 seconds, and the server's `lock_timeout` is 3 seconds. The server stamps a `claim` when it reaches
   the route, and refuses an admission that ends 2.25 seconds or more after that stamp: the lock limit less 0.75
   seconds (`REQUEST_MARGIN_SECONDS`), kept for the commit, the response and its transit. It rolls that admission back
-  and answers 503 `DATABASE_UNAVAILABLE`, which the client reports as `REQUEST_UNCERTAIN`. No attempt is recorded
-  after the client has given up, so the message is offered again after the rejoin. The expiry and reconciliation done
+  and answers 503 `DATABASE_UNAVAILABLE`, which the client reports as `REQUEST_UNCERTAIN`. That refused admission
+  records no attempt, so the message is offered again after the rejoin. The expiry and reconciliation done
   before the admission still commit (`agent_chat/api.py`, `agent_chat/storage.py`, `agent_chat/deliveries.py`). What
   remains is an admission that ends before the 2.25 seconds and is followed by a commit, a response and a transit that
   together take longer than the 0.75 seconds left. The client counts its 3 seconds from its send and the server counts
   from the arrival of the request at the route, so the margin also pays for the transit of the request. That `claim`
   runs on the server and is still reported `REQUEST_UNCERTAIN`. Nobody settles that attempt, so it closes as
   `uncertain` with `claim_expired`, and that message is not offered again (#174). A `settle` has no such bound: a late
-  one commits the outcome the worker reported. Issue #177 stays open.
+  one commits the outcome the worker reported. Issue #177 is closed with this remainder as an accepted known limit,
+  of unmeasured frequency. A change to `REQUEST_MARGIN_SECONDS`, to the lock limit or to the client's 3-second step,
+  a proxy in front of the service or its database, a synchronous standby, or one confirmed late commit reopens it.
 - A receipt that waits while the session is muted, idle, stopped or in Plan Mode is not lost: it stays on the server until
   a later poll finds the session able to show it, or the message expires.
 - `codex` reads Plan Mode from its app-server, and only with `appServer` and a bound thread. That read gives the thread's
@@ -620,6 +620,57 @@ Limits that remain:
   drops it, so a session whose boundaries are always more than 5 seconds apart drops each notice, and its receipts
   arrive late or not at all. A late notice deletes no row: the feed offers a receipt while its message is retained and
   the session can still read its room.
+
+## Reservation clock
+
+A claim grants `reservation_ms`: the time that the service waits for the settlement, counted on its own clock while the host goes
+on running. A package hands a notice over only while that time is not used up, and the ledger closes an attempt whose reservation
+expired as `uncertain`. No clock that a package already had says how much is used: the wall clock is stepped, either way, and
+on Linux the monotonic clock stops while the host is suspended, so a notice could leave long after the service ended the
+reservation ([#226](https://github.com/mikomiel/agent-chat/issues/226)). `pi`, `deepseek` and `claude-code` count the
+reservation on one clock that counts a suspend, with two guards that fail closed.
+
+- **The clock.** `since` is a reading in milliseconds that counts time spent suspended. On macOS it is
+  `process.hrtime.bigint()` in milliseconds, which libuv reads from `mach_continuous_time`. On every other platform it is
+  `os.uptime() * 1000`; on Linux that is `CLOCK_BOOTTIME`, read from `/proc/uptime` in steps of 10 ms. Each package that uses it
+  has its own default reader, `sinceReader`, and takes `since` and `mono` (its monotonic clock) as options beside `now`. The wall clock
+  counts nothing of the reservation. It still serves the rejoin policy, the receipts cadence, the notice age and, in `pi` and
+  `deepseek`, the end of the reservation that the replay guard keeps for an attempt id. That end only refuses a repeated
+  attempt id; it never authorizes a send.
+- **The count.** `startReservation({ since, mono })` reads `since` and then `mono` before the claim is sent, so that the claim's
+  own round trip counts. `reserve(reservation_ms)` takes the grant and returns `left()`. Each call of `left()` reads `since`
+  and then `mono` again and returns the milliseconds that are left: the reservation, less the time on `since`, less a
+  margin. It returns `-Infinity` when it cannot trust the count, and every check refuses on `-Infinity`. The checks before and
+  after the status request and at the entry of the hand-over existed before, and they now read `left()`. Two looks are new:
+  right before `pi.sendMessage` in `pi`, and inside `admit`, right before `agent.steer`, in `deepseek`. The write to the hook
+  in `claude-code` already had its entry look, with nothing awaited before the write; the wait for the hook's write receipt
+  now ends with `left()` as well, where it read the wall clock. The 500 ms margins and the outcomes (`uncertain`,
+  `deferred`, `failed`) are unchanged. `left()` also keeps back 10 ms or 1,000 ms (guard 2).
+- **Guard 1, a stuck clock.** `mono` takes no part in the count. It checks that `since` runs: a container file system can
+  answer a constant uptime. When the monotonic clock has run more than 1,500 ms beyond `since`, `left()` is `-Infinity`. On
+  macOS `mono` and `since` read the same libuv clock, so guard 1 cannot trip there. `left()` is also `-Infinity` when `since`
+  ran backwards past its start, or when a reading is not a finite number.
+- **Guard 2, a coarse clock.** When both readings of `since` fall on a whole second, the clock moves in whole seconds (libuv
+  answers whole seconds when it cannot read `/proc/uptime`), and `left()` keeps back 1,000 ms. A clock in steps of 10 ms keeps
+  back 10 ms.
+
+One source. [`shared/reservation.js`](shared/reservation.js) is dependency-free and imports nothing. `pi`, `deepseek` and
+`claude-code` ship byte-identical copies as `lib/reservation.js`, and a test in the package and
+`tests/test_shared_copies.py` fail on a difference. After you edit the shared file, copy it over each copy. The shared
+suite tests the count once; each package tests where it reads the clocks and where it looks at the budget. `codex` and
+`opencode` do not use it.
+
+Residual cases. In each, the ledger still closes an attempt whose reservation expired as `uncertain`, and offers it no more.
+
+- A pause after the last read of `since`: a suspend or a stall between the last look and the native call is not seen.
+- A paused virtual-machine guest, for example a VM or WSL2 guest whose host sleeps, or a hypervisor pause. If the guest's
+  uptime and its monotonic clock both stop during the pause, neither guard trips and the pause is not counted. The wall-clock
+  rule that this replaced could have seen it after the guest's clock was resynchronised. Unverified.
+- `os.uptime()` is a synchronous read. A hung `lxcfs` file system under `/proc/uptime` blocks it, and the whole process with it.
+- The behaviour of `os.uptime()` as this clock on Windows is unverified.
+- The Python worker counts its own request deadlines on `time.monotonic`.
+- `codex` is unchanged. Its wake counts the larger of its monotonic and wall-clock elapsed times, and its hook path and
+  `opencode` count on a monotonic clock alone, which does not count a suspend.
 
 ## Rules
 
@@ -703,9 +754,10 @@ The variable names the private `0600` config file. `AGENT_CHAT_DELEGATED_CHILD=1
 keeps a harness process that a session starts on purpose from joining chat.
 
 `tests/test_release_artifacts.py` pins this rule for every directory under
-`integrations/` except `shared/`, which holds the notice source that the
-delivering packages copy into their own `lib/` and is never packed alone. `scripts/check_release_artifacts.py` packs the directories and
-checks the built artifacts. The pack step refuses a link or special file in a
+`integrations/` except `shared/`, which holds the sources of the modules that
+packages copy into their own `lib/` (`notice.js`, `receipts.js`, `reservation.js`, `worker-core.js`,
+`config-core.js`, `policy.js`) and the suites that the packages' tests run, and is never packed alone.
+`scripts/check_release_artifacts.py` packs the directories and checks the built artifacts. The pack step refuses a link or special file in a
 package directory, and the output directory must hold no link. The checks:
 
 - The sdist holds every tracked integration file as a regular file, and the

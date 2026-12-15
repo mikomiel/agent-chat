@@ -7,12 +7,15 @@
 //
 // The sender receipt notice (renderReceiptNotice in notice.js) is tested here too, against integrations/receipt-vectors.json,
 // and runReceiptsSuite does the same for the offer and mark state machine (receipts.js) in the packages that copy it.
+// runReservationSuite tests the reservation clock (reservation.js) the same way, in each package that copies it.
 import test from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
+import os from "node:os"
 
 const SOURCE = new URL("./notice.js", import.meta.url)
 const RECEIPTS_SOURCE = new URL("./receipts.js", import.meta.url)
+const RESERVATION_SOURCE = new URL("./reservation.js", import.meta.url)
 const CORE = new URL("../../agent_chat/instance_client.py", import.meta.url)
 const REFERENCE = new URL("../../agent_chat/notice.py", import.meta.url)
 const VECTORS = JSON.parse(readFileSync(new URL("../notice-vectors.json", import.meta.url), "utf8"))
@@ -987,5 +990,116 @@ export function runReceiptsSuite(label, receipts, copy) {
     assert.equal(showable(state, 0, 0), true)
     const closed = muteSeen(createReceipts(), { muted: true })
     assert.deepEqual(ids(offer(closed, answer([fresh(1)]))), [uuid(1)], "an offer follows its own answer, not an earlier flag")
+  })
+}
+
+/**
+ * Script the host's clocks that a package reads by default for a reservation (`sinceReader` and `mono` in its lifecycle) while `run` runs.
+ * @param {{uptime: number, hrtime: number, performance?: number}} clocks os.uptime and process.hrtime.bigint, both in seconds, and
+ *   performance.now, in milliseconds; a test may move them. The real performance.now stays in place when `performance` is absent.
+ * @param {() => unknown} run
+ */
+export async function withHostClocks(clocks, run) {
+  const real = [os.uptime, process.hrtime.bigint]
+  const own = Object.getOwnPropertyDescriptor(performance, "now") // none, as a rule: performance.now is inherited, so the restore deletes the stub
+  os.uptime = () => clocks.uptime
+  process.hrtime.bigint = () => BigInt(clocks.hrtime * 1e9)
+  if (clocks.performance !== undefined) performance.now = () => clocks.performance
+  try { await run() } finally { [os.uptime, process.hrtime.bigint] = real; delete performance.now; if (own) Object.defineProperty(performance, "now", own) }
+}
+
+/**
+ * Register the tests of the reservation clock for one package that ships it.
+ * @param {string} label the package name, for test titles
+ * @param {object} reservation the package's lib/reservation.js
+ * @param {URL} copy the package's lib/reservation.js, to compare with the shared source
+ */
+export function runReservationSuite(label, reservation, copy) {
+  const { startReservation, LAG_MS, FINE_MS, COARSE_MS } = reservation
+  const GRANT = 30_000
+  // Two scripted clocks and the order in which they were read. `since` starts off a whole second, as a real one does.
+  const begin = (since = 987_654.5) => {
+    const clocks = { since, mono: 5_000, reads: [] }
+    const reserve = startReservation({
+      since: () => { clocks.reads.push("since"); return clocks.since },
+      mono: () => { clocks.reads.push("mono"); return clocks.mono },
+    })
+    return { clocks, reserve }
+  }
+  // What is left, in milliseconds, after `move` has moved the clocks.
+  const after = (move, { since, grant = GRANT } = {}) => {
+    const { clocks, reserve } = begin(since)
+    move(clocks)
+    return reserve(grant)()
+  }
+
+  test(`${label}: lib/reservation.js is a byte-identical copy of integrations/shared/reservation.js`, () => {
+    assert.ok(
+      Buffer.from(readFileSync(RESERVATION_SOURCE)).equals(Buffer.from(readFileSync(copy))),
+      "the copy differs: copy integrations/shared/reservation.js over this package's lib/reservation.js",
+    )
+  })
+
+  test(`${label}: the shared reservation clock uses no import, builtin, global or clock of its own`, () => {
+    for (const file of [RESERVATION_SOURCE, copy]) {
+      const code = readFileSync(file, "utf8").split("\n").filter(line => !line.trimStart().startsWith("//") && !line.trimStart().startsWith("*") && !line.trimStart().startsWith("/*")).join("\n")
+      assert.doesNotMatch(code, /^\s*import\b|\brequire\s*\(|["']node:/m, `${file.pathname} imports`)
+      assert.doesNotMatch(code, /\bBuffer\b|\bprocess\b|\bDate\b|\bperformance\b|\bsetTimeout\b|\bsetInterval\b|\bMath\.random\b|\bglobalThis\b/, `${file.pathname} reads a global`)
+    }
+  })
+
+  test(`${label}: the guards' margins are the contract's: 1.5 s of lag, 10 ms of steps, 1 s of whole seconds`, () => {
+    assert.deepEqual([LAG_MS, FINE_MS, COARSE_MS], [1500, 10, 1000])
+  })
+
+  test(`${label}: the count starts at the baseline, holds no state, and keeps back 10 ms`, () => {
+    const { clocks, reserve } = begin()
+    clocks.since += 3_000 // the claim's own round trip, before the grant names the reservation
+    clocks.mono += 3_000
+    const left = reserve(GRANT)
+    assert.equal(left(), GRANT - 3_000 - FINE_MS)
+    assert.equal(left(), GRANT - 3_000 - FINE_MS, "a look changes nothing")
+    clocks.since += 1_000
+    clocks.mono += 1_000
+    assert.equal(left(), GRANT - 4_000 - FINE_MS)
+  })
+
+  test(`${label}: a suspend counts: the clock moves while the monotonic one stops`, () => {
+    assert.equal(after(clocks => { clocks.since += 35_000 }), GRANT - 35_000 - FINE_MS)
+    assert.equal(after(clocks => { clocks.since += 35_100; clocks.mono += 100 }), GRANT - 35_100 - FINE_MS)
+  })
+
+  test(`${label}: the baseline and each look read since, then mono; reserving reads nothing`, () => {
+    const { clocks, reserve } = begin()
+    assert.deepEqual(clocks.reads, ["since", "mono"])
+    const left = reserve(GRANT)
+    assert.deepEqual(clocks.reads, ["since", "mono"])
+    left()
+    left()
+    assert.deepEqual(clocks.reads, ["since", "mono", "since", "mono", "since", "mono"])
+  })
+
+  test(`${label}: a reservation or a reading that is no finite number, or a clock that ran backwards, gives -Infinity`, () => {
+    for (const grant of [NaN, Infinity, -Infinity, undefined, null, "30000"]) assert.equal(begin().reserve(grant)(), -Infinity, `grant ${String(grant)}`)
+    for (const value of [NaN, Infinity, -Infinity, undefined]) {
+      for (const name of ["since", "mono"]) assert.equal(after(clocks => { clocks[name] = value }), -Infinity, `${name} reads ${String(value)}`)
+    }
+    assert.equal(after(() => {}, { since: NaN }), -Infinity, "a baseline that cannot be read")
+    assert.equal(after(clocks => { clocks.since -= 0.5 }), -Infinity, "behind the start")
+    assert.equal(after(clocks => { clocks.since += 0 }), GRANT - FINE_MS, "at the start")
+  })
+
+  test(`${label}: a clock that stands while the monotonic one runs more than 1.5 s ahead is stuck`, () => {
+    assert.equal(after(clocks => { clocks.mono += LAG_MS }), GRANT - FINE_MS, "1.5 s of lag is read jitter")
+    assert.equal(after(clocks => { clocks.mono += LAG_MS + 1 }), -Infinity)
+    assert.equal(after(clocks => { clocks.since += 1_000; clocks.mono += 1_000 + LAG_MS }), GRANT - 1_000 - FINE_MS)
+    assert.equal(after(clocks => { clocks.since += 1_000; clocks.mono += 1_000 + LAG_MS + 1 }), -Infinity, "a clock that runs slow lags the same way")
+  })
+
+  test(`${label}: a clock read in whole seconds keeps back 1 s, one in steps keeps back 10 ms`, () => {
+    assert.equal(after(clocks => { clocks.since += 2_000 }, { since: 987_000 }), GRANT - 2_000 - COARSE_MS)
+    assert.equal(after(clocks => { clocks.since += 2_000 }), GRANT - 2_000 - FINE_MS)
+    assert.equal(after(clocks => { clocks.since += 2_010 }, { since: 987_000 }), GRANT - 2_010 - FINE_MS, "a read between two seconds shows steps")
+    assert.equal(after(clocks => { clocks.since += 2_500 }, { since: 987_500 }), GRANT - 2_500 - FINE_MS)
   })
 }

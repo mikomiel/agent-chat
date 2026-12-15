@@ -14,9 +14,17 @@
 //                             busy only while a turn runs, never for an idle agent
 //                             with a parked inbox item. Without it, receipts are held.
 //   delivery.heartbeatState() the Heartbeat object published every 30 seconds.
-//   delivery.deliver(batch, deadline)
+//   delivery.deliver(batch, deadline, left)
 //                             hands one rendered notice to the model and
-//                             resolves to { outcome, reason }.
+//                             resolves to { outcome, reason }. `left()` returns what
+//                             is left of the reservation in milliseconds, counted as
+//                             `pollOnce` counts it (reservation.js), and alone
+//                             bounds the hand-over. `deadline` is the end of the
+//                             reservation on the wall clock: the replay guard keeps
+//                             the attempt id until then. Without `left` (undefined or
+//                             null), the delivery counts `deadline` against the wall
+//                             clock itself. Any other `left` that is no function
+//                             fails the delivery (native_unavailable).
 //   delivery.context(text)    publishes or clears the binding text.
 //   delivery.disable()        latches the native half off.
 //
@@ -36,10 +44,12 @@
 // This module never starts a model turn on its own and never treats a peer
 // message as authorization.
 import { randomUUID } from "node:crypto"
+import os from "node:os"
 import { MAX_CONTEXT_BYTES, NOTICE_BOUND } from "./channel.js"
 import { bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
 import * as receipts from "./receipts.js"
+import { startReservation } from "./reservation.js"
 import { cancelsReceipts, describeFailure, startWorker } from "./worker.js"
 
 const HEARTBEAT_MS = 30_000
@@ -64,9 +74,17 @@ const STATE = reason => {
   return { native_state: "unknown", stopped: true, plan_mode: false }
 }
 
+// The clock that counts a reservation (reservation.js): milliseconds on a clock that counts time spent suspended, which neither the wall
+// clock (a step moves it) nor `performance.now` (on Linux a suspend stops it) does. On macOS it is process.hrtime, which libuv reads from
+// mach_continuous_time, a clock that counts sleep. Elsewhere it is os.uptime: on Linux CLOCK_BOOTTIME, read from /proc/uptime in steps
+// of 10 ms.
+export const sinceReader = platform => (platform === "darwin" ? () => Number(process.hrtime.bigint()) / 1e6 : () => os.uptime() * 1000)
+
 export function createLifecycle(bus, delivery, config, {
   startProcess = startWorker,
   now = Date.now,
+  since = sinceReader(process.platform), // the reservation's clock: it counts a suspend, and the wall clock counts nothing of it
+  mono = () => performance.now(), // monotonic: it only checks that `since` runs
   random = Math.random,
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
@@ -226,10 +244,10 @@ export function createLifecycle(bus, delivery, config, {
     return { outcome: "uncertain", reason: "transport_ambiguous" }
   }
 
-  async function deliver(content, attemptId, deadline) {
+  async function deliver(content, attemptId, deadline, left) {
     if (typeof delivery.deliver !== "function") return { outcome: "failed", reason: "native_unavailable" }
     try {
-      return normalized(await delivery.deliver({ content, attemptId }, deadline))
+      return normalized(await delivery.deliver({ content, attemptId }, deadline, left))
     } catch {
       // A throwing native sender is ambiguous: it may have crossed the hand-over
       // boundary before it threw.
@@ -385,7 +403,8 @@ export function createLifecycle(bus, delivery, config, {
     const claimIds = bodies
       ? packCandidates({ messages: ids, sizes: candidates.sizes, retry: candidates.retry }, { joined, python: config.python, bound: NOTICE_BOUND, route: config.toolRoute })
       : ids
-    const started = now()
+    const started = now() // the replay guard's end of the reservation (the delivery); it counts nothing
+    const reserve = startReservation({ since, mono }) // before the claim is sent, so that the claim's own round trip counts
     const grant = await request("claim", {
       key: randomUUID(),
       messages: claimIds,
@@ -403,8 +422,10 @@ export function createLifecycle(bus, delivery, config, {
       await settle(grant.attempt_id, { outcome: "uncertain", reason: "transport_ambiguous" })
       return
     }
+    // What is left of the reservation, in milliseconds, on the reservation clock (reservation.js): -Infinity when it cannot be trusted.
+    const left = reserve(reservation)
     let result
-    if (started + reservation - now() <= MIN_RESERVATION_MS) {
+    if (left() <= MIN_RESERVATION_MS) {
       result = { outcome: "uncertain", reason: "transport_ambiguous" }
     } else {
       const status = await request("status")
@@ -417,7 +438,7 @@ export function createLifecycle(bus, delivery, config, {
         result = { outcome: "deferred", reason: isDeferredReason(statusRefusal) ? statusRefusal : "unknown" }
       } else if (status.muted !== false) {
         result = { outcome: "deferred", reason: status.muted === true ? "muted" : "unknown" }
-      } else if (started + reservation - now() <= MIN_RESERVATION_MS) {
+      } else if (left() <= MIN_RESERVATION_MS) {
         // The status round trip can consume the reservation; an expired
         // reservation is uncertain, never a retryable native failure.
         result = { outcome: "uncertain", reason: "transport_ambiguous" }
@@ -427,7 +448,7 @@ export function createLifecycle(bus, delivery, config, {
         })
         result = content === null
           ? { outcome: "deferred", reason: "offline" }
-          : await deliver(content, grant.attempt_id, started + reservation)
+          : await deliver(content, grant.attempt_id, started + reservation, left)
       }
     }
     if (!live) return

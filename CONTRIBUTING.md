@@ -60,6 +60,7 @@ uv run python -m pytest -q tests/test_deploy.py
 | `public-content` | The pinned secret scan and the estate-identifier guard passed. |
 | `review` | An independent approval exists at this exact commit. |
 | `dependency-review` | The change does not add a dependency with a known vulnerability. |
+| `integrations` | The contract tests of the five integration packages passed on the runner's Node. |
 
 `build` and `checks-python-3.11` also run on pull requests. They are not
 required contexts, but they are additional checks: a missing, skipped or neutral
@@ -76,8 +77,8 @@ signal. Making either a required context is a maintainer decision.
    PostgreSQL binaries and Playwright Chromium.
 3. Run the [local checks](#local-checks).
 4. Push the branch and open one pull request against `main`. Expect the required
-   checks (`checks`, `public-content`, `review`, `dependency-review`) and an
-   independent review on the exact head.
+   checks (`checks`, `public-content`, `review`, `dependency-review`,
+   `integrations`) and an independent review on the exact head.
 5. Correct review findings on the same branch. A new commit needs fresh CI and
    fresh review.
 
@@ -91,8 +92,8 @@ branch protection to unblock a change.
 ## Review and merge
 
 `main` is protected. It requires the exact-head checks `checks`,
-`public-content` and `dependency-review`, the trusted `review` status published
-from the default branch, and a complete policy evaluation.
+`public-content`, `dependency-review` and `integrations`, the trusted `review`
+status published from the default branch, and a complete policy evaluation.
 
 - The reviewer is the configured GitHub App. A comment is not an approval; an
   approval is valid only for the head it names.

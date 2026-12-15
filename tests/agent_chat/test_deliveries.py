@@ -6,15 +6,15 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 from http.client import HTTPConnection
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from psycopg.errors import QueryCanceled
 from psycopg.pq import TransactionStatus
 
-from agent_chat import deliveries, events, models, sessions, storage
+from agent_chat import auth, deliveries, events, models, sessions, storage
 from agent_chat.deliveries import expire_undelivered
-from agent_chat.models import DELIVERY_MAX_AGE_SECONDS
+from agent_chat.models import DELIVERY_MAX_AGE_SECONDS, LEASE_SECONDS
 from agent_chat.retention import prune
 from agent_chat.storage import connect
 from tests.agent_chat.conftest import seed_actor
@@ -1455,3 +1455,184 @@ def test_a_refusal_sweep_error_is_absorbed_only_while_the_transaction_can_commit
     else:
         with pytest.raises(QueryCanceled):
             deliveries._refusal_sweep(_SweepConnection(status), actor)
+
+
+def test_multi_room_claim_refuses_not_found_without_all_grants_or_memberships_and_guards_non_instance(
+    process_api, credentials, target, db
+):
+    token, binding = target
+    r1 = credentials.room
+    r2 = str(uuid4())
+    operator = db.execute("SELECT id FROM agent_chat.principals WHERE kind = 'operator'").fetchone()["id"]
+    db.execute("INSERT INTO agent_chat.rooms VALUES (%s, %s, 'Room 2')", (r2, "room-" + r2[:8]))
+    for principal in (credentials.principal, operator):
+        db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (principal, r2))
+    db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (r2, binding["session_id"]))
+    m1 = process_api.request(
+        "POST",
+        f"/v1/rooms/{r1}/messages",
+        {"kind": "question", "body": "one", "recipients": [binding["session_id"]]},
+        credentials.operator,
+        {"Idempotency-Key": str(uuid4())},
+    )[1]["id"]
+    m2 = process_api.request(
+        "POST",
+        f"/v1/rooms/{r2}/messages",
+        {"kind": "question", "body": "two", "recipients": [binding["session_id"]]},
+        credentials.operator,
+        {"Idempotency-Key": str(uuid4())},
+    )[1]["id"]
+    events_before = db.execute("SELECT count(*) AS n FROM agent_chat.events WHERE kind = 'receipt'").fetchone()["n"]
+
+    receipt_count_sql = "SELECT count(*) AS n FROM agent_chat.events WHERE kind = 'receipt'"
+
+    db.execute(
+        "DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s",
+        (credentials.principal, r2),
+    )
+    refusal(claim(process_api, token, [m1, m2]), 404, "NOT_FOUND")
+    assert db.execute("SELECT count(*) AS n FROM agent_chat.delivery_attempts").fetchone()["n"] == 0
+    assert db.execute(receipt_count_sql).fetchone()["n"] == events_before
+
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (credentials.principal, r2))
+    db.execute(
+        "DELETE FROM agent_chat.memberships WHERE room_id = %s AND session_id = %s",
+        (r2, binding["session_id"]),
+    )
+    refusal(claim(process_api, token, [m1, m2]), 404, "NOT_FOUND")
+    assert db.execute("SELECT count(*) AS n FROM agent_chat.delivery_attempts").fetchone()["n"] == 0
+    assert db.execute(receipt_count_sql).fetchone()["n"] == events_before
+
+    operator_actor = auth.authenticate(db, credentials.operator)
+    with pytest.raises(models.ChatError, match="^SESSION_FORBIDDEN$"), db.transaction():
+        auth.authorize_message_rooms(db, operator_actor, [uuid4()], agent_locked=True)
+
+
+def _wait_until_true(database, query, params, *, timeout):
+    deadline = time.monotonic() + timeout
+    with connect(database) as probe:
+        while time.monotonic() < deadline:
+            row = probe.execute(query, params).fetchone()
+            if row is not None and row["ready"]:
+                return
+            time.sleep(0.01)
+    raise AssertionError("timed out waiting for cutoff crossing")
+
+
+def test_claim_refuses_when_age_limit_or_lease_crosses_after_recipient_refresh(
+    process_api, credentials, target, send, db, database, expiry_margin, monkeypatch
+):
+    token, binding = target
+    aged_id = question(process_api, credentials, send, binding)["id"]
+    db.execute(
+        "UPDATE agent_chat.recipients "
+        "SET stored_at = clock_timestamp() - make_interval(secs => %s) "
+        "WHERE message_id = %s AND session_id = %s",
+        (DELIVERY_MAX_AGE_SECONDS - expiry_margin, aged_id, binding["session_id"]),
+    )
+    real_consultations = deliveries.consultations
+    fired = []
+
+    def cross_age_then_consult(*args, **kwargs):
+        _wait_until_true(
+            database,
+            "SELECT stored_at <= clock_timestamp() - make_interval(secs => %s) AS ready "
+            "FROM agent_chat.recipients WHERE message_id = %s AND session_id = %s",
+            (DELIVERY_MAX_AGE_SECONDS, aged_id, binding["session_id"]),
+            timeout=expiry_margin + 2.0,
+        )
+        fired.append(True)
+        return real_consultations(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(deliveries, "consultations", cross_age_then_consult)
+        with pytest.raises(models.ChatError, match="^DELIVERY_INELIGIBLE$"):
+            deliveries.claim(
+                db, auth.authenticate(db, token), uuid4(), models.DeliveryClaim(messages=(UUID(aged_id),))
+            )
+    assert fired
+    assert db.execute("SELECT count(*) AS n FROM agent_chat.delivery_attempts").fetchone()["n"] == 0
+    assert db.execute("SELECT count(*) AS n FROM agent_chat.delivery_batches").fetchone()["n"] == 0
+    reason = db.execute(
+        "SELECT uncertainty_reason FROM agent_chat.recipients WHERE message_id = %s AND session_id = %s",
+        (aged_id, binding["session_id"]),
+    ).fetchone()
+    assert reason == {"uncertainty_reason": "expired_undelivered"}
+
+    fresh_id = question(process_api, credentials, send, binding)["id"]
+    db.execute(
+        "UPDATE agent_chat.instances "
+        "SET heartbeat_at = clock_timestamp() - make_interval(secs => %s) WHERE id = %s",
+        (LEASE_SECONDS - expiry_margin, binding["instance_id"]),
+    )
+    fired.clear()
+
+    def cross_lease_then_consult(*args, **kwargs):
+        _wait_until_true(
+            database,
+            "SELECT heartbeat_at <= clock_timestamp() - make_interval(secs => %s) AS ready "
+            "FROM agent_chat.instances WHERE id = %s",
+            (LEASE_SECONDS, binding["instance_id"]),
+            timeout=expiry_margin + 2.0,
+        )
+        fired.append(True)
+        return real_consultations(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(deliveries, "consultations", cross_lease_then_consult)
+        with pytest.raises(models.ChatError, match="^STALE_INSTANCE$"):
+            deliveries.claim(
+                db, auth.authenticate(db, token), uuid4(), models.DeliveryClaim(messages=(UUID(fresh_id),))
+            )
+    assert fired
+    assert db.execute("SELECT count(*) AS n FROM agent_chat.delivery_attempts").fetchone()["n"] == 0
+
+
+def test_claim_and_result_replays_refuse_when_lease_lapses_mid_call(
+    process_api, credentials, target, send, db, database, expiry_margin, monkeypatch
+):
+    token, binding = target
+    msg_id = question(process_api, credentials, send, binding)["id"]
+    key = uuid4()
+    status, admitted = claim(process_api, token, [msg_id], key)
+    assert status == 200
+    assert result(process_api, token, admitted["attempt"], "handed")[0] == 200
+
+    actor = auth.authenticate(db, token)
+    real_expire = deliveries.expire_undelivered
+    fired = []
+
+    def cross_lease_then_expire(*args, **kwargs):
+        _wait_until_true(
+            database,
+            "SELECT heartbeat_at <= clock_timestamp() - make_interval(secs => %s) AS ready "
+            "FROM agent_chat.instances WHERE id = %s",
+            (LEASE_SECONDS, binding["instance_id"]),
+            timeout=expiry_margin + 2.0,
+        )
+        fired.append(True)
+        return real_expire(*args, **kwargs)
+
+    def arm_lease():
+        db.execute(
+            "UPDATE agent_chat.instances "
+            "SET heartbeat_at = clock_timestamp() - make_interval(secs => %s) WHERE id = %s",
+            (LEASE_SECONDS - expiry_margin, binding["instance_id"]),
+        )
+
+    arm_lease()
+    with monkeypatch.context() as patch:
+        patch.setattr(deliveries, "expire_undelivered", cross_lease_then_expire)
+        with pytest.raises(models.ChatError, match="^STALE_INSTANCE$"):
+            deliveries.claim(db, actor, key, models.DeliveryClaim(messages=(UUID(msg_id),)))
+    assert fired
+
+    fired.clear()
+    arm_lease()
+    with monkeypatch.context() as patch:
+        patch.setattr(deliveries, "expire_undelivered", cross_lease_then_expire)
+        with pytest.raises(models.ChatError, match="^STALE_INSTANCE$"):
+            deliveries.result(
+                db, actor, UUID(admitted["attempt"]["id"]), models.DeliveryResult(outcome="handed")
+            )
+    assert fired

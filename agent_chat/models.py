@@ -110,6 +110,7 @@ class Actor:
     session_id: UUID | None
     instance_id: UUID | None
     browser_session_hash: str | None = field(default=None, repr=False)
+    credential_hash: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -119,6 +120,7 @@ class ProducerActor:
     principal_id: UUID
     host: str
     producer: str
+    credential_hash: str = field(repr=False)
 
 
 class Publication(BaseModel):

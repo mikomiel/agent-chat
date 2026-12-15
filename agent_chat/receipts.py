@@ -7,7 +7,8 @@ This module also owns sender receipts: a non-waking ledger that tells the sendin
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any, Literal
+from datetime import datetime
+from typing import Any, Literal, LiteralString
 from uuid import UUID, uuid4
 
 from psycopg import Connection
@@ -54,15 +55,20 @@ def record(
         ).fetchall()
         if eligible(row["kind"], row["receipts_requested"], row["sender_session_id"])
     }
-    for message, recipient in pairs:
-        if message in senders:
-            db.execute(
-                """
-                INSERT INTO agent_chat.sender_receipts(id, message_id, sender_session_id, state, recipient_session_id)
-                VALUES (%s, %s, %s, %s, %s) ON CONFLICT (message_id, recipient_session_id, state) DO NOTHING
-            """,
-                (uuid4(), message, senders[message], state, recipient),
-            )
+    rows = [(uuid4(), message, senders[message], recipient) for message, recipient in pairs if message in senders]
+    if not rows:
+        return
+    db.execute(
+        """
+        INSERT INTO agent_chat.sender_receipts(id, message_id, sender_session_id, state, recipient_session_id)
+        SELECT item.id, item.message_id, item.sender_session_id, %s, item.recipient_session_id
+        FROM unnest(%s::uuid[], %s::uuid[], %s::uuid[], %s::uuid[])
+             WITH ORDINALITY AS item(id, message_id, sender_session_id, recipient_session_id, ord)
+        ORDER BY item.ord
+        ON CONFLICT (message_id, recipient_session_id, state) DO NOTHING
+    """,
+        (state, *(list(column) for column in zip(*rows, strict=True))),
+    )
 
 
 _UNDELIVERED = """
@@ -84,25 +90,27 @@ def sender_feed(db: Connection[dict[str, Any]], actor: Actor, *, with_muted: boo
 
     `with_muted` adds the session's `muted` flag, because a receipt waits while its session is muted. The flag is read
     under the session row lock that `lock_agent` holds, so it cannot change before this read ends, and a reader needs
-    no `status` request for it, which takes the event clock. `GET /v1/instance/receipts/feed` asks for it. The route
-    of the released workers, `GET /v1/instance/receipts`, keeps its answer without it.
+    no separate `status` request for it. `GET /v1/instance/receipts/feed` asks for it. The route of the released
+    workers, `GET /v1/instance/receipts`, keeps its answer without it.
 
-    It takes no event clock, which a stalled read would hold against every event writer (#176): the row locks of
-    `lock_agent` and `visible` carry the authorization, so a revocation still waits for this read and a read that
-    waited re-evaluates the rows. A request that targets this same session takes the clock first and then waits on
-    the instance or session row held here, so it can still hold the clock while a read of that session stalls. Such a
-    request is a write (its own send, a rejoin, a mute) or a read (`status`, `pending`, `history`), whose shared clock
-    blocks every writer all the same.
+    It takes no event clock, which a stalled read would hold against every event writer (#176): the shared row locks
+    of `lock_agent(..., read=True)` and `visible(..., read=True)` carry the authorization, so a revocation still waits
+    for this read and a read that waited re-evaluates the rows, while concurrent reads of the same instance (`pending`,
+    `status`, `history`, `events`) do not block one another. A clock-holding write of the same session (`send`,
+    `rejoin`, `mute`, `end`, `claim`, `result`, `ack`) takes the clock first and then waits on the instance or session
+    row held here.
     """
     with db.transaction():
-        lock_agent(db, actor)
-        rooms = [room["id"] for room in visible(db, actor)]
+        lock_agent(db, actor, read=True)
+        rooms = [room["id"] for room in visible(db, actor, read=True)]
         rows = db.execute(_UNDELIVERED, (actor.session_id, rooms, RECEIPT_FEED_LIMIT)).fetchall()
         feed: dict[str, Any] = {"session_id": actor.session_id, "instance_id": actor.instance_id, "receipts": rows}
         if with_muted:
             session = db.execute("SELECT muted FROM agent_chat.sessions WHERE id = %s", (actor.session_id,)).fetchone()
             assert session is not None  # `lock_agent` holds the row
             feed["muted"] = session["muted"]
+        # The lease can lapse during the wait for the shared locks or the reads above.
+        require_live(db, actor)
         return feed
 
 
@@ -151,8 +159,67 @@ def mark_delivered(db: Connection[dict[str, Any]], actor: Actor, request: Receip
         }
 
 
+#: Materialized CTE matching `snapshots()`, evaluated once per distinct `page.receipt_message_id` against a single
+#: `instant.now` cutoff so history and SSE frames share one consistent receipt projection in the same MVCC snapshot.
+RECEIPT_MAP_CTE_SQL: LiteralString = """
+    receipt_map AS MATERIALIZED (
+        SELECT r.message_id,
+               jsonb_agg(
+                   jsonb_build_object(
+                       'message_id', r.message_id,
+                       'session_id', r.session_id,
+                       'stored_at', r.stored_at,
+                       'handed_at', r.handed_at,
+                       'acknowledged_at', r.acknowledged_at,
+                       'replying_message_id', r.replying_message_id,
+                       'uncertainty_reason', r.uncertainty_reason,
+                       'title', s.title,
+                       'harness', p.harness,
+                       'host', p.host,
+                       'native_session_id', s.native_session_id,
+                       'delivery', CASE WHEN a.id IS NOT NULL THEN jsonb_build_object(
+                           'attempt', a.ordinal,
+                           'outcome', CASE WHEN a.outcome IS NOT NULL THEN a.outcome
+                                           WHEN a.lapsed THEN 'uncertain' ELSE 'claimed' END,
+                           'reason', CASE WHEN a.outcome IS NULL AND a.lapsed THEN 'claim_expired' ELSE a.reason END
+                       ) END
+                   ) ORDER BY r.session_id
+               ) AS receipts
+        FROM (SELECT DISTINCT receipt_message_id FROM page WHERE receipt_message_id IS NOT NULL) ids
+        CROSS JOIN instant
+        JOIN agent_chat.recipients r ON r.message_id = ids.receipt_message_id
+        JOIN agent_chat.messages rm ON rm.id = r.message_id
+        JOIN agent_chat.sessions s ON s.id = r.session_id
+        JOIN agent_chat.principals p ON p.id = s.principal_id
+        LEFT JOIN LATERAL (
+            SELECT d.id, d.ordinal, d.outcome, d.reason,
+                   d.expires_at <= instant.now OR i.ended_at IS NOT NULL AS lapsed
+            FROM agent_chat.delivery_attempts d JOIN agent_chat.instances i ON i.id = d.instance_id
+            WHERE d.batch_id = r.delivery_batch_id ORDER BY d.ordinal DESC LIMIT 1
+        ) a ON true
+        WHERE rm.expires_at > instant.now AND rm.body IS NOT NULL
+        GROUP BY r.message_id
+    )
+"""
+
+_SNAPSHOT_UUID_FIELDS = ("message_id", "session_id", "replying_message_id")
+_SNAPSHOT_TIME_FIELDS = ("stored_at", "handed_at", "acknowledged_at")
+
+
+def hydrate_snapshot(raw: dict[str, Any]) -> dict[str, Any]:
+    """Convert JSONB string fields from `RECEIPT_MAP_CTE_SQL` back to the Python types `snapshots()` returns."""
+    row = dict(raw)
+    for key in _SNAPSHOT_UUID_FIELDS:
+        if row[key] is not None:
+            row[key] = UUID(row[key])
+    for key in _SNAPSHOT_TIME_FIELDS:
+        if row[key] is not None:
+            row[key] = datetime.fromisoformat(row[key])
+    return row
+
+
 def snapshots(db: Connection[dict[str, Any]], messages: list[UUID]) -> dict[UUID, list[dict[str, Any]]]:
-    # Callers supply only authorized message IDs while holding the read/write clock.
+    # Callers supply only authorized message IDs.
     # An unsettled claim whose reservation expired or whose instance ended is shown as the outcome
     # `deliveries.reconcile` will persist, so a dead adapter never leaves a receipt `claimed`.
     rows = db.execute(

@@ -136,7 +136,7 @@ def participants(
         else "s.id"
     )
     with db.transaction():
-        authorize_room(db, actor, room, read=True)
+        access = authorize_room(db, actor, room, read=True)
         # `ref` and `recent_refs` read messages of this room only, under the rule `feed.history` applies: unredacted
         # and unexpired, with no per-recipient filter. A reader of the room learns nothing here that history does
         # not already show. Each subquery scopes the room once, through the table it reaches first.
@@ -288,6 +288,8 @@ def participants(
             page = [{name: row[name] for name in names} for row in page]
         # The mark is a room fact: it does not depend on the page, the `online` filter or the holder's lease.
         live = roles.current_all(db, room)
+        # Credential expiry can pass during the wait for the authorization locks or the reads above.
+        require_current(db, actor, access)
         return {
             "participants": page,
             "next_session_id": next_session,

@@ -2,10 +2,11 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import { PassThrough } from "node:stream"
-import { createLifecycle } from "../lib/lifecycle.js"
+import { createLifecycle, sinceReader } from "../lib/lifecycle.js"
 import { startWorker } from "../lib/worker.js"
 import { CHAT_PREFIX, MAX_CONTEXT_BYTES, NOTICE_BOUND } from "../lib/channel.js"
 import { renderNotice } from "../lib/notice.js"
+import { withHostClocks } from "../../shared/notice-suite.mjs"
 
 const config = {
   chatEnabled: true,
@@ -287,7 +288,7 @@ test("a reservation that expires before the native delivery settles uncertain", 
 
 test("a status round trip that consumes the reservation settles uncertain", async () => {
   const bus = fakeBus()
-  let clock = 1000
+  let clock = 1000.5 // not a whole second: a reservation clock in whole seconds keeps back a second more
   const worker = fakeWorker({
     answer: op => {
       if (op === "pending") return { messages: [message.id] }
@@ -297,8 +298,9 @@ test("a status round trip that consumes the reservation settles uncertain", asyn
     },
   })
   const delivery = fakeDelivery()
+  // The reservation counts on `since` and `mono`, not on the wall clock: all three move together here.
   const lifecycle = createLifecycle(bus, delivery, config,
-    { ...timers, startProcess: () => worker, now: () => clock })
+    { ...timers, startProcess: () => worker, now: () => clock, since: () => clock, mono: () => clock })
   bus.fire("session_start", { nativeSessionId: "native-1" })
   await flush()
   bus.fire("input", { source: "local" })
@@ -306,6 +308,129 @@ test("a status round trip that consumes the reservation settles uncertain", asyn
   assert.equal(delivery.calls.deliver.length, 0)
   assert.deepEqual(worker.requests.find(row => row.op === "settle").fields.result,
     { outcome: "uncertain", reason: "transport_ambiguous" })
+})
+
+// A reservation counts on `since`, the clock that a suspend does not stop, and on nothing else: `mono` only checks that `since` runs,
+// and the wall clock (`now`) counts nothing of it. `time` holds the three, and `time.reads` counts the readings of `since`: the first
+// is the baseline and each later one is a look at the budget, and `read` runs at each. `during` moves the clocks inside a worker
+// request. `given` holds what the lifecycle passed to the delivery beside the batch. `options` replaces any option of the lifecycle.
+async function reservedPoll({ reservation = 20_000, since = 60_000.5, during = {}, read, options = {} } = {}) {
+  const bus = fakeBus()
+  const time = { wall: 1000, since, mono: 5000, reads: 0 }
+  const worker = fakeWorker({
+    answer: op => {
+      if (op === "pending") return { messages: [message.id] }
+      if (op === "claim") { during.claim?.(time); return { dispatch: true, attempt_id: attempt, reservation_ms: reservation, messages: [message] } }
+      if (op === "status") { during.status?.(time); return { muted: false } }
+      return {}
+    },
+  })
+  const delivery = fakeDelivery()
+  const given = []
+  const { deliver } = delivery
+  delivery.deliver = (batch, deadline, left) => { given.push({ deadline, left }); return deliver(batch, deadline) }
+  const lifecycle = createLifecycle(bus, delivery, config, {
+    ...timers, startProcess: () => worker, now: () => time.wall, mono: () => time.mono,
+    since: () => { time.reads += 1; read?.(time); return time.since },
+    ...options,
+  })
+  bus.fire("session_start", { nativeSessionId: "native-1" })
+  await flush()
+  bus.fire("input", { source: "local" })
+  await lifecycle.poll()
+  return { given, time, settled: worker.requests.find(row => row.op === "settle").fields.result }
+}
+
+const EXPIRED = { outcome: "uncertain", reason: "transport_ambiguous" }
+// The host sleeps: the wall clock and `since` count it and the monotonic clock does not. A pause is time that every clock counts.
+const suspend = (time, ms) => { time.wall += ms; time.since += ms }
+const pause = (time, ms) => { suspend(time, ms); time.mono += ms }
+
+test("a poll that nothing disturbs looks at the budget twice and hands the delivery the clock it counted on", async () => {
+  const run = await reservedPoll()
+  assert.equal(run.time.reads, 3, "the baseline, then before the status request and after it")
+  assert.deepEqual(run.settled, { outcome: "handed", reason: null })
+  assert.equal(run.given[0].deadline, 1000 + 20_000, "the end of the reservation on the wall clock, for the replay guard")
+  pause(run.time, 5_000)
+  assert.equal(run.given[0].left(), 20_000 - 5_000 - 10, "the delivery reads the same clock, from the same start")
+})
+
+// A suspend of 35 s, which the monotonic clock does not count, before each look in turn.
+for (let look = 1; look <= 2; look += 1) {
+  test(`a suspend of 35 s before look ${look} at the budget hands nothing to the delivery`, async () => {
+    const run = await reservedPoll({ read: time => { if (time.reads === look + 1) suspend(time, 35_000) } })
+    assert.deepEqual(run.given, [])
+    assert.deepEqual(run.settled, EXPIRED)
+  })
+}
+
+test("a suspend during the claim request counts: the baseline is read before the claim is sent", async () => {
+  const run = await reservedPoll({ during: { claim: time => suspend(time, 35_000) } })
+  assert.deepEqual(run.given, [])
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+for (const step of [-35_000, 35_000]) {
+  test(`a wall clock stepped ${step < 0 ? "back" : "forward"} 35 s changes nothing: the delivery gets the notice`, async () => {
+    const run = await reservedPoll({ reservation: 3_000, during: { status: time => { pause(time, 1_000); time.wall += step } } })
+    assert.equal(run.given.length, 1)
+    assert.equal(run.given[0].left(), 3_000 - 1_000 - 10, "what the reservation clock leaves")
+    assert.deepEqual(run.settled, { outcome: "handed", reason: null })
+  })
+}
+
+test("a wall clock stepped back does not give time back: a reservation that the reservation clock shows as spent hands nothing over", async () => {
+  const run = await reservedPoll({ during: { status: time => { pause(time, 21_000); time.wall -= 35_000 } } })
+  assert.deepEqual(run.given, [])
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+test("a reservation clock that stands while the monotonic clock runs on is stuck: nothing is handed over", async () => {
+  const run = await reservedPoll({ during: { status: time => { time.mono += 2_000 } } })
+  assert.deepEqual(run.given, [])
+  assert.deepEqual(run.settled, EXPIRED)
+})
+
+test("the reservation clock is the uptime in milliseconds, and on macOS the high-resolution clock", async () => {
+  await withHostClocks({ uptime: 4321.5, hrtime: 7 }, () => {
+    for (const platform of ["linux", "win32"]) assert.equal(sinceReader(platform)(), 4_321_500, platform)
+    assert.equal(sinceReader("darwin")(), 7_000)
+  })
+})
+
+test("by default a lifecycle counts a reservation on that clock: a suspend that only it shows hands nothing over", async () => {
+  const host = { uptime: 987.5, hrtime: 987.5 }
+  await withHostClocks(host, async () => {
+    const run = await reservedPoll({ options: { since: undefined }, during: { status: () => { host.uptime += 35; host.hrtime += 35 } } })
+    assert.deepEqual(run.given, [])
+    assert.deepEqual(run.settled, EXPIRED)
+  })
+})
+
+test("by default a lifecycle checks the reservation clock against performance.now: one that stands while it runs on is stuck", async () => {
+  const host = { uptime: 987.5, hrtime: 987.5, performance: 5_000 }
+  await withHostClocks(host, async () => {
+    const run = await reservedPoll({ options: { since: undefined, mono: undefined }, during: { status: () => { host.performance += 2_000 } } })
+    assert.deepEqual(run.given, [])
+    assert.deepEqual(run.settled, EXPIRED)
+  })
+})
+
+// The count starts at each claim: time that passed before the claim, here before the first poll, is no part of its reservation.
+test("a reservation is counted from its own claim, not from the making of the lifecycle", async () => {
+  const bus = fakeBus()
+  let clock = 1000.5 // not a whole second: a reservation clock in whole seconds keeps back a second more
+  const worker = fakeWorker({ answer: op => deliveryAnswer(op) })
+  const delivery = fakeDelivery()
+  const lifecycle = createLifecycle(bus, delivery, config,
+    { ...timers, startProcess: () => worker, now: () => clock, since: () => clock, mono: () => clock })
+  bus.fire("session_start", { nativeSessionId: "native-1" })
+  await flush()
+  clock += 60_000 // three times the reservation
+  bus.fire("input", { source: "local" })
+  await lifecycle.poll()
+  assert.equal(delivery.calls.deliver.length, 1)
+  assert.deepEqual(worker.requests.find(row => row.op === "settle").fields.result, { outcome: "handed", reason: null })
 })
 
 test("a busy native state skips the claim", async () => {

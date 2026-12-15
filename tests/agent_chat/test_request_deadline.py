@@ -1,4 +1,7 @@
-"""Issue #177: a claim never commits after the client has given the request up as uncertain.
+"""Issue #177: a claim whose admission ends past its deadline records no attempt.
+
+The accepted limit is an admission inside the deadline whose commit, response and transit outlast the margin; these
+tests add no delay after the check or before the stamp, so they do not exercise it.
 
 These tests run under the production limits: none requests `expiry_margin`, so the service child keeps the lock
 and statement limits of `agent_chat.storage.connect`. A test transaction holds a lock that the request waits on
@@ -21,9 +24,9 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 
-from agent_chat import deliveries, storage
+from agent_chat import deliveries, events, storage
 from agent_chat.auth import authenticate
-from agent_chat.models import DELIVERY_MAX_AGE_SECONDS, ChatError, DeliveryClaim
+from agent_chat.models import DELIVERY_MAX_AGE_SECONDS, ChatError, DeliveryClaim, DeliveryResult
 from agent_chat.storage import connect
 
 #: The CLI's per-socket-step timeout (`agent_chat/client.py`).
@@ -34,9 +37,16 @@ SERVER_BUDGET = 2.25
 #: Seconds from the deadline beyond which a release has a fixed outcome: granted before, refused after.
 FIXED_SIDE = 0.7
 
-#: Seconds charged per round trip in the backlog test: a clean full batch (48 round trips) fits the deadline, the
-#: same batch with 20 expiry receipts first does not.
-BACKLOG_ROUND_TRIP = 0.04
+#: Seconds charged per round trip in the backlog test: a clean full batch makes 26 round trips before its
+#: deadline check (28 total, whether from 1 room or 16) and 26 * 0.085 = 2.210 s fits the 2.25 s deadline; a
+#: backlog of 20 expiry receipts adds one round trip (27 * 0.085 = 2.295 s) and misses it.
+BACKLOG_ROUND_TRIP = 0.085
+
+#: Round trips of an uncontended claim of a full batch of 16 messages, the same from one room and from sixteen
+#: (issue #185). Its statements are batched across messages and rooms; a change that makes it grow with either fails.
+CLEAN_FULL_BATCH_ROUND_TRIPS = 28
+#: Round trips of the settlement of that batch as handed, with one sender receipt per message.
+SETTLED_FULL_BATCH_ROUND_TRIPS = 28
 
 CLOCK = "agent_chat.event_clock WHERE singleton FOR UPDATE"
 
@@ -207,7 +217,7 @@ def test_claim_held_past_the_deadline_commits_nothing(process_api, credentials, 
     [SERVER_BUDGET - 1.0, SERVER_BUDGET - 0.05, SERVER_BUDGET + 0.05, 2.98, 3.2],
     ids=lambda offset: f"release_{offset:.2f}s",
 )
-def test_claim_lock_release_sweep_never_leaves_an_attempt_the_client_saw_as_uncertain(
+def test_claim_lock_release_sweep_leaves_no_attempt_the_client_saw_as_uncertain(
     process_api, credentials, target, send, db, database, lock_wait, offset
 ):
     token, binding = target
@@ -373,10 +383,8 @@ def test_the_deadline_falls_at_the_pinned_budget(database, monkeypatch, elapsed,
 
 
 def full_batch(process_api, credentials, target, db, rooms=1):
-    """Sixteen questions to `target`, spread over `rooms` rooms (the first is the credentials' room), offered at once.
-
-    A claim authorizes each room of its batch separately, so a batch across more rooms costs more round trips.
-    """
+    """Sixteen questions to `target`, spread over `rooms` rooms (the first is the credentials' room),
+    offered at once."""
     token, binding = target
     spread = [credentials.room]
     operator = db.execute(
@@ -431,12 +439,13 @@ def test_the_deadline_adds_no_round_trip_to_a_full_batch_claim(
 def test_a_claim_refused_at_its_deadline_keeps_its_expiry_work_and_the_next_claim_is_granted(
     process_api, credentials, target, send, db, database, monkeypatch
 ):
-    """A backlog of 20 undelivered items past the age limit makes the claim expire them first, one receipt each.
+    """A backlog of 20 undelivered items past the age limit makes the claim expire them first.
 
-    Both claims pay the same cost per round trip, chosen so that the clean batch (48 round trips, 1.92 s) fits the
-    2.25 s deadline and the backlog's 20 receipts push only the first claim past it. The first admission is refused
-    and records no attempt, but the expiry commits: it is true whenever it commits. The next claim of the same batch
-    has no backlog left, so clearing it is what lets that claim fit.
+    Both claims pay 0.085 s per round trip: the clean batch (26 round trips before its deadline check, 2.210 s) fits
+    the 2.25 s deadline, and the backlog's batched receipt insert adds one round trip (27 * 0.085 = 2.295 s) that
+    pushes only the first claim past it. The first admission is refused and records no attempt, but the expiry commits:
+    it is true whenever it commits. The next claim of the same batch has no backlog left, so clearing it is what lets
+    that claim fit.
     """
     token, binding = target
     for _ in range(20):
@@ -503,7 +512,7 @@ def test_a_late_claim_runs_one_expiry_pass_and_keeps_it(
         connect(database) as bounded,
         monkeypatch.context() as patched,
     ):
-        clock, _ = charged(patched, bounded, 0.05)
+        clock, _ = charged(patched, bounded, 0.10)
         with bounded.request_deadline(clock()), pytest.raises(ChatError) as refused:
             deliveries.claim(bounded, authenticate(bounded, token), uuid4(), request)
     assert refused.value.code == "DATABASE_UNAVAILABLE"
@@ -512,3 +521,89 @@ def test_a_late_claim_runs_one_expiry_pass_and_keeps_it(
         "SELECT count(*) AS n FROM agent_chat.recipients WHERE uncertainty_reason = 'expired_undelivered'"
     ).fetchone()["n"]
     assert expired == 100
+
+
+def receipt_events(db, after):
+    return [
+        (row["position"], row["room_id"], row["message_id"], row["session_id"])
+        for row in db.execute(
+            "SELECT position, room_id, message_id, session_id FROM agent_chat.events "
+            "WHERE kind = 'receipt' AND position > %s ORDER BY position",
+            (after,),
+        ).fetchall()
+    ]
+
+
+def clock_position(db):
+    return db.execute("SELECT position FROM agent_chat.event_clock").fetchone()["position"]
+
+
+@pytest.mark.parametrize("rooms", [1, 16])
+def test_a_full_batch_claim_makes_the_same_round_trips_from_one_room_and_from_sixteen(
+    process_api, credentials, target, db, database, monkeypatch, rooms
+):
+    token, request = full_batch(process_api, credentials, target, db, rooms=rooms)
+    before = clock_position(db)
+    with connect(database) as bounded, monkeypatch.context() as patched:
+        _, trips = charged(patched, bounded, 0)
+        granted = deliveries.claim(bounded, authenticate(bounded, token), uuid4(), request)
+    assert len(trips) == CLEAN_FULL_BATCH_ROUND_TRIPS, len(trips)
+    assert len(granted["messages"]) == 16
+    assert {message["id"] for message in granted["messages"]} == set(request.messages)
+    session = target[1]["session_id"]
+    # One receipt event per message, in message order, at contiguous positions.
+    assert receipt_events(db, before) == [
+        (before + number, UUID(str(message["room_id"])), message["id"], UUID(session))
+        for number, message in enumerate(granted["messages"], 1)
+    ]
+    assert clock_position(db) == before + 16
+
+
+def test_settling_and_expiring_a_full_batch_append_their_events_and_receipts_in_one_statement(
+    process_api, credentials, target, register, send, db, database, monkeypatch
+):
+    token, binding = target
+    sender_token, _ = register(process_api, credentials, "sender")
+    for _ in range(16):
+        send(
+            process_api,
+            credentials,
+            "synthetic coordination",
+            token=sender_token,
+            kind="question",
+            recipients=[binding["session_id"]],
+        )
+    request = DeliveryClaim(messages=tuple(UUID(message) for message in offered(process_api, token)))
+    assert len(request.messages) == 16
+    with connect(database) as bounded:
+        granted = deliveries.claim(bounded, authenticate(bounded, token), uuid4(), request)
+    before = clock_position(db)
+    with connect(database) as bounded, monkeypatch.context() as patched:
+        _, trips = charged(patched, bounded, 0)
+        deliveries.result(
+            bounded, authenticate(bounded, token), granted["attempt"]["id"], DeliveryResult(outcome="handed")
+        )
+    assert len(trips) == SETTLED_FULL_BATCH_ROUND_TRIPS, len(trips)
+    recorded = receipt_events(db, before)
+    assert [event[0] for event in recorded] == list(range(before + 1, before + 17))
+    assert {event[2] for event in recorded} == set(request.messages)
+    assert clock_position(db) == before + 16
+    handed = db.execute("SELECT count(*) AS n FROM agent_chat.sender_receipts WHERE state = 'handed'").fetchone()
+    assert handed["n"] == 16
+    # An expiry sweep of 20 entries is one statement for the entries and one for their events.
+    for _ in range(20):
+        send(process_api, credentials, "synthetic coordination", kind="question", recipients=[binding["session_id"]])
+    db.execute(
+        "UPDATE agent_chat.recipients SET stored_at = stored_at - make_interval(secs => %s) "
+        "WHERE session_id = %s AND handed_at IS NULL",
+        (DELIVERY_MAX_AGE_SECONDS + 60, binding["session_id"]),
+    )
+    before = clock_position(db)
+    with connect(database) as bounded, bounded.transaction():
+        events.lock(bounded)
+        with monkeypatch.context() as patched:
+            _, trips = charged(patched, bounded, 0)
+            assert deliveries.expire_undelivered(bounded) == 20
+    assert len(trips) == 2, len(trips)
+    assert [event[0] for event in receipt_events(db, before)] == list(range(before + 1, before + 21))
+    assert clock_position(db) == before + 20

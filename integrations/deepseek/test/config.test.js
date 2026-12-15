@@ -1,144 +1,58 @@
+// The loader tests that every package shares are in integrations/shared/config-suite.mjs, which runs them
+// against this package's lib/config.js. DeepSeek takes no key of its own.
 import test from "node:test"
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
-import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, fstatSync, mkdtempSync, openSync, closeSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { loadConfig } from "../lib/config.js"
+import { readerFor } from "../lib/config-core.js"
+import { runConfigSuite } from "../../shared/config-suite.mjs"
 
-const base = {
-  chatEnabled: true,
-  directory: "/tmp/agent-chat-state",
-  serverOrigin: "https://chat.example",
-  hostToken: "synthetic-host-token",
-  python: "/usr/bin/python3",
-}
+runConfigSuite("deepseek", {
+  loadConfig,
+  env: "AGENT_CHAT_DEEPSEEK_CONFIG",
+  url: new URL("../lib/config.js", import.meta.url),
+  optional: ["noticeBodies", "toolRoute"],
+})
 
-function fixture(value, mode = 0o600, text) {
+// The core is byte-identical in every package that ships it, so its own contract is tested once, here.
+test("deepseek: readerFor takes only the shared optional keys and lets no own key replace a required or shared one", () => {
+  assert.equal(typeof readerFor(["noticeBodies", "toolRoute"]), "function")
+  assert.equal(typeof readerFor([], { delivery: value => typeof value === "boolean" }), "function")
+  for (const shared of [["delivery"], ["toolroute"], ["chatEnabled"], ["noticeBodies", "appServer"]]) {
+    assert.throws(() => readerFor(shared), TypeError, JSON.stringify(shared))
+  }
+  for (const key of ["chatEnabled", "directory", "serverOrigin", "hostToken", "python", "noticeBodies", "toolRoute"]) {
+    assert.throws(() => readerFor([], { [key]: () => true }), TypeError, key)
+  }
+  assert.throws(() => readerFor([], { delivery: true }), TypeError)
+})
+
+test("deepseek: a reader's locate hook must return the file to open; anything else, or a throw, keeps chat off", () => {
+  const record = {
+    chatEnabled: true,
+    directory: "/tmp/agent-chat-state",
+    serverOrigin: "https://chat.example",
+    hostToken: "synthetic-host-token",
+    python: "/usr/bin/python3",
+  }
   const dir = mkdtempSync(join(tmpdir(), "agent-chat-config-"))
   const file = join(dir, "chat.json")
-  writeFileSync(file, text ?? JSON.stringify(value))
-  chmodSync(file, mode)
-  return { dir, file }
-}
-
-function withConfig(value, mode = 0o600) {
-  const { dir, file } = fixture(value, mode)
-  try { return loadConfig({ AGENT_CHAT_DEEPSEEK_CONFIG: file }) }
-  finally { rmSync(dir, { recursive: true, force: true }) }
-}
-
-test("a private complete record is accepted", () => {
-  assert.deepEqual(withConfig(base), base)
-})
-
-test("the optional noticeBodies flag is accepted as a boolean only", () => {
-  assert.equal(withConfig({ ...base, noticeBodies: true }).noticeBodies, true)
-  assert.equal(withConfig({ ...base, noticeBodies: false }).noticeBodies, false)
-  assert.equal(withConfig({ ...base, noticeBodies: "yes" }), null)
-})
-
-test("a group- or world-readable record is refused", () => {
-  assert.equal(withConfig(base, 0o640), null)
-  assert.equal(withConfig(base, 0o604), null)
-  assert.equal(withConfig(base, 0o644), null)
-})
-
-test("a record with an unknown key is refused", () => {
-  assert.equal(withConfig({ ...base, extra: true }), null)
-  // The Pi package's selector is not a key of this one.
-  assert.equal(withConfig({ ...base, harness: "deepseek" }), null)
-})
-
-test("a relative interpreter, directory or config path is refused", () => {
-  assert.equal(withConfig({ ...base, python: "python3" }), null)
-  assert.equal(withConfig({ ...base, directory: "state" }), null)
-  const { dir, file } = fixture(base)
-  try { assert.equal(loadConfig({ AGENT_CHAT_DEEPSEEK_CONFIG: file.replace(dir, ".") }), null) }
-  finally { rmSync(dir, { recursive: true, force: true }) }
-})
-
-test("chat must be enabled explicitly", () => {
-  assert.equal(withConfig({ ...base, chatEnabled: false }), null)
-  assert.equal(withConfig({ ...base, chatEnabled: "true" }), null)
-})
-
-test("a delegated child and a missing variable stay off", () => {
-  const { dir, file } = fixture(base)
   try {
-    assert.equal(loadConfig({ AGENT_CHAT_DEEPSEEK_CONFIG: file, AGENT_CHAT_DELEGATED_CHILD: "1" }), null)
-    assert.equal(loadConfig({}), null)
-  } finally { rmSync(dir, { recursive: true, force: true }) }
-})
-
-test("a symlinked record is refused", () => {
-  const { dir, file } = fixture(base)
-  const link = join(dir, "link.json")
-  try {
-    symlinkSync(file, link)
-    assert.equal(loadConfig({ AGENT_CHAT_DEEPSEEK_CONFIG: link }), null)
-  } finally { rmSync(dir, { recursive: true, force: true }) }
-})
-
-test("a directory or malformed record is refused", () => {
-  const { dir } = fixture(base)
-  try {
-    assert.equal(loadConfig({ AGENT_CHAT_DEEPSEEK_CONFIG: dir }), null)
-    const malformed = fixture(undefined, 0o600, "{not json")
-    try { assert.equal(loadConfig({ AGENT_CHAT_DEEPSEEK_CONFIG: malformed.file }), null) }
-    finally { rmSync(malformed.dir, { recursive: true, force: true }) }
-  } finally { rmSync(dir, { recursive: true, force: true }) }
-})
-
-test("a record larger than 16 KiB is refused before it can be used", () => {
-  const oversized = { ...base, serverOrigin: `https://chat.example/${"a".repeat(17 * 1024)}` }
-  const { dir, file } = fixture(oversized)
-  try {
-    assert.ok(Buffer.byteLength(JSON.stringify(oversized), "utf8") > 16 * 1024)
-    assert.equal(loadConfig({ AGENT_CHAT_DEEPSEEK_CONFIG: file }), null)
-  } finally { rmSync(dir, { recursive: true, force: true }) }
-})
-
-test("a FIFO is refused without blocking the harness", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agent-chat-config-"))
-  const fifo = join(dir, "chat.json")
-  try {
-    execFileSync("mkfifo", [fifo])
-    const started = Date.now()
-    assert.equal(loadConfig({ AGENT_CHAT_DEEPSEEK_CONFIG: fifo }), null)
-    assert.ok(Date.now() - started < 1000)
-  } finally { rmSync(dir, { recursive: true, force: true }) }
-})
-
-// Issue #131: the tool route is one optional key with a closed enum. Absent means "cli".
-test("toolRoute is optional and takes exactly cli, mcp or mcp-with-cli-fallback", () => {
-  assert.equal(withConfig(base).toolRoute, undefined)
-  for (const toolRoute of ["cli", "mcp", "mcp-with-cli-fallback"]) {
-    assert.deepEqual(withConfig({ ...base, toolRoute }), { ...base, toolRoute })
-  }
-})
-
-test("any other toolRoute keeps chat off and logs nothing", () => {
-  const writes = []
-  const saved = { error: console.error, warn: console.warn, log: console.log, stderr: process.stderr.write, stdout: process.stdout.write }
-  try {
-    console.error = console.warn = console.log = (...args) => { writes.push(args) }
-    for (const toolRoute of ["MCP", "CLI", "Mcp", "", "http", "mcp-with-fallback", " mcp", null, 1, 0, true, false, ["mcp"], {}]) {
-      process.stderr.write = process.stdout.write = chunk => { writes.push(chunk); return true }
-      const loaded = withConfig({ ...base, toolRoute })
-      process.stderr.write = saved.stderr
-      process.stdout.write = saved.stdout
-      assert.equal(loaded, null, JSON.stringify(toolRoute))
+    writeFileSync(file, JSON.stringify(record))
+    chmodSync(file, 0o600)
+    const descriptor = openSync(file, "r")
+    const { dev, ino } = fstatSync(descriptor)
+    closeSync(descriptor)
+    const read = readerFor([])
+    assert.deepEqual(read(file), record, "control: no hook")
+    assert.deepEqual(read(file, () => ({ path: file, dev, ino })), record, "control: the hook names the file")
+    assert.deepEqual(read(join(dir, "named.json"), () => ({ path: file, dev, ino })), record, "the hook's path")
+    assert.equal(read(file, () => ({ path: file, dev, ino: ino + 1 })), null, "another identity")
+    for (const located of [null, undefined, false, 0, "", file, {}, { path: 1, dev, ino }, { dev, ino }]) {
+      assert.equal(read(file, () => located), null, JSON.stringify(located) ?? String(located))
     }
-  } finally {
-    Object.assign(console, { error: saved.error, warn: saved.warn, log: saved.log })
-    process.stderr.write = saved.stderr
-    process.stdout.write = saved.stdout
-  }
-  assert.deepEqual(writes, [])
-})
-
-test("a valid toolRoute does not open the key set: an unknown sibling key still keeps chat off", () => {
-  assert.equal(withConfig({ ...base, toolRoute: "mcp", toolRouteFallback: "cli" }), null)
-  assert.equal(withConfig({ ...base, toolRoute: "cli", mcpServer: "agent-chat" }), null)
+    assert.equal(read(file, () => { throw new Error("untrusted") }), null, "a throw")
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })

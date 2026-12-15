@@ -10,7 +10,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
 from . import deliveries, events
-from .auth import lock_actor, lock_agent, require_current
+from .auth import lock_actor, lock_agent, require_current, require_live
 from .models import (
     LEASE_SECONDS,
     MAX_LIVE_INSTANCES_PER_PRINCIPAL,
@@ -54,14 +54,16 @@ def _quota(db: Connection[dict[str, Any]], principal: UUID) -> None:
 def register(db: Connection[dict[str, Any]], actor: Actor, request: Registration) -> dict[str, Any]:
     if actor.session_id is not None or actor.instance_id is not None:
         raise ChatError("SESSION_FORBIDDEN")
+    if actor.browser_session_hash is not None or actor.credential_hash is None:
+        raise ChatError("UNAUTHENTICATED")
     try:
         with db.transaction():
             principal = db.execute(
                 """
                 SELECT host, harness FROM agent_chat.principals
-                WHERE id = %s AND kind = 'agent' AND NOT revoked FOR SHARE
+                WHERE id = %s AND kind = 'agent' AND credential_hash = %s AND NOT revoked FOR SHARE
             """,
-                (actor.principal_id,),
+                (actor.principal_id, actor.credential_hash),
             ).fetchone()
             if principal is None:
                 raise ChatError("UNAUTHENTICATED")
@@ -264,9 +266,8 @@ def end(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
 
 def status(db: Connection[dict[str, Any]], actor: Actor, *, delivery_enabled: bool = False) -> dict[str, Any]:
     with db.transaction():
-        events.read_clock(db)
-        lock_agent(db, actor)
-        allowed = visible(db, actor)
+        lock_agent(db, actor, read=True)
+        allowed = visible(db, actor, read=True)
         state = db.execute(
             """
             SELECT s.id AS session_id, s.label, s.title, s.muted, i.id AS instance_id,
@@ -297,6 +298,8 @@ def status(db: Connection[dict[str, Any]], actor: Actor, *, delivery_enabled: bo
             delivery_supported=delivery_enabled,
             wake_budget=deliveries.budget(db, actor.session_id) if delivery_enabled else None,
         )
+        # Fence against time-based lease expiry before the counts/budget queries ran while locks are still held.
+        require_live(db, actor)
         return state
 
 

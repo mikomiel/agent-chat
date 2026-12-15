@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hmac
+from collections.abc import Iterable
 from typing import Any, Literal
 from uuid import UUID
 
@@ -23,7 +25,7 @@ def authenticate(db: Connection[dict[str, Any]], token: str, *, registration: bo
         (digest, "agent" if registration else "operator"),
     ).fetchone()
     if principal is not None:
-        return Actor(principal["id"], None, None)
+        return Actor(principal["id"], None, None, credential_hash=digest)
     if not registration:
         instance = db.execute(
             """
@@ -43,27 +45,28 @@ def authenticate(db: Connection[dict[str, Any]], token: str, *, registration: bo
 def authenticate_producer(db: Connection[dict[str, Any]], token: str) -> ProducerActor:
     """Match only a live producer credential. `authenticate` never accepts one, so a producer token reaches
     no route except the one that calls this."""
+    digest = token_digest(token)
     principal = db.execute(
         """
         SELECT id, host, producer FROM agent_chat.principals
         WHERE credential_hash = %s AND kind = 'producer' AND NOT revoked
     """,
-        (token_digest(token),),
+        (digest,),
     ).fetchone()
     if principal is None:
         raise ChatError("UNAUTHENTICATED")
-    return ProducerActor(principal["id"], principal["host"], principal["producer"])
+    return ProducerActor(principal["id"], principal["host"], principal["producer"], digest)
 
 
 def lock_producer(db: Connection[dict[str, Any]], actor: ProducerActor, room: UUID) -> ProducerActor:
-    """Caller holds the event clock. Lock the live principal, then its grant to the room, and return the
-    identity those locked rows carry."""
+    """Caller holds a transaction. Lock the live principal still bearing the authenticated credential digest, then its
+    grant to the room, and return the identity those locked rows carry."""
     principal = db.execute(
         """
         SELECT host, producer FROM agent_chat.principals
-        WHERE id = %s AND kind = 'producer' AND NOT revoked FOR SHARE
+        WHERE id = %s AND kind = 'producer' AND credential_hash = %s AND NOT revoked FOR SHARE
     """,
-        (actor.principal_id,),
+        (actor.principal_id, actor.credential_hash),
     ).fetchone()
     if principal is None:
         raise ChatError("UNAUTHENTICATED")
@@ -73,16 +76,16 @@ def lock_producer(db: Connection[dict[str, Any]], actor: ProducerActor, room: UU
     ).fetchone()
     if allowed is None:
         raise ChatError("ROOM_FORBIDDEN")
-    return ProducerActor(actor.principal_id, principal["host"], principal["producer"])
+    return ProducerActor(actor.principal_id, principal["host"], principal["producer"], actor.credential_hash)
 
 
 def lock_actor(
     db: Connection[dict[str, Any]], actor: Actor, *, allow_closed: bool = False,
-    exclusive_session: bool = False, read: bool = False,
+    exclusive_session: bool = False, read: bool = False, shared_instance: bool = False,
 ) -> Access:
     """Caller holds a transaction; lock principal, session, then instance in that order."""
     principal = db.execute(
-        "SELECT kind FROM agent_chat.principals WHERE id = %s AND NOT revoked FOR SHARE",
+        "SELECT kind, credential_hash FROM agent_chat.principals WHERE id = %s AND NOT revoked FOR SHARE",
         (actor.principal_id,),
     ).fetchone()
     if principal is None:
@@ -93,9 +96,9 @@ def lock_actor(
     if kind in ("operator", "viewer"):
         if actor.session_id is not None or actor.instance_id is not None:
             raise ChatError("SESSION_FORBIDDEN")
-        if kind == "viewer" and actor.browser_session_hash is None:
-            raise ChatError("UNAUTHENTICATED")
         if actor.browser_session_hash is not None:
+            if actor.credential_hash is not None:
+                raise ChatError("UNAUTHENTICATED")
             binding = db.execute(
                 """
                 SELECT token_hash FROM agent_chat.browser_sessions
@@ -106,23 +109,33 @@ def lock_actor(
             if binding is None:
                 raise ChatError("UNAUTHENTICATED")
             require_current(db, actor, kind)
+            return kind
+        if kind == "viewer":
+            raise ChatError("UNAUTHENTICATED")
+        if (
+            actor.credential_hash is None
+            or not hmac.compare_digest(principal["credential_hash"], actor.credential_hash)
+        ):
+            raise ChatError("UNAUTHENTICATED")
         return kind
-    if kind != "agent" or actor.browser_session_hash is not None:
+    if kind != "agent" or actor.browser_session_hash is not None or actor.credential_hash is not None:
         raise ChatError("SESSION_FORBIDDEN")
     session = db.execute(
         """
         SELECT id FROM agent_chat.sessions WHERE id = %s AND principal_id = %s
     """
-        + (" FOR UPDATE" if exclusive_session else " FOR SHARE"),
+        + (" FOR NO KEY UPDATE" if exclusive_session else " FOR SHARE"),
         (actor.session_id, actor.principal_id),
     ).fetchone()
     if session is None:
         raise ChatError("STALE_INSTANCE")
-    # Exclusive instance locking also serializes heartbeat/end without lock upgrades.
+    # Exclusive instance locking serializes instance writes (heartbeat/end/claims) without lock upgrades;
+    # read-only operations share the row so concurrent reads do not block one another while writes still wait.
     instance = db.execute(
         """
-        SELECT id FROM agent_chat.instances WHERE id = %s AND session_id = %s FOR UPDATE
-    """,
+        SELECT id FROM agent_chat.instances WHERE id = %s AND session_id = %s
+    """
+        + (" FOR SHARE" if (read or shared_instance) else " FOR UPDATE"),
         (actor.instance_id, actor.session_id),
     ).fetchone()
     if instance is None:
@@ -162,10 +175,39 @@ def require_live(db: Connection[dict[str, Any]], actor: Actor) -> None:
         raise ChatError("STALE_INSTANCE")
 
 
-def lock_agent(db: Connection[dict[str, Any]], actor: Actor, *, allow_closed: bool = False) -> None:
+def lock_agent(
+    db: Connection[dict[str, Any]], actor: Actor, *, allow_closed: bool = False, read: bool = False
+) -> None:
     """`lock_actor` for operations only an agent instance may perform."""
-    if lock_actor(db, actor, allow_closed=allow_closed) != "instance":
+    if lock_actor(db, actor, allow_closed=allow_closed, shared_instance=read) != "instance":
         raise ChatError("SESSION_FORBIDDEN")
+
+
+def _lock_room_grants(db: Connection[dict[str, Any]], actor: Actor, access: Access, rooms: list[UUID]) -> None:
+    """Lock the grants of `rooms`, then an instance's memberships of them, each in room order, and refuse unless all
+    exist. Grants come before memberships, as `rooms.visible` locks them. The expiry check precedes the refusal, so a
+    credential that lapsed during a lock wait is reported as lapsed."""
+    allowed = db.execute(
+        """
+        SELECT 1 FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = ANY(%s::uuid[])
+        ORDER BY room_id FOR SHARE
+    """,
+        (actor.principal_id, rooms),
+    ).fetchall()
+    joined = (
+        db.execute(
+            """
+            SELECT 1 FROM agent_chat.memberships WHERE session_id = %s AND room_id = ANY(%s::uuid[])
+            ORDER BY room_id FOR SHARE
+        """,
+            (actor.session_id, rooms),
+        ).fetchall()
+        if access == "instance"
+        else None
+    )
+    require_current(db, actor, access)
+    if len(allowed) != len(rooms) or (joined is not None and len(joined) != len(rooms)):
+        raise ChatError("ROOM_FORBIDDEN")
 
 
 def authorize_room(db: Connection[dict[str, Any]], actor: Actor, room: UUID, *, read: bool = False) -> Access:
@@ -174,25 +216,7 @@ def authorize_room(db: Connection[dict[str, Any]], actor: Actor, room: UUID, *, 
     Always derive access from locked rows, never from a caller-supplied operator shortcut.
     """
     access = lock_actor(db, actor, allow_closed=True, read=read)
-    allowed = db.execute(
-        """
-        SELECT 1 FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s FOR SHARE
-    """,
-        (actor.principal_id, room),
-    ).fetchone()
-    member = (
-        access in ("operator", "viewer")
-        or db.execute(
-            """
-        SELECT 1 FROM agent_chat.memberships WHERE session_id = %s AND room_id = %s FOR SHARE
-    """,
-            (actor.session_id, room),
-        ).fetchone()
-        is not None
-    )
-    require_current(db, actor, access)
-    if allowed is None or not member:
-        raise ChatError("ROOM_FORBIDDEN")
+    _lock_room_grants(db, actor, access, [room])
     return access
 
 
@@ -215,12 +239,40 @@ def member(db: Connection[dict[str, Any]], room: UUID, session: UUID) -> bool:
 
 
 def authorize_message_room(
-    db: Connection[dict[str, Any]], actor: Actor, room: UUID
+    db: Connection[dict[str, Any]], actor: Actor, room: UUID, *, read: bool = False
 ) -> Access:
     """`authorize_room` for a room learned from a message ID: a refusal reads as NOT_FOUND, never as existence."""
     try:
-        return authorize_room(db, actor, room)
+        return authorize_room(db, actor, room, read=read)
     except ChatError as error:
         if error.code == "ROOM_FORBIDDEN":
             raise ChatError("NOT_FOUND") from None
         raise
+
+
+def authorize_message_rooms(
+    db: Connection[dict[str, Any]], actor: Actor, rooms: Iterable[UUID], *, agent_locked: bool = False
+) -> Access:
+    """`authorize_message_room` for every room of a batch of messages, with one grant and one membership statement.
+
+    A refusal reads as NOT_FOUND. `agent_locked` says the caller already holds `lock_agent` in this transaction, so
+    the principal, session and instance rows are not locked again; it admits an instance only, never an operator or
+    a viewer, and its memberships and lease are still checked.
+    """
+    unique = sorted(set(rooms))
+    if agent_locked:
+        if actor.session_id is None or actor.instance_id is None:
+            raise ChatError("SESSION_FORBIDDEN")
+        access: Access = "instance"
+    else:
+        access = lock_actor(db, actor, allow_closed=True)
+    if not unique:
+        require_current(db, actor, access)
+        return access
+    try:
+        _lock_room_grants(db, actor, access, unique)
+    except ChatError as error:
+        if error.code == "ROOM_FORBIDDEN":
+            raise ChatError("NOT_FOUND") from None
+        raise
+    return access

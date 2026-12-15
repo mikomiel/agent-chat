@@ -432,15 +432,14 @@ def test_an_ended_instance_cannot_read_its_receipts(db, actors):
             call()
 
 
-def test_a_receipts_read_that_stalls_holds_the_instance_row_for_a_concurrent_pending(
+def test_a_receipts_read_that_stalls_allows_pending_and_holds_writes_on_the_instance_row(
     http_api, credentials, register, lock_wait, monkeypatch
 ):
-    """The server serializes one instance's requests on its row, receipts included, whoever still waits for them.
+    """Read-only operations of an instance share its row lock (`FOR SHARE`), while writes take `FOR UPDATE`.
 
-    A receipts read that stops after `lock_actor` keeps the row until its transaction ends, also when its client
-    has gone: the worker abandons a read at its 2 s deadline, and the server does not know. A `pending` of the same
-    instance parks behind it, answers once it ends, and ends with a coded outage only after the service's 3 s lock
-    limit. This is a residual of every client-side design; it is measured here, not removed.
+    A receipts read that stops after `lock_actor` does not block a concurrent `pending` read of the same instance,
+    while a concurrent write (`heartbeat`) still parks behind it on `agent_chat.instances`, answers once it ends,
+    and ends with a coded outage only after the service's 3 s lock limit.
     """
     port = http_api.args[0]
     token, _ = register(SimpleNamespace(request=http_api), credentials, "row-lock")
@@ -462,15 +461,26 @@ def test_a_receipts_read_that_stalls_holds_the_instance_row_for_a_concurrent_pen
         assert stall.entered.wait(5), "the read never reached its stall"
         client.close()
 
-    def ask(answers):
+    def beat(answers):
         started = monotonic()
-        answer = http_api("GET", "/v1/instance/deliveries/pending", token=token)
+        answer = http_api(
+            "POST",
+            "/v1/instance/heartbeat",
+            {"native_state": "idle", "stopped": False, "plan_mode": False},
+            token=token,
+        )
         answers.append((answer, started, monotonic()))
 
-    # The holder ends after 1 s: the pending parked behind an abandoned read answers, and only after it ended.
+    # A concurrent pending read shares the instance row and answers at once while the receipts read is stalled.
     abandon_a_read()
+    started = monotonic()
+    status, body = http_api("GET", "/v1/instance/deliveries/pending", token=token)
+    assert (status, body["messages"]) == (200, [])
+    assert monotonic() - started < 2
+
+    # A write (heartbeat) parks behind the abandoned read, answers once it ends, and only after it ended.
     answers = []
-    waiter = Thread(target=ask, args=(answers,))
+    waiter = Thread(target=beat, args=(answers,))
     waiter.start()
     lock_wait("agent_chat.instances")
     sleep(1)
@@ -479,13 +489,13 @@ def test_a_receipts_read_that_stalls_holds_the_instance_row_for_a_concurrent_pen
     waiter.join(8)
     assert len(answers) == 1
     (status, body), started, ended = answers[0]
-    assert (status, body["messages"]) == (200, [])
+    assert status == 200 and body["native_state"] == "idle"
     assert ended >= released and ended - started < 3
 
-    # The holder outlasts the lock limit: the pending ends with the database outage code, after about 3 s.
+    # The holder outlasts the lock limit: the write ends with the database outage code, after about 3 s.
     abandon_a_read()
     answers = []
-    waiter = Thread(target=ask, args=(answers,))
+    waiter = Thread(target=beat, args=(answers,))
     waiter.start()
     waiter.join(8)
     assert len(answers) == 1
@@ -494,9 +504,9 @@ def test_a_receipts_read_that_stalls_holds_the_instance_row_for_a_concurrent_pen
     assert 2.9 <= ended - started < 5
     stall.release.set()
 
-    # The abandoned read ends too, and the row is free again: the next pending answers.
+    # The abandoned read ends too, and the row is free again: the next write answers.
     answers = []
-    ask(answers)
+    beat(answers)
     assert answers[0][0][0] == 200
 
 
@@ -555,16 +565,15 @@ def test_a_real_worker_ends_a_held_receipts_read_on_the_cancel_signal_and_serves
             process.send_signal(signal.SIGUSR1)
             assert json.loads(process.stdout.readline()) == {"id": 3, "result": {"refused": "CLI_INTERRUPTED"}}
             assert monotonic() - started < 1.5  # the worker's own deadline is 2 s: the signal ended it
-            # The abandoned read still holds the instance row on the server, so a pending now waits for it. It ends as
-            # an outage that the worker tolerates and the receivers read as brief: no rejoin, and chat stays on.
+            # The abandoned receipts read still holds `instances FOR SHARE`, so a concurrent `pending` read answers
+            # immediately without waiting for the stalled receipts transaction to end.
             asked = monotonic()
             answer = ask(process, {"id": 4, "op": "pending"})
-            assert answer["result"]["refused"] in {"SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE"}
-            assert 2.5 < monotonic() - asked < 7
+            assert answer == {"id": 4, "result": {"messages": []}}
+            assert monotonic() - asked < 1.5
             assert process.poll() is None
-            # The server's transaction ends, and the same worker serves the next pending.
+            # The server's transaction ends cleanly too.
             stall.release.set()
-            assert ask(process, {"id": 5, "op": "pending"}) == {"id": 5, "result": {"messages": []}}
             assert process.stdin is not None
             process.stdin.close()
             process.wait(timeout=30)

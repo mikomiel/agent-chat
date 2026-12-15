@@ -172,6 +172,19 @@ def test_validation_ci_is_read_only_and_runs_the_declared_checks() -> None:
     assert "set -euo pipefail" in history["run"]
 
 
+def test_every_required_check_always_reports_on_a_pull_request() -> None:
+    # The policy accepts only `success` for a required check, so a job that a path filter or a condition skips
+    # would block every merge. Each required check is a job of ci.yml that runs on every pull request.
+    document = workflow("ci.yml")
+    pull_request = triggers(document)["pull_request"] or {}
+    assert not {"types", "paths", "paths-ignore", "branches", "branches-ignore"} & set(pull_request)
+    jobs = {job.get("name"): job for job in document["jobs"].values()}
+    for name in policy_module().REQUIRED_CHECKS:
+        job = jobs[name]
+        assert job.get("needs") is None, name
+        assert job.get("if") in (None, "github.event_name == 'pull_request'"), name
+
+
 def test_every_action_reference_is_sha_pinned() -> None:
     for path in sorted(WORKFLOWS.glob("*.yml")):
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -209,7 +222,7 @@ def test_merge_policy_admits_only_the_intended_ordinary_areas() -> None:
     policy = policy_module()
     assert policy.REPOSITORY == "mikomiel/agent-chat"
     assert policy.BASE_BRANCH == "main"
-    assert policy.REQUIRED_CHECKS == ("checks", "public-content", "dependency-review")
+    assert policy.REQUIRED_CHECKS == ("checks", "public-content", "dependency-review", "integrations")
     assert policy.GATE_CONTEXT == "review"
     assert policy.sensitive("README.md") is False
     assert policy.sensitive("CHANGELOG.md") is False

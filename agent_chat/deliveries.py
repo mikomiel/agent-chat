@@ -11,7 +11,7 @@ from psycopg.errors import DeadlockDetected, LockNotAvailable, QueryCanceled
 from psycopg.pq import TransactionStatus
 
 from . import events, receipts
-from .auth import authorize_message_room, lock_agent, require_live
+from .auth import authorize_message_rooms, lock_agent, require_live
 from .models import (
     BACKOFF_SECONDS,
     COUNTED_ATTEMPT_LIMIT,
@@ -90,7 +90,7 @@ def consultations(
 
 
 def budget(db: Connection[dict[str, Any]], session: UUID) -> dict[str, Any]:
-    """Caller holds the event clock; admissions are never refunded.
+    """Admissions are never refunded. Writers hold the exclusive event clock; read callers hold the instance lock.
 
     The top level is the allowance of threads that are not direct, unchanged for older readers; `direct` nests the
     separate allowance of direct 1:1 threads in the same shape.
@@ -127,13 +127,14 @@ def budget(db: Connection[dict[str, Any]], session: UUID) -> dict[str, Any]:
 def pending(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
     """Read candidates, not a reservation or receipt; never advance a history cursor."""
     with db.transaction():
-        events.read_clock(db)
-        lock_agent(db, actor)
+        lock_agent(db, actor, read=True)
         assert actor.session_id is not None
         response = {"session_id": actor.session_id, "instance_id": actor.instance_id, "messages": []}
         allowances = budget(db, actor.session_id)
         open_other, open_direct = allowances["remaining"] > 0, allowances["direct"]["remaining"] > 0
         if _blocked(db, actor) or not (open_other or open_direct):
+            # Lease expiry can pass during the budget or blocked checks; refuse a stale instance consistently.
+            require_live(db, actor)
             return response
         # A candidate whose allowance is spent is dropped before the limit, so it never starves the other class.
         # A retry batch is charged as a whole: to `direct` only when every member's thread is direct now.
@@ -209,14 +210,33 @@ def pending(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
             ids.append(row["message_id"])
             sizes[str(row["message_id"])] = row["body_bytes"]
         if ids:
-            # Lock selected grants; the lease, retention and age are rechecked after those waits.
-            if any(row["too_old"] for row in _targets(db, actor, tuple(ids))):
-                ids = []  # never split a batch; the next poll no longer selects the old item
+            # Lock selected grants; recheck lease, retention, eligibility and age after those waits.
+            # Without the event clock, a concurrent prune or revocation can remove a candidate between selection
+            # and authorization; drop the batch rather than surfacing NOT_FOUND or MESSAGE_EXPIRED on a poll.
+            try:
+                checked = _recipient_state(db, actor, _targets(db, actor, tuple(ids)))
+            except ChatError as error:
+                if error.code in ("NOT_FOUND", "MESSAGE_EXPIRED"):
+                    ids = []
+                else:
+                    raise
+            else:
+                if any(
+                    row["too_old"]
+                    or any(
+                        row[field] is not None
+                        for field in ("handed_at", "acknowledged_at", "replying_message_id", "uncertainty_reason")
+                    )
+                    for row in checked
+                ):
+                    ids = []  # never split a batch; the next poll no longer selects the old or settled item
         response["messages"] = ids
         if ids:
             # Read-only sizing for the adapter's packing; an empty answer carries nothing more.
             response["sizes"] = sizes
             response["retry"] = retry
+        # Fence against time-based lease expiry between authorization and candidate selection while locks are held.
+        require_live(db, actor)
         return response
 
 
@@ -231,8 +251,9 @@ def _blocked(db: Connection[dict[str, Any]], actor: Actor) -> bool:
 
 
 def _targets(db: Connection[dict[str, Any]], actor: Actor, ids: tuple[UUID, ...]) -> list[dict[str, Any]]:
-    # Resolve ownership before disclosing message existence. The clock excludes
-    # publication/pruning; grant locks then protect every selected room.
+    # Resolve ownership before disclosing message existence. Writers hold the exclusive event clock;
+    # clockless `pending` reads handle concurrent expiry or revocation at the caller. Every caller holds
+    # `lock_agent` in this transaction, which locks the shared or exclusive instance row it needs.
     rows = db.execute(
         """
         SELECT m.*, r.delivery_batch_id, r.handed_at, r.acknowledged_at, r.replying_message_id,
@@ -245,11 +266,11 @@ def _targets(db: Connection[dict[str, Any]], actor: Actor, ids: tuple[UUID, ...]
     ).fetchall()
     if len(rows) != len(ids):
         raise ChatError("NOT_FOUND")
-    # Each authorization rechecks the lease after its grant locks, which can block without changing any row.
-    for room in sorted({row["room_id"] for row in rows}):
-        authorize_message_room(db, actor, room)
+    # One statement locks the grants of every room and one the memberships, then the lease is rechecked: those
+    # locks can block without changing any row.
+    authorize_message_rooms(db, actor, {row["room_id"] for row in rows}, agent_locked=True)
     _require_retained(db, ids)
-    return _recipient_state(db, actor, rows)
+    return rows
 
 
 def _require_retained(db: Connection[dict[str, Any]], ids: tuple[UUID, ...]) -> None:
@@ -276,8 +297,17 @@ def _recipient_state(db: Connection[dict[str, Any]], actor: Actor, rows: list[di
         ).fetchall()
     }
     for row in rows:
-        row.update({key: value for key, value in fresh[row["id"]].items() if key != "message_id"})
+        current = fresh.get(row["id"])
+        if current is None:
+            raise ChatError("MESSAGE_EXPIRED")
+        row.update({key: value for key, value in current.items() if key != "message_id"})
     return rows
+
+
+def _append_receipts(db: Connection[dict[str, Any]], changed: list[dict[str, Any]]) -> None:
+    """One `receipt` event per changed recipient entry, in the order given, in one statement."""
+    items = [(row["room_id"], "receipt", row["message_id"], row["session_id"], None) for row in changed]
+    events.append_many(db, items)
 
 
 def _finish(
@@ -303,8 +333,7 @@ def _finish(
     """,
         (outcome, updated["completed_at"], outcome, reason, attempt["batch_id"]),
     ).fetchall()
-    for row in changed:
-        events.append(db, row["room_id"], "receipt", row["message_id"], row["session_id"])
+    _append_receipts(db, changed)
     if outcome == "handed":
         # RETURNING lists every retained member of the batch whatever the outcome; only a handoff is a receipt.
         receipts.record(db, "handed", [(row["message_id"], row["session_id"]) for row in changed])
@@ -357,8 +386,7 @@ def expire_undelivered(db: Connection[dict[str, Any]], limit: int = 100, session
     """,
         {"max_age": DELIVERY_MAX_AGE_SECONDS, "session": session, "limit": limit},
     ).fetchall()
-    for row in changed:
-        events.append(db, row["room_id"], "receipt", row["message_id"], row["session_id"])
+    _append_receipts(db, changed)
     return len(changed)
 
 
@@ -391,6 +419,7 @@ def _claim(
         (actor.session_id, key),
     ).fetchone()
     if previous is not None:
+        require_live(db, actor)
         if tuple(previous["message_ids"]) != request.messages:
             raise ChatError("IDEMPOTENCY_CONFLICT")
         if previous["instance_id"] != actor.instance_id:
@@ -468,6 +497,11 @@ def _claim(
                LEAST(instant.now + interval '30 seconds', i.heartbeat_at + make_interval(secs => %s)), %s
         FROM agent_chat.instances i CROSS JOIN instant WHERE i.id = %s AND i.ended_at IS NULL
           AND i.heartbeat_at > instant.now - make_interval(secs => %s)
+          AND NOT EXISTS (
+              SELECT 1 FROM agent_chat.recipients r
+              WHERE r.session_id = %s AND r.message_id = ANY(%s::uuid[])
+                AND r.stored_at <= instant.now - make_interval(secs => %s)
+          )
         RETURNING *
     """,
         (
@@ -480,17 +514,21 @@ def _claim(
             allowance,
             actor.instance_id,
             LEASE_SECONDS,
+            actor.session_id,
+            list(request.messages),
+            DELIVERY_MAX_AGE_SECONDS,
         ),
     ).fetchone()
     if attempt is None:
-        raise ChatError("STALE_INSTANCE")
+        require_live(db, actor)
+        raise ChatError("DELIVERY_INELIGIBLE")
     messages = []
     for row in rows:
         content = {key: row[key] for key in ("id", "room_id", "thread_id", "reply_to", "body", "kind", "created_at")}
         content["history_after"] = str(row["position"] - 1)
         content["sender"] = {"principal_id": row["sender_principal_id"], "session_id": row["sender_session_id"]}
         messages.append(content)
-        events.append(db, row["room_id"], "receipt", row["id"], actor.session_id)
+    events.append_many(db, [(row["room_id"], "receipt", row["id"], actor.session_id, None) for row in rows])
     return {"dispatch": True, "attempt": _view(attempt), "messages": messages}
 
 
@@ -511,8 +549,9 @@ def claim(db: Connection[dict[str, Any]], actor: Actor, key: UUID, request: Deli
             with db.transaction():
                 granted = _claim(db, actor, key, request, rows)
                 # Issue #177: an admission that ends past the request deadline is refused after its last statement,
-                # so its attempt never commits after the client gave the claim up. The reconciliation and expiry above
-                # are true whenever they commit, and they stay.
+                # so it records no attempt. One that passes the check records its attempt even when its commit,
+                # response and transit outlast the client: the accepted limit in `REQUEST_MARGIN_SECONDS`. The
+                # reconciliation and expiry above are true whenever they commit, and they stay.
                 if deadline_spent(db):
                     raise _LateAdmission
                 return granted
@@ -566,6 +605,7 @@ def result(db: Connection[dict[str, Any]], actor: Actor, attempt_id: UUID, reque
             current = db.execute("SELECT * FROM agent_chat.delivery_attempts WHERE id = %s", (attempt_id,)).fetchone()
             assert current is not None
             if current["outcome"] is not None:
+                require_live(db, actor)
                 if (current["outcome"], current["reason"]) != (request.outcome, request.reason):
                     raise ChatError("DELIVERY_CLOSED")
                 return _view(current)

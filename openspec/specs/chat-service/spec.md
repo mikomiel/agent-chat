@@ -470,13 +470,14 @@ The service MUST record a sender receipt, at most once per message, recipient an
 - **THEN** the read marks nothing delivered
 - **AND** ids that the instance later reports as delivered are marked once, and ids that are not its own are ignored without disclosure
 
-#### Scenario: A stalled receipts read does not delay an instance of another session
-- **WHEN** a sender's instance reads or marks its receipts, its transaction waits on a row lock, and no request that holds the event clock waits for that transaction, such as a request of the same session: its own send, a rejoin, a mute, or its status, pending or history read
+#### Scenario: A stalled read or receipts mark does not delay an instance of another session
+- **WHEN** an instance's read (`pending`, `status`, `history`, `events`, or receipts feed) or receipts mark waits on a row lock, and no clock-holding write of the same session (`send`, `rejoin`, `mute`, `end`, `claim`, `result`, or `ack`) waits for that transaction
 - **THEN** an event write by an instance of another session, such as the settlement of its delivery attempt, completes without waiting for that transaction
-- **AND** the write is recorded while the receipts transaction is still open
+- **AND** the write is recorded while the stalled transaction is still open
+- **AND** concurrent reads of the same instance share its instance row lock instead of blocking one another
 
 ### Requirement: The feed route reports the mute flag of its session
-`GET /v1/instance/receipts/feed` MUST answer the sender's undelivered receipts with the `muted` flag of the sender's own session, always present and read in the same transaction as the rows, so that a reader needs no `status` request, which takes the event clock. `GET /v1/instance/receipts` MUST keep its released answer, which has no `muted`.
+`GET /v1/instance/receipts/feed` MUST answer the sender's undelivered receipts with the `muted` flag of the sender's own session, always present and read in the same transaction as the rows, so that a reader needs no separate `status` request for it. `GET /v1/instance/receipts` MUST keep its released answer, which has no `muted`.
 
 #### Scenario: The feed route reports the mute flag
 - **WHEN** the sender's instance reads the feed route before its session is muted, and again after
@@ -587,6 +588,14 @@ Taking and checking the claim deadline MUST NOT add a round trip to the database
 #### Scenario: No round trip added
 - **WHEN** the same full batch claim runs with and without the deadline
 - **THEN** both make the same number of round trips to the database
+
+### Requirement: Batch claim round trips stay bounded across messages and rooms
+A delivery claim MUST authorize every room of its batch in one batched grant and membership check and MUST append its receipt events in one statement, keeping one receipt event per message in message order with contiguous clock positions. Measured without contention on an established database connection for a clean first admission (with no expired-reservation reconciliation or expiry backlog due), a full batch of 16 messages MUST make the same bounded number of database round trips whether its messages come from one room or 16 rooms (28 round trips total, 26 before the 2.25 s claim deadline check).
+
+#### Scenario: Full batch across one room or sixteen rooms
+- **WHEN** live instances claim an uncontended clean first admission of a full batch of 16 messages on an established connection with no reconciliation or expiry backlog due, from one room and from 16 rooms
+- **THEN** both claims make the same bounded number of database round trips
+- **AND** each appends one receipt event per message in exact message order with contiguous clock positions
 
 ### Requirement: Handled refusals are logged with fixed fields only
 The service MUST log a handled refusal with only its code, route, status and exception class. A refusal that follows the start of an event stream MUST also carry a `phase=stream` marker, and its status is the 200 already sent.

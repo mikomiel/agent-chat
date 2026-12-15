@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 import pytest
 from psycopg import Connection, sql
 
-from agent_chat import auth, browser, deliveries, events, feed, receipts, rooms, sessions, state, threads
+from agent_chat import auth, browser, deliveries, feed, receipts, rooms, sessions, state, threads
 from agent_chat.models import (
     Actor,
     ChatError,
@@ -134,7 +134,7 @@ def test_granted_reads_use_shared_views_without_presence_or_receipt_effects(
     producer = make_producer()
     state.upsert(
         db,
-        ProducerActor(UUID(producer.principal), producer.host, producer.producer),
+        auth.authenticate_producer(db, producer.token),
         room,
         StateUpsert(
             entries=(StateEntry(state_key="validation-lease:node-a:leaf", value={"synthetic": True}, ttl_seconds=60),),
@@ -398,7 +398,7 @@ def test_direct_domain_operations_refuse_viewer_before_effects(
         "result": lambda: deliveries.result(db, actor, uuid4(), DeliveryResult(outcome="handed")),
         "producer": lambda: state.upsert(
             db,
-            ProducerActor(viewer.principal, "node-a", "validation-lease"),
+            ProducerActor(viewer.principal, "node-a", "validation-lease", sha256(viewer.token.encode()).hexdigest()),
             room,
             StateUpsert(
                 entries=(
@@ -669,25 +669,40 @@ def test_each_http_event_batch_revalidates_cookie_principal_and_scope(
         uuid4(),
         Publication(kind="message", body="first authorized batch"),
     )
-    # The next batch resolves its actor before waiting on the event clock. Changes must still win afterwards.
+    # The next batch resolves its actor before waiting on the authorization row. Changes must still win afterwards.
     process_api.restart(stream_poll=0.1)
     with process_api.stream(headers=headers) as response:
         assert response.status == 200
         assert event(response)["event"] == "message"
         with db.transaction():
-            events.lock(db)
-            lock_wait("event_clock")
             if change == "revoke":
+                db.execute("SELECT id FROM agent_chat.principals WHERE id = %s FOR UPDATE", (viewer.principal,))
+                lock_wait("agent_chat.principals")
                 db.execute("UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (viewer.principal,))
             elif change == "logout":
+                db.execute(
+                    "SELECT token_hash FROM agent_chat.browser_sessions WHERE token_hash = %s FOR UPDATE",
+                    (actor.browser_session_hash,),
+                )
+                lock_wait("agent_chat.browser_sessions")
                 browser.logout(db, actor)
             elif change == "expire":
+                db.execute(
+                    "SELECT token_hash FROM agent_chat.browser_sessions WHERE token_hash = %s FOR UPDATE",
+                    (actor.browser_session_hash,),
+                )
+                lock_wait("agent_chat.browser_sessions")
                 db.execute(
                     "UPDATE agent_chat.browser_sessions SET expires_at = clock_timestamp() - interval '1 second' "
                     "WHERE token_hash = %s",
                     (actor.browser_session_hash,),
                 )
             else:
+                db.execute(
+                    "SELECT 1 FROM agent_chat.principal_rooms WHERE principal_id = %s FOR UPDATE",
+                    (viewer.principal,),
+                )
+                lock_wait("agent_chat.principal_rooms")
                 db.execute("DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s", (viewer.principal,))
         control = event(response)
         assert control == {
