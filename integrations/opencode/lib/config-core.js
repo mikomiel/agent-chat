@@ -20,7 +20,8 @@ const SHARED = new Map([
 // A reader for a package's record: `shared` names the shared optional keys it takes, and `own` maps each key that only
 // this package takes to the test of its value. Neither may replace a required or a shared key. The reader takes the
 // path and, optionally, `locate`: a check of the way to the file that runs before the open and returns the path to
-// open with the file's dev and ino, or throws. codex passes its directory check (lib/trust.js) there.
+// open with the file's dev and ino, or throws. Anything else it returns is a refusal too. codex passes its directory
+// check (lib/trust.js) there.
 export function readerFor(shared, own = {}) {
   const optional = new Map()
   for (const key of shared) {
@@ -38,10 +39,13 @@ export function readerFor(shared, own = {}) {
 
 function read(path, optional, locate) {
   if (typeof path !== "string" || !path || !isAbsolute(path)) return null
-  let located
+  let located = null
   let descriptor
   try {
-    located = locate ? locate(path) : null
+    if (locate) {
+      located = locate(path)
+      if (located === null || typeof located !== "object" || typeof located.path !== "string") return null
+    }
     // O_NONBLOCK keeps a FIFO from blocking the host process before fstat can refuse it; the regular-file check below
     // is still the gate.
     const target = located ? located.path : path

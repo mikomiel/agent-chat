@@ -2,6 +2,9 @@
 // against this package's lib/config.js. DeepSeek takes no key of its own.
 import test from "node:test"
 import assert from "node:assert/strict"
+import { chmodSync, fstatSync, mkdtempSync, openSync, closeSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { loadConfig } from "../lib/config.js"
 import { readerFor } from "../lib/config-core.js"
 import { runConfigSuite } from "../../shared/config-suite.mjs"
@@ -24,4 +27,32 @@ test("deepseek: readerFor takes only the shared optional keys and lets no own ke
     assert.throws(() => readerFor([], { [key]: () => true }), TypeError, key)
   }
   assert.throws(() => readerFor([], { delivery: true }), TypeError)
+})
+
+test("deepseek: a reader's locate hook must return the file to open; anything else, or a throw, keeps chat off", () => {
+  const record = {
+    chatEnabled: true,
+    directory: "/tmp/agent-chat-state",
+    serverOrigin: "https://chat.example",
+    hostToken: "synthetic-host-token",
+    python: "/usr/bin/python3",
+  }
+  const dir = mkdtempSync(join(tmpdir(), "agent-chat-config-"))
+  const file = join(dir, "chat.json")
+  try {
+    writeFileSync(file, JSON.stringify(record))
+    chmodSync(file, 0o600)
+    const descriptor = openSync(file, "r")
+    const { dev, ino } = fstatSync(descriptor)
+    closeSync(descriptor)
+    const read = readerFor([])
+    assert.deepEqual(read(file), record, "control: no hook")
+    assert.deepEqual(read(file, () => ({ path: file, dev, ino })), record, "control: the hook names the file")
+    assert.deepEqual(read(join(dir, "named.json"), () => ({ path: file, dev, ino })), record, "the hook's path")
+    assert.equal(read(file, () => ({ path: file, dev, ino: ino + 1 })), null, "another identity")
+    for (const located of [null, undefined, false, 0, "", file, {}, { path: 1, dev, ino }, { dev, ino }]) {
+      assert.equal(read(file, () => located), null, JSON.stringify(located) ?? String(located))
+    }
+    assert.equal(read(file, () => { throw new Error("untrusted") }), null, "a throw")
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
