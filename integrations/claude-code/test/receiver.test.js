@@ -3,10 +3,11 @@ import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import { existsSync } from "node:fs"
 import { PassThrough } from "node:stream"
-import { createReceiver, processStartTime } from "../lib/receiver.js"
+import { createReceiver, processStartTime, sinceReader } from "../lib/receiver.js"
 import { startWorker } from "../lib/worker.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "../lib/channel.js"
 import { batchFits, renderNotice } from "../lib/notice.js"
+import { withHostClocks } from "../../shared/notice-suite.mjs"
 
 const ROOM = "33333333-3333-4333-8333-333333333333"
 const baseConfig = { python: "/usr/bin/python3", directory: "/tmp/agent-chat-state", serverOrigin: "https://chat.example", hostToken: "synthetic-host-token" }
@@ -639,6 +640,35 @@ test("a reservation too short to write inside is uncertain and asks for no statu
   assert.deepEqual(r.worker.ops("status"), [])
   assert.deepEqual(r.worker.ops("settle")[0].result, { outcome: "uncertain", reason: "transport_ambiguous" })
   assert.deepEqual(hook.sent, [{ context: null }])
+})
+
+test("the reservation clock is the uptime in milliseconds, and on macOS the high-resolution clock", async () => {
+  await withHostClocks({ uptime: 4321.5, hrtime: 7 }, () => {
+    for (const platform of ["linux", "win32"]) assert.equal(sinceReader(platform)(), 4_321_500, platform)
+    assert.equal(sinceReader("darwin")(), 7_000)
+  })
+})
+
+test("by default a receiver counts a reservation on that clock: a suspend that only it shows writes nothing", async () => {
+  const host = { uptime: 987.5, hrtime: 987.5 }
+  await withHostClocks(host, async () => {
+    const r = await rig({ handlers: { pending: () => ({ messages: ["m1"] }), status: () => { host.uptime += 35; host.hrtime += 35; return { muted: false } } } })
+    await r.begin()
+    const hook = await r.op(turn())
+    assert.deepEqual(hook.sent, [{ context: null }])
+    assert.deepEqual(r.worker.ops("settle")[0].result, { outcome: "uncertain", reason: "transport_ambiguous" })
+  })
+})
+
+test("by default a receiver checks the reservation clock against performance.now: one that stands while it runs on is stuck", async () => {
+  const host = { uptime: 987.5, hrtime: 987.5, performance: 5_000 }
+  await withHostClocks(host, async () => {
+    const r = await rig({ handlers: { pending: () => ({ messages: ["m1"] }), status: () => { host.performance += 2_000; return { muted: false } } } })
+    await r.begin()
+    const hook = await r.op(turn())
+    assert.deepEqual(hook.sent, [{ context: null }])
+    assert.deepEqual(r.worker.ops("settle")[0].result, { outcome: "uncertain", reason: "transport_ambiguous" })
+  })
 })
 
 test("a refused claim writes nothing and settles nothing", async () => {

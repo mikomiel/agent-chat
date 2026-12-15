@@ -23,12 +23,11 @@ PACKAGES = sorted(path.parent.name for path in INTEGRATIONS.glob("*/package.json
 MANIFEST = {
     "notice.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
     "receipts.js": ["claude-code", "codex", "deepseek", "pi"],
-    "reservation.js": ["deepseek", "pi"],
+    "reservation.js": ["claude-code", "deepseek", "pi"],
 }
 # A package that ships no copy of a shared source, and why.
 NO_COPY = {
     ("receipts.js", "opencode"): "shows no sender receipts; its worker only lists receipts as a keepalive",
-    ("reservation.js", "claude-code"): "still counts the reservation on the wall clock (#226)",
     ("reservation.js", "codex"): "a hook counts the monotonic clock; a wake, the larger of it and the wall clock",
     ("reservation.js", "opencode"): "counts the reservation on the monotonic clock",
 }
