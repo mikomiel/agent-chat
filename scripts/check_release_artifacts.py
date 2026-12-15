@@ -108,8 +108,8 @@ def package_directories(root: Path) -> list[Path]:
     """Every ``integrations/<harness>/`` directory, found by listing, never from a fixed list.
 
     The one named exception is ``SOURCE_ONLY``: ``integrations/shared`` holds the modules (``notice.js``,
-    ``receipts.js``, ``reservation.js``, ``worker-core.js``, ``config-core.js``) that packages keep byte-identical
-    copies of, and the test suites, so the code ships inside those tarballs, never alone.
+    ``receipts.js``, ``reservation.js``, ``worker-core.js``, ``config-core.js``, ``policy.js``) that packages keep
+    byte-identical copies of, and the test suites, so the code ships inside those tarballs, never alone.
     ``tests/test_shared_copies.py`` guards the copies.
     """
     base = root / INTEGRATIONS

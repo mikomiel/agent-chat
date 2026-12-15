@@ -26,6 +26,7 @@ MANIFEST = {
     "reservation.js": ["claude-code", "deepseek", "pi"],
     "worker-core.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
     "config-core.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
+    "policy.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
 }
 # A package that ships no copy of a shared source, and why.
 NO_COPY = {
@@ -34,7 +35,7 @@ NO_COPY = {
     ("reservation.js", "opencode"): "counts the reservation on the monotonic clock",
 }
 # The other files in integrations/shared/: the suites that each package's tests run. They are never copied.
-SUPPORT = {"config-suite.mjs", "notice-suite.mjs", "worker-suite.mjs"}
+SUPPORT = {"config-suite.mjs", "notice-suite.mjs", "policy-suite.mjs", "worker-suite.mjs"}
 # A lib/ file name that two or more packages ship and that is not shared, and why.
 EXEMPT = {
     "channel.js": "per-package constants (harness limits; Codex also holds its wake text)",
@@ -43,7 +44,6 @@ EXEMPT = {
     "hook.js": "package-specific host integration",
     "ipc.js": "security-relevant differences between the copies, needs its own fix first",
     "lifecycle.js": "package-specific host integration",
-    "policy.js": "shared policy optional (#250 PR 11)",
     "receiver.js": "package-specific host integration",
     "worker.js": "fixes the package's harness name over lib/worker-core.js; opencode's also narrows its operations",
 }

@@ -186,8 +186,9 @@ at run time, so each package ships a byte-identical copy as `lib/notice.js`. Ope
 [tool route](#tool-route) lines of its binding and for the metadata notice of its idle delivery. A test in each package
 fails when its copy differs from the shared source, and so does `tests/test_shared_copies.py` in the required `checks`
 job. `shared/` holds the sources of the byte-identical modules, `notice.js`, `receipts.js`, `reservation.js`,
-`worker-core.js` and `config-core.js`, and three suites that each package's tests run: `notice-suite.mjs` against its
-copies, `worker-suite.mjs` against its own `lib/worker.js`, and `config-suite.mjs` against its own `lib/config.js`.
+`worker-core.js`, `config-core.js` and `policy.js`, and four suites that each package's tests run: `notice-suite.mjs`
+against its copies, `worker-suite.mjs` against its own `lib/worker.js`, `config-suite.mjs` against its own
+`lib/config.js`, and `policy-suite.mjs` against its copy of the rejoin policy, `lib/policy.js`.
 In every package, `lib/worker.js` only fixes the harness name with `workerFor` from its copy of `worker-core.js`.
 `opencode` also passes the operations it takes, without `receipts_delivered`, and never calls the handle's `cancel`
 ([#250](https://github.com/mikomiel/agent-chat/issues/250)). A package passes the worker suite its harness name and
@@ -755,8 +756,8 @@ keeps a harness process that a session starts on purpose from joining chat.
 `tests/test_release_artifacts.py` pins this rule for every directory under
 `integrations/` except `shared/`, which holds the sources of the modules that
 packages copy into their own `lib/` (`notice.js`, `receipts.js`, `reservation.js`, `worker-core.js`,
-`config-core.js`) and the suites that the packages' tests run, and is never packed alone. `scripts/check_release_artifacts.py` packs the directories and
-checks the built artifacts. The pack step refuses a link or special file in a
+`config-core.js`, `policy.js`) and the suites that the packages' tests run, and is never packed alone.
+`scripts/check_release_artifacts.py` packs the directories and checks the built artifacts. The pack step refuses a link or special file in a
 package directory, and the output directory must hold no link. The checks:
 
 - The sdist holds every tracked integration file as a regular file, and the
