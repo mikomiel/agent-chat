@@ -41,10 +41,21 @@ function stubTimeouts(t) {
   globalThis.clearTimeout = id => { timers.delete(id) }
   t.after(() => { globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout })
   return {
+    has: ms => [...timers.values()].some(timer => timer.ms === ms),
     fire(ms) {
       for (const [id, timer] of [...timers]) if (timer.ms === ms) { timers.delete(id); timer.fn() }
     },
   }
+}
+
+// The outcome of a promise that must settle before the next turn of the event loop, so that a test fails at once instead
+// of hanging when it does not.
+async function settledNow(promise) {
+  let outcome = null
+  promise.then(value => { outcome = { value } }, error => { outcome = { error } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(outcome !== null, "the promise has not settled")
+  return outcome
 }
 
 // Issue #153: a spawn that fails after it returned (EMFILE, ENFILE) makes no pipes and emits `error` on the next tick.
@@ -57,12 +68,12 @@ function pipelessChild(missing) {
 }
 
 // The repeat timers of a cancel, which the test fires by hand: `tick()` is one period.
-function ticker() {
+function ticker({ clearKeeps = false } = {}) {
   const timers = new Map()
   let next = 1
   return {
     setIntervalImpl: (fn, ms) => { const id = next++; timers.set(id, { fn, ms }); return id },
-    clearIntervalImpl: id => { timers.delete(id) },
+    clearIntervalImpl: id => { if (!clearKeeps) timers.delete(id) },
     live: () => [...timers.values()],
     tick: () => { for (const timer of [...timers.values()]) timer.fn() },
   }
@@ -107,6 +118,15 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
     assert.deepEqual(await started.ready, joinedRecord)
   })
 
+  it("a config with enabled false joins with enabled false", async () => {
+    const { child, frames } = fakeChild()
+    const started = startWorker({ ...config, enabled: false }, identity, { spawnImpl: () => child })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(frames[0].enabled, false)
+    child.stdout.write(reply(0, joinedRecord))
+    await started.ready
+  })
+
   it("one request is in flight and a well-formed reply resolves it", async () => {
     const { child } = fakeChild()
     const started = startWorker(config, identity, { spawnImpl: () => child })
@@ -139,6 +159,48 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
     await assert.rejects(started.ready, { code: "CHAT_PROTOCOL_INVALID" })
   })
 
+  for (const [name, result] of [["an array", []], ["a string", "joined"], ["a number", 7], ["true", true]]) {
+    it(`a result that is ${name}, not an object, is refused and the worker is stopped`, async () => {
+      const { child } = fakeChild()
+      const started = startWorker(config, identity, { spawnImpl: () => child })
+      child.stdout.write(reply(0, result))
+      await assert.rejects(started.ready, { code: "CHAT_PROTOCOL_INVALID" })
+      assert.equal(child.stdin.writableEnded, true)
+    })
+  }
+
+  it("bytes after a frame's newline are refused: a frame is one line, and nothing follows it", async () => {
+    const { child } = fakeChild()
+    const started = startWorker(config, identity, { spawnImpl: () => child })
+    child.stdout.write(`${reply(0, joinedRecord)}{`)
+    await assert.rejects(started.ready, { code: "CHAT_PROTOCOL_INVALID" })
+    assert.equal(child.stdin.writableEnded, true)
+  })
+
+  it("a frame over 128 KiB is refused before its newline arrives, and the worker is stopped", async () => {
+    const { child } = fakeChild()
+    const started = startWorker(config, identity, { spawnImpl: () => child })
+    child.stdout.write("x".repeat(128 * 1024 + 1))
+    await assert.rejects(started.ready, { code: "CHAT_PROTOCOL_INVALID" })
+    assert.equal(child.stdin.writableEnded, true)
+  })
+
+  it("a request the worker cannot take is refused and nothing is written: an unknown operation, fields that are not JSON, a frame over 128 KiB", async () => {
+    const { child, frames } = fakeChild()
+    const started = startWorker(config, identity, { spawnImpl: () => child })
+    child.stdout.write(reply(0, joinedRecord))
+    await started.ready
+    await assert.rejects(started.request("shell", {}), { code: "CHAT_REQUEST_INVALID", operation: "shell" })
+    await assert.rejects(started.request("heartbeat", { count: 1n }), { code: "CHAT_REQUEST_INVALID", operation: "heartbeat" })
+    await assert.rejects(started.request("heartbeat", { pad: "x".repeat(128 * 1024) }), { code: "CHAT_REQUEST_INVALID", operation: "heartbeat" })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(frames.length, 1, "only the join was written")
+    const heartbeat = started.request("heartbeat", BEAT) // the worker goes on serving; a refused request may have used an id
+    await new Promise(resolve => setImmediate(resolve))
+    child.stdout.write(reply(frames.at(-1).id, {}))
+    assert.deepEqual(await heartbeat, {})
+  })
+
   it("a frame for another request id is refused", async () => {
     const { child } = fakeChild()
     const started = startWorker(config, identity, { spawnImpl: () => child })
@@ -146,12 +208,13 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
     await assert.rejects(started.ready, { code: "CHAT_PROTOCOL_INVALID" })
   })
 
-  it("a relative directory, an empty boot id or any other harness is refused before spawn", () => {
+  it("a relative directory, an empty session or boot id, or any other harness is refused before spawn", () => {
     const { child } = fakeChild()
     let spawns = 0
     const spawnImpl = () => { spawns += 1; return child }
     assert.throws(() => startWorker({ ...config, directory: "state" }, identity, { spawnImpl }), { code: "CHAT_CONFIGURATION_INVALID" })
     assert.throws(() => startWorker(config, { ...identity, bootId: "" }, { spawnImpl }), { code: "CHAT_CONFIGURATION_INVALID" })
+    assert.throws(() => startWorker(config, { ...identity, nativeSessionId: "" }, { spawnImpl }), { code: "CHAT_CONFIGURATION_INVALID" })
     const capitalized = harness[0].toUpperCase() + harness.slice(1)
     for (const other of [...HARNESSES.filter(name => name !== harness), capitalized, "", null]) {
       assert.throws(() => startWorker(config, { ...identity, harness: other }, { spawnImpl }), { code: "CHAT_CONFIGURATION_INVALID" },
@@ -163,9 +226,8 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
   it("closing the worker ends its stdin and settles the request in flight as uncertain", async () => {
     const { child } = fakeChild()
     const started = startWorker(config, identity, { spawnImpl: () => child })
-    const joinOutcome = started.ready.then(() => null, error => error)
     const stopping = started.stop()
-    assert.equal((await joinOutcome).code, "CHAT_REQUEST_UNCERTAIN")
+    assert.equal((await settledNow(started.ready)).error?.code, "CHAT_REQUEST_UNCERTAIN")
     assert.equal(child.stdin.writableEnded, true)
     child.emit("close", 0, null)
     assert.deepEqual(await stopping, { code: 0, signal: null })
@@ -180,6 +242,7 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
     child.stdout.write(reply(0, joinedRecord))
     await started.ready
     const heartbeat = started.request("heartbeat", BEAT)
+    assert.ok(clock.has(22_000), "the request's deadline is 22 s")
     clock.fire(22_000)
     await assert.rejects(heartbeat, { code: "REQUEST_UNCERTAIN", operation: "heartbeat" })
     assert.equal(child.stdin.writableEnded, true, "the worker that missed its deadline is stopped")
@@ -189,6 +252,7 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
     const clock = stubTimeouts(t)
     const { child } = fakeChild()
     const started = startWorker(config, identity, { spawnImpl: () => child })
+    assert.ok(clock.has(22_000), "the join's deadline is 22 s")
     clock.fire(22_000)
     await assert.rejects(started.ready, { code: "REQUEST_UNCERTAIN", operation: "join" })
   })
@@ -241,10 +305,10 @@ function runReceiptsTests(it, startWorker, describeFailure, cancelsReceipts) {
   const CANCEL_MARK = { receipts: ["aaaaaaaa-aaaa-4aaa-8aaa-000000000001"] }
 
   // A joined worker whose child records the signals it is sent.
-  async function signalled(joined = CANCEL_JOINED) {
+  async function signalled(joined = CANCEL_JOINED, tickerOptions = {}) {
     const { child, frames } = fakeChild()
     const kills = []
-    const timers = ticker()
+    const timers = ticker(tickerOptions)
     child.kill = signal => { kills.push(signal) }
     const started = startWorker(config, identity, {
       spawnImpl: () => child, setIntervalImpl: timers.setIntervalImpl, clearIntervalImpl: timers.clearIntervalImpl,
@@ -353,13 +417,12 @@ function runReceiptsTests(it, startWorker, describeFailure, cancelsReceipts) {
     for (const end of ["protocol", "stop", "exit"]) {
       const { child, kills, timers, worker } = await signalled()
       const feed = worker.request("receipts")
-      const outcome = feed.then(() => null, error => error)
       worker.cancel()
       assert.equal(timers.live().length, 1, end)
       if (end === "protocol") child.stdout.write(reply(7, {}))
       else if (end === "stop") void worker.stop()
       else child.emit("close", 1, null)
-      assert.ok((await outcome) instanceof Error, end)
+      assert.ok((await settledNow(feed)).error instanceof Error, end)
       assert.equal(timers.live().length, 0, end)
       timers.tick()
       assert.deepEqual(kills, ["SIGUSR1"], end)
@@ -386,6 +449,22 @@ function runReceiptsTests(it, startWorker, describeFailure, cancelsReceipts) {
       await request
     }
     assert.deepEqual(kills, [])
+  })
+
+  // A repeat names its request: one that fires after the answer was read, as a timer that was due when it was cleared can,
+  // signals nothing, neither while no request is in flight nor during the next one.
+  it("a repeat that fires after the answer was read signals nothing", async () => {
+    const { child, kills, timers, worker } = await signalled(CANCEL_JOINED, { clearKeeps: true })
+    const feed = worker.request("receipts")
+    worker.cancel()
+    child.stdout.write(reply(1, { refused: "CLI_INTERRUPTED" }))
+    assert.deepEqual(await feed, { refused: "CLI_INTERRUPTED" })
+    timers.tick()
+    const next = worker.request("heartbeat", BEAT)
+    timers.tick()
+    assert.deepEqual(kills, ["SIGUSR1"], "only the cancel itself")
+    child.stdout.write(reply(2, {}))
+    assert.deepEqual(await next, {})
   })
 
   it("cancel signals nothing once the answer has been read", async () => {
@@ -440,11 +519,10 @@ function runReceiptsTests(it, startWorker, describeFailure, cancelsReceipts) {
   it("cancel signals nothing to a worker that is stopping", async () => {
     const { child, kills, worker } = await signalled()
     const feed = worker.request("receipts")
-    const outcome = feed.then(() => null, error => error)
     const stopping = worker.stop()
     worker.cancel()
     assert.deepEqual(kills, [])
-    assert.equal((await outcome).code, "CHAT_REQUEST_UNCERTAIN")
+    assert.equal((await settledNow(feed)).error?.code, "CHAT_REQUEST_UNCERTAIN")
     child.emit("close", 0, null)
     await stopping
     worker.cancel()
