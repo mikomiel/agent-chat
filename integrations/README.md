@@ -186,11 +186,13 @@ at run time, so each package ships a byte-identical copy as `lib/notice.js`. Ope
 [tool route](#tool-route) lines of its binding and for the metadata notice of its idle delivery. A test in each package
 fails when its copy differs from the shared source, and so does `tests/test_shared_copies.py` in the required `checks`
 job. `shared/` holds the sources of the byte-identical modules, `notice.js`, `receipts.js` and `reservation.js`,
-and `notice-suite.mjs`, the suite that each package's tests run against its copy. `tests/test_shared_copies.py` also
-fails on a file in `shared/` that it does not list, on an import in a shared module that is neither a `node:` module
-nor a relative file, on a `package.json` that declares a dependency, is not an ES module package or does not test with
-`node --test`, and on a `lib/` file name that two packages ship without sharing it or listing the reason it is not
-shared.
+and two suites that each package's tests run: `notice-suite.mjs` against its copies, and `worker-suite.mjs` against its
+own `lib/worker.js`, which is not shared yet ([#250](https://github.com/mikomiel/agent-chat/issues/250)). A package
+passes the worker suite its harness name and whether its worker serves the receipts mark and cancel; `opencode`'s does
+not. `tests/test_shared_copies.py` also fails on a file in `shared/` that it does not list, on an import in a shared
+module that is neither a `node:` module nor a relative file, on a `package.json` that declares a dependency, is not an
+ES module package or does not test with `node --test`, and on a `lib/` file name that two packages ship without sharing
+it or listing the reason it is not shared.
 After you edit `shared/notice.js`, copy it over each `lib/notice.js`. The normative text is the notice requirements in
 [`openspec/specs/chat-clients/spec.md`](../openspec/specs/chat-clients/spec.md).
 
@@ -743,8 +745,8 @@ keeps a harness process that a session starts on purpose from joining chat.
 
 `tests/test_release_artifacts.py` pins this rule for every directory under
 `integrations/` except `shared/`, which holds the sources of the modules that
-packages copy into their own `lib/` (`notice.js`, `receipts.js`, `reservation.js`) and the suite that tests them,
-and is never packed alone. `scripts/check_release_artifacts.py` packs the directories and
+packages copy into their own `lib/` (`notice.js`, `receipts.js`, `reservation.js`) and the suites that the packages'
+tests run, and is never packed alone. `scripts/check_release_artifacts.py` packs the directories and
 checks the built artifacts. The pack step refuses a link or special file in a
 package directory, and the output directory must hold no link. The checks:
 
