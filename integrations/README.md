@@ -631,8 +631,9 @@ reservation on one clock that counts a suspend, with two guards that fail closed
   margin. It returns `-Infinity` when it cannot trust the count, and every check refuses on `-Infinity`. The checks before and
   after the status request and at the entry of the hand-over existed before, and they now read `left()`. Two looks are new:
   right before `pi.sendMessage` in `pi`, and inside `admit`, right before `agent.steer`, in `deepseek`. The write to the hook
-  in `claude-code` already had its entry look, with nothing awaited before the write. The 500 ms margins and the outcomes
-  (`uncertain`, `deferred`, `failed`) are unchanged. `left()` also keeps back 10 ms or 1,000 ms (guard 2).
+  in `claude-code` already had its entry look, with nothing awaited before the write; the wait for the hook's write receipt
+  now ends with `left()` as well, where it read the wall clock. The 500 ms margins and the outcomes (`uncertain`,
+  `deferred`, `failed`) are unchanged. `left()` also keeps back 10 ms or 1,000 ms (guard 2).
 - **Guard 1, a stuck clock.** `mono` takes no part in the count. It checks that `since` runs: a container file system can
   answer a constant uptime. When the monotonic clock has run more than 1,500 ms beyond `since`, `left()` is `-Infinity`. On
   macOS `mono` and `since` read the same libuv clock, so guard 1 cannot trip there. `left()` is also `-Infinity` when `since`

@@ -609,6 +609,12 @@ for (let look = 1; look <= 3; look += 1) {
   })
 }
 
+test("a suspend of 35 s before look 4, the wait for the receipt, leaves that wait no time", async () => {
+  const run = await reservedWait({ onSince: (clock, reads) => { if (reads === 5) clock.suspend(35_000) } })
+  assert.equal(run.wake.sent.length, 1, "the notice was written before the suspend")
+  assert.deepEqual(run.wake.waits, [0], "the wait for the receipt is what the reservation clock leaves: nothing")
+})
+
 test("a suspend during the claim call counts: the baseline is read before the claim is sent", async () => {
   const run = await reservedWait({ onClaim: clock => clock.suspend(35_000) })
   assert.deepEqual(run.wake.sent, [])
