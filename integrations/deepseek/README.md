@@ -223,7 +223,11 @@ fits on `cli` fits on every route.
 - **Stop latch.** Every agent starts chat-stopped. Only an
   `agent/inbox/inserted` message with `source.kind === 'user'` and a non-empty
   `rpcId` (a Web prompt) clears it. A `turn/end` aborted by the user sets it. A
-  remote unmute never clears it.
+  remote unmute never clears it. Some versions return a claim to the inbox
+  if Stop arrives before the first step. After the turn ends, the plugin
+  removes only its own returned message by id and source. The original
+  `handed` receipt stands. If the inbox refuses removal, the plugin warns
+  and the message may run again before the next prompt.
 - **Mute.** A muted session settles the batch as `deferred` and delivers
   nothing.
 - **Sender receipts.** While a turn runs, at most every 5 seconds, the plugin
