@@ -213,7 +213,8 @@ def test_pool_bounds_concurrent_checkouts_and_hands_off_released_slots(database)
     active = 0
     peak_active = 0
     guard = threading.Lock()
-    two_active = threading.Barrier(2, timeout=5.0)
+    holders_ready = threading.Barrier(3, timeout=5.0)
+    release_holders = threading.Event()
     errors: list[BaseException] = []
 
     def counting_connect():
@@ -224,7 +225,7 @@ def test_pool_bounds_concurrent_checkouts_and_hands_off_released_slots(database)
 
     pool = ConnectionPool(counting_connect, max_size=2, max_idle_seconds=60.0, acquire_timeout=3.0)
 
-    def worker(wait_barrier: bool) -> None:
+    def holder() -> None:
         nonlocal active, peak_active
         try:
             with pool.acquire() as conn:
@@ -233,9 +234,23 @@ def test_pool_bounds_concurrent_checkouts_and_hands_off_released_slots(database)
                     peak_active = max(peak_active, active)
                 try:
                     _backend_pid(conn)
-                    if wait_barrier:
-                        two_active.wait()
-                    time.sleep(0.05)
+                    holders_ready.wait()
+                    assert release_holders.wait(timeout=5.0)
+                finally:
+                    with guard:
+                        active -= 1
+        except BaseException as exc:  # pragma: no cover - surfaced by assertion below
+            errors.append(exc)
+
+    def waiter() -> None:
+        nonlocal active, peak_active
+        try:
+            with pool.acquire() as conn:
+                with guard:
+                    active += 1
+                    peak_active = max(peak_active, active)
+                try:
+                    _backend_pid(conn)
                 finally:
                     with guard:
                         active -= 1
@@ -243,21 +258,26 @@ def test_pool_bounds_concurrent_checkouts_and_hands_off_released_slots(database)
             errors.append(exc)
 
     try:
-        threads = [
-            threading.Thread(target=worker, args=(True,)),
-            threading.Thread(target=worker, args=(True,)),
-            threading.Thread(target=worker, args=(False,)),
-            threading.Thread(target=worker, args=(False,)),
-        ]
-        for thread in threads:
+        holders = [threading.Thread(target=holder), threading.Thread(target=holder)]
+        for thread in holders:
             thread.start()
-        for thread in threads:
+        holders_ready.wait()
+
+        waiters = [threading.Thread(target=waiter), threading.Thread(target=waiter)]
+        for thread in waiters:
+            thread.start()
+        time.sleep(0.05)
+        assert opened == 2
+        release_holders.set()
+
+        for thread in (*holders, *waiters):
             thread.join(timeout=10)
             assert not thread.is_alive()
         assert errors == []
         assert peak_active == 2
-        assert opened <= 2
+        assert opened == 2
     finally:
+        release_holders.set()
         pool.close()
 
 
@@ -272,19 +292,22 @@ def test_pool_releases_slot_on_factory_error_and_rejects_after_close(database):
         return connect(database)
 
     pool = ConnectionPool(flaky_connect, max_size=1, max_idle_seconds=60.0, acquire_timeout=0.2)
-    with pytest.raises(psycopg.OperationalError, match="simulated connect failure"):
-        with pool.acquire():
-            pass
+    try:
+        with pytest.raises(psycopg.OperationalError, match="simulated connect failure"):
+            with pool.acquire():
+                pass
 
-    with pool.acquire() as conn:
-        assert _backend_pid(conn) > 0
-    assert attempts == 2
+        with pool.acquire() as conn:
+            assert _backend_pid(conn) > 0
+        assert attempts == 2
 
-    pool.close()
-    with pytest.raises(PoolExhaustedError):
-        with pool.acquire():
-            pass
-    assert attempts == 2
+        pool.close()
+        with pytest.raises(PoolExhaustedError):
+            with pool.acquire():
+                pass
+        assert attempts == 2
+    finally:
+        pool.close()
 
 
 def test_pool_rejects_non_positive_acquire_timeout(database):
@@ -294,7 +317,7 @@ def test_pool_rejects_non_positive_acquire_timeout(database):
         ConnectionPool(lambda: connect(database), max_size=1, acquire_timeout=-1.0)
 
 
-def test_http_returns_503_database_unavailable_when_pool_exhausted(database):
+def test_http_returns_503_database_unavailable_when_pool_exhausted(database, db):
     app = create_app(database, enabled=True, pool_max_size=1, pool_acquire_timeout=0.1)
     with _running_app(app) as (port, tracker):
         with app.state.db_pool.acquire():
