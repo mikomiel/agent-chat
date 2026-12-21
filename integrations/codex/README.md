@@ -974,7 +974,9 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
   lost, its turns cannot move the owner watch while the old process lives, so
   the old process's end closes the receiver. An interrupt in the old process
   also stops delivery in the new one until its next prompt, the wake included.
-  All four are tracked in #156.
+  [#246](https://github.com/mikomiel/agent-chat/issues/246) tracks receiver
+  reuse after a config change. [#156](https://github.com/mikomiel/agent-chat/issues/156)
+  tracks the other three cases.
 - **Codex as PID 1.** A pid of 1 is never taken as a live owner. A Codex that
   runs as a container's entrypoint therefore loses its receiver after the quiet
   window, though Codex still runs. Run the container with an init process
