@@ -21,7 +21,7 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from agent_chat import api, storage
 from agent_chat.api import create_app
 from agent_chat.models import ChatError
-from agent_chat.storage import ConnectionPool, connect, migrate
+from agent_chat.storage import ConnectionPool, PoolExhaustedError, connect, migrate
 
 
 class _FakeTime:
@@ -180,24 +180,164 @@ def test_pool_replaces_externally_terminated_backend_transparently(database):
 def test_pool_respects_max_size_and_idle_expiry(database, monkeypatch):
     fake_time = _FakeTime()
     monkeypatch.setattr(storage, "time", fake_time)
-    pool = ConnectionPool(lambda: connect(database), max_size=1, max_idle_seconds=10.0)
+    opened = 0
+
+    def counting_connect():
+        nonlocal opened
+        opened += 1
+        return connect(database)
+
+    pool = ConnectionPool(counting_connect, max_size=1, max_idle_seconds=10.0, acquire_timeout=0.05)
     try:
         with pool.acquire() as first:
             first_pid = _backend_pid(first)
-            with pool.acquire() as second:
-                second_pid = _backend_pid(second)
-                assert second_pid != first_pid
-            # `second` was released first into the 1-slot pool; `first` overflows and closes.
+            with pytest.raises(PoolExhaustedError):
+                with pool.acquire():
+                    pass
+            assert opened == 1
         assert len(pool._idle) == 1
-        with pool.acquire() as third:
-            assert _backend_pid(third) == second_pid
+        with pool.acquire() as reused:
+            assert _backend_pid(reused) == first_pid
+            assert opened == 1
 
         fake_time.now += 11.0
         with pool.acquire() as after_expiry:
-            assert _backend_pid(after_expiry) != second_pid
             assert _backend_pid(after_expiry) != first_pid
+            assert opened == 2
     finally:
         pool.close()
+
+
+def test_pool_bounds_concurrent_checkouts_and_hands_off_released_slots(database):
+    opened = 0
+    active = 0
+    peak_active = 0
+    guard = threading.Lock()
+    holders_ready = threading.Barrier(3, timeout=5.0)
+    release_holders = threading.Event()
+    errors: list[BaseException] = []
+
+    def counting_connect():
+        nonlocal opened
+        with guard:
+            opened += 1
+        return connect(database)
+
+    pool = ConnectionPool(counting_connect, max_size=2, max_idle_seconds=60.0, acquire_timeout=3.0)
+
+    def holder() -> None:
+        nonlocal active, peak_active
+        try:
+            with pool.acquire() as conn:
+                with guard:
+                    active += 1
+                    peak_active = max(peak_active, active)
+                try:
+                    _backend_pid(conn)
+                    holders_ready.wait()
+                    assert release_holders.wait(timeout=5.0)
+                finally:
+                    with guard:
+                        active -= 1
+        except BaseException as exc:  # pragma: no cover - surfaced by assertion below
+            errors.append(exc)
+
+    def waiter() -> None:
+        nonlocal active, peak_active
+        try:
+            with pool.acquire() as conn:
+                with guard:
+                    active += 1
+                    peak_active = max(peak_active, active)
+                try:
+                    _backend_pid(conn)
+                finally:
+                    with guard:
+                        active -= 1
+        except BaseException as exc:  # pragma: no cover - surfaced by assertion below
+            errors.append(exc)
+
+    try:
+        holders = [threading.Thread(target=holder), threading.Thread(target=holder)]
+        for thread in holders:
+            thread.start()
+        holders_ready.wait()
+
+        waiters = [threading.Thread(target=waiter), threading.Thread(target=waiter)]
+        for thread in waiters:
+            thread.start()
+        time.sleep(0.05)
+        assert opened == 2
+        release_holders.set()
+
+        for thread in (*holders, *waiters):
+            thread.join(timeout=10)
+            assert not thread.is_alive()
+        assert errors == []
+        assert peak_active == 2
+        assert opened == 2
+    finally:
+        release_holders.set()
+        pool.close()
+
+
+def test_pool_releases_slot_on_factory_error_and_rejects_after_close(database):
+    attempts = 0
+
+    def flaky_connect():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise psycopg.OperationalError("simulated connect failure")
+        return connect(database)
+
+    pool = ConnectionPool(flaky_connect, max_size=1, max_idle_seconds=60.0, acquire_timeout=0.2)
+    try:
+        with pytest.raises(psycopg.OperationalError, match="simulated connect failure"):
+            with pool.acquire():
+                pass
+
+        with pool.acquire() as conn:
+            assert _backend_pid(conn) > 0
+        assert attempts == 2
+
+        pool.close()
+        with pytest.raises(PoolExhaustedError):
+            with pool.acquire():
+                pass
+        assert attempts == 2
+    finally:
+        pool.close()
+
+
+def test_pool_rejects_non_positive_acquire_timeout(database):
+    with pytest.raises(ValueError, match="acquire_timeout"):
+        ConnectionPool(lambda: connect(database), max_size=1, acquire_timeout=0)
+    with pytest.raises(ValueError, match="acquire_timeout"):
+        ConnectionPool(lambda: connect(database), max_size=1, acquire_timeout=-1.0)
+
+
+def test_http_returns_503_database_unavailable_when_pool_exhausted(database, db):
+    app = create_app(database, enabled=True, pool_max_size=1, pool_acquire_timeout=0.1)
+    with _running_app(app) as (port, tracker):
+        with app.state.db_pool.acquire():
+            started = time.monotonic()
+            with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+                client.request("GET", "/readyz")
+                resp = client.getresponse()
+                body = json.loads(resp.read().decode("utf-8"))
+            elapsed = time.monotonic() - started
+            tracker.wait_completed(1)
+            assert resp.status == 503
+            assert body["error"]["code"] == "DATABASE_UNAVAILABLE"
+            assert elapsed < 2.0
+
+        with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+            client.request("GET", "/readyz")
+            resp = client.getresponse()
+            assert resp.status == 200
+            resp.read()
+        tracker.wait_completed(2)
 
 
 def test_pool_sweeps_expired_older_entries_during_lifo_reuse(database, monkeypatch):

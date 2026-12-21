@@ -140,9 +140,14 @@ def connect(dsn: str) -> BoundedConnection:
     return db
 
 
-#: Bounds for the process-local idle PostgreSQL connection pool used by the HTTP API.
+#: Bounds for the process-local PostgreSQL connection pool used by the HTTP API.
 DEFAULT_POOL_MAX_SIZE = 16
 DEFAULT_POOL_MAX_IDLE_SECONDS = 60.0
+DEFAULT_POOL_ACQUIRE_TIMEOUT_SECONDS = float(CONNECT_TIMEOUT_SECONDS)
+
+
+class PoolExhaustedError(psycopg.OperationalError):
+    """Raised when all connection pool slots remain busy past acquire_timeout or the pool is closed."""
 
 
 def _close_quietly(db: BoundedConnection) -> None:
@@ -151,11 +156,12 @@ def _close_quietly(db: BoundedConnection) -> None:
 
 
 class ConnectionPool:
-    """Bounded LIFO pool of idle PostgreSQL connections with lazy creation and zero-RT liveness checks.
+    """Bounded LIFO pool of PostgreSQL connections with lazy creation and zero-RT liveness checks.
 
     No connection is opened until the first `acquire()`, so service startup and `/healthz` stay independent of
-    database availability. Checked-out connections are never shared across threads; overflow beyond `max_size`
-    opens a fresh connection and closes it on release rather than blocking callers.
+    database availability. Checked-out connections are never shared across threads, and `max_size` bounds total
+    live connections (active + idle): callers beyond `max_size` wait up to `acquire_timeout` seconds for a slot
+    and then fail with `PoolExhaustedError` rather than opening unbounded connections.
     """
 
     def __init__(
@@ -164,16 +170,21 @@ class ConnectionPool:
         *,
         max_size: int = DEFAULT_POOL_MAX_SIZE,
         max_idle_seconds: float = DEFAULT_POOL_MAX_IDLE_SECONDS,
+        acquire_timeout: float = DEFAULT_POOL_ACQUIRE_TIMEOUT_SECONDS,
     ) -> None:
         if max_size < 1:
             raise ValueError("max_size must be at least 1")
         if max_idle_seconds <= 0:
             raise ValueError("max_idle_seconds must be positive")
+        if acquire_timeout <= 0:
+            raise ValueError("acquire_timeout must be positive")
         self._factory = factory
         self._max_size = max_size
         self._max_idle_seconds = max_idle_seconds
+        self._acquire_timeout = acquire_timeout
         self._idle: list[tuple[BoundedConnection, float]] = []
         self._lock = threading.Lock()
+        self._slots = threading.BoundedSemaphore(max_size)
         self._closed = False
 
     def _is_usable(self, db: BoundedConnection, stored_at: float, now: float) -> bool:
@@ -207,6 +218,8 @@ class ConnectionPool:
 
     def _pop_idle(self, now: float) -> tuple[tuple[BoundedConnection, float] | None, list[BoundedConnection]]:
         with self._lock:
+            if self._closed:
+                raise PoolExhaustedError("connection pool closed")
             expired = self._sweep_expired_locked(now)
             if not self._idle:
                 return None, expired
@@ -228,49 +241,55 @@ class ConnectionPool:
 
     @contextmanager
     def acquire(self) -> Generator[BoundedConnection, None, None]:
+        if not self._slots.acquire(timeout=self._acquire_timeout):
+            raise PoolExhaustedError("connection pool exhausted")
         db: BoundedConnection | None = None
-        now = time.monotonic()
-        while True:
-            entry, expired = self._pop_idle(now)
-            for stale in expired:
-                _close_quietly(stale)
-            if entry is None:
-                break
-            candidate, stored_at = entry
-            if self._is_usable(candidate, stored_at, now):
-                db = candidate
-                break
-            _close_quietly(candidate)
-        if db is None:
-            db = self._factory()
-
-        io_limit = (
-            db._statement_ms / 1000 + IO_TIMEOUT_MARGIN_SECONDS
-            if db._statement_ms
-            else STATEMENT_TIMEOUT_MS / 1000 + IO_TIMEOUT_MARGIN_SECONDS
-        )
         discard = False
         try:
-            with db.io_timeout(io_limit):
-                yield db
-        except ChatError:
-            # Normal domain refusal: any `db.transaction()` block already rolled back, and `transaction_status`
-            # is still verified before reuse below.
-            raise
-        except BaseException:
-            discard = True
-            raise
+            now = time.monotonic()
+            while True:
+                entry, expired = self._pop_idle(now)
+                for stale in expired:
+                    _close_quietly(stale)
+                if entry is None:
+                    break
+                candidate, stored_at = entry
+                if self._is_usable(candidate, stored_at, now):
+                    db = candidate
+                    break
+                _close_quietly(candidate)
+            if db is None:
+                db = self._factory()
+
+            io_limit = (
+                db._statement_ms / 1000 + IO_TIMEOUT_MARGIN_SECONDS
+                if db._statement_ms
+                else STATEMENT_TIMEOUT_MS / 1000 + IO_TIMEOUT_MARGIN_SECONDS
+            )
+            try:
+                with db.io_timeout(io_limit):
+                    yield db
+            except ChatError:
+                # Normal domain refusal: any `db.transaction()` block already rolled back, and `transaction_status`
+                # is still verified before reuse below.
+                raise
+            except BaseException:
+                discard = True
+                raise
         finally:
-            db._deadline = None
-            if (
-                not discard
-                and not db.closed
-                and not db.broken
-                and db.info.transaction_status == TransactionStatus.IDLE
-            ):
-                self._release(db)
-            else:
-                _close_quietly(db)
+            try:
+                if db is not None:
+                    db._deadline = None
+                    reusable = False
+                    if not discard and not db.closed and not db.broken:
+                        with contextlib.suppress(Exception):
+                            reusable = db.info.transaction_status == TransactionStatus.IDLE
+                    if reusable:
+                        self._release(db)
+                    else:
+                        _close_quietly(db)
+            finally:
+                self._slots.release()
 
     def close(self) -> None:
         with self._lock:
