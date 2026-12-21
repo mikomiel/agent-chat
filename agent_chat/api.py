@@ -59,7 +59,15 @@ from .models import (
 )
 from .protocol import cursor, validate_origin
 from .publication import publish
-from .storage import CONNECT_TIMEOUT_SECONDS, MIGRATIONS, BoundedConnection, ConnectionPool, connect
+from .storage import (
+    CONNECT_TIMEOUT_SECONDS,
+    DEFAULT_POOL_ACQUIRE_TIMEOUT_SECONDS,
+    DEFAULT_POOL_MAX_SIZE,
+    MIGRATIONS,
+    BoundedConnection,
+    ConnectionPool,
+    connect,
+)
 
 # A free-text roster filter: bounded, and free of control characters, so a NUL never reaches the database.
 RosterText = Annotated[str | None, Query(max_length=128, pattern=r"^[^\x00-\x1f\x7f]+$")]
@@ -80,6 +88,8 @@ def create_app(
     delivery_enabled: bool = False,
     stream_lifetime: float = 60,
     stream_poll: float = 1,
+    pool_max_size: int = DEFAULT_POOL_MAX_SIZE,
+    pool_acquire_timeout: float = DEFAULT_POOL_ACQUIRE_TIMEOUT_SECONDS,
 ) -> FastAPI:
     if not enabled:
         raise ChatError("INTEGRATION_DISABLED")
@@ -92,7 +102,7 @@ def create_app(
             raise ValueError("public_origin must be a canonical HTTPS origin") from None
     metrics = Metrics()
     metrics.gauge("agent_chat_sse_connections_active", 0)
-    pool = ConnectionPool(lambda: connect(dsn))
+    pool = ConnectionPool(lambda: connect(dsn), max_size=pool_max_size, acquire_timeout=pool_acquire_timeout)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
