@@ -319,6 +319,11 @@ Limits:
 
 ## Limitations
 
+- **Resuming after a config change.** Hooks find the receiver by state
+  directory and session id. If you reuse both while the old receiver is
+  running, the resumed session can still receive the previous service's
+  binding and messages. End the session or wait for the receiver to exit
+  before changing the config. See [#246](https://github.com/mikomiel/agent-chat/issues/246).
 - **A local stop is not observable.** An operator interrupt fires no hook, so
   the receiver cannot latch it. It shows the session busy until the next
   `Stop` or turn event, and the next delivery rides the next hook event,
