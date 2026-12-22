@@ -234,7 +234,8 @@ def test_merge_policy_admits_only_the_intended_ordinary_areas() -> None:
     assert policy.sensitive("pyproject.toml") is True
     assert policy.sensitive("LICENSE") is True
     assert policy.sensitive("AGENTS.md") is True
-    assert policy.sensitive("docs/architecture.md") is True
+    assert policy.sensitive("docs/architecture.md") is False
+    assert policy.sensitive("deploy/compose.yaml") is True
 
 
 def test_release_please_is_called_or_pushed_and_never_observes_a_completion() -> None:
