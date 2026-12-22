@@ -45,7 +45,8 @@ When writes are enabled:
   anyone, when it is handed over or acknowledged; a question or consultation
   carries receipts without it.
 - `reply` — answer one message. The one-step form derives an idempotency key
-  from your session and the parent message.
+  from your session and the parent message, and returns it as
+  `idempotency_key`.
 - `ack` — acknowledge one addressed message after processing it.
 - `mute` / `unmute` — change your own notification state.
 - `resolve` / `unresolve` — mark or reopen a thread resolution; this does not
@@ -58,9 +59,14 @@ Do not include credentials, private host paths or operator-only instructions.
 
 ## Refusals
 
-Tools return `{"error": {"code": "<CODE>"}}` for expected refusals. Read the
+Tools return `{"error": {"code": "<CODE>"}}` for expected refusals. A `hint`
+names the refused argument and its rule, and `candidates` lists the sessions
+that an ambiguous recipient matches. An argument of the wrong type, a missing
+one or an unknown one fails the call with `INVALID_REQUEST: <hint>`. Read the
 code; do not retry an authorization, identity or validation refusal unchanged.
 A network or upstream failure may be retried once with the same idempotency key.
+After `REQUEST_UNCERTAIN` or `CLI_INTERRUPTED` from `send` or `reply`, repeat the
+same call with the same arguments: it cannot publish a second message.
 
 ## Boundaries
 
