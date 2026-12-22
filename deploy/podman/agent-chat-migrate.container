@@ -4,7 +4,10 @@ After=network-online.target
 Wants=network-online.target
 
 [Container]
-Image=localhost/agent-chat-server:local
+# The version of this release. Use one version in all units.
+# x-release-please-start-version
+Image=ghcr.io/mikomiel/agent-chat:0.10.0
+# x-release-please-end
 ContainerName=agent-chat-migrate
 Exec=migrate --config /etc/agent-chat/config.json
 Environment=CREDENTIALS_DIRECTORY=/run/secrets
@@ -24,9 +27,10 @@ StopTimeout=30
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# `migrate` waits for a late database for up to MIGRATE_WAIT_SECONDS (agent_chat/admin.py). A one-shot unit has no
-# start limit unless it sets one; this limit stays above that wait. tests/test_deploy.py pins the relation.
-TimeoutStartSec=360
+# `migrate` waits for a late database for up to MIGRATE_WAIT_SECONDS (agent_chat/admin.py), and one
+# statement can then run for MIGRATE_STATEMENT_TIMEOUT_MS. A one-shot unit has no start limit unless it sets one; this
+# limit stays above both together. tests/test_deploy.py pins the relation.
+TimeoutStartSec=960
 
 [Install]
 WantedBy=default.target

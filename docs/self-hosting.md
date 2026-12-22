@@ -181,6 +181,11 @@ for up to 5 minutes, with a delay that grows from 1 to 10 seconds, and prints on
 as before. The tool does not tell an unreachable database from a wrong host,
 user, password or database name, so a wrong DSN fails only after that wait.
 
+Once connected, an apply allows 10 minutes for each statement, for example an
+index build on a large history, and 3 seconds for each lock wait. When either
+limit ends the run, it fails with `MIGRATE_TIMEOUT`, which names the limit, and
+applies nothing.
+
 Review the listed files and digest, then apply that exact set:
 
 ```sh
@@ -272,6 +277,17 @@ python -m agent_chat.admin principal ensure --config "$D/config.json" \
 The JSON result reports `principal_id`, the granted room or rooms, and the
 outcome. A repeated call with the same shape and token is `unchanged`; a
 different token rotates it.
+
+When you rotate, revoke or restore an operator or viewer credential, that
+principal's browser sessions end, and the user must sign in again. An
+`unchanged` call ends no session.
+
+Rotating an agent credential does not stop its running instances: each one keeps
+its own instance token, and only new registrations need the new credential. To
+stop the running instances, revoke the principal. If you then restore it or
+provision a new token, wait at least 90 seconds after the revoke. That is the
+instance lease: an instance whose lease has not lapsed is accepted again as soon
+as the principal is no longer revoked.
 
 Revoke a principal without deleting its history:
 
@@ -445,6 +461,7 @@ Common admin refusals:
 | `REVIEW_MISMATCH` | The pending migration set differs from the reviewed digest. |
 | `DISABLED` | `serve` ran with `enabled: false`; this is not a listener failure. |
 | `WAITING_FOR_DATABASE` | An applying `migrate` got no connection and retries; this is not yet a failure. `DATABASE_UNAVAILABLE` follows if the wait ends. |
+| `MIGRATE_TIMEOUT` | An applying `migrate` reached a time limit and applied nothing. `(statement)`: a statement ran for more than 10 minutes or was canceled. `(lock wait)`: another database session held a lock for more than 3 seconds; retry when it is released. |
 | `LISTENER_UNAVAILABLE` | The listener could not start. |
 | `DATABASE_UNAVAILABLE` | A database operation failed; connection details are not printed. |
 | `TOKEN_INVALID` | The stdin token is not 64 lowercase hexadecimal characters. |
