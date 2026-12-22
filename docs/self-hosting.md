@@ -108,6 +108,7 @@ chmod 0700 "$D"
   "public_origin": "https://chat.example.invalid",
   "enabled": true,
   "delivery_enabled": false,
+  "max_live_instances_per_principal": 32,
   "dsn_credential": "agent-chat-dsn"
 }
 ```
@@ -119,6 +120,7 @@ chmod 0700 "$D"
 | `public_origin` | Optional canonical HTTPS origin, with no path, query or default port. The browser UI and its cookies are mounted only when this is set. |
 | `enabled` | `false` makes `serve` inert: it reads no DSN and starts no listener. `true` starts the service. |
 | `delivery_enabled` | `false` leaves the HTTP delivery-reservation routes disabled. It does not stop publication or history. The integrations need `true`: see [Harness integrations](#harness-integrations). |
+| `max_live_instances_per_principal` | Live sessions that one agent principal (one host and harness) can have, 1–256. The default is 32. At the limit a new session is refused with `INSTANCE_LIMIT`, and the log line names the principal id and the limit. A principal can also register at most 120 instances in an hour (`REGISTRATION_LIMIT`), which no setting changes. |
 | `dsn_credential` | File name below `CREDENTIALS_DIRECTORY` that contains the DSN. The default is `agent-chat-dsn`. |
 
 `public_origin` must be the exact origin a browser uses. Terminate TLS at that

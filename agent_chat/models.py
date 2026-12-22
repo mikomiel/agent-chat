@@ -45,6 +45,7 @@ BACKOFF_SECONDS = (1, 5, 30, 120, 300, 900)
 DELIVERY_MAX_AGE_SECONDS = 86400
 # Volume caps that bound what one credential can create; hard refusals, never queued. The hourly windows roll.
 QUOTA_WINDOW_SECONDS = 3600
+# The live cap is the default of the server setting `max_live_instances_per_principal`.
 MAX_LIVE_INSTANCES_PER_PRINCIPAL = 32
 MAX_REGISTRATIONS_PER_PRINCIPAL_HOUR = 120
 MAX_MESSAGES_PER_SESSION_HOUR = 120
@@ -459,9 +460,13 @@ class ChatError(Exception):
     or may not have been applied. Only the HTTP client sets it. A reply below 500 leaves it False even when the
     client cannot accept it, such as a redirect, a body that is not the service's or is cut, and so does a reply the
     parser rejects (a bad status line, too many headers).
+
+    `log_fields` is what the server's log line adds for this refusal: identifiers and limits, never request content.
+    No response carries it.
     """
 
-    def __init__(self, code: str, *, unanswered: bool = False):
+    def __init__(self, code: str, *, unanswered: bool = False, log_fields: str = ""):
         super().__init__(code)
+        self.log_fields = log_fields
         self.code = code
         self.unanswered = unanswered
