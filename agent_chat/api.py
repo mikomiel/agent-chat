@@ -33,6 +33,7 @@ from .models import (
     DELIVERY_MAX_AGE_SECONDS,
     HTTP_ERROR_STATUS,
     LEASE_SECONDS,
+    MAX_LIVE_INSTANCES_PER_PRINCIPAL,
     REF_KEY_PATTERN,
     REPOSITORY_PATTERN,
     STATE_KEY_PATTERN,
@@ -79,7 +80,8 @@ def _log_handled(
     level: int, request: Request, code: str, status: int, error: Exception, *, mid_stream: bool = False
 ) -> None:
     route = getattr(request.scope.get("route"), "path", UNMATCHED)
-    log_error(level, code, route, status, type(error).__name__, mid_stream=mid_stream)
+    fields = error.log_fields if isinstance(error, ChatError) else ""
+    log_error(level, code, route, status, type(error).__name__, mid_stream=mid_stream, fields=fields)
 
 
 def create_app(
@@ -88,6 +90,7 @@ def create_app(
     enabled: bool = False,
     public_origin: str | None = None,
     delivery_enabled: bool = False,
+    max_live_instances_per_principal: int = MAX_LIVE_INSTANCES_PER_PRINCIPAL,
     stream_lifetime: float = 60,
     stream_poll: float = 1,
     pool_max_size: int = DEFAULT_POOL_MAX_SIZE,
@@ -323,7 +326,9 @@ def create_app(
         token: Annotated[str, Depends(bearer)],
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
     ):
-        return sessions.register(db, authenticate(db, token, registration=True), payload)
+        return sessions.register(
+            db, authenticate(db, token, registration=True), payload, live_limit=max_live_instances_per_principal
+        )
 
     @app.post("/v1/instance/heartbeat")
     def heartbeat(

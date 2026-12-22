@@ -4,5 +4,6 @@
   "public_origin": "https://chat.example.invalid",
   "enabled": true,
   "delivery_enabled": false,
+  "max_live_instances_per_principal": 32,
   "dsn_credential": "agent-chat-dsn"
 }

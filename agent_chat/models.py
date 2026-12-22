@@ -45,6 +45,7 @@ BACKOFF_SECONDS = (1, 5, 30, 120, 300, 900)
 DELIVERY_MAX_AGE_SECONDS = 86400
 # Volume caps that bound what one credential can create; hard refusals, never queued. The hourly windows roll.
 QUOTA_WINDOW_SECONDS = 3600
+# The live cap is the default of the server setting `max_live_instances_per_principal`.
 MAX_LIVE_INSTANCES_PER_PRINCIPAL = 32
 MAX_REGISTRATIONS_PER_PRINCIPAL_HOUR = 120
 MAX_MESSAGES_PER_SESSION_HOUR = 120
@@ -89,6 +90,11 @@ MAX_REPOSITORIES_PER_FORGE = 16
 MAX_REPOSITORIES = 32
 WORK_BYTES = 4096
 PR_REF = re.compile(r"^pr:(?P<repository>[A-Za-z0-9_.-]{1,40}/[A-Za-z0-9_.-]{1,80})#(?P<number>[1-9][0-9]{0,9})$")
+
+
+def repository_slug(repository: str) -> str:
+    """The slug of a repository's room: its name without the owner, which can differ between forges."""
+    return re.sub(r"[^a-z0-9]+", "-", repository.partition("/")[2].lower()).strip("-")
 
 
 def pr_ref_parts(ref: str) -> tuple[str, int] | None:
@@ -454,9 +460,13 @@ class ChatError(Exception):
     or may not have been applied. Only the HTTP client sets it. A reply below 500 leaves it False even when the
     client cannot accept it, such as a redirect, a body that is not the service's or is cut, and so does a reply the
     parser rejects (a bad status line, too many headers).
+
+    `log_fields` is what the server's log line adds for this refusal: identifiers and limits, never request content.
+    No response carries it.
     """
 
-    def __init__(self, code: str, *, unanswered: bool = False):
+    def __init__(self, code: str, *, unanswered: bool = False, log_fields: str = ""):
         super().__init__(code)
+        self.log_fields = log_fields
         self.code = code
         self.unanswered = unanswered

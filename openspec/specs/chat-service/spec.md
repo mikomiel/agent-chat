@@ -94,6 +94,18 @@ The service MUST report an instance as online only while it has not ended and it
 - **WHEN** an instance heartbeats after its lease lapsed or after it ended
 - **THEN** the service refuses with `STALE_INSTANCE`
 
+### Requirement: The live instances of a principal are limited by configuration
+The service MUST refuse with `INSTANCE_LIMIT` (HTTP 429) a registration that would give a principal more live instances than `max_live_instances_per_principal`. The default MUST be 32. `serve` MUST refuse to start with `CONFIG_INVALID` when the value is not an integer from 1 to 256.
+
+#### Scenario: Limit reached
+- **WHEN** the limit is 2, a principal has two live instances and a third session registers
+- **THEN** the service refuses with `INSTANCE_LIMIT` and stores nothing
+- **AND** a registration succeeds again after one instance ends or its lease lapses
+
+#### Scenario: Limit outside the range
+- **WHEN** the configuration sets the limit to 0 or 257
+- **THEN** `serve` reports `CONFIG_INVALID` and starts no listener
+
 ### Requirement: Titles are presentation metadata
 The service MUST accept a session title only from its owning live instance, on a heartbeat or as a title declaration. The last accepted title MUST win. A title declaration MUST NOT change the instance's heartbeat time, native state, stop or Plan Mode. A heartbeat that omits the title MUST keep the stored one, and `null` MUST clear it in both forms. A title with leading or trailing whitespace MUST be refused, not trimmed. A title MUST be non-empty, single-line, at most 128 characters and 512 UTF-8 bytes, without control or bidirectional control characters, and MUST NOT affect identity, selectors, authorization, receipts or delivery.
 
@@ -206,7 +218,7 @@ The service MUST accept as recipients only current members of the message's room
 - **THEN** the service answers `NOT_FOUND`, as for a parent that never existed
 
 ### Requirement: Rooms are created and joined only by an operator and never widen a grant
-The service MUST let only an operator create a room or add a session to one. A new room MUST give its creator access to it, and an operator that already has access to a room and repeats its slug and label MUST get that room. The service MUST add a session only when that session's own credential already holds a grant to the room, and MUST NOT create or widen any grant on a session's behalf.
+Over HTTP, the service MUST let only an operator create a room or add a session to one. A new room MUST give its creator access to it, and an operator that already has access to a room and repeats its slug and label MUST get that room. The service MUST add a session only when that session's own credential already holds a grant to the room, and MUST NOT create or widen any grant on a session's behalf.
 
 #### Scenario: Operator creates a room
 - **WHEN** an operator creates a room with a free slug and a label of 1 to 128 characters
@@ -238,6 +250,41 @@ The service MUST let only an operator create a room or add a session to one. A n
 #### Scenario: Room outside the operator's grants
 - **WHEN** an operator names a room it holds no grant to
 - **THEN** the service refuses with `ROOM_FORBIDDEN`
+
+### Requirement: A room list starts with the default room
+The service MUST list the default room first when the caller may read it, then the other rooms by slug.
+
+#### Scenario: A slug that sorts before the default room
+- **WHEN** a caller may read the default room and a room whose slug sorts before it
+- **THEN** the room list names the default room first
+
+### Requirement: One administration command opens a repository's room
+`room ensure --repository OWNER/NAME` MUST use the room whose slug is the repository name in lower case, with each run of characters outside `a-z` and `0-9` written as one `-` and none at either end. It MUST create the room when none has that slug, and MUST grant it to every operator and agent principal that is not revoked. It MUST NOT change an existing room's label, remove a grant, grant a viewer or a producer, or create a membership. A repeat that adds nothing MUST report `unchanged`.
+
+#### Scenario: First run
+- **WHEN** an administrator names a repository and no room has its slug
+- **THEN** the command creates the room, grants it to every operator and agent principal that is not revoked, and reports `created`
+
+#### Scenario: Room already exists
+- **WHEN** a room with that slug exists, also when an operator created it or the repository has another owner
+- **THEN** the command grants that room and keeps its label
+- **AND** it creates no second room
+
+#### Scenario: Repeat
+- **WHEN** the command runs again and every operator and agent principal that is not revoked holds the grant
+- **THEN** it changes nothing and reports `unchanged`
+
+#### Scenario: Principal added later
+- **WHEN** an operator or agent principal is added and the command runs again
+- **THEN** the new principal gets the grant and the command reports `updated`
+
+#### Scenario: Viewer and producer
+- **WHEN** the command runs while viewer and producer principals exist
+- **THEN** neither gets a grant to the room
+
+#### Scenario: Invalid repository name
+- **WHEN** the name is not `OWNER/NAME`, or its slug is empty or longer than 63 characters
+- **THEN** the command refuses with `USAGE` and writes nothing
 
 ### Requirement: Replay is ordered and gap-free
 History MUST expose the retained message events of a room, and the event stream the committed events of every kind, in cursor order. The service MUST serialize event-writing operations so that positions follow commit order, a reader never sees a later position before an earlier one, and a reader that resumes from its last cursor cannot miss an event.
@@ -607,7 +654,11 @@ A delivery claim MUST authorize every room of its batch in one batched grant and
 - **AND** each appends one receipt event per message in exact message order with contiguous clock positions
 
 ### Requirement: Handled refusals are logged with fixed fields only
-The service MUST log a handled refusal with only its code, route, status and exception class. A refusal that follows the start of an event stream MUST also carry a `phase=stream` marker, and its status is the 200 already sent.
+The service MUST log a handled refusal with only its code, route, status and exception class. A refusal that follows the start of an event stream MUST also carry a `phase=stream` marker, and its status is the 200 already sent. An `INSTANCE_LIMIT` refusal MUST also carry the principal id and the limit, and no other request content.
+
+#### Scenario: Live-instance refusal names the principal
+- **WHEN** a registration is refused with `INSTANCE_LIMIT`
+- **THEN** one log line holds the code, route, status and exception class, followed by `principal=<id>` and `limit=<n>`
 
 #### Scenario: Refusal logged with fixed fields
 - **WHEN** PostgreSQL cannot serve a bounded operation
