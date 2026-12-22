@@ -3,6 +3,7 @@ import json
 import os
 import stat
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -221,3 +222,174 @@ def test_touch_advances_only_the_own_record_and_never_follows_a_link(tmp_path):
     (tmp_path / f"{link_boot}.json").symlink_to(target)
     instance_file.touch_instance(tmp_path, link_boot)
     assert target.stat().st_mtime < time.time() - 500
+
+
+ORIGIN = "https://chat.test"
+HALF = instance_file.SWEEP_STALE_SECONDS / 2
+
+
+class _HeldSweep:
+    """A sibling's sweep on a clock the test moves, whose unlinks wait for `release`: a process paused before them."""
+
+    def __init__(self, directory, monkeypatch):
+        self.directory, self.offset, self.held = directory, 0.0, []
+        self.unlink = os.unlink
+        monkeypatch.setattr(instance_file, "time", SimpleNamespace(time=lambda: time.time() + self.offset))
+        monkeypatch.setattr(os, "unlink", lambda name, *, dir_fd=None: self.held.append(name))
+
+    def run(self):
+        instance_file.sweep_stale(self.directory, uuid4())
+
+    def release(self):
+        for name in self.held:
+            try:
+                self.unlink(self.directory / name)
+            except FileNotFoundError:
+                pass
+        self.held.clear()
+
+
+def _record(directory, age):
+    secret = prepare_instance(directory, "native", uuid4(), server_origin=ORIGIN)
+    path = directory / f"{secret.boot_id}.json"
+    _age(path, age)
+    return secret, path
+
+
+def test_a_join_refuses_a_record_that_a_paused_sweep_already_read_as_stale(tmp_path, monkeypatch):
+    secret, path = _record(tmp_path, instance_file.SWEEP_STALE_SECONDS + 60)
+    before = path.stat().st_mtime_ns
+    sweep = _HeldSweep(tmp_path, monkeypatch)
+    sweep.run()
+    assert sweep.held == [path.name]
+    for _ in range(2):  # a refusal that refreshed the record would let the second attempt accept it
+        with pytest.raises(ChatError, match="^STALE_INSTANCE$"):
+            prepare_instance(tmp_path, "native", secret.boot_id, server_origin=ORIGIN)
+        assert path.stat().st_mtime_ns == before
+    sweep.release()
+    assert not path.exists()
+
+
+def test_a_join_accepts_and_refreshes_only_a_record_younger_than_half_the_sweep_limit(tmp_path):
+    secret, path = _record(tmp_path, HALF - 60)
+    assert prepare_instance(tmp_path, "native", secret.boot_id, server_origin=ORIGIN) == secret
+    assert path.stat().st_mtime > time.time() - 60
+    _age(path, HALF + 60)
+    with pytest.raises(ChatError, match="^STALE_INSTANCE$"):
+        prepare_instance(tmp_path, "native", secret.boot_id, server_origin=ORIGIN)
+
+
+@pytest.mark.parametrize("released", ["at-once", "after-the-join"])
+@pytest.mark.parametrize(
+    ("age", "pause"),
+    [(instance_file.SWEEP_STALE_SECONDS + 60, 0.0), (HALF - 60, HALF + 200)],
+    ids=["stale-before-the-join", "stale-while-the-join-is-paused"],
+)
+def test_no_interleaving_with_a_sweep_leaves_a_join_without_its_record(tmp_path, monkeypatch, age, pause, released):
+    """Pause the join before each of its file system calls in turn, and let a sibling sweep in that pause."""
+    real = {name: getattr(os, name) for name in ("open", "fstat", "fsync", "utime", "close")}
+    pauses = []  # (the call the join was paused before, whether the sweep then read the record as stale)
+    refusals = 0
+
+    def join_paused_before(number, patch):
+        """The joined secret or None, its record's path, and whether the join got as far as that call."""
+        secret, path = _record(tmp_path, age)
+        sweep = _HeldSweep(tmp_path, patch)
+        remaining = [number]
+
+        def restore():
+            for name, function in real.items():
+                patch.setattr(os, name, function)
+
+        def hook(name):
+            def call(*args, **kwargs):
+                if remaining[0] == 0:
+                    restore()  # the sweep and the rest of the join run on the real calls
+                    sweep.offset = pause
+                    sweep.run()
+                    pauses.append((name, bool(sweep.held)))
+                    if released == "at-once":
+                        sweep.release()
+                remaining[0] -= 1
+                return real[name](*args, **kwargs)
+
+            return call
+
+        for name in real:
+            patch.setattr(os, name, hook(name))
+        try:
+            joined = prepare_instance(tmp_path, "native", secret.boot_id, server_origin=ORIGIN)
+        except ChatError as error:
+            assert error.code == "STALE_INSTANCE", pauses[-1:]
+            joined = None
+        restore()
+        sweep.release()
+        return joined, path, remaining[0] < 0
+
+    for number in range(50):
+        with monkeypatch.context() as patch:
+            joined, path, reached = join_paused_before(number, patch)
+        if joined is None:
+            refusals += 1
+        else:
+            assert path.exists(), f"the join runs without its record: {pauses[-1:]}"
+            assert instance_file.read_instance(path) == joined
+        path.unlink(missing_ok=True)
+        if not reached:
+            break
+    else:
+        pytest.fail("the join never ran to its end without a pause")
+    assert {"open", "fstat", "close"} <= {name for name, _stale in pauses}
+    assert refusals and any(stale for _name, stale in pauses)
+
+
+def test_a_clock_that_steps_back_after_the_sweep_read_it_does_not_hide_a_stale_record(tmp_path, monkeypatch):
+    secret, path = _record(tmp_path, instance_file.SWEEP_STALE_SECONDS + 60)
+    sweep = _HeldSweep(tmp_path, monkeypatch)
+    sweep.run()
+    assert sweep.held == [path.name]
+    sweep.offset = -(HALF - 60)
+    with pytest.raises(ChatError, match="^STALE_INSTANCE$"):
+        prepare_instance(tmp_path, "native", secret.boot_id, server_origin=ORIGIN)
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_a_young_record_that_goes_while_the_join_refreshes_it_is_refused(tmp_path, monkeypatch, replaced):
+    secret, path = _record(tmp_path, 0)
+    real = os.utime
+
+    def remove_first(target, *args, **kwargs):
+        content = path.read_bytes()
+        path.unlink()
+        if replaced:
+            path.write_bytes(content)
+            path.chmod(0o600)
+        real(target, *args, **kwargs)
+
+    monkeypatch.setattr(os, "utime", remove_first)
+    with pytest.raises(ChatError, match="^STALE_INSTANCE$"):
+        prepare_instance(tmp_path, "native", secret.boot_id, server_origin=ORIGIN)
+
+
+def test_a_timeout_while_a_join_refreshes_its_record_ends_the_join(tmp_path, monkeypatch):
+    secret, _path = _record(tmp_path, 0)
+
+    def alarm(*_args, **_kwargs):
+        raise TimeoutError("worker interrupted")
+
+    monkeypatch.setattr(os, "utime", alarm)
+    with pytest.raises(TimeoutError, match="worker interrupted"):
+        prepare_instance(tmp_path, "native", secret.boot_id, server_origin=ORIGIN)
+
+
+def test_a_record_removed_while_a_reader_opens_it_is_missing_and_not_unsafe(tmp_path, monkeypatch):
+    _secret, path = _record(tmp_path, 0)
+    real = os.fdopen
+
+    def remove_after_open(*args, **kwargs):
+        path.unlink()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(os, "fdopen", remove_after_open)
+    with pytest.raises(ChatError, match="^BINDING_FILE_MISSING$"):
+        instance_file.read_instance(path)

@@ -57,28 +57,36 @@ user.
 The deployment does not create the database, role, DNS records, certificate or
 Traefik instance.
 
-## Build the images
+## Get the images
 
-Build as the same user that will run the units; rootless and rootful Podman have
-separate image stores.
+Each release publishes `ghcr.io/mikomiel/agent-chat` (server and migration) and
+`ghcr.io/mikomiel/agent-chat-mcp` for `linux/amd64` and `linux/arm64`, starting
+with the first release after 0.9.3. The units name the version of the release that
+they come from, so check out the release tag `vX.Y.Z` and pull the same version.
 
-Rootless:
+Pull as the same user that will run the units; rootless and rootful Podman have
+separate image stores. Use `sudo podman` for rootful units.
+
+```sh
+podman pull ghcr.io/mikomiel/agent-chat:X.Y.Z
+podman pull ghcr.io/mikomiel/agent-chat-mcp:X.Y.Z
+```
+
+Pull before you start the units: a pull during the start counts against the start
+limit of the migration unit.
+
+### Build from source
+
+To run other code than a release, build from the repository root, as the user
+that runs the units:
 
 ```sh
 podman build --target server -t localhost/agent-chat-server:local .
 podman build --target mcp -t localhost/agent-chat-mcp:local .
 ```
 
-Rootful:
-
-```sh
-sudo podman build --target server -t localhost/agent-chat-server:local .
-sudo podman build --target mcp -t localhost/agent-chat-mcp:local .
-```
-
-The units refer to `localhost/agent-chat-server:local` and `localhost/agent-chat-mcp:local`. If you
-use different image names, edit all three `.container` files and the two build
-commands together.
+Then set these names in the `Image=` lines of all three installed `.container`
+files before you start them.
 
 Podman can warn that OCI images omit the Dockerfile health check. The Quadlet
 units supply their own probes through `HealthCmd`.
@@ -319,6 +327,7 @@ Choose the same Podman identity that owns the units:
 ```sh
 PODMAN=podman              # rootless
 # PODMAN="sudo podman"     # rootful
+IMAGE=ghcr.io/mikomiel/agent-chat:X.Y.Z   # the image that the units name
 ```
 
 Create an operator principal with the server image. The raw token is read from
@@ -332,7 +341,7 @@ $PODMAN run --rm -i \
   --secret agent-chat-dsn,type=mount,target=agent-chat-dsn,uid=10001,gid=10001,mode=0400 \
   -e CREDENTIALS_DIRECTORY=/run/secrets \
   -v /etc/agent-chat/server.json:/etc/agent-chat/config.json:ro \
-  localhost/agent-chat-server:local \
+  "$IMAGE" \
   principal ensure --config /etc/agent-chat/config.json \
   --name operator --kind operator --json < "$TOKEN_FILE"
 ```
@@ -347,7 +356,7 @@ $PODMAN run --rm -i \
   --secret agent-chat-dsn,type=mount,target=agent-chat-dsn,uid=10001,gid=10001,mode=0400 \
   -e CREDENTIALS_DIRECTORY=/run/secrets \
   -v /etc/agent-chat/server.json:/etc/agent-chat/config.json:ro \
-  localhost/agent-chat-server:local \
+  "$IMAGE" \
   principal ensure --config /etc/agent-chat/config.json \
   --name agent-a --kind agent --host workstation --harness pi --json \
   < "$TOKEN_FILE"
@@ -362,12 +371,16 @@ new settings, including changes to `enable_writes`. Use
 
 ## Upgrades
 
-After pulling the source, rebuild both images and install the unit files
-again. The installed units are copies, so a release that changes
-`deploy/podman` reaches a running install only through this step. Repeat the
-`install` commands from
+Before upgrading, take a PostgreSQL backup: the migration unit applies the new
+migrations when it starts. Check out the tag of the new release and
+[pull both images](#get-the-images) at its version, or build them again. Then
+install the unit files again. The installed units are copies, so a release that
+changes `deploy/podman` reaches a running install only through this step. Repeat
+the `install` commands from
 [Install and start the units](#install-and-start-the-units) for your mode,
 with the MCP unit only if it is installed, then reload systemd and restart.
+`install` writes the published images into the `Image=` lines again. After a
+build from source, set your image names again before you reload.
 
 Rootless:
 

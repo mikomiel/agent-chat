@@ -3,6 +3,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import pr_policy as policy
@@ -81,3 +83,207 @@ def test_dependency_review_from_another_head_refuses():
         if item["name"] == "dependency-review":
             item["head_sha"] = OTHER
     assert refused(runs)
+
+
+ORDINARY = """
+README.md
+CHANGELOG.md
+agent_chat/api.py
+openspec/changes/add-x/tasks.md
+openspec/changes/add-x/specs/web-ui/spec.md
+""".split()
+NEWLY_ORDINARY = """
+tests/agent_chat/test_api.py
+tests/agent_chat/feed/test_new.py
+docs/api.md
+docs/guides/new.md
+docs/openapi.json
+openspec/specs/web-ui/spec.md
+integrations/README.md
+integrations/shared/notice.js
+integrations/shared/policy-suite.mjs
+integrations/claude-code/README.md
+integrations/claude-code/lib/hook.js
+integrations/claude-code/test/hook.test.js
+integrations/codex/README.md
+integrations/codex/lib/policy.js
+integrations/codex/test/fake-app-server.js
+integrations/deepseek/README.md
+integrations/deepseek/extensions/agent-chat.js
+integrations/deepseek/lib/worker.js
+integrations/deepseek/test/worker.test.js
+integrations/opencode/README.md
+integrations/opencode/lib/owner.js
+integrations/opencode/plugin/agent-chat.js
+integrations/opencode/test/owner.test.js
+integrations/pi/README.md
+integrations/pi/extensions/agent-chat.js
+integrations/pi/lib/lease.js
+integrations/pi/test/lease.test.js
+""".split()
+HUMAN_ONLY = """
+.github/workflows/ci.yml
+.github/CODEOWNERS
+scripts/pr_policy.py
+scripts/github_pr_automation.py
+deploy/compose.yaml
+deploy/README.md
+Dockerfile
+Dockerfile.mcp
+.dockerignore
+.gitignore
+.gitleaks.toml
+.gitleaksignore
+.claude-plugin/marketplace.json
+pyproject.toml
+uv.lock
+ruff.toml
+release-please-config.json
+.release-please-manifest.json
+LICENSE
+SECURITY.md
+AGENTS.md
+CLAUDE.md
+CONTRIBUTING.md
+CODE_OF_CONDUCT.md
+unknown.md
+unknown/README.md
+openspec/config.yaml
+openspec/specs/web-ui/design.md
+tests/test_pr_policy.py
+tests/test_shared_copies.py
+tests/conftest.py
+tests/other/test_api.py
+tests/agent_chat/conftest.py
+tests/agent_chat/feed/conftest.py
+tests/agent_chat/http_server_fixture.py
+tests/agent_chat/postgres_binaries.py
+tests/agent_chat/new_helper.py
+tests/agent_chat/__init__.py
+tests/agent_chat/pytest.ini
+tests/agent_chat/ruff.toml
+tests/agent_chat/.hidden/test_api.py
+docs/.hidden.md
+docs/.hidden/guide.md
+docs/AGENTS.md
+docs/guides/CLAUDE.md
+docs/AGENTS.override.md
+docs/CODEOWNERS
+docs/CNAME
+docs/_config.yml
+docs/conf.py
+docs/ruff.toml
+docs/build.sh
+docs/package.json
+docs/other.json
+integrations/notice-vectors.json
+integrations/receipt-vectors.json
+integrations/install.sh
+integrations/package.json
+integrations/shared/package.json
+integrations/shared/build.sh
+integrations/shared/new/notice.js
+integrations/newharness/README.md
+integrations/newharness/lib/hook.js
+integrations/claude-code/package.json
+integrations/claude-code/.claude-plugin/plugin.json
+integrations/claude-code/hooks/hooks.json
+integrations/claude-code/hooks/hook.js
+integrations/claude-code/scripts/hook.js
+integrations/claude-code/scripts/receiver.js
+integrations/codex/package.json
+integrations/codex/.codex-plugin/plugin.json
+integrations/codex/hooks/hooks.json
+integrations/codex/scripts/hook.js
+integrations/codex/scripts/receiver.js
+integrations/deepseek/package.json
+integrations/opencode/package.json
+integrations/pi/package.json
+integrations/pi/package-lock.json
+integrations/pi/npm-shrinkwrap.json
+integrations/pi/install.js
+integrations/pi/plugin/agent-chat.js
+integrations/pi/new/hook.js
+integrations/pi/lib/package.json
+integrations/pi/lib/build.sh
+integrations/pi/lib/.hidden.js
+integrations/pi/lib/node_modules/x.js
+integrations/pi/test/README.md
+integrations/pi/AGENTS.md
+Tests/agent_chat/test_api.py
+tests/Agent_chat/test_api.py
+tests/agent_chat/Test_api.py
+tests/agent_chat/test_api.PY
+tests/agent_chat_x/test_api.py
+tests/agent_chat/test_api.py/x
+Docs/api.md
+docs/api.MD
+docs/OpenAPI.json
+docs/agents.md
+docs-x/api.md
+docs
+docs.md
+OpenSpec/specs/web-ui/spec.md
+openspec/specs/web-ui/Spec.md
+openspec/specs-x/web-ui/spec.md
+Integrations/README.md
+integrations/readme.md
+integrations/README.md/x
+integrations-x/README.md
+integrations/Shared/notice.js
+integrations/shared-x/notice.js
+integrations/pi/readme.md
+integrations/pi/Lib/lease.js
+integrations/pi/lib/lease.JS
+integrations/pi/lib-x/lease.js
+integrations/pi-x/lib/lease.js
+""".split()
+
+
+@pytest.mark.parametrize("path", ORDINARY + NEWLY_ORDINARY)
+def test_a_listed_path_is_ordinary(path):
+    assert policy.sensitive(path) is False
+
+
+@pytest.mark.parametrize("path", HUMAN_ONLY)
+def test_every_other_path_needs_a_human_merge(path):
+    assert policy.sensitive(path) is True
+
+
+def decide(*files):
+    """The whole decision for a pull request that is ready in every respect but its paths."""
+    base, app = "a" * 40, policy.REVIEWER
+    pr = {
+        "number": 1, "state": "open", "draft": False, "mergeable": True, "mergeable_state": "clean",
+        "changed_files": len(files), "user": {"login": "author"}, "head": {"sha": HEAD},
+        "base": {"ref": policy.BASE_BRANCH, "sha": base, "repo": {"full_name": policy.REPOSITORY}},
+    }
+    reviews = [{"id": 1, "state": "APPROVED", "commit_id": HEAD,
+                "user": {"id": app[0], "login": app[1], "type": app[2]}}]
+    comparison = {"status": "ahead", "base_commit": {"sha": base}, "merge_base_commit": {"sha": base},
+                  "files": list(files)}
+    return policy.merge_decision(pr, reviews, checks(), statuses(), comparison)
+
+
+def changed(*paths):
+    return [{"filename": path, "status": "modified"} for path in paths]
+
+
+def test_a_mixed_pull_request_merges_only_when_every_path_is_ordinary():
+    ordinary = changed(*ORDINARY, *NEWLY_ORDINARY)
+    assert decide(*ordinary) == (True, "eligible")
+    assert decide(*ordinary, *changed("integrations/pi/package.json")) == (False, "sensitive_paths")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "decision"),
+    [
+        ("docs/api.md", "docs/guides/api.md", (True, "eligible")),
+        ("docs/api.md", "deploy/api.md", (False, "sensitive_paths")),
+        ("deploy/api.md", "docs/api.md", (False, "sensitive_paths")),
+        ("tests/agent_chat/test_api.py", "tests/test_api.py", (False, "sensitive_paths")),
+        ("tests/agent_chat/conftest.py", "tests/agent_chat/test_conftest.py", (False, "sensitive_paths")),
+    ],
+)
+def test_a_rename_needs_both_names_to_be_ordinary(old, new, decision):
+    assert decide({"filename": new, "previous_filename": old, "status": "renamed"}) == decision
