@@ -746,7 +746,7 @@ def test_invalid_origin_is_rejected(process_api):
 
 WRITE_TOOLS = [
     "ack", "history", "lane", "mute", "reply", "resolve", "rooms",
-    "send", "state", "status", "unmute", "unresolve", "who", "work",
+    "send", "state", "status", "title", "unmute", "unresolve", "who", "work",
 ]
 
 
@@ -841,6 +841,33 @@ def test_explicit_key_reply_cannot_post_to_a_different_room(process_api, credent
         assert db.execute("SELECT count(*) AS n FROM agent_chat.messages").fetchone()["n"] == 1
 
 
+def test_keyed_reply_without_a_room_takes_the_room_of_its_message(process_api, credentials, register, db):
+    token, binding = register(process_api, credentials, "mcp-keyed-reply")
+    status, private = process_api.request(
+        "POST", "/v1/rooms", {"slug": "private", "label": "Private"}, credentials.operator
+    )
+    assert status == 200
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (credentials.principal, private["id"]))
+    db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (private["id"], binding["session_id"]))
+    with serve_mcp(process_api, enable_writes=True) as origin:
+        root = call(origin, token, "send", {"room": "private", "body": "private root", "key": str(uuid4())})
+        keyed = {"message": root["id"], "body": "keyed", "key": str(uuid4())}
+        reply = call(origin, token, "reply", keyed)
+        assert "error" not in reply, reply
+        assert reply["room_id"] == private["id"] and reply["thread_id"] == root["thread_id"]
+        assert call(origin, token, "reply", keyed) == reply
+        assert call(origin, token, "reply", {**keyed, "body": "changed"}) == {
+            "error": {"code": "IDEMPOTENCY_CONFLICT"}
+        }
+        # A key that an earlier client stored through the room route replays without the room.
+        upgraded = {"message": root["id"], "body": "stored", "key": str(uuid4())}
+        stored = call(origin, token, "reply", {**upgraded, "room": "private"})
+        assert "error" not in stored and call(origin, token, "reply", upgraded) == stored
+        wrong = {"message": root["id"], "room": "homelab", "body": "wrong room", "key": str(uuid4())}
+        assert call(origin, token, "reply", wrong) == {"error": {"code": "NOT_FOUND"}}
+    assert db.execute("SELECT count(*) AS n FROM agent_chat.messages").fetchone()["n"] == 3
+
+
 def test_invalid_write_arguments_do_not_echo_body_or_log_it(process_api, credentials, register, caplog):
     token, _ = register(process_api, credentials, "mcp-invalid-arguments")
     marker = "SYNTHETIC_PRIVATE_" + secrets.token_hex(8)
@@ -856,9 +883,12 @@ def test_invalid_write_arguments_do_not_echo_body_or_log_it(process_api, credent
     assert marker not in caplog.text
 
 
-def test_write_tools_declare_lane_work_and_mute(process_api, credentials, register):
+def test_write_tools_declare_title_lane_work_and_mute(process_api, credentials, register):
     token, _ = register(process_api, credentials, "mcp-coordination")
     with serve_mcp(process_api, enable_writes=True) as origin:
+        assert call(origin, token, "title", {"text": "Repair queue"})["title"] == "Repair queue"
+        assert call(origin, token, "status")["title"] == "Repair queue"
+        assert call(origin, token, "title", {"clear": True})["title"] is None
         assert "error" not in call(origin, token, "lane", {"lane": "project::0123456789ab-0123"})
         assert "error" not in call(origin, token, "lane", {"clear": True})
         assert "error" not in call(origin, token, "work", {"github": ["owner/repo"]})
@@ -954,6 +984,11 @@ def test_history_latest_refuses_after_and_before_before_any_request(
         assert call(origin, token, "history", {"room": "no-such-room"})["error"]["code"] != "INVALID_REQUEST"
 
 
+COMPACT_ROW = [
+    "session_id", "label", "title", "host", "harness", "online", "native_state", "muted", "lane", "repositories",
+]
+
+
 def test_history_and_who_keep_their_requests_unless_a_new_argument_is_given(
     process_api, credentials, register, monkeypatch
 ):
@@ -965,7 +1000,7 @@ def test_history_and_who_keep_their_requests_unless_a_new_argument_is_given(
         call(origin, token, "history", {"room": "homelab", "latest": True, "limit": 20})
         call(origin, token, "history", {"room": "homelab", "before": "42", "limit": 5})
         call(origin, token, "who", {"room": "homelab"})
-        call(origin, token, "who", {"room": "homelab", "online": True, "limit": 5})
+        call(origin, token, "who", {"room": "homelab", "online": True, "limit": 5, "fields": "all"})
         call(
             origin, token, "who",
             {
@@ -980,8 +1015,8 @@ def test_history_and_who_keep_their_requests_unless_a_new_argument_is_given(
         "history?before=42&limit=5",
     ]
     assert read_paths(seen, "participants") == [
-        "participants?online=false&limit=100",
-        "participants?online=true&limit=5",
+        "participants?online=false&limit=100&fields=" + "%2C".join(COMPACT_ROW),
+        "participants?online=true&limit=5&fields=" + "%2C".join(ROSTER_FIELDS),
         "participants?online=false&limit=5&sort=activity&harness=claude&host=alpha&repository=owner%2Frepo"
         "&ref=pr%3Aowner%2Frepo%237&q=a+b%25&fields=session_id%2Clast_seen_at",
     ]
@@ -1036,7 +1071,10 @@ def test_who_sorts_filters_and_projects_through_the_tool(process_api, credential
                 own["session_id"]: expected, peer["session_id"]: None,
             }
         default = call(origin, token, "who", {"room": "homelab"})
-        assert {"last_seen_at", "recent_refs", "model", "recent_counterparts"}.isdisjoint(default["participants"][0])
+        assert list(default["participants"][0]) == COMPACT_ROW
+        complete = call(origin, token, "who", {"room": "homelab", "fields": "all"})
+        assert set(complete["participants"][0]) == set(ROSTER_FIELDS)
+        assert complete.keys() == default.keys() == {"participants", "next_session_id", "roles", "pm"}
         for refused in (
             {"sort": "newest"},
             {"sort": "activity", "after_session": peer["session_id"]},
@@ -1072,7 +1110,7 @@ def test_a_refused_argument_is_named_with_its_rule_and_never_echoed(
     thread_key = "must be pr:OWNER/REPO#N, lane:<lane-ref> or resource:<host>:<name>"
     refused = [
         ("who", {"fields": f"label,{marker}"},
-         f"fields must be a comma-separated list, without spaces, of {', '.join(ROSTER_FIELDS)}"),
+         f"fields must be all, or a comma-separated list, without spaces, of {', '.join(ROSTER_FIELDS)}"),
         ("who", {"sort": marker}, "sort must be one of session, activity"),
         ("who", {"sort": "activity", "after_session": MESSAGE_ID},
          "after_session cannot be combined with sort activity, which returns one page"),
@@ -1101,6 +1139,10 @@ def test_a_refused_argument_is_named_with_its_rule_and_never_echoed(
         ("resolve", {"thread": marker}, "thread must be a UUID"),
         ("lane", {"lane": marker}, "lane must be a lane reference, <project>::<id>"),
         ("lane", {"lane": marker, "clear": True}, "pass exactly one of lane and clear"),
+        ("title", {"text": f"{marker}\n"},
+         "text must be one line of 1 to 128 characters and at most 512 UTF-8 bytes, without outer spaces, control or "
+         "bidirectional characters"),
+        ("title", {}, "pass exactly one of text and clear"),
         ("work", {"github": [marker]}, "github must be a list of at most 16 OWNER/REPO names"),
         ("work", {}, "pass clear, or at least one of forgejo and github, but not both"),
     ]

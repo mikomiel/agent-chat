@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
-import { HOLD_MS, MAX_HOLD_MS, MIN_HOLD_MS, effectiveHoldMs, runHook } from "../lib/hook.js"
+import { HOLD_MS, LIMITS_MS, MAX_HOLD_MS, MIN_HOLD_MS, effectiveHoldMs, runHook } from "../lib/hook.js"
 import { MAX_OUTPUT_BYTES } from "../lib/channel.js"
 
 const absent = () => Object.assign(new Error("absent"), { code: "ENOENT" })
@@ -34,16 +34,17 @@ function world(extra = {}) {
 // records each wait the waiter asked the connection for.
 async function run(name, payload, {
   env, config = {}, reply = { context: null }, frames = [], up = true, writeOk = true, writeDelay = 0,
-  hang = false, holdMs = 50, orphanMs = 10, ppid = () => 100, sleep = never, sendElapsedMs = 0,
+  hang = false, holdMs = 50, orphanMs = 10, ppid = () => 100, sleep = never, sendElapsedMs = 0, startElapsedMs = 0,
 } = {}) {
   const w = world(config)
-  const out = { stdout: [], stderr: [], started: [], calls: [], sent: [], log: [], connects: 0, holds: [] }
+  const out = { stdout: [], stderr: [], started: [], calls: [], sent: [], log: [], connects: 0, holds: [], waits: [] }
   const pending = [...frames]
-  // A monotonic clock that moves only when a send takes time, so a test can delay the send's completion.
+  // A monotonic clock that moves only when a send or a receiver start takes time, so a test can delay either.
   let clock = 0
   const link = {
-    async call(request) {
+    async call(request, ms) {
       out.calls.push(request)
+      out.waits.push(ms)
       out.log.push(`call:${request.op}`)
       if (hang) await never()
       return typeof reply === "function" ? reply(request) : reply
@@ -64,7 +65,7 @@ async function run(name, payload, {
       if (!up && !out.started.length) throw absent()
       return link
     },
-    startReceiver: (_config, sessionId) => { out.started.push(sessionId) },
+    startReceiver: (_config, sessionId) => { out.started.push(sessionId); clock += startElapsedMs },
     write: async (stream, text) => {
       out.log.push(`write:${stream}:start`)
       if (writeDelay) await delay(writeDelay)
@@ -234,10 +235,33 @@ test("a stop event reports the mode and prints nothing, whatever the receiver an
 test("a session end asks the receiver to end and never starts one", async () => {
   const result = await run("session-end", { ...base, hook_event_name: "SessionEnd", reason: "other" }, { reply: { ok: true } })
   assert.equal(result.code, 0)
-  assert.deepEqual(result.calls, [{ op: "end" }])
+  assert.deepEqual(result.calls, [{ op: "end", owner_pid: 100 }])
   const gone = await run("session-end", base, { up: false })
   assert.equal(gone.code, 0)
   assert.deepEqual(gone.started, [])
+})
+
+// Issue #274: the receiver ends for this pid only while it is the process it follows.
+test("a session end names the hook's parent process, so an end from a replaced process can be told apart", async () => {
+  const result = await run("session-end", { ...base, hook_event_name: "SessionEnd", reason: "other" }, { ppid: () => 777, reply: { ok: true } })
+  assert.deepEqual(result.calls, [{ op: "end", owner_pid: 777 }])
+})
+
+// Issue #193: only the prompt that starts the receiver asks it to wait for the join. What the start took comes off the time to
+// wait for the reply, which stays 1.5 s longer than the receiver's patience and ends 0.5 s before the hook's own limit.
+test("a prompt that starts the receiver asks it to wait for the join, inside the hook's own limit", async () => {
+  for (const [startElapsedMs, patience, wait] of [[0, 6000, 7500], [1000, 6000, 7500], [2500, 4500, 6000]]) {
+    const result = await run("prompt", base, { up: false, startElapsedMs })
+    assert.deepEqual(result.calls, [
+      { op: "turn", permission_mode: "default", patience_ms: patience, owner_pid: 100, wait_ms: patience },
+    ], `a start of ${startElapsedMs} ms`)
+    assert.deepEqual(result.waits, [wait])
+    assert.ok(startElapsedMs + wait < LIMITS_MS.prompt)
+  }
+  const running = await run("prompt", base)
+  assert.deepEqual(running.started, [])
+  assert.equal("wait_ms" in running.calls[0], false, "a prompt that finds a running receiver waits for no join")
+  assert.deepEqual(running.waits, [7500])
 })
 
 test("only a session start and a prompt start a missing receiver", async () => {

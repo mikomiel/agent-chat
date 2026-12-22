@@ -1,18 +1,18 @@
 # Trusted metadata-only publisher for the required `review` commit status.
-# Never run PR-head code with this write token. A review event cannot safely
-# select its own workflow definition; trusted lifecycle events and the sweep
-# refresh the stored status instead. Automerge independently re-reads reviews.
+# Never run PR-head code with this write token. Review and lifecycle events
+# arrive through the `review-signal` relay, and the sweep covers a lost one.
+# Automerge independently re-reads reviews.
 name: review-gate
 
 on:
   workflow_run:
-    # `review-signal` is the relay for review events: a review has no trusted trigger of its own, so a
-    # no-op workflow on the head's copy starts this one from the default branch instead. Without it a fresh
-    # approval is only noticed at the next schedule, which GitHub runs hours apart.
+    # `review-signal` is the relay for review and lifecycle events: a no-op workflow on the head's copy starts
+    # this one from the default branch. Without it a new head or a fresh approval is only noticed when CI ends
+    # or at the next schedule, which GitHub runs hours apart. Do not add `pull_request_target` here: GitHub's
+    # default Actions policy blocks that event in a public repository, so each run is a startup failure
+    # (https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
     workflows: [CI, review-signal]
     types: [completed]
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, closed]
   schedule:
     - cron: '*/5 * * * *'
 
@@ -27,7 +27,6 @@ concurrency:
 
 jobs:
   publish-review:
-    if: github.event_name != 'pull_request_target' || github.event.pull_request.base.ref == 'main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -38,5 +37,10 @@ jobs:
       - name: Evaluate complete review snapshot and publish current verdicts
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+          # The head of a lifecycle event, so that a closed pull request loses its old success. GitHub sets
+          # this value. It is empty for CI, a review and the schedule; a push to `main` has no pull request.
+          EVENT_HEAD: >-
+            ${{ github.event.workflow_run.name == 'review-signal'
+            && github.event.workflow_run.event == 'pull_request'
+            && github.event.workflow_run.head_sha || '' }}
         run: python3 scripts/github_pr_automation.py review --apply

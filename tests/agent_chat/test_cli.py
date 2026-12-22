@@ -307,6 +307,47 @@ def test_explicit_key_reply_keeps_the_homelab_default_room(cli, process_api, cre
     }
 
 
+def test_keyed_reply_without_a_room_takes_the_room_of_its_message(cli, process_api, credentials, register, db):
+    target_token, target = register(process_api, credentials, "target")
+    own = cli.registered["session_id"]
+    room = _private_room(process_api, credentials, db, own, target["session_id"])
+    incoming = _question(process_api, target_token, room, own)
+    before = _message_count(db)
+    keyed = ("reply", incoming["id"], "--key", str(uuid4()))
+    first = cli.run(*keyed, body=b"keyed")
+    assert first[0] == 0, first
+    reply = first[1]["result"]
+    assert reply["room_id"] == room and reply["thread_id"] == incoming["thread_id"]
+    assert first[1]["idempotency_key"] == keyed[-1] and reply["recipients"] == [target["session_id"]]
+    assert cli.run(*keyed, body=b"keyed") == first
+    # The caller chose this key, so the refusal has no hint about the derived one.
+    assert cli.run(*keyed, body=b"changed")[1]["error"] == {"code": "IDEMPOTENCY_CONFLICT"}
+    # A key that an earlier client stored through the room route replays without the room.
+    upgraded = ("reply", incoming["id"], "--to", target["session_id"], "--key", str(uuid4()))
+    stored = cli.run(*upgraded, "--room", "private", body=b"stored")
+    assert stored[0] == 0 and cli.run(*upgraded, body=b"stored") == stored
+    assert _message_count(db) == before + 2
+    wrong = cli.run("reply", incoming["id"], "--room", "homelab", "--key", str(uuid4()), body=b"wrong room")
+    assert wrong[0] == 1 and wrong[1]["error"] == {"code": "NOT_FOUND"}
+    assert _message_count(db) == before + 2
+
+
+def test_keyed_reply_to_a_role_without_a_room_resolves_it_in_homelab(cli, process_api, credentials, register, db):
+    asker_token, _ = register(process_api, credentials, "asker")
+    _, holder = register(process_api, credentials, "pm-holder")
+    incoming = _question(process_api, asker_token, credentials.room, cli.registered["session_id"])
+    _set_pm(process_api, credentials, holder["session_id"])
+    code, output = cli.run("reply", incoming["id"], "--key", str(uuid4()), "--to", "pm", body=b"to the holder")
+    assert code == 0 and output["result"]["recipients"] == [holder["session_id"]]
+
+
+def test_an_unknown_room_slug_names_the_command_that_lists_the_rooms(cli):
+    code, output = cli.run("who", "--room", "no-such-room")
+    assert code == 1 and output["error"] == {
+        "code": "ROOM_FORBIDDEN", "hint": "no room you have joined has this slug; status lists your rooms"
+    }
+
+
 def test_ambiguous_alias_lists_candidates_without_sending(cli, process_api, credentials, register, db):
     _, target = register(process_api, credentials, "target")
     result = cli.run("send", "--to", "pi@synthetic-host", "--key", str(uuid4()), body=b"not broadcast")
@@ -512,6 +553,7 @@ _HINT_REF = "resource:host:name"
             "--thread and --ref are mutually exclusive",
         ),
         (("lane",), "pass exactly one of a lane reference and --clear"),
+        (("title",), "pass exactly one of a title and --clear"),
         (("lane", "--clear", "owner/project::0123456789ab-0123"), "pass exactly one of a lane reference and --clear"),
         (
             ("send", "--key", _HINT_KEY, "--ref", "free text"),

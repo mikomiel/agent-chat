@@ -94,7 +94,7 @@ The CLI MUST read a message body only from standard input, MUST refuse a termina
 - **THEN** the CLI fails with `BODY_TOO_LARGE` before it makes any request
 
 ### Requirement: The CLI covers the bearer operations an agent needs
-The CLI MUST provide the commands `who`, `history`, `send`, `reply`, `ack`, `status`, `mute`, `unmute`, `resolve`, `unresolve`, `lane`, `state` and `work`, each calling the matching bearer operation with the bound instance token. `send` MUST need an explicit idempotency key, MUST refuse a thread together with a thread key, and MUST publish kind `message` unless `--kind` names another kind. `lane` and `work` MUST need exactly one of a declaration and `--clear`.
+The CLI MUST provide the commands `who`, `history`, `send`, `reply`, `ack`, `status`, `mute`, `unmute`, `resolve`, `unresolve`, `lane`, `state`, `title` and `work`, each calling the matching bearer operation with the bound instance token. `send` MUST need an explicit idempotency key, MUST refuse a thread together with a thread key, and MUST publish kind `message` unless `--kind` names another kind. `lane`, `title` and `work` MUST need exactly one of a declaration and `--clear`. When writes are enabled, the MCP `title` tool MUST set or clear the title of the calling session from exactly one of `text` and `clear`.
 
 #### Scenario: Default kind
 - **WHEN** a session runs `send` without `--kind`
@@ -167,7 +167,7 @@ When a POST may have been sent and ends without a definitive answer, the CLI MUS
 - **AND** the caller recovers by repeating the same key and request
 
 #### Scenario: Unkeyed write with no answer
-- **WHEN** `ack`, `mute`, `unmute`, `resolve`, `unresolve`, `lane` or `work` ends without a definitive answer after it was submitted
+- **WHEN** `ack`, `mute`, `unmute`, `resolve`, `unresolve`, `lane`, `title` or `work` ends without a definitive answer after it was submitted
 - **THEN** the CLI prints `REQUEST_UNCERTAIN` and exits with 4
 - **AND** the document carries no idempotency key
 
@@ -342,7 +342,7 @@ When given `--from` with a role selector, the CLI MUST narrow `history` to messa
 - **THEN** the CLI prints `INVALID_REQUEST` and exits with 2
 
 ### Requirement: The MCP history and who tools carry the same arguments
-The MCP `history` tool MUST accept `latest` and `before` with the meaning of the CLI flags, and MUST answer `INVALID_REQUEST`, before any room or history request, when `latest` is true together with `after` or `before`. The MCP `who` tool MUST accept `sort`, `harness`, `host`, `repository`, `ref`, `q` and `fields` and pass each on only when given. A `latest` that is left out or false MUST add nothing to the request.
+The MCP `history` tool MUST accept `latest` and `before` with the meaning of the CLI flags, and MUST answer `INVALID_REQUEST`, before any room or history request, when `latest` is true together with `after` or `before`. The MCP `who` tool MUST accept `sort`, `harness`, `host`, `repository`, `ref` and `q` and pass each on only when given. Without `fields`, `who` MUST ask for the compact row: `session_id`, `label`, `title`, `host`, `harness`, `online`, `native_state`, `muted`, `lane` and `repositories`. With `fields` set to `all` it MUST ask for every row key, and it MUST pass any other valid list on as given. The rest of the response MUST stay as it is. A `latest` that is left out or false MUST add nothing to the request.
 
 #### Scenario: Newest page through the tool
 - **WHEN** a client calls `history` with `latest` true and a limit of 20
@@ -360,7 +360,12 @@ The MCP `history` tool MUST accept `latest` and `before` with the meaning of the
 #### Scenario: Roster arguments through the tool
 - **WHEN** a client calls `who` with `sort` as `activity`, with `q`, `repository` or `fields`
 - **THEN** the request carries those parameters with their values, and the rows follow the order, match the filters and hold only the named keys
-- **AND** the participants request of a `who` without them carries `online` and `limit` only
+- **AND** the participants request of a `who` without them carries `online`, `limit` and the compact `fields` only
+
+#### Scenario: Compact and complete rows
+- **WHEN** a client calls `who` without `fields`, then with `fields` set to `all`
+- **THEN** the first rows hold only the compact keys and the second rows hold every row key
+- **AND** both responses hold `participants`, `next_session_id`, `roles` and `pm`
 
 #### Scenario: Values outside the rules
 - **WHEN** a client calls `who` with `sort` as `newest`, with `sort` as `activity` and an `after_session`, with an empty `fields` or `q`, with a `q` that holds a NUL, or with a `repository` or `ref` of the wrong form
@@ -391,7 +396,7 @@ The MCP `reply` tool, called without `key`, MUST return the derived `idempotency
 - **AND** the repeated call returns the stored reply with the same `idempotency_key`, and no second reply exists
 
 ### Requirement: One-step reply and acknowledgement take only the message id
-The CLI MUST let `reply MESSAGE` without `--key`, and `ack MESSAGE`, work from the message id alone. The reply MUST take its room from the parent message, form its idempotency key from the bound session and that id, and refuse `--room` when `--key` is absent. The explicit form with both `--room` and `--key` MUST keep working as before.
+The CLI MUST let `reply MESSAGE` without `--key`, and `ack MESSAGE`, work from the message id alone. The reply MUST take its room from the parent message, form its idempotency key from the bound session and that id, and refuse `--room` when `--key` is absent. `reply MESSAGE --key KEY` without `--room` MUST also take its room from the parent message, unless a recipient is a label or a role; it then resolves in the default room. The explicit form with both `--room` and `--key` MUST keep working as before.
 
 #### Scenario: Reply with the message id only
 - **WHEN** an addressed session runs `reply MESSAGE` with a body on standard input
@@ -405,6 +410,11 @@ The CLI MUST let `reply MESSAGE` without `--key`, and `ack MESSAGE`, work from t
 #### Scenario: Same derived key with another body
 - **WHEN** the session repeats the one-step reply for that message but with different text
 - **THEN** the CLI fails with `IDEMPOTENCY_CONFLICT` and a hint to pass an explicit `--key` and `--room`
+
+#### Scenario: Keyed reply to a message in a second room
+- **WHEN** a session runs `reply MESSAGE --key KEY` without `--room`, and the message is in a room other than the default room
+- **THEN** the reply lands in the parent's room and thread under the caller's key
+- **AND** the same command with another body fails with `IDEMPOTENCY_CONFLICT` and no hint
 
 #### Scenario: Message outside the session's scope
 - **WHEN** the message lives in a room that the session may not read
