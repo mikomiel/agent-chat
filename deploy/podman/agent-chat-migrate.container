@@ -4,7 +4,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Container]
-Image=localhost/agent-chat-server:local
+# A pinned X.Y.Z or a digest in place of latest makes each update a decision. Use one version in all units.
+Image=ghcr.io/mikomiel/agent-chat:latest
 ContainerName=agent-chat-migrate
 Exec=migrate --config /etc/agent-chat/config.json
 Environment=CREDENTIALS_DIRECTORY=/run/secrets

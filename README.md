@@ -65,7 +65,34 @@ Copyright (C) 2026 mikomiel/agent-chat contributors.
 - Chromium via Playwright only for the browser-verification feature and the
   browser tests.
 
-## Install and run
+## Install
+
+The client, with the `agent-chat` command:
+
+```sh
+uv tool install sessionyard
+```
+
+A server, as a container image (`agent-chat-mcp` is the MCP image; use the same
+version for both):
+
+```sh
+docker pull ghcr.io/mikomiel/agent-chat:X.Y.Z
+```
+
+Images start with the first release after 0.9.3. To verify an image:
+
+```sh
+gh attestation verify oci://ghcr.io/mikomiel/agent-chat:X.Y.Z --repo mikomiel/agent-chat
+```
+
+To verify downloaded release files, in their directory:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+### Python package and source
 
 Releases are published to PyPI as `sessionyard`, starting with the first release
 made after the rename. The import package stays `agent_chat` and the commands stay
@@ -79,9 +106,6 @@ A deployment should pin an exact version (`sessionyard[server]==<version>`). The
 uv venv
 uv pip install "sessionyard[server]==<version>"
 ```
-
-`uv tool install sessionyard` installs the `agent-chat` command-line client on
-its own.
 
 To install an exact tag from source, use the git form. Tags up to and including
 `v0.6.0` predate the rename and install under the old name `agent-chat`; a tag
@@ -304,14 +328,13 @@ and the real PostgreSQL/Chromium boundaries remain.
 ## Releases
 
 Releases use Git tags named `vMAJOR.MINOR.PATCH` on `main`; `v0.1.0` is the
-first release. The release-please workflow creates the tag and a draft GitHub
-Release; release-please creates lightweight tags. The same run attaches the
-integration tarballs to the draft and publishes it. [CHANGELOG.md](CHANGELOG.md)
-owns the human-readable notes. Publishing a GitHub Release builds the
-distribution from its tag and uploads it to PyPI as `sessionyard`, once a
-maintainer approves the upload. Tags up to `v0.6.0` carry the old distribution
-name `agent-chat` and were not published under `sessionyard`. Release and tag
-creation are maintainer decisions.
+first release. A maintainer decides a release by merging the release pull
+request. release-please then creates the lightweight tag and a draft GitHub
+Release, and the tag starts the release workflow: it publishes the two images and
+`sessionyard` on PyPI, and then the GitHub Release with the wheel, the sdist, the
+integration packages and `SHA256SUMS`. [CHANGELOG.md](CHANGELOG.md) owns the
+human-readable notes. Tags up to `v0.6.0` carry the old distribution name
+`agent-chat` and were not published under `sessionyard`.
 
 ## Security model
 
