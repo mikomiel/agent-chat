@@ -21,6 +21,7 @@ from .models import (
     Heartbeat,
     LaneDeclaration,
     Registration,
+    TitleDeclaration,
     WorkDeclaration,
 )
 from .protocol import session_label
@@ -203,6 +204,19 @@ def heartbeat(db: Connection[dict[str, Any]], actor: Actor, request: Heartbeat) 
             RETURNING id AS instance_id, heartbeat_at, native_state, stopped, plan_mode
         """,
             (request.native_state, request.stopped, request.plan_mode, actor.instance_id),
+        ).fetchone()
+        assert row is not None
+        return row
+
+
+def declare_title(db: Connection[dict[str, Any]], actor: Actor, request: TitleDeclaration) -> dict[str, Any]:
+    """Set or clear the session's title, and nothing of its instance: a title is no sign of life or native state."""
+    with db.transaction():
+        if lock_actor(db, actor, exclusive_session=True, shared_instance=True) != "instance":
+            raise ChatError("SESSION_FORBIDDEN")
+        row = db.execute(
+            "UPDATE agent_chat.sessions SET title = %s WHERE id = %s RETURNING id AS session_id, title",
+            (request.title, actor.session_id),
         ).fetchone()
         assert row is not None
         return row
