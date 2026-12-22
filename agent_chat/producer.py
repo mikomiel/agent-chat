@@ -193,7 +193,9 @@ def _entries(host: str, values: dict[str, dict[str, Any]]) -> StateUpsert:
     )
 
 
-def produce(credential: ProducerCredential, script: Path, lock_file: Path | None = None) -> dict[str, Any]:
+def produce(
+    credential: ProducerCredential, script: Path, lock_file: Path | None = None, *, client: Client | None = None
+) -> dict[str, Any]:
     """Publish once. Failed scans overwrite every possible class as unknown, never as free."""
     try:
         values = _collect(script, lock_file, os.environ)
@@ -202,7 +204,7 @@ def produce(credential: ProducerCredential, script: Path, lock_file: Path | None
         reason = str(error) if isinstance(error, _Unknown) else "state_too_large"
         values = {name: {"schema": VALUE_SCHEMA, "scan": "unknown", "reason": reason} for name in CLASSES}
         request = _entries(credential.host, values)
-    Client(credential.server_origin, credential.token).request(
+    (client or Client(credential.server_origin, credential.token)).request(
         "POST", f"/v1/rooms/{credential.room_id}/state", request.model_dump(mode="json")
     )
     return {"entries": [{"state_key": entry.state_key, "scan": entry.value["scan"]} for entry in request.entries]}

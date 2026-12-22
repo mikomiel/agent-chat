@@ -52,10 +52,15 @@ Run the [local checks in CONTRIBUTING.md](CONTRIBUTING.md#local-checks).
   merge manually, does not enable a standing auto-merge order and does not
   bypass or change branch protection. When the automation cannot merge,
   report the pull request and the tested head to the maintainer.
-- `scripts/pr_policy.py` owns the merge policy. A change outside its ordinary
-  paths needs a maintainer merge: workflows, scripts, tests, dependency
-  manifests, the licence, these instructions and every unknown path. Do not
-  narrow that boundary to unblock a pull request.
+- `scripts/pr_policy.py` owns the merge policy. The maintainer widened its
+  ordinary paths on 2026-12-22. They now include the test modules in
+  `tests/agent_chat/`, the integration sources, the guides in `docs/` and the
+  specifications. `CONTRIBUTING.md` "Review and merge" lists them.
+- A change outside the ordinary paths needs a maintainer merge: workflows,
+  scripts, `deploy/`, the test helpers and the files directly under `tests/`,
+  package, plugin and hook manifests, dependency manifests, the licence, these
+  instructions and every unknown path. Do not narrow that boundary to unblock a
+  pull request.
 - A source change does not authorize a release tag, a package or image
   publication, or a deployment.
 
