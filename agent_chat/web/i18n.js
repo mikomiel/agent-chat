@@ -274,7 +274,14 @@
   "Wiadomość jest poza wybranym wątkiem; filtr pozostał bez zmian.": "The message is outside the selected thread; the filter is unchanged.",
   "Wybrany wątek już nie istnieje w tym pokoju. Pokazano całą historię pokoju.": "The selected thread no longer exists in this room. The full room history is shown.",
   "Ostatnia aktualizacja listy: {time}.": "List last updated: {time}.",
-  "Nie udało się odświeżyć listy. Dane są nieaktualne; ostatnia aktualizacja: {time}.": "The list could not be refreshed. The data is out of date; last updated: {time}."
+  "Nie udało się odświeżyć listy. Dane są nieaktualne; ostatnia aktualizacja: {time}.": "The list could not be refreshed. The data is out of date; last updated: {time}.",
+  "Wymaga uwagi": "Needs attention",
+  "Decyzje i blokady, które czekają na operatora, oraz pytania bez odpowiedzi odbiorcy, od najstarszych. Otwórz wątek, aby odpowiedzieć albo oznaczyć go jako rozwiązany.": "Decisions and blockers that wait for an operator, and questions that a recipient has not answered, oldest first. Open the thread to reply or to mark it resolved.",
+  "Kolejne wpisy": "More items",
+  "Nie odpowiedzieli:": "Not answered by:",
+  "Nic nie czeka na odpowiedź.": "Nothing waits for an answer.",
+  "Lista niedostępna. Odśwież widok.": "List unavailable. Refresh the view.",
+  "Nie udało się pobrać kolejnych wpisów. Odśwież widok i spróbuj ponownie.": "Could not load more items. Refresh the view and try again."
 };
   const normalize = (value) => value.replace(/\s+/g, " ").trim();
   const LOOKUP = Object.fromEntries(Object.entries(EN).map(([key, value]) => [normalize(key), value]));

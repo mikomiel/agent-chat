@@ -84,6 +84,14 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   let sessionsDeferred = null;
   // A flush asked for while a sessions read is already in flight runs when that read settles.
   let sessionsFlushPending = false;
+  // The loaded items that wait for an answer: { items, next_cursor, at }, or null while nothing is known.
+  let attentionPage = null;
+  let attentionFailed = false;
+  // How many pages a read from the start loads: one more after each "Kolejne wpisy".
+  let attentionPages = 1;
+  // A room, write or live refresh reads the list again only while it is owed.
+  let attentionOwed = true;
+  let attentionLoadingMore = false;
   // The one value this page keeps in browser storage: a per-browser request to start live events after a load or a
   // login. It carries no credential, draft or scope, and grants nothing; every start still revalidates the binding.
   const LIVE_KEY = "agent-chat.live";
@@ -177,6 +185,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       el(id).disabled = busy();
     // Like the message actions below: a background read must not blur this control.
     el("more-sessions").disabled = sessionsLoadingMore || writesBusy();
+    el("more-attention").disabled = attentionLoadingMore || writesBusy();
     el("latest").hidden = historyPageStart === null;
     for (const id of ["thread", "apply-thread", "all-history"])
       el(id).disabled = busy() || !composerReady;
@@ -240,6 +249,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     el("pm-mark").hidden = true;
     if (keepSessions) markSessionsStale();
     else clearSessions();
+    clearAttention();
     clearState();
     el("thread-header").hidden = true;
     el("more-messages").hidden = true;
@@ -297,11 +307,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     rosterPartial = false;
     el("login").hidden = false;
     el("login-view").hidden = false;
-    view = "chat";
-    el("chat-view").hidden = false;
-    el("sessions-view").hidden = true;
-    el("tab-chat").setAttribute("aria-selected", "true");
-    el("tab-sessions").setAttribute("aria-selected", "false");
+    selectView("chat");
     el("sessions-filter").value = "";
   }
 
@@ -438,10 +444,14 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       `receipt-state ${present ? "is-present" : "is-missing"}`);
   }
 
+  function receiptPeer(receipt) {
+    const peer = participantNames.get(receipt.session_id) ?? receipt;
+    return text("bdi", peer.title ? `${peer.title} · ${sessionIdentity(peer)}` : sessionIdentity(peer), "receipt-session");
+  }
+
   function receiptSummary(receipt) {
     const item = document.createElement("li");
-    const peer = participantNames.get(receipt.session_id) ?? receipt;
-    item.append(text("bdi", peer.title ? `${peer.title} · ${sessionIdentity(peer)}` : sessionIdentity(peer), "receipt-session"));
+    item.append(receiptPeer(receipt));
     item.append(receiptState(t("zapis"), Boolean(receipt.stored_at)));
     item.append(receiptState(t("przekazanie"), Boolean(receipt.handed_at)));
     item.append(receiptState("ACK", Boolean(receipt.acknowledged_at)));
@@ -629,6 +639,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     // Participant names make a sender identity readable; repaint the current page once they are known.
     // renderMessages captures and restores open evidence, focus and the reading position.
     if (lastMessages.length) renderMessages(lastMessages, { follow: atBottom() });
+    renderAttention();
     syncComposer();
   }
 
@@ -715,6 +726,29 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     setMessageScrollTop(messageScrollTop() + currentOffset - desiredOffset);
   }
 
+  // Who, when, which kind and which thread key: the same line for a message and for an attention item.
+  function messageHeader(m) {
+    const operator = m.sender.session_id === null;
+    const header = document.createElement("header");
+    header.className = "message-header";
+    header.append(text("bdi", senderName(m), "sender-name"));
+    // An untitled session is already named by its identity; repeating it would only add noise.
+    if (m.sender.session_id !== null && senderInfo(m).title)
+      header.append(text("bdi", sessionIdentity(senderInfo(m)), "sender-identity"));
+    // Only an operator publishes without a session; an agent cannot produce this shape.
+    if (operator) header.append(text("span", "operator", "operator-label"));
+    const time = text("time", displayTimestamp(m.created_at), "timestamp");
+    time.dateTime = m.created_at;
+    time.title = m.created_at; // the text is the local format; the tooltip is the exact server value
+    header.append(time);
+    // A plain message or reply carries no badge ("Odpowiedź na ..." already marks a reply): only the kinds that
+    // mean something else (question, status, ...) are marked.
+    if (m.kind !== "message" && m.kind !== "reply") header.append(text("span", KIND_LABELS[m.kind] ?? m.kind, `kind-badge kind-${m.kind}`));
+    if (m.thread_ref_key) header.append(text("bdi", m.thread_ref_key, "thread-key"));
+    if (m.thread_resolved_at) header.append(text("span", t("rozwiązany"), "resolved-badge"));
+    return header;
+  }
+
   function renderMessages(rows, { follow = false } = {}) {
     const view = captureMessageView();
     lastMessages = rows;
@@ -728,24 +762,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       item.append(text("span", senderInitial(m), "message-avatar"));
       const main = document.createElement("div");
       main.className = "message-main";
-      const header = document.createElement("header");
-      header.className = "message-header";
-      header.append(text("bdi", senderName(m), "sender-name"));
-      // An untitled session is already named by its identity; repeating it would only add noise.
-      if (m.sender.session_id !== null && senderInfo(m).title)
-        header.append(text("bdi", sessionIdentity(senderInfo(m)), "sender-identity"));
-      // Only an operator publishes without a session; an agent cannot produce this shape.
-      if (operator) header.append(text("span", "operator", "operator-label"));
-      const time = text("time", displayTimestamp(m.created_at), "timestamp");
-      time.dateTime = m.created_at;
-      time.title = m.created_at; // the text is the local format; the tooltip is the exact server value
-      header.append(time);
-      // A plain message or reply carries no badge ("Odpowiedź na ..." already marks a reply): only the kinds that
-      // mean something else (question, status, ...) are marked.
-      if (m.kind !== "message" && m.kind !== "reply") header.append(text("span", KIND_LABELS[m.kind] ?? m.kind, `kind-badge kind-${m.kind}`));
-      if (m.thread_ref_key) header.append(text("bdi", m.thread_ref_key, "thread-key"));
-      if (m.thread_resolved_at) header.append(text("span", t("rozwiązany"), "resolved-badge"));
-      main.append(header);
+      main.append(messageHeader(m));
       if (m.reply_to) main.append(text("p", t("Odpowiedź na {id}", { id: `${String(m.reply_to).slice(0, 8)}…` }), "reply-context"));
       main.append(text("p", m.body, "body"));
       if (receipts.length) {
@@ -944,6 +961,128 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     el("more-participants").hidden = participantCursor === null;
   }
 
+  function clearAttention() {
+    attentionPage = null;
+    attentionFailed = false;
+    attentionPages = 1;
+    attentionOwed = true;
+    renderAttention();
+  }
+
+  // Reads the list from its start, or with `more` the page after the loaded ones. It runs inside the reads of a room,
+  // write or live refresh, so their generation fences it, and a live refresh waits for a read in flight: two of these
+  // never overlap. Like the state card it is advisory: only a lost session ends the view.
+  async function attention(current, more = false) {
+    if (!more && !attentionOwed) return;
+    if (!more) attentionOwed = false;
+    const at = new Date();
+    let { items, next_cursor: after } = more ? attentionPage : { items: [], next_cursor: null };
+    let pages = more ? 1 : attentionPages;
+    try {
+      do {
+        const query = new URLSearchParams({ limit: "100" });
+        if (after !== null) query.set("after", after);
+        const data = await request(`${roomPath()}/attention?${query}`);
+        if (current !== generation) break;
+        if (!Array.isArray(data.items) || !(data.next_cursor === null || cursorValid(data.next_cursor)))
+          throw new Error("INVALID_RESPONSE");
+        items = [...items, ...data.items];
+        after = data.next_cursor;
+        pages -= 1;
+      } while (after !== null && pages > 0);
+    } catch (error) {
+      if (current === generation) {
+        if (error.status === 401 || error.status === 403) throw error;
+        if (more) {
+          el("notice").textContent = t("Nie udało się pobrać kolejnych wpisów. Odśwież widok i spróbuj ponownie.");
+          return;
+        }
+        attentionOwed = attentionFailed = true;
+        renderAttention();
+        return;
+      }
+    }
+    if (current !== generation) {
+      attentionOwed = true;
+      return;
+    }
+    attentionPage = { items, next_cursor: after, at: more ? attentionPage.at : at };
+    attentionFailed = false;
+    renderAttention();
+    syncComposer();
+  }
+
+  async function loadMoreAttention() {
+    if (attentionLoadingMore || writesBusy() || !attentionPage?.next_cursor) return;
+    attentionPages += 1;
+    if (busy()) {
+      // A live refresh is reading; the one after it loads the page too.
+      attentionOwed = live.dirty = true;
+      return;
+    }
+    attentionLoadingMore = true;
+    syncComposer();
+    await read(() => attention(generation, true), generation);
+    attentionLoadingMore = false;
+    syncComposer();
+  }
+
+  // The count always follows the loaded items; the rows exist only while the view is open.
+  function renderAttention() {
+    const items = attentionPage?.items ?? [];
+    const count = el("attention-count");
+    count.hidden = attentionPage === null && !attentionFailed;
+    count.textContent = attentionFailed ? "?" : `${items.length}${attentionPage?.next_cursor ? "+" : ""}`;
+    count.title = attentionFailed ? t("Lista niedostępna. Odśwież widok.") : "";
+    count.classList.toggle("chip-flag", attentionFailed || items.length > 0);
+    const updated = el("attention-updated");
+    updated.classList.toggle("is-stale", attentionFailed);
+    updated.textContent = attentionPage === null ? "" : t(attentionFailed
+      ? "Nie udało się odświeżyć listy. Dane są nieaktualne; ostatnia aktualizacja: {time}."
+      : "Ostatnia aktualizacja listy: {time}.", { time: UPDATED_FORMAT.format(attentionPage.at) });
+    el("attention-note").hidden = items.length > 0 || count.hidden;
+    el("attention-note").textContent = attentionPage === null
+      ? t("Lista niedostępna. Odśwież widok.") : t("Nic nie czeka na odpowiedź.");
+    el("more-attention").hidden = !attentionPage?.next_cursor;
+    const list = el("attention-list");
+    const focused = list.contains(document.activeElement) ? document.activeElement.closest("li").dataset.messageId : null;
+    list.replaceChildren(...(view === "attention" ? items : []).map(attentionItem));
+    if (focused) list.querySelector(`li[data-message-id="${focused}"] button`)?.focus({ preventScroll: true });
+  }
+
+  function attentionItem(m) {
+    const item = document.createElement("li");
+    item.dataset.messageId = m.id;
+    item.dataset.harness = m.sender.session_id === null ? "operator" : (senderInfo(m).harness ?? "");
+    item.className = `msg-${m.kind}`;
+    const main = document.createElement("div");
+    main.className = "message-main";
+    main.append(messageHeader(m), text("p", m.excerpt, "attention-excerpt"));
+    if (m.open_recipients) {
+      const waiting = document.createElement("ul");
+      waiting.className = "receipt-summary";
+      waiting.append(text("li", t("Nie odpowiedzieli:")), ...m.open_recipients.map((recipient) => {
+        const row = document.createElement("li");
+        row.append(receiptPeer(recipient), text("span", recipient.online ? "online" : "offline",
+          `receipt-state ${recipient.online ? "is-present" : "is-missing"}`));
+        return row;
+      }));
+      main.append(waiting);
+    }
+    const open = text("button", t("Pokaż wątek"), "secondary compact show-thread");
+    open.type = "button";
+    open.disabled = writesBusy() || !composerReady;
+    open.addEventListener("click", () => {
+      if (busy() || !composerReady) return;
+      showView("chat");
+      filterThread(m.thread_id);
+      el("tab-chat").focus(); // the pressed button is hidden with its view
+    });
+    main.append(open);
+    item.append(text("span", senderInitial(m), "message-avatar"), main);
+    return item;
+  }
+
   function selectThread(thread) {
     const isRef = thread !== null && REF_KEY.test(thread);
     selectedThread = isRef ? null : thread;
@@ -1062,6 +1201,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     const after = participantPageStart;
     const historyAfter = historyPageStart;
     controlRequest = attempt;
+    attentionOwed = true;
     syncComposer();
     let confirmed = false;
     el("notice").textContent = t("Zapisywanie zmiany…");
@@ -1072,7 +1212,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       confirmed = true;
       if (updateRooms) await roomOptions(current);
       if (stale(controlRequest, attempt, current)) return;
-      if (selectedRoom) await Promise.all([participants(current, after), history(current, historyAfter), roomState(current)]);
+      if (selectedRoom) await Promise.all([participants(current, after), history(current, historyAfter),
+        roomState(current), attention(current)]);
       if (stale(controlRequest, attempt, current)) return;
       controlsReady = true;
       settled(success(data));
@@ -1137,14 +1278,18 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     return `${Math.floor(seconds / 86400)} d`;
   }
 
-  function showView(next) {
-    if (next !== "chat" && next !== "sessions") return;
-    if (view === "chat" && next === "sessions") savedChatScroll = messageScrollTop();
+  function selectView(next) {
     view = next;
-    el("chat-view").hidden = next !== "chat";
-    el("sessions-view").hidden = next !== "sessions";
-    el("tab-chat").setAttribute("aria-selected", String(next === "chat"));
-    el("tab-sessions").setAttribute("aria-selected", String(next === "sessions"));
+    for (const name of ["chat", "sessions", "attention"]) {
+      el(`${name}-view`).hidden = name !== next;
+      el(`tab-${name}`).setAttribute("aria-selected", String(name === next));
+    }
+    renderAttention();
+  }
+
+  function showView(next) {
+    if (view === "chat" && next !== "chat") savedChatScroll = messageScrollTop();
+    selectView(next);
     if (next === "chat" && savedChatScroll !== null) {
       setMessageScrollTop(savedChatScroll);
       savedChatScroll = null;
@@ -1575,7 +1720,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     }
     el("notice").textContent = saved ? `${saved} Odczyt pokoju…` : t("Odczyt pokoju…");
     await read(async () => {
-      await Promise.all([participants(current), history(current), roomState(current)]);
+      await Promise.all([participants(current), history(current), roomState(current), attention(current)]);
       if (current === generation) {
         el("viewer").hidden = false;
         composerReady = controlsReady = true;
@@ -1689,7 +1834,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     if (live !== owner) return;
     owner.source?.close();
     owner.source = null;
-    owner.dirty = true;
+    owner.dirty = attentionOwed = true;
     el("live-indicator").dataset.live = "off";
     el("live-status").textContent = t("Strumień zakończony; ponowne łączenie od zapamiętanego kursora.");
     scheduleLive(owner, 1000);
@@ -1734,6 +1879,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         if (data.room_id === selectedRoom) {
           // Receipt, state and thread events change nothing that the sessions table shows.
           if (kind === "message" || kind === "control") queueSessions();
+          if (["message", "receipt", "thread"].includes(kind)) attentionOwed = true;
           owner.dirty = true;
           scheduleLive(owner);
         }
@@ -1766,8 +1912,12 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         controlsReady = true;
         return;
       }
-      if (owner.resync) historyPageStart = participantPageStart = null;
-      await Promise.all([history(current, historyPageStart), participants(current, participantPageStart), roomState(current)]);
+      if (owner.resync) {
+        historyPageStart = participantPageStart = null;
+        attentionOwed = true;
+      }
+      await Promise.all([history(current, historyPageStart), participants(current, participantPageStart),
+        roomState(current), attention(current)]);
       if (stale(live, owner, current)) return;
       if (BigInt(owner.cursor) < BigInt(historyFloor)) owner.resync = true;
       if (owner.resync) {
@@ -1929,12 +2079,13 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     await start({ preserve: true });
     if (view === "sessions") requestSessions();
   });
-  el("tab-chat").addEventListener("click", () => showView("chat"));
-  el("tab-sessions").addEventListener("click", () => showView("sessions"));
+  for (const name of ["chat", "sessions", "attention"])
+    el(`tab-${name}`).addEventListener("click", () => showView(name));
   // A hidden page stops the timer; a page that becomes visible again catches up at once.
   document.addEventListener("visibilitychange", () => { armSessions(); refreshSessions(); });
   el("sessions-filter").addEventListener("input", renderSessions);
   el("more-sessions").addEventListener("click", loadMoreSessions);
+  el("more-attention").addEventListener("click", loadMoreAttention);
   el("thread-filter").addEventListener("submit", (event) => {
     event.preventDefault();
     const value = el("thread").value.trim();

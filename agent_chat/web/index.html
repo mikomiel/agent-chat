@@ -116,6 +116,8 @@
     <nav id="app-tabs" class="app-tabs" aria-label="Widoki">
       <button id="tab-chat" type="button" class="tab" aria-selected="true">Rozmowy</button>
       <button id="tab-sessions" type="button" class="tab" aria-selected="false">Sesje</button>
+      <button id="tab-attention" type="button" class="tab" aria-selected="false">Wymaga uwagi
+        <span id="attention-count" class="chip" hidden></span></button>
     </nav>
     <div id="chat-view" class="workspace">
     <aside class="sidebar" aria-label="Pokoje i uczestnicy">
@@ -257,6 +259,20 @@
       </div>
       <p id="sessions-note" class="hint" hidden></p>
       <button id="more-sessions" type="button" class="secondary compact" hidden>Kolejne sesje</button>
+    </section>
+
+    <section id="attention-view" class="sessions-view" hidden aria-label="Wymaga uwagi">
+      <header class="sessions-header">
+        <div>
+          <h2>Wymaga uwagi</h2>
+          <p class="meta">Decyzje i blokady, które czekają na operatora, oraz pytania bez odpowiedzi odbiorcy, od
+            najstarszych. Otwórz wątek, aby odpowiedzieć albo oznaczyć go jako rozwiązany.</p>
+          <p id="attention-updated" class="meta"></p>
+        </div>
+      </header>
+      <ol id="attention-list" class="message-list" aria-label="Wymaga uwagi"></ol>
+      <p id="attention-note" class="hint" hidden></p>
+      <button id="more-attention" type="button" class="secondary compact" hidden>Kolejne wpisy</button>
     </section>
   </section>
 
