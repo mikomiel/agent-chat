@@ -145,7 +145,7 @@ export function createAgentChat({ env = process.env, loadParts = defaultLoadPart
     if (config === null) return
 
     function register(webCtx) {
-      const states = new Map() // agent -> { delivery, lifecycle, bootstrap, closing, fire }
+      const states = new Map() // agent -> { delivery, lifecycle, bootstrap, offered, closing, fire }
       const retiring = new Map() // native session id -> proof of its previous end
       const disposed = new WeakSet()
       let active = true
@@ -209,7 +209,8 @@ export function createAgentChat({ env = process.env, loadParts = defaultLoadPart
         const state = {
           delivery: null,
           lifecycle: null,
-          bootstrap: null,
+          bootstrap: null, // the binding text that the native session logged
+          offered: null, // { id, turn, content } of the last binding message, until its id is logged
           closing: null,
           latchEvents: [],
           fire(name, payload) {
@@ -277,27 +278,31 @@ export function createAgentChat({ env = process.env, loadParts = defaultLoadPart
             if (state) void dispose(agent, state)
           } catch { /* nothing to recover */ }
         }),
-        webCtx.on("agent/pre-step", async ({ agent, step }, next) => {
+        webCtx.on("agent/pre-step", async ({ agent, turn, step }, next) => {
           const decision = await next()
           try {
             const state = states.get(agent)
             if (!state || decision?.kind !== "enter" || webCtx.agents.get(agent.id) !== agent) return decision
+            // DSH spends no model call on a first step whose decision is empty (its "removed waking message" case). Neither the
+            // binding nor a notice is ever the reason for a step, so both wait for a step that something else already owns.
+            if (step === 1 && decision.messages.length === 0) return decision
             const content = state.lifecycle?.context?.()
             const added = []
-            if (content && state.bootstrap !== content) {
+            // DSH drops the decision when Stop lands during pre-step, so only the logged message confirms the binding. A dropped
+            // decision ends its turn, and DSH numbers every turn anew: an unconfirmed binding goes out again in the next turn.
+            const { offered } = state
+            if (content && state.bootstrap !== content && !(offered?.content === content && offered.turn === turn)) {
+              state.offered = { id: randomUUID(), turn, content }
               added.push({
-                id: randomUUID(),
+                id: state.offered.id,
                 role: "user",
                 source: { kind: CONTEXT_SOURCE_KIND },
                 content: [{ type: "text", text: content }],
               })
-              state.bootstrap = content
             }
             // A receipts fault never reaches isolate(): chat and the step go on without the notice.
             try {
-              // DSH spends no model call on a first step whose decision is empty (its "removed waking message" case). A
-              // notice is never the reason for a step, so it waits for a step that something else already owns.
-              const receipt = step === 1 && decision.messages.length === 0 ? null : state.lifecycle?.receiptsNotice?.()
+              const receipt = state.lifecycle?.receiptsNotice?.()
               if (receipt) {
                 added.push({
                   id: receipt.id,
@@ -347,9 +352,13 @@ export function createAgentChat({ env = process.env, loadParts = defaultLoadPart
               route(agent, state => state.fire("session_info_changed", {}))
               return
             }
-            // The native session logged a user message: it confirms a receipts notice that carried this id. A throw is
-            // caught by this listener's own catch, at its end, and never isolates the agent.
+            // The native session logged a user message: it confirms the binding or the receipts notice that carried this id. A
+            // throw is caught by this listener's own catch, at its end, and never isolates the agent.
             if (event?.type === "user/message") {
+              if (state?.offered && event.data?.id === state.offered.id) {
+                state.bootstrap = state.offered.content
+                state.offered = null
+              }
               state?.lifecycle?.receiptsConfirmed?.(event.data?.id)
               return
             }
