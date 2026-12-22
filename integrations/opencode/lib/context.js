@@ -44,8 +44,9 @@
 // call, so it may still land. While this context is open, a put or a removal that lands late owes the read-back again.
 // Once it is closed or turned off, nothing here touches the entry again: a cleanup outside the queue would race the next
 // owner's own publish. A removal that lands after the next owner's publish deletes that binding until the next owner's
-// next tick puts it back. A put that lands after the removal that followed a failed join leaves a stale entry. A removal that lands after the next owner's publish deletes that binding until the
-// next owner's next tick puts it back. The time limit trades a call that can hang for a call that can land late.
+// read-back puts it back. A put that lands after the removal that followed a failed join leaves a stale entry. The time limit
+// trades a call that can hang for a call that can land late. A late write of an ended context is told to `onLateWrite`, so
+// that the context that holds the session now, if there is one, takes its proof back and reads the entry again.
 //
 // WHY A PUT AT THE WRONG TIME IS HARMLESS. A put is never the last word. Every signal that can invalidate the entry
 // owes the read-back again when it is applied (`owe`). So a put or a proof that landed just before such a signal was
@@ -68,17 +69,20 @@ const contextFailure = () => Object.assign(new Error("CHAT_CONTEXT_UNAVAILABLE")
 export const isMissing = (error, sessionID) => error?._tag === "Session.NotFoundError" && error.sessionID === sessionID
 
 // `onMissing` is told whenever a call is answered with the session's own not-found, in time or late, and while this
-// context is open or not. Its owner decides what that means.
+// context is open or not. `onLateWrite` is told when a put or a removal is answered after its time limit and after this
+// context ended. Its owner decides what each means.
 export function createContext(ctx, sessionID, {
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
   onMissing = () => {},
+  onLateWrite = () => {},
 } = {}) {
   let closed = false
   let disabled = false
   let unverified = false // a compaction signal or a gap was applied, and the binding entry has not been read back since
   let compactions = 0 // signals and gaps applied so far: a read-back that began before the latest one proves nothing
   let verifying = null // the `compactions` value of the read-back queued or running now: one at a time per obligation
+  let running = null // the promise of that read-back; it includes the follow-up that a tick asked for
   let asks = 0 // heartbeat ticks so far: a check that a tick overlapped after its reads began asks once more
   let generation = 0 // `context()` calls so far: a read-back made for an earlier call is for a binding that is gone
   let published = null // the binding text the entry should hold now
@@ -109,7 +113,9 @@ export function createContext(ctx, sessionID, {
       const timer = setTimeoutImpl(() => { over = true; reject(contextFailure()) }, CALL_TIMEOUT_MS)
       const answer = settle => value => {
         if (over) {
-          if (name !== "list" && !closed && !disabled) owe()
+          if (name === "list") return
+          if (!closed && !disabled) owe()
+          else try { onLateWrite() } catch { /* advisory */ }
           return
         }
         clearTimeoutImpl(timer)
@@ -158,6 +164,16 @@ export function createContext(ctx, sessionID, {
     }
   }
 
+  const remove = () => call("remove", { sessionID, key: BINDING_KEY })
+
+  // For a session that this package refuses: removes the binding entry that the host copied from another session. A session
+  // with no such entry, as every plain child is, gets one read and no write. It rejects when a call fails or runs out of time.
+  async function removeInherited() {
+    const entries = await call("list", { sessionID })
+    if (!Array.isArray(entries)) throw contextFailure()
+    if (entries.some(entry => entry?.key === BINDING_KEY)) await remove()
+  }
+
   // Publish the binding text, replacing any earlier one under the same key; null removes it. Rejects when the
   // entry cannot be confirmed: the caller then turns this session's chat off. A removal that fails is not an error:
   // a stale entry names an instance file that is no longer valid, and the next publish replaces it.
@@ -166,7 +182,7 @@ export function createContext(ctx, sessionID, {
     if (text === null) {
       published = null
       generation += 1
-      return queued(() => call("remove", { sessionID, key: BINDING_KEY }).catch(() => {}))
+      return queued(() => remove().catch(() => {}))
     }
     if (typeof text !== "string" || !text) return Promise.reject(contextFailure())
     published = text
@@ -230,7 +246,7 @@ export function createContext(ctx, sessionID, {
       return ok
     }
     let asked = null
-    return queued(async () => {
+    running = queued(async () => {
       asked = asks
       if (!unverified || !current()) return done(false) // discharged or overtaken while it waited: no host call
       try {
@@ -246,16 +262,18 @@ export function createContext(ctx, sessionID, {
       if (asks === asked) unverified = false // a tick that came after the reads began is not answered by them
       return done(true)
     }).then(ok => (asked !== null && asks !== asked && askable() ? repair() : ok))
+    return running
   }
 
   // The heartbeat tick: owe the read-back again and ask for it. The epoch does not move, so a publish in flight still
   // proves. A check that is queued reads after the tick and answers it. A check whose reads already began does not: it
-  // runs once more when it ends, so the entry is read after every tick.
+  // runs once more when it ends, so the entry is read after every tick. The tick then settles with that running check, so
+  // after the read that answers it, whoever started the check. It resolves false: it made no check of its own.
   function refresh() {
     if (closed || disabled) return Promise.resolve(false)
     unverified = true
     asks += 1
-    return repair()
+    return verifying === compactions ? running.then(() => false) : repair()
   }
 
   // One bounded read of the entry list, off the serial queue: a read changes nothing, and a caller that waits for it must
@@ -286,5 +304,5 @@ export function createContext(ctx, sessionID, {
     closed = true
   }
 
-  return { context, observe, reset, repair, refresh, probe, held, owed, proved, disable, dispose }
+  return { context, removeInherited, observe, reset, repair, refresh, probe, held, owed, proved, disable, dispose }
 }
