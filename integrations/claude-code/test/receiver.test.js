@@ -332,10 +332,12 @@ test("a start event does not wait past its budget for a join that is still pendi
 })
 
 // Issue #193: the prompt whose hook started the receiver carries `wait_ms`, and its own reply announces the new binding.
-test("a prompt that started the receiver waits for the join, then delivers beside the new binding in the same turn", async () => {
+test("a prompt that started the receiver waits for the join, then announces the new binding without a delivery request", async () => {
   let open
   const gate = { promise: new Promise(resolve => { open = resolve }) }
-  const r = await rig({ gate, handlers: { pending: () => ({ messages: ["m1"] }) } })
+  // A pending request that never answers must not hold the binding.
+  let pending = () => new Promise(() => {})
+  const r = await rig({ gate, handlers: { pending: () => pending() } })
   const hook = hookDouble()
   const answered = r.receiver.handle(turn({ wait_ms: 6000 }), hook)
   await r.clock.advance(3000)
@@ -344,21 +346,11 @@ test("a prompt that started the receiver waits for the join, then delivers besid
   await answered
   assert.equal(hook.sent.length, 1)
   assert.match(hook.sent[0].context, /Agent Chat is available/)
-  assert.match(hook.sent[0].context, /"id":"m1"/)
-  assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), [{ outcome: "handed", reason: null }])
-})
-
-test("a prompt that waited for the join announces alone when too little time is left to claim", async () => {
-  let open
-  const gate = { promise: new Promise(resolve => { open = resolve }) }
-  const r = await rig({ gate, handlers: { pending: () => ({ messages: ["m1"] }) } })
-  const hook = hookDouble()
-  const answered = r.receiver.handle(turn({ wait_ms: 6000 }), hook)
-  await r.clock.advance(4000)
-  open()
-  await answered
-  assert.match(hook.sent[0].context, /Agent Chat is available/)
-  assert.equal(r.worker.ops("claim").length, 0)
+  assert.equal(r.worker.ops("pending").length, 0)
+  pending = () => ({ messages: ["m1"] })
+  const next = await r.op(turn())
+  assert.match(next.sent[0].context, /"id":"m1"/, "the next hook delivers")
+  assert.doesNotMatch(next.sent[0].context, /Agent Chat is available/, "and does not repeat the binding")
 })
 
 test("a prompt's wait for the join ends with its patience, and the next hook announces", { timeout: 10_000 }, async () => {

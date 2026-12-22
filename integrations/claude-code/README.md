@@ -151,7 +151,7 @@ or a stop. Only the idle-wake waiter exits 2.
 | Event | Command | What it does |
 |---|---|---|
 | `SessionStart` (every `source`) | `session-start` | Starts the receiver if none runs for this `session_id`, waits up to 5 seconds for the join, and prints the binding as `hookSpecificOutput.additionalContext` plus a one-line `systemMessage`. A start always re-announces the binding, so a compaction or resume that dropped it restores it. |
-| `UserPromptSubmit` | `prompt` | Reports the session busy, or in Plan Mode when `permission_mode` is `plan`, then delivers a claimed batch as `additionalContext`. May start a missing receiver; the prompt that does so waits for its join (see Join). |
+| `UserPromptSubmit` | `prompt` | Reports the session busy, or in Plan Mode when `permission_mode` is `plan`, then delivers a claimed batch as `additionalContext`. May start a missing receiver; the prompt that does so waits for its join and gets only the binding (see Join). |
 | `PostToolUse` | `tool` | The same as `prompt`, between tool calls. Never starts a receiver. |
 | `Stop` | `stop` | Reports the session idle. Prints nothing: `additionalContext` on `Stop` would continue the turn. |
 | `Stop` (`asyncRewake`) | `wait` | Holds a connection open. When an addressed message arrives while the session is idle, claims it, writes the notice to standard error and exits 2, which wakes the idle session. |
@@ -161,9 +161,10 @@ or a stop. Only the idle-wake waiter exits 2.
   the native session id and a fresh boot id. A rejoin after a joined instance was
   lost gets a new boot id; the next turn output announces the new binding and the old
   `instance_file` is no longer valid. A prompt that starts a missing receiver
-  waits for the first join and announces the new binding in the same turn. The
-  wait is at most 6 seconds, less when the start was slow, so the hook stays
-  inside its 9-second limit. A join that fails ends the wait at once. When the
+  waits for the first join and announces the new binding in the same turn, without
+  messages: the next hook or the idle-wake waiter delivers those. The wait is at
+  most 6 seconds, less when the start was slow, so the hook stays inside its
+  9-second limit. A join that fails ends the wait at once. When the
   join is not done in time, the turn goes on without a new binding, a binding
   announced before that is no longer valid, and the next prompt or tool hook
   after the join announces the new one. A prompt that finds a running receiver
