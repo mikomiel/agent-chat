@@ -1204,10 +1204,10 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       sessionsFlushPending = true;
       return;
     }
-    // Without a stream the last live refresh did not succeed: only a visit may read before the next one revalidates.
-    const unproven = live !== null && live.source === null && sessionsDeferred?.automatic !== false;
-    // Nothing is owed when the table still belongs to this scope and no visit asked for a fresh read.
-    if (!unproven && (sessionsDeferred || sessionsPage === null)) {
+    // Only a visit may read by itself. Every other read needs an open stream, which exists only after a live refresh
+    // has revalidated the binding and the scope; none is owed while the table still belongs to this scope.
+    if (sessionsDeferred?.automatic === false
+      || (live !== null && live.source !== null && (sessionsDeferred || sessionsPage === null))) {
       const owed = sessionsDeferred;
       const done = await loadSessions(selectedRoom, scopeEpoch, owed?.pages ?? sessionsPage?.pages ?? 1);
       // A request made while this read was in flight is still owed.

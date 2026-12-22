@@ -3233,6 +3233,18 @@ def test_a_failed_sessions_refresh_keeps_the_list_marked_old_until_a_later_read(
     assert len(reads) == 1
 
 
+def test_stopping_live_events_during_a_revalidation_reads_no_sessions(ui, actors):
+    _open_live_sessions(ui)
+    held = hold_response(ui.page, "**/v1/browser/session", first=True)
+    reads = _record_sessions_reads(ui.page)
+    _pass_refresh_interval(ui.page)
+    wait_held(ui.page, held)
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Zdarzenia na żywo wyłączone")
+    ui.page.wait_for_timeout(500)
+    assert reads == []
+
+
 def test_a_live_event_while_the_next_sessions_page_loads_keeps_that_page(ui, db, actors, actor_factory):
     room, first, *_ = actors
     for _ in range(99):
