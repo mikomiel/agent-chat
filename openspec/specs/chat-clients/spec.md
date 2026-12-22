@@ -342,7 +342,7 @@ When given `--from` with a role selector, the CLI MUST narrow `history` to messa
 - **THEN** the CLI prints `INVALID_REQUEST` and exits with 2
 
 ### Requirement: The MCP history and who tools carry the same arguments
-The MCP `history` tool MUST accept `latest` and `before` with the meaning of the CLI flags, and MUST answer `{"error":{"code":"INVALID_REQUEST"}}`, before any room or history request, when `latest` is true together with `after` or `before`. The MCP `who` tool MUST accept `sort`, `harness`, `host`, `repository`, `ref`, `q` and `fields` and pass each on only when given. A `latest` that is left out or false MUST add nothing to the request.
+The MCP `history` tool MUST accept `latest` and `before` with the meaning of the CLI flags, and MUST answer `INVALID_REQUEST`, before any room or history request, when `latest` is true together with `after` or `before`. The MCP `who` tool MUST accept `sort`, `harness`, `host`, `repository`, `ref`, `q` and `fields` and pass each on only when given. A `latest` that is left out or false MUST add nothing to the request.
 
 #### Scenario: Newest page through the tool
 - **WHEN** a client calls `history` with `latest` true and a limit of 20
@@ -362,9 +362,33 @@ The MCP `history` tool MUST accept `latest` and `before` with the meaning of the
 - **THEN** the request carries those parameters with their values, and the rows follow the order, match the filters and hold only the named keys
 - **AND** the participants request of a `who` without them carries `online` and `limit` only
 
-#### Scenario: Values that the service refuses
+#### Scenario: Values outside the rules
 - **WHEN** a client calls `who` with `sort` as `newest`, with `sort` as `activity` and an `after_session`, with an empty `fields` or `q`, with a `q` that holds a NUL, or with a `repository` or `ref` of the wrong form
-- **THEN** the tool answers `{"error":{"code":"INVALID_REQUEST"}}`
+- **THEN** the tool answers `INVALID_REQUEST` with a hint that names the argument, and makes no room or participants request
+
+### Requirement: MCP refusals say how to correct the call
+An MCP tool MUST return a refusal as `error` with the same `code`, `hint` and `candidates` as the CLI's formatter gives, in words that hold for a tool call. A refusal of the caller's arguments MUST name the argument and its rule, and the allowed values of a closed set. An argument that the MCP framework refuses before the tool runs MUST fail the call with the text `INVALID_REQUEST: ` and such a hint. No refusal of an argument may repeat a value, or the name of an unknown argument, that the caller supplied.
+
+#### Scenario: Value outside a closed set
+- **WHEN** a client calls `who` with an unknown `fields` key or `sort`, or `send` with an unknown `kind`
+- **THEN** the hint names the argument and lists the allowed values, and does not repeat the supplied value
+
+#### Scenario: Wrong type, missing or unknown argument
+- **WHEN** a client calls a tool with text as `limit`, without a required argument or with an argument that the tool does not have
+- **THEN** the call fails with `INVALID_REQUEST: ` and the refused argument and its rule, or for an unknown argument the arguments that the tool takes
+- **AND** neither the answer nor the log repeats what the caller supplied
+
+#### Scenario: Ambiguous recipient through the tool
+- **WHEN** a client calls `send` with a `harness@host` recipient that two sessions match
+- **THEN** the tool answers `AMBIGUOUS_RECIPIENT` with both candidates and publishes nothing
+
+### Requirement: MCP publications say when a repeat is safe
+The MCP `reply` tool, called without `key`, MUST return the derived `idempotency_key` beside its result and beside the error of a failed publication. When `send` or `reply` ends with `REQUEST_UNCERTAIN` or `CLI_INTERRUPTED`, the error MUST carry a hint that repeating the same call with the same arguments is safe.
+
+#### Scenario: Answer lost
+- **WHEN** the service stores a `reply` that has no `key` but the answer is lost, and the client repeats the same call
+- **THEN** the first answer carries `REQUEST_UNCERTAIN`, the hint and the derived `idempotency_key`
+- **AND** the repeated call returns the stored reply with the same `idempotency_key`, and no second reply exists
 
 ### Requirement: One-step reply and acknowledgement take only the message id
 The CLI MUST let `reply MESSAGE` without `--key`, and `ack MESSAGE`, work from the message id alone. The reply MUST take its room from the parent message, form its idempotency key from the bound session and that id, and refuse `--room` when `--key` is absent. The explicit form with both `--room` and `--key` MUST keep working as before.

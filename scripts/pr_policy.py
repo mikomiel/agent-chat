@@ -7,6 +7,7 @@ deliberately no dependency-update review exemption.
 """
 
 import re
+from fnmatch import fnmatchcase
 from pathlib import PurePosixPath
 
 REPOSITORY = "mikomiel/agent-chat"
@@ -17,8 +18,21 @@ REQUIRED_CHECKS = ("checks", "public-content", "dependency-review", "integration
 GATE_CONTEXT = "review"
 DECISIVE = {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
 REVIEW_STATES = DECISIVE | {"COMMENTED", "PENDING"}
-ORDINARY_ROOT_DOCS = {"README.md", "CHANGELOG.md"}
+ORDINARY_FILES = {"README.md", "CHANGELOG.md", "docs/openapi.json", "integrations/README.md"}
 ORDINARY_CHANGE_DOCS = {"proposal.md", "design.md", "tasks.md", ".openspec.yaml"}
+# A directory, at any depth, and the only file names in it that are ordinary. The test pattern leaves out
+# conftest.py, http_server_fixture.py and postgres_binaries.py, which decide whether and how the suite runs.
+ORDINARY_TREES = {"tests/agent_chat": "test_*.py", "docs": "*.md", "openspec/specs": "spec.md"}
+# Each integration package and its ordinary subdirectories. Its scripts/, hooks/ and manifests are not listed.
+INTEGRATION_SOURCES = {
+    "claude-code": {"lib", "test"},
+    "codex": {"lib", "test"},
+    "deepseek": {"extensions", "lib", "test"},
+    "opencode": {"lib", "plugin", "test"},
+    "pi": {"extensions", "lib", "test"},
+}
+# AGENTS.md, CLAUDE.md and their variants instruct agents in whichever directory holds them.
+AGENT_INSTRUCTIONS = {"agents", "claude", "gemini"}
 
 
 class Unusable(ValueError):
@@ -177,14 +191,36 @@ def changed_paths(comparison, declared, base):
     return paths
 
 
+def ordinary_by_table(parts):
+    """Match the trees and the integration packages; a dotfile or an agent instruction file never matches."""
+    name = parts[-1]
+    if any(part.startswith(".") for part in parts) or name.casefold().split(".")[0] in AGENT_INSTRUCTIONS:
+        return False
+    for tree, pattern in ORDINARY_TREES.items():
+        if PurePosixPath(*parts[:-1]).is_relative_to(tree):
+            return fnmatchcase(name, pattern)
+    match parts:
+        case ("integrations", "shared", _):
+            return name.endswith((".js", ".mjs"))
+        case ("integrations", package, "README.md"):
+            return package in INTEGRATION_SOURCES
+        case ("integrations", package, directory, _):
+            return directory in INTEGRATION_SOURCES.get(package, ()) and name.endswith(".js")
+    return False
+
+
 def sensitive(path):
     """Unknown areas are human-only, not implicitly safe for automation.
 
-    The product package, root README and CHANGELOG, and the named OpenSpec
-    change artifacts are ordinary paths. All other paths require a human
-    merge. A new ordinary area requires a reviewed policy change and tests.
+    Ordinary paths are the product package, ORDINARY_FILES, the test modules,
+    guides and specifications in ORDINARY_TREES, the source, test and README
+    files of integrations/shared and of the packages in INTEGRATION_SOURCES,
+    and the named OpenSpec change artifacts. The maintainer set this boundary
+    on 2026-12-22. All other paths require a human merge: a new package,
+    directory or file type stays unknown until a reviewed policy change and
+    tests add it.
     """
-    if path in ORDINARY_ROOT_DOCS:
+    if path in ORDINARY_FILES:
         return False
     parts = PurePosixPath(path).parts
     if parts[:1] == ("agent_chat",):
@@ -194,7 +230,7 @@ def sensitive(path):
             return False
         if len(parts) == 6 and parts[3] == "specs" and parts[5] == "spec.md":
             return False
-    return True
+    return not ordinary_by_table(parts)
 
 
 def merge_decision(pr, reviews, runs, statuses, comparison, maintainers=()):
