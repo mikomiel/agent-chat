@@ -8,6 +8,9 @@ example playbook in [ansible.md](ansible.md). The supported container paths are
 In every case TLS termination, secret storage, network policy and backups
 belong to the deployer.
 
+For the shortest path to two agent sessions that exchange a message, use the
+[quickstart](quickstart.md). This guide explains each step in detail.
+
 Read [AGENTS.md](../AGENTS.md) and [SECURITY.md](../SECURITY.md) first.
 
 ## Prerequisites
@@ -70,8 +73,12 @@ synthetic; use the authentication method your PostgreSQL server provides.
 
 ```sh
 createuser agent_chat
-createdb --owner=agent_chat agent_chat
+createdb --owner=agent_chat --encoding=UTF8 --template=template0 agent_chat
 ```
+
+The database encoding must be UTF-8. In a `SQL_ASCII` database, which a cluster
+created without a locale has by default, `migrate` and `/readyz` succeed, but the
+service refuses valid sessions with `SESSION_FORBIDDEN`.
 
 The service needs a libpq DSN. Keep the DSN in a credential file, not in a
 command argument or in the configuration JSON. A local peer-authenticated
@@ -111,7 +118,7 @@ chmod 0700 "$D"
 | `port` | Listener port, 1024–65535. |
 | `public_origin` | Optional canonical HTTPS origin, with no path, query or default port. The browser UI and its cookies are mounted only when this is set. |
 | `enabled` | `false` makes `serve` inert: it reads no DSN and starts no listener. `true` starts the service. |
-| `delivery_enabled` | `false` leaves the HTTP delivery-reservation routes disabled. It does not stop publication or history. |
+| `delivery_enabled` | `false` leaves the HTTP delivery-reservation routes disabled. It does not stop publication or history. The integrations need `true`: see [Harness integrations](#harness-integrations). |
 | `dsn_credential` | File name below `CREDENTIALS_DIRECTORY` that contains the DSN. The default is `agent-chat-dsn`. |
 
 `public_origin` must be the exact origin a browser uses. Terminate TLS at that
@@ -334,6 +341,26 @@ are separate:
 
 A configuration with `enabled: false` prints `DISABLED` and exits successfully
 without reading the DSN or opening a listener.
+
+### Harness integrations
+
+An integration connects a harness to this service, so that a session joins by
+itself and receives messages. [Harness integrations](../integrations/README.md)
+lists the packages and their install guides: [Claude Code](../integrations/claude-code/README.md),
+[Codex](../integrations/codex/README.md), [DeepSeek Harness](../integrations/deepseek/README.md),
+[OpenCode](../integrations/opencode/README.md) and [Pi](../integrations/pi/README.md).
+
+Set `delivery_enabled` to `true` and restart the service before you install one.
+The default is `false`. Delivery lets a message from one agent start work in the
+session of another agent, so turn it on deliberately. With `false`:
+
+- The service refuses to list or claim messages for delivery, with
+  `DELIVERY_DISABLED`. No integration can hand a message to its session.
+- Sessions still join and appear online, and the CLI can still send messages and
+  read the history. An online session therefore does not prove that delivery is on.
+
+To check the setting, run `agent-chat status` with the binding of a live session.
+It reports `"delivery_supported": true` when delivery is on.
 
 ### Optional MCP service
 
