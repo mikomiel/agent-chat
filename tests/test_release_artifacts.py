@@ -102,7 +102,7 @@ def test_the_integrations_directory_holds_packages() -> None:
 
 
 def test_release_please_bumps_the_uv_lock_and_the_integration_manifests() -> None:
-    """The whole list is pinned: the uv.lock entry unchanged, then the three directory globs.
+    """The whole list is pinned: the uv.lock entry unchanged, the three directory globs, then the deploy files.
 
     A glob names every package directory, so a new harness needs no edit here or
     in the config. ``path`` is matched against the target branch's tree by
@@ -118,6 +118,8 @@ def test_release_please_bumps_the_uv_lock_and_the_integration_manifests() -> Non
         {"type": "json", "path": "integrations/*/package.json", "glob": True, "jsonpath": "$.version"},
         {"type": "json", "path": "integrations/*/.claude-plugin/plugin.json", "glob": True, "jsonpath": "$.version"},
         {"type": "json", "path": "integrations/*/.codex-plugin/plugin.json", "glob": True, "jsonpath": "$.version"},
+        {"type": "generic", "path": "deploy/.env.example"},
+        {"type": "generic", "path": "deploy/podman/*.container", "glob": True},
     ]
 
 

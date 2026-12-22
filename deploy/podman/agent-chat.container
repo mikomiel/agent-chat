@@ -5,8 +5,10 @@ Wants=network-online.target
 Requires=agent-chat-migrate.service
 
 [Container]
-# A pinned X.Y.Z or a digest in place of latest makes each update a decision. Use one version in all units.
-Image=ghcr.io/mikomiel/agent-chat:latest
+# The version of this release. Use one version in all units.
+# x-release-please-start-version
+Image=ghcr.io/mikomiel/agent-chat:0.9.3
+# x-release-please-end
 ContainerName=agent-chat
 Exec=serve --config /etc/agent-chat/config.json
 Environment=CREDENTIALS_DIRECTORY=/run/secrets

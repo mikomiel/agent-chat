@@ -5,8 +5,10 @@ Wants=network-online.target
 Requires=agent-chat.service
 
 [Container]
-# A pinned X.Y.Z or a digest in place of latest makes each update a decision. Use one version in all units.
-Image=ghcr.io/mikomiel/agent-chat-mcp:latest
+# The version of this release. Use one version in all units.
+# x-release-please-start-version
+Image=ghcr.io/mikomiel/agent-chat-mcp:0.9.3
+# x-release-please-end
 ContainerName=agent-chat-mcp
 Exec=--config /etc/agent-chat/mcp.json
 Volume=/etc/agent-chat/mcp.json:/etc/agent-chat/mcp.json:ro

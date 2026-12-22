@@ -32,6 +32,15 @@
           "path": "integrations/*/.codex-plugin/plugin.json",
           "glob": true,
           "jsonpath": "$.version"
+        },
+        {
+          "type": "generic",
+          "path": "deploy/.env.example"
+        },
+        {
+          "type": "generic",
+          "path": "deploy/podman/*.container",
+          "glob": true
         }
       ],
       "changelog-sections": [

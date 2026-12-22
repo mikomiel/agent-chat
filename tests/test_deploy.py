@@ -8,6 +8,7 @@ import json
 import os
 import re
 import runpy
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -225,16 +226,24 @@ def test_compose_and_quadlet_run_the_images_that_the_release_publishes():
     for target in published:
         assert f" AS {target}\n" in dockerfile
 
+    # Nothing defaults to a moving tag: `migrate` changes the schema, so a pull and a restart must not select
+    # a new version. The examples name the product version, which release-please rewrites between the markers.
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    pinned = {target: f"{image}:{version}" for target, image in published.items()}
+    start, end = "# x-release-please-start-version", "# x-release-please-end"
+    server, mcp = f"AGENT_CHAT_SERVER_IMAGE={pinned['server']}", f"AGENT_CHAT_MCP_IMAGE={pinned['mcp']}"
+    assert f"{start}\n{server}\n{mcp}\n{end}\n" in (DEPLOY / ".env.example").read_text()
+
     services = _compose()["services"]
-    for name, variable, target in (
-        ("migrate", "AGENT_CHAT_SERVER_IMAGE", "server"),
-        ("agent-chat", "AGENT_CHAT_SERVER_IMAGE", "server"),
-        ("agent-chat-mcp", "AGENT_CHAT_MCP_IMAGE", "mcp"),
+    for name, variable in (
+        ("migrate", "AGENT_CHAT_SERVER_IMAGE"),
+        ("agent-chat", "AGENT_CHAT_SERVER_IMAGE"),
+        ("agent-chat-mcp", "AGENT_CHAT_MCP_IMAGE"),
     ):
-        assert services[name]["image"] == f"${{{variable}:-{published[target]}:latest}}"
+        assert services[name]["image"] == f"${{{variable}:?set it in .env, see .env.example}}"
         assert "build" not in services[name]
     for unit, target in (("agent-chat", "server"), ("agent-chat-migrate", "server"), ("agent-chat-mcp", "mcp")):
-        assert _quadlet(f"{unit}.container")["Container"]["image"] == f"{published[target]}:latest"
+        assert f"{start}\nImage={pinned[target]}\n{end}\n" in (QUADLET / f"{unit}.container").read_text()
 
 
 def test_compose_migrate_does_not_inherit_the_server_healthcheck():

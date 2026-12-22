@@ -61,8 +61,8 @@ Traefik instance.
 
 Each release publishes `ghcr.io/mikomiel/agent-chat` (server and migration) and
 `ghcr.io/mikomiel/agent-chat-mcp` for `linux/amd64` and `linux/arm64`, starting
-with the first release after 0.9.3. Choose one released version `X.Y.Z` for both.
-A pinned version or a digest is recommended, because the server has a database.
+with the first release after 0.9.3. The units name the version of the release that
+they come from, so check out the release tag `vX.Y.Z` and pull the same version.
 
 Pull as the same user that will run the units; rootless and rootful Podman have
 separate image stores. Use `sudo podman` for rootful units.
@@ -72,9 +72,8 @@ podman pull ghcr.io/mikomiel/agent-chat:X.Y.Z
 podman pull ghcr.io/mikomiel/agent-chat-mcp:X.Y.Z
 ```
 
-The units name `latest`. The [install commands](#install-and-start-the-units) set
-your version in the installed copies. Pull before you start the units: a pull
-during the start counts against the start limit of the migration unit.
+Pull before you start the units: a pull during the start counts against the start
+limit of the migration unit.
 
 ### Build from source
 
@@ -87,7 +86,7 @@ podman build --target mcp -t localhost/agent-chat-mcp:local .
 ```
 
 Then set these names in the `Image=` lines of all three installed `.container`
-files, in place of the `sed` command in the install steps.
+files before you start them.
 
 Podman can warn that OCI images omit the Dockerfile health check. The Quadlet
 units supply their own probes through `HealthCmd`.
@@ -223,10 +222,6 @@ install -m 0644 \
 install -m 0644 deploy/podman/agent-chat-mcp.container \
   ~/.config/containers/systemd/
 
-# Your version in place of latest. Skip this command to follow latest.
-sed -i -E 's#^(Image=ghcr\.io/mikomiel/agent-chat(-mcp)?):.*#\1:X.Y.Z#' \
-  ~/.config/containers/systemd/agent-chat*.container
-
 systemctl --user daemon-reload
 systemctl --user start agent-chat-migrate.service agent-chat.service
 # Optional:
@@ -258,10 +253,6 @@ sudo install -m 0644 \
 # Optional MCP unit:
 sudo install -m 0644 deploy/podman/agent-chat-mcp.container \
   /etc/containers/systemd/
-
-# Your version in place of latest. Skip this command to follow latest.
-sudo sed -i -E 's#^(Image=ghcr\.io/mikomiel/agent-chat(-mcp)?):.*#\1:X.Y.Z#' \
-  /etc/containers/systemd/agent-chat*.container
 
 sudo systemctl daemon-reload
 sudo systemctl start agent-chat-migrate.service agent-chat.service
@@ -381,19 +372,15 @@ new settings, including changes to `enable_writes`. Use
 ## Upgrades
 
 Before upgrading, take a PostgreSQL backup: the migration unit applies the new
-migrations when it starts. Check out the source of the new release and
+migrations when it starts. Check out the tag of the new release and
 [pull both images](#get-the-images) at its version, or build them again. Then
 install the unit files again. The installed units are copies, so a release that
 changes `deploy/podman` reaches a running install only through this step. Repeat
-the `install` and `sed` commands from
+the `install` commands from
 [Install and start the units](#install-and-start-the-units) for your mode,
 with the MCP unit only if it is installed, then reload systemd and restart.
-`install` writes `latest` into the `Image=` lines again, so do not skip your
-version.
-
-An install that used the old local images (`localhost/agent-chat-server:local`
-and `localhost/agent-chat-mcp:local`) gets units that name the published images:
-set a released version in them, or set the local names again, before you reload.
+`install` writes the published images into the `Image=` lines again. After a
+build from source, set your image names again before you reload.
 
 Rootless:
 

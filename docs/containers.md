@@ -145,8 +145,9 @@ Follow the [shared reverse-proxy requirements](self-hosting.md#reverse-proxy-req
 Each release publishes `ghcr.io/mikomiel/agent-chat` (server and migration) and
 `ghcr.io/mikomiel/agent-chat-mcp` for `linux/amd64` and `linux/arm64`, starting
 with the first release after 0.9.3. In `.env`, set `AGENT_CHAT_SERVER_IMAGE` and
-`AGENT_CHAT_MCP_IMAGE` to the same released version. The default is `latest`. A
-pinned version is recommended, because the server has a database.
+`AGENT_CHAT_MCP_IMAGE` to the same released version. `.env.example` names the
+version of its release. Compose stops if a variable is not set: there is no
+default, because `migrate` applies the schema of the image that it gets.
 
 Pull the images and inspect the pending migrations before creating the
 long-running containers:
@@ -171,7 +172,7 @@ starts. An apply waits up to five minutes for PostgreSQL. Wrong connection
 parameters also end with `DATABASE_UNAVAILABLE` after that wait.
 
 `--pull never` keeps the image that you checked as the image that migrates and
-serves, also when a tag such as `latest` moves in the meantime.
+serves, also when a tag moves in the meantime.
 
 ### Build from source
 
@@ -245,10 +246,9 @@ which backup belongs to this upgrade. Use versioned values for
 `AGENT_CHAT_SERVER_IMAGE` and `AGENT_CHAT_MCP_IMAGE` in `.env`, both at the same
 version. Keep the previous values until the upgrade is verified.
 
-An install that used the old local default tags (`agent-chat-server:local` and
-`agent-chat-mcp:local`) must set both variables to a released version before its
-next `up`, because without them Compose now pulls `latest` and `migrate` applies
-its migrations without your review; a rollback sets them back to the local tags.
+An install that did not set these variables used the old defaults
+`agent-chat-server:local` and `agent-chat-mcp:local`. Compose now stops until
+both variables are set. A rollback sets them to these local tags.
 
 Compose resolves these inputs from exported shell variables first, the
 file given to `--env-file` second and the defaults in `compose.yaml` last.
