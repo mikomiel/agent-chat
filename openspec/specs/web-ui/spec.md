@@ -185,7 +185,7 @@ The page MUST render every server-supplied value as text and never as markup, MU
 - **THEN** the page isolates it so that it cannot reorder the text beside it
 
 ### Requirement: Live events are an opt-in invalidation channel
-The page MUST NOT open the event stream until live events are switched on in the page or a choice remembered by this browser asks for it. It MUST start from the history position it has just rendered, treat every event only as a signal to re-read, and ignore an event at or below its cursor or below the newest it has seen for that room. It MUST NOT acknowledge a message because it displayed it.
+The page MUST NOT open the event stream until live events are switched on in the page or a choice remembered by this browser asks for it. It MUST start from the history position it has just rendered, treat every event only as a signal to re-read, and ignore an event at or below its cursor or below the newest it has seen for that room. It MUST NOT acknowledge a message because it displayed it. A new message event for a room that is not selected MUST mark that room in the room list until the user opens it, and MUST NOT change the selected room, the shown history or the draft.
 
 #### Scenario: Off by default
 - **WHEN** a user signs in with no remembered choice
@@ -200,6 +200,17 @@ The page MUST NOT open the event stream until live events are switched on in the
 - **WHEN** a message, receipt, state or thread event arrives for the selected room
 - **THEN** the page re-reads history, participants and state and shows no part of the event body
 - **AND** it sends no acknowledgement
+
+#### Scenario: New message in a room that is not selected
+- **WHEN** a message event arrives for a room that is not selected and is newer than the position at which live events started
+- **THEN** the room's entry in the room list says in text that it has new messages, also after the page re-reads the list
+- **AND** a line beside the closed list tells how many rooms have a mark
+- **AND** the page reads and shows no other data of that room, and the title of the open room does not change
+- **AND** opening the room or signing out removes the mark
+
+#### Scenario: Event that is not a new message
+- **WHEN** a receipt, control, state or thread event arrives for a room that is not selected, or a resynchronization replays a message from before live events started
+- **THEN** the page does not mark the room
 
 #### Scenario: Duplicate frames
 - **WHEN** a reconnect resends events the page has already seen
