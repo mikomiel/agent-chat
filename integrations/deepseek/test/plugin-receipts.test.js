@@ -265,6 +265,66 @@ test("a lifecycle that throws on receipts costs the notice only: the step goes o
   } finally { s.cleanup() }
 })
 
+// The binding is confirmed the same way (#275). `bindingStep` runs one pre-step and returns the binding message it added, if any.
+const PROMPT = { id: "prompt-1", role: "user", source: { kind: "user" } }
+async function bindingStep(s, turn, step, messages = [PROMPT]) {
+  const decision = await s.waterfall("agent/pre-step", { agent: s.agent, turn, step }, { kind: "enter", messages })
+  return decision.messages.find(message => message.source.kind === CONTEXT_KIND)
+}
+const logged = (s, message) => s.fire("session/event", s.agent.session, { type: "user/message", data: { id: message.id } })
+
+test("Stop during pre-step drops the binding with the step: it goes out again in the next turn, until its own id is logged", async () => {
+  const { record, loadParts } = scripted()
+  const s = await adopt({ loadParts })
+  try {
+    const dropped = await bindingStep(s, 1, 1)
+    assert.equal(dropped.content[0].text, record.binding)
+    s.fire("session/event", s.agent.session, { type: "turn/end", data: { turn: 1, reason: { kind: "aborted", reason: { kind: "user" } } } })
+    const again = await bindingStep(s, 2, 1)
+    assert.equal(again?.content[0].text, record.binding, "never logged: offered again")
+    assert.notEqual(again.id, dropped.id)
+    logged(s, PROMPT)
+    logged(s, dropped)
+    const third = await bindingStep(s, 3, 1)
+    assert.ok(third, "neither another message nor the dropped offer confirms it")
+    logged(s, third)
+    assert.equal(await bindingStep(s, 3, 2), undefined, "logged: shown once in this turn")
+    assert.equal(await bindingStep(s, 4, 1), undefined, "and in no later turn")
+  } finally { s.cleanup() }
+})
+
+test("an empty first step never takes the binding: it goes out with the first step that something else owns", async () => {
+  for (const [turn, step, messages] of [[2, 1, [PROMPT]], [1, 2, []]]) {
+    const { loadParts } = scripted()
+    const s = await adopt({ loadParts })
+    try {
+      const base = { kind: "enter", messages: [] }
+      assert.equal(await s.waterfall("agent/pre-step", { agent: s.agent, turn: 1, step: 1 }, base), base, "the very decision object")
+      assert.ok(await bindingStep(s, turn, step, messages), `turn ${turn}, step ${step}`)
+    } finally { s.cleanup() }
+  }
+})
+
+test("a rejoin between offer and confirmation: confirming the old binding does not mark the new one as shown", async () => {
+  const { record, loadParts } = scripted()
+  const s = await adopt({ loadParts })
+  try {
+    const first = await bindingStep(s, 1, 1)
+    record.binding = "synthetic binding after a rejoin"
+    logged(s, first)
+    const second = await bindingStep(s, 1, 2)
+    assert.equal(second?.content[0].text, record.binding, "confirmed before the new offer: the new binding still goes out")
+    record.binding = "synthetic binding after a second rejoin"
+    const third = await bindingStep(s, 1, 3)
+    assert.equal(third?.content[0].text, record.binding, "a new binding replaces an unconfirmed one, in the same turn too")
+    logged(s, second)
+    const again = await bindingStep(s, 2, 1)
+    assert.equal(again?.content[0].text, record.binding, "confirmed after the new offer: the new binding is still unconfirmed")
+    logged(s, again)
+    assert.equal(await bindingStep(s, 3, 1), undefined, "its own id confirms it")
+  } finally { s.cleanup() }
+})
+
 // Part two: the real lifecycle, a scripted worker and a native half that reports busy or idle.
 async function integrated({ rows = [], native = { state: "busy" } } = {}) {
   const joined = {

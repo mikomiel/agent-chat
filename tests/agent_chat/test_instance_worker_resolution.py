@@ -440,21 +440,22 @@ def test_a_failed_join_leaves_the_record_that_a_retry_of_the_same_boot_registere
     assert read_instance(path).token == retries[0].binding.token
 
 
-def test_a_same_boot_retry_marks_an_old_record_live_before_its_lookup(
+def test_a_same_boot_retry_marks_its_record_live_before_its_lookup(
     server: _Server, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Fails on 584ab63: the retry adopted an hour-old record and a sibling's sweep removed it during the lookup."""
+    """Fails on 584ab63: the retry left the record's time as it was, so a sweep could remove it during the lookup."""
     directory = tmp_path / "binding"
     directory.mkdir(mode=0o700)
     boot_id = uuid4()
     origin = f"http://127.0.0.1:{server.port}"
     path = directory / f"{boot_id}.json"
     prepare_instance(directory, "old-native", boot_id, server_origin=origin)
-    old = time.time() - 2 * instance_file.SWEEP_STALE_SECONDS
+    old = time.time() - instance_file.SWEEP_STALE_SECONDS / 2 + 60
     os.utime(path, (old, old))
     swept: list[int] = []
 
     def lookup_during_which_a_sibling_sweeps(_origin: str, *, deadline: float) -> tuple[client.Address, ...]:
+        assert path.stat().st_mtime > time.time() - 60
         swept.append(instance_file.sweep_stale(directory, uuid4()))
         return ((socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, ("127.0.0.1", server.port)),)
 
