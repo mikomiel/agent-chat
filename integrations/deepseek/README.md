@@ -227,7 +227,11 @@ fits on `cli` fits on every route.
   if Stop arrives before the first step. After the turn ends, the plugin
   removes only its own returned message by id and source. The original
   `handed` receipt stands. If the inbox refuses removal, the plugin warns
-  and the message may run again before the next prompt.
+  and the message may run again before the next prompt. A turn that ends
+  before its first step with an error, or with an abort that is not the
+  user's, also returns the claim, and the plugin does not remove it: the
+  message waits in the host's next turn, and the session reads as busy until
+  another turn starts.
 - **Mute.** A muted session settles the batch as `deferred` and delivers
   nothing.
 - **Sender receipts.** While a turn runs, at most every 5 seconds, the plugin
