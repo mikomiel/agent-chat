@@ -27,15 +27,19 @@ MANIFEST = {
     "worker-core.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
     "config-core.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
     "policy.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
+    "boot.js": ["claude-code", "codex"],
 }
 # A package that ships no copy of a shared source, and why.
 NO_COPY = {
     ("receipts.js", "opencode"): "shows no sender receipts; its worker only lists receipts as a keepalive",
     ("reservation.js", "codex"): "a hook counts the monotonic clock; a wake, the larger of it and the wall clock",
     ("reservation.js", "opencode"): "counts the reservation on the monotonic clock",
+    ("boot.js", "deepseek"): "does not repeat a pending boot id yet (#265)",
+    ("boot.js", "opencode"): "does not repeat a pending boot id yet (#265)",
+    ("boot.js", "pi"): "does not repeat a pending boot id yet (#265)",
 }
 # The other files in integrations/shared/: the suites that each package's tests run. They are never copied.
-SUPPORT = {"config-suite.mjs", "notice-suite.mjs", "policy-suite.mjs", "worker-suite.mjs"}
+SUPPORT = {"boot-suite.mjs", "config-suite.mjs", "notice-suite.mjs", "policy-suite.mjs", "worker-suite.mjs"}
 # A lib/ file name that two or more packages ship and that is not shared, and why.
 EXEMPT = {
     "channel.js": "per-package constants (harness limits; Codex also holds its wake text)",

@@ -21,6 +21,7 @@
 // any answer carried, and its age.
 import { randomUUID } from "node:crypto"
 import { createThread, monotonic } from "./appserver.js"
+import { createBoot } from "./boot.js"
 import { CHAT_PREFIX, MAX_BINDING_BYTES, MAX_OUTPUT_BYTES, renderWake } from "./channel.js"
 import { appServerPath, HARNESS, loadConfig } from "./config.js"
 import { assertPrivateDirectory, paths, serve } from "./ipc.js"
@@ -90,6 +91,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   exit = () => {},
 } = {}) {
   const policy = createRejoinPolicy({ now, random })
+  const boot = createBoot(config.directory) // the boot id of each join, and its binding file
   const socket = appServerPath(config.appServer)
   // The hook session id is looked up in the app-server's loaded threads before it is trusted as a thread id. The thread
   // measures a wake's deadlines on this receiver's clock, the one that times the reservation, and checks them on its wall clock.
@@ -327,7 +329,6 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     clearIntervalImpl(heartbeatTimer)
     heartbeatTimer = null
     if (record) void record.worker.stop()
-    return record?.worker.closed
   }
 
   function disable(reason) {
@@ -337,7 +338,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     rejoinTimer = null
     clearIntervalImpl(wakeTimer)
     wakeTimer = null
-    void stopLive()
+    stopLive()
+    void boot.drop()
     firstAttempt()
   }
 
@@ -347,6 +349,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     const join = error?.operation === "join"
     const rejoinable = typeof code === "string" && REJOIN_AFTER.has(code) && (code !== "BINDING_CONFLICT" || join)
     if (!rejoinable) return disable(describeFailure(error))
+    if (join) boot.failed(code)
     stopLive()
     let delay
     try { delay = policy.next(code) } catch (exhausted) { return disable(describeFailure(exhausted)) }
@@ -425,6 +428,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
 
   async function connect() {
     if (closed || failure) return
+    await boot.ready() // a repeated boot id waits for the worker that used it
+    if (closed || failure) return
     try { policy.check() } catch (error) { return disable(describeFailure(error)) }
     rejoinTimer = null
     // A delegated thread must never join, so with an app-server configured every worker start, the first join and each
@@ -444,10 +449,9 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         return
       }
     }
-    const id = randomUUID()
-    let worker
+    let id, worker
     try {
-      worker = startProcess(config, { nativeSessionId: sessionId, bootId: id })
+      ({ id, worker } = boot.start(bootId => startProcess(config, { nativeSessionId: sessionId, bootId })))
     } catch (error) { return disable(describeFailure(Object.assign(error ?? new Error(), { operation: "join" }))) }
     const record = { worker }
     live = record
@@ -998,8 +1002,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     release()
     for (const timer of [heartbeatTimer, wakeTimer, watchTimer]) clearIntervalImpl(timer)
     clearTimeoutImpl(rejoinTimer)
-    const ended = stopLive()
-    if (ended) await within(ended, STOP_GRACE_MS)
+    stopLive()
+    await within(boot.drop(), STOP_GRACE_MS) // the worker's exit, then the removal of a binding file that it left
     exit(0)
   }
 
