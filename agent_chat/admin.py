@@ -30,7 +30,7 @@ from . import retention
 from .api import create_app
 from .models import ChatError
 from .protocol import token_digest, validate_origin
-from .storage import connect, migrate, review_digest, review_lines
+from .storage import LOCK_TIMEOUT_MS, BoundedConnection, connect, migrate, review_digest, review_lines
 
 PROGRAM = "agent-chat-admin"
 USAGE_EXIT = 2
@@ -56,6 +56,12 @@ GRACEFUL_SHUTDOWN_SECONDS = 10
 MIGRATE_WAIT_SECONDS = 300
 MIGRATE_RETRY_FIRST_SECONDS = 1.0
 MIGRATE_RETRY_LIMIT_SECONDS = 10.0
+
+# The statement limit of an applying `migrate`. An index build or a table rewrite on a large history outlasts the
+# request limit of `storage.connect`. The lock limit stays the request one, so a migration does not queue behind a
+# held lock and block later requests. The migrate unit's TimeoutStartSec must leave room for one statement of this
+# length after the wait above (`tests/test_deploy.py` pins that), and docs/self-hosting.md states it as 10 minutes.
+MIGRATE_STATEMENT_TIMEOUT_MS = 600_000
 
 # The schema stores no principal name, so a name maps to the deterministic id uuid5(PRINCIPAL_NAMESPACE, name).
 # The primary key then backs the name's uniqueness. NEVER change this constant: every provisioned id would move
@@ -300,7 +306,7 @@ def _serve(config: Config, environ: Mapping[str, str], stderr: TextIO) -> int:
 
 def _connect_when_reachable(
     dsn: str, environ: Mapping[str, str], stderr: TextIO
-) -> psycopg.Connection[dict[str, Any]]:
+) -> BoundedConnection:
     """`connect`, retried while the database refuses it, for at most `MIGRATE_WAIT_SECONDS`.
 
     Only the connect is retried. It has run no statement, so a retry cannot repeat or half-apply a migration. Whatever
@@ -345,8 +351,17 @@ def _migrate(
     # An apply waits for a database that is not up yet. `--check` is an inspection and fails at once.
     connection = connect(dsn) if check else _connect_when_reachable(dsn, environ, stderr)
     with connection as db:
+        if not check:
+            db.set_limits(LOCK_TIMEOUT_MS, MIGRATE_STATEMENT_TIMEOUT_MS)
         before = _applied_versions(db)
-        pending = migrate(db, check=check, reviewed=reviewed)
+        try:
+            pending = migrate(db, check=check, reviewed=reviewed)
+        except (psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable) as error:
+            if check:
+                raise
+            # `migrate` is one transaction, so the timeout rolled back every pending file.
+            hint = "lock wait" if isinstance(error, psycopg.errors.LockNotAvailable) else "statement"
+            raise AdminError("MIGRATE_TIMEOUT", OPERATIONAL_EXIT, hint) from None
         if check:
             # The printed lines and the reviewed digest come from the same list, in the printed order. With
             # nothing pending there is nothing to review, so no `reviewed=` line is printed.
@@ -492,6 +507,8 @@ def _ensure_principal(
             if error.diag.constraint_name != "principals_credential_hash_key":
                 raise
             raise AdminError("TOKEN_IN_USE", OPERATIONAL_EXIT) from None
+        if outcome in ("rotated", "restored"):
+            db.execute("DELETE FROM agent_chat.browser_sessions WHERE principal_id = %s", (principal_id,))
         if args.kind == "viewer":
             existing = db.execute(
                 "SELECT id FROM agent_chat.rooms WHERE id = ANY(%s::uuid[]) ORDER BY id FOR SHARE", (room_ids,)
@@ -508,9 +525,7 @@ def _ensure_principal(
                     "INSERT INTO agent_chat.principal_rooms VALUES (%s, %s) ON CONFLICT DO NOTHING",
                     (principal_id, room_id),
                 ).rowcount
-            if outcome in ("rotated", "restored"):
-                db.execute("DELETE FROM agent_chat.browser_sessions WHERE principal_id = %s", (principal_id,))
-            elif outcome == "unchanged" and (removed or added):
+            if outcome == "unchanged" and (removed or added):
                 outcome = "updated"
             scope = {"room_ids": [str(room_id) for room_id in room_ids]}
         else:
@@ -534,14 +549,13 @@ def _revoke_principal(config: Config, environ: Mapping[str, str], name: str, std
     with connect(read_dsn(config, environ)) as db, db.transaction():
         db.execute("SELECT pg_advisory_xact_lock(%s)", (PRINCIPAL_LOCK,))
         row = db.execute(
-            "SELECT kind, revoked FROM agent_chat.principals WHERE id = %s FOR UPDATE", (principal_id,)
+            "SELECT revoked FROM agent_chat.principals WHERE id = %s FOR UPDATE", (principal_id,)
         ).fetchone()
         if row is None:
             raise AdminError("PRINCIPAL_NOT_FOUND", OPERATIONAL_EXIT)
         # History stays. Authentication already requires NOT revoked, so every token of the principal fails.
         db.execute("UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (principal_id,))
-        if row["kind"] == "viewer":
-            db.execute("DELETE FROM agent_chat.browser_sessions WHERE principal_id = %s", (principal_id,))
+        db.execute("DELETE FROM agent_chat.browser_sessions WHERE principal_id = %s", (principal_id,))
     print(f"{name} {principal_id} {'already_revoked' if row['revoked'] else 'revoked'}", file=stdout)
     return 0
 

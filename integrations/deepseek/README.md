@@ -147,7 +147,11 @@ fits on `cli` fits on every route.
 - **Join.** On session start the plugin starts one worker with the native
   session id and a fresh boot id. The binding (interpreter, instance file, room,
   session, instance, native session, host, harness) is published through the
-  `agent/pre-step` waterfall as one message on an already-entering model step.
+  `agent/pre-step` waterfall as one message on an already-entering model step,
+  but not on an empty first step, which the host ends without a model call. The
+  `session/event` `user/message` with that message's id confirms it. A binding
+  that is not confirmed, for example because Stop landed during pre-step, goes
+  out again in the next turn.
   A later join replaces the text; the old `instance_file` is no longer valid.
   The context starts no turn and carries no token.
 - **Presence.** A heartbeat every 30 seconds carries `native_state`, `stopped`,
