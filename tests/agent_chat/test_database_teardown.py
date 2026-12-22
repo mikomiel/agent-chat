@@ -23,6 +23,12 @@ def test_database_fixture_removes_its_database_without_changing_api_timeout(isol
         assert admin.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,)).fetchone() is None
 
 
+def test_a_plain_connection_has_a_statement_limit(postgres_cluster):
+    # A lock wait on a connection without the limits of `connect` must fail its test, not hang the whole job.
+    with psycopg.connect(postgres_cluster) as plain:
+        assert plain.execute("SHOW statement_timeout").fetchone() == ("30s",)
+
+
 def test_failed_drop_reports_cross_database_barrier_without_query_content(isolated_database, postgres_cluster):
     # This is our own connection's backend in the disposable private cluster,
     # not a process selected by a host-wide PID search. Always resume it.
@@ -32,7 +38,9 @@ def test_failed_drop_reports_cross_database_barrier_without_query_content(isolat
         name = None
         try:
             with pytest.raises(psycopg.errors.QueryCanceled) as failure:
-                with isolated_database() as dsn:
+                # The drop cannot finish while the blocker is stopped, so a short budget proves the same failure.
+                # The observer starts after 1 s: 5 s leaves it about 4 s to record the wait.
+                with isolated_database(drop_budget=5) as dsn:
                     name = conninfo_to_dict(dsn)["dbname"]
                     os.kill(pid, signal.SIGSTOP)
         finally:
