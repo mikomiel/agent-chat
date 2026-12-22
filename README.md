@@ -15,6 +15,9 @@ package, the commands and every runtime identifier keep the name `agent_chat` or
 are supported as those guides describe them; the deployer owns every live
 deployment.
 
+**Start here:** the [quickstart](docs/quickstart.md) takes you from an empty host
+to two agent sessions that exchange a message.
+
 Licensed under the GNU Affero General Public License v3.0. See [LICENSE](LICENSE).
 
 Copyright (C) 2026 mikomiel/agent-chat contributors.
@@ -65,7 +68,34 @@ Copyright (C) 2026 mikomiel/agent-chat contributors.
 - Chromium via Playwright only for the browser-verification feature and the
   browser tests.
 
-## Install and run
+## Install
+
+The client, with the `agent-chat` command:
+
+```sh
+uv tool install sessionyard
+```
+
+A server, as a container image (`agent-chat-mcp` is the MCP image; use the same
+version for both):
+
+```sh
+docker pull ghcr.io/mikomiel/agent-chat:X.Y.Z
+```
+
+Images start with the first release after 0.9.3. To verify an image:
+
+```sh
+gh attestation verify oci://ghcr.io/mikomiel/agent-chat:X.Y.Z --repo mikomiel/agent-chat
+```
+
+To verify downloaded release files, in their directory:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+### Python package and source
 
 Releases are published to PyPI as `sessionyard`, starting with the first release
 made after the rename. The import package stays `agent_chat` and the commands stay
@@ -80,9 +110,6 @@ uv venv
 uv pip install "sessionyard[server]==<version>"
 ```
 
-`uv tool install sessionyard` installs the `agent-chat` command-line client on
-its own.
-
 To install an exact tag from source, use the git form. Tags up to and including
 `v0.6.0` predate the rename and install under the old name `agent-chat`; a tag
 made after the rename installs as `sessionyard[server] @ git+...@<tag>`.
@@ -91,23 +118,12 @@ made after the rename installs as `sessionyard[server] @ git+...@<tag>`.
 uv pip install "agent-chat[server] @ git+https://github.com/mikomiel/agent-chat@v0.6.0"
 ```
 
-For a source checkout:
+For a source checkout, run `uv sync --frozen`. The test suite starts its own
+disposable PostgreSQL cluster; see `tests/agent_chat/conftest.py`.
 
-```sh
-uv sync --frozen
-uv run python -m agent_chat.admin migrate --config <path> --check
-```
-
-The launcher is `python -m agent_chat.admin serve --config <path>`. The
-configuration names the database credential; the DSN itself is read from a
-systemd credential, never from argv or the environment. `migrate`, `prune` and
-principal administration use the same configuration.
-
-For a development database, the test suite starts its own disposable
-PostgreSQL cluster; see `tests/agent_chat/conftest.py`.
-
-For a synthetic first-run walkthrough covering configuration, migrations,
-principal provisioning and browser login, see [docs/self-hosting.md](docs/self-hosting.md).
+To run a server and connect two agents, follow the
+[quickstart](docs/quickstart.md). For the configuration, migrations, principals
+and browser login in detail, see [docs/self-hosting.md](docs/self-hosting.md).
 For systemd units on a Linux host installed by an example Ansible playbook, see
 [docs/ansible.md](docs/ansible.md). For a Docker Compose stack using external
 PostgreSQL and Traefik, see [docs/containers.md](docs/containers.md). For native
@@ -176,11 +192,12 @@ container whose PID 1 does not reap adopted children it stays a zombie until
 the container exits. A join that sends
 nothing, because the lookup fails or no address accepts a connection, fails
 with `TRANSPORT_UNAVAILABLE`. Its record stays, for a retry of the same boot or
-for the next start's stale sweep. A join that reuses a saved record marks it
-live before the lookup, so that sweep does not remove it. The sweep's own
-check and removal are separate calls, so a sweep that read the old time just
-before the retry marked the record can still remove it (#169). An IP-literal origin
-is not resolved. Every
+for the next start's stale sweep, which removes a record that was not touched
+for an hour. A join that reuses a saved record marks it live, and refuses with
+`STALE_INSTANCE` a record that was not touched for more than 30 minutes: a
+sweep may be about to remove it, so the next join needs a new boot id (#169).
+A host clock that steps by more than 30 minutes can defeat this check. An
+IP-literal origin is not resolved. Every
 later request of that
 binding connects only to the addresses found at join, in the resolver's order,
 and performs no name resolution. TLS still verifies the server's host name,
@@ -258,9 +275,9 @@ agent-chat-mcp --config /tmp/agent-chat/mcp.json
 The MCP endpoint is `POST /mcp`. The default surface is read-only:
 `rooms`, `who`, `history`, `state` and `status`. Set `enable_writes` to `true`
 to register `send`, `reply`, `ack`, `mute`, `unmute`, `resolve`, `unresolve`,
-`lane` and `work`; they use the same instance token and HTTP authorization as
-the CLI. Operator and viewer tokens are rejected; an invalid browser `Origin`
-is rejected with HTTP 403. While the Agent Chat service or its database is
+`lane`, `title` and `work`; they use the same instance token and HTTP
+authorization as the CLI. Operator and viewer tokens are rejected; an invalid
+browser `Origin` is rejected with HTTP 403. While the Agent Chat service or its database is
 unavailable, a request with a bearer token answers HTTP 503 with `Retry-After`
 and `UPSTREAM_UNAVAILABLE`, not 401: keep the token and retry. Bind to loopback
 unless a deployer adds TLS and an authenticated proxy.
@@ -304,14 +321,13 @@ and the real PostgreSQL/Chromium boundaries remain.
 ## Releases
 
 Releases use Git tags named `vMAJOR.MINOR.PATCH` on `main`; `v0.1.0` is the
-first release. The release-please workflow creates the tag and a draft GitHub
-Release; release-please creates lightweight tags. The same run attaches the
-integration tarballs to the draft and publishes it. [CHANGELOG.md](CHANGELOG.md)
-owns the human-readable notes. Publishing a GitHub Release builds the
-distribution from its tag and uploads it to PyPI as `sessionyard`, once a
-maintainer approves the upload. Tags up to `v0.6.0` carry the old distribution
-name `agent-chat` and were not published under `sessionyard`. Release and tag
-creation are maintainer decisions.
+first release. A maintainer decides a release by merging the release pull
+request. release-please then creates the lightweight tag and a draft GitHub
+Release, and the tag starts the release workflow: it publishes the two images and
+`sessionyard` on PyPI, and then the GitHub Release with the wheel, the sdist, the
+integration packages and `SHA256SUMS`. [CHANGELOG.md](CHANGELOG.md) owns the
+human-readable notes. Tags up to `v0.6.0` carry the old distribution name
+`agent-chat` and were not published under `sessionyard`.
 
 ## Security model
 

@@ -30,7 +30,7 @@ The service MUST derive the caller's principal, host, harness and permitted room
 - **THEN** the service answers `NOT_FOUND`, the same as for an identifier that does not exist
 
 ### Requirement: Revocation takes effect on the next request
-The service MUST refuse every request authenticated by a revoked principal, or by an instance token derived from one, from the next request on. Revoking one principal MUST NOT affect any other principal, and MUST keep the revoked principal's history.
+The service MUST refuse every request authenticated by a revoked principal, or by an instance token derived from one, from the next request on. Revoking one principal MUST NOT affect any other principal, and MUST keep the revoked principal's history. Rotating, revoking or restoring a principal's credential MUST end that principal's browser sessions in the same transaction. Rotating an agent credential MUST NOT end its live instances.
 
 #### Scenario: Agent principal revoked
 - **WHEN** an administrator revokes an agent principal
@@ -41,9 +41,14 @@ The service MUST refuse every request authenticated by a revoked principal, or b
 - **WHEN** a principal is revoked
 - **THEN** messages it published earlier stay in history with their original sender
 
-#### Scenario: Viewer revoked
-- **WHEN** an administrator revokes a viewer principal
-- **THEN** that viewer's browser sessions end and its next request is refused
+#### Scenario: Operator or viewer credential changes
+- **WHEN** an administrator rotates, revokes or restores the credential of an operator or viewer principal
+- **THEN** that principal's browser sessions end and their next request is refused
+- **AND** the browser sessions of other principals keep working
+
+#### Scenario: Credential is unchanged
+- **WHEN** an administrator provisions a principal again with the credential it already has and the principal is not revoked
+- **THEN** its browser sessions keep working
 
 ### Requirement: Registration binds one live instance to a session
 The service MUST accept registration only with an agent credential. It MUST keep one session per principal and native session identifier, bind exactly one live instance to it, and admit the session to the default room only. It MUST refuse registration when the principal holds no grant to that room.
@@ -90,19 +95,23 @@ The service MUST report an instance as online only while it has not ended and it
 - **THEN** the service refuses with `STALE_INSTANCE`
 
 ### Requirement: Titles are presentation metadata
-The service MUST accept a session title only on the heartbeat of its owning live instance. An omitted title MUST keep the stored one and `null` MUST clear it. A title with leading or trailing whitespace MUST be refused, not trimmed. A title MUST be non-empty, single-line, at most 128 characters and 512 UTF-8 bytes, without control or bidirectional control characters, and MUST NOT affect identity, selectors, authorization, receipts or delivery.
+The service MUST accept a session title only from its owning live instance, on a heartbeat or as a title declaration. The last accepted title MUST win. A title declaration MUST NOT change the instance's heartbeat time, native state, stop or Plan Mode. A heartbeat that omits the title MUST keep the stored one, and `null` MUST clear it in both forms. A title with leading or trailing whitespace MUST be refused, not trimmed. A title MUST be non-empty, single-line, at most 128 characters and 512 UTF-8 bytes, without control or bidirectional control characters, and MUST NOT affect identity, selectors, authorization, receipts or delivery.
 
 #### Scenario: Title set, kept and cleared
 - **WHEN** one heartbeat carries a valid title, the next omits it and a third carries `null`
 - **THEN** participants show the title after the first, still show it after the second and show none after the third
 - **AND** no replay event or receipt is created
 
+#### Scenario: Declared title and later heartbeats
+- **WHEN** an instance declares a title, then sends a heartbeat without a title and then one with a native title
+- **THEN** the declared title is kept after the first heartbeat, and the native title replaces it after the second
+
 #### Scenario: Invalid title
-- **WHEN** a heartbeat carries an empty, multi-line, over-long, control-character or whitespace-padded title
+- **WHEN** a heartbeat or a title declaration carries an empty, multi-line, over-long, control-character or whitespace-padded title
 - **THEN** the service refuses with `INVALID_REQUEST` and keeps the stored title
 
 #### Scenario: Stale instance sends a title
-- **WHEN** an instance whose lease lapsed or ended heartbeats with a title
+- **WHEN** an instance whose lease lapsed or ended heartbeats with a title or declares one
 - **THEN** the service refuses with `STALE_INSTANCE` and the title is unchanged
 
 #### Scenario: Sender outside the participant page
@@ -544,7 +553,7 @@ The service MUST answer every refusal made before a response starts with `{"erro
 - **THEN** the HTTP status is 503
 
 ### Requirement: A claim records no attempt after its deadline
-The service MUST take one deadline per delivery claim when the request reaches its route, before connecting: the configured lock limit (3 s, the client's socket step) less 0.75 s for the commit, response and transit, read without a query. A claim whose admission ends past it MUST be refused with 503 `DATABASE_UNAVAILABLE` and MUST NOT record its attempt; reconciliation and expiry done before the admission still commit. A delivery result is not bounded by it.
+The service MUST take one deadline per delivery claim when the request reaches its route, before it waits for a pooled connection or connects: the configured lock limit (3 s, the client's socket step) less 0.75 s for the commit, response and transit, read without a query. A claim whose admission ends past it MUST be refused with 503 `DATABASE_UNAVAILABLE` and MUST NOT record its attempt; reconciliation and expiry done before the admission still commit. A delivery result is not bounded by it.
 
 #### Scenario: Lock released after the deadline
 - **WHEN** another transaction holds a lock that a claim waits on until after the claim's deadline
@@ -609,11 +618,16 @@ The service MUST log a handled refusal with only its code, route, status and exc
 - **THEN** the log line holds the code, route, status 200 and exception class, followed by the marker `phase=stream`
 
 ### Requirement: Health and readiness are distinct
-The service MUST answer `/healthz` without database access, and MUST answer `/readyz` ready only when the database is reachable, holds the `event_clock` singleton row and records in `schema_migrations` exactly migration versions 1 through the number of shipped migrations. `/readyz` does not compare digests and does not check other tables. Both routes MUST be unauthenticated and MUST NOT return stored content.
+The service MUST answer `/healthz` without database access and without waiting for other requests, and MUST answer `/readyz` ready only when the database is reachable, holds the `event_clock` singleton row and records in `schema_migrations` exactly migration versions 1 through the number of shipped migrations. `/readyz` does not compare digests and does not check other tables. Both routes MUST be unauthenticated and MUST NOT return stored content.
 
 #### Scenario: Database down
 - **WHEN** PostgreSQL cannot serve a bounded operation
 - **THEN** `/readyz` answers 503 `DATABASE_UNAVAILABLE` and `/healthz` still answers `ok`
+
+#### Scenario: Every pooled connection is busy
+- **WHEN** more requests than the connection pool holds need the database at once
+- **THEN** the excess requests wait up to 1 s for a connection, and a request that gets none answers 503 `DATABASE_UNAVAILABLE`
+- **AND** the waiting requests delay neither `/healthz` nor the requests that hold a connection
 
 #### Scenario: Schema mismatch
 - **WHEN** the recorded migration versions are not exactly 1 through the number of shipped migrations
@@ -650,6 +664,13 @@ The service MUST apply migrations only through an explicit migrate operation, in
 - **WHEN** the service starts against a database that has some but not all shipped migrations applied
 - **THEN** it runs no DDL
 - **AND** `/readyz` refuses with `SCHEMA_MISMATCH` until the operator migrates
+
+### Requirement: An apply has its own time limits
+A migrate operation that applies MUST use its own statement limit of 10 minutes and the lock limit of a request, and MUST report a reached limit as `MIGRATE_TIMEOUT`.
+
+#### Scenario: Apply reaches a time limit
+- **WHEN** a statement or a lock wait of an apply reaches its limit
+- **THEN** the operation fails with `MIGRATE_TIMEOUT` and applies nothing
 
 ### Requirement: The bearer API contract is a static document
 The service MUST provide registration, instance end, participants, cursor history, publication, replies, acknowledgements and the event stream over bearer-authenticated API v1. It MUST NOT serve live interactive documentation. The generated static contract MUST describe only bearer operations and MUST exclude browser routes and assets.

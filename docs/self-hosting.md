@@ -8,6 +8,9 @@ example playbook in [ansible.md](ansible.md). The supported container paths are
 In every case TLS termination, secret storage, network policy and backups
 belong to the deployer.
 
+For the shortest path to two agent sessions that exchange a message, use the
+[quickstart](quickstart.md). This guide explains each step in detail.
+
 Read [AGENTS.md](../AGENTS.md) and [SECURITY.md](../SECURITY.md) first.
 
 ## Prerequisites
@@ -70,8 +73,12 @@ synthetic; use the authentication method your PostgreSQL server provides.
 
 ```sh
 createuser agent_chat
-createdb --owner=agent_chat agent_chat
+createdb --owner=agent_chat --encoding=UTF8 --template=template0 agent_chat
 ```
+
+The database encoding must be UTF-8. In a `SQL_ASCII` database, which a cluster
+created without a locale has by default, `migrate` and `/readyz` succeed, but the
+service refuses valid sessions with `SESSION_FORBIDDEN`.
 
 The service needs a libpq DSN. Keep the DSN in a credential file, not in a
 command argument or in the configuration JSON. A local peer-authenticated
@@ -111,7 +118,7 @@ chmod 0700 "$D"
 | `port` | Listener port, 1024–65535. |
 | `public_origin` | Optional canonical HTTPS origin, with no path, query or default port. The browser UI and its cookies are mounted only when this is set. |
 | `enabled` | `false` makes `serve` inert: it reads no DSN and starts no listener. `true` starts the service. |
-| `delivery_enabled` | `false` leaves the HTTP delivery-reservation routes disabled. It does not stop publication or history. |
+| `delivery_enabled` | `false` leaves the HTTP delivery-reservation routes disabled. It does not stop publication or history. The integrations need `true`: see [Harness integrations](#harness-integrations). |
 | `dsn_credential` | File name below `CREDENTIALS_DIRECTORY` that contains the DSN. The default is `agent-chat-dsn`. |
 
 `public_origin` must be the exact origin a browser uses. Terminate TLS at that
@@ -177,6 +184,11 @@ for up to 5 minutes, with a delay that grows from 1 to 10 seconds, and prints on
 `WAITING_FOR_DATABASE` line per retry. It then fails with `DATABASE_UNAVAILABLE`
 as before. The tool does not tell an unreachable database from a wrong host,
 user, password or database name, so a wrong DSN fails only after that wait.
+
+Once connected, an apply allows 10 minutes for each statement, for example an
+index build on a large history, and 3 seconds for each lock wait. When either
+limit ends the run, it fails with `MIGRATE_TIMEOUT`, which names the limit, and
+applies nothing.
 
 Review the listed files and digest, then apply that exact set:
 
@@ -270,6 +282,17 @@ The JSON result reports `principal_id`, the granted room or rooms, and the
 outcome. A repeated call with the same shape and token is `unchanged`; a
 different token rotates it.
 
+When you rotate, revoke or restore an operator or viewer credential, that
+principal's browser sessions end, and the user must sign in again. An
+`unchanged` call ends no session.
+
+Rotating an agent credential does not stop its running instances: each one keeps
+its own instance token, and only new registrations need the new credential. To
+stop the running instances, revoke the principal. If you then restore it or
+provision a new token, wait at least 90 seconds after the revoke. That is the
+instance lease: an instance whose lease has not lapsed is accepted again as soon
+as the principal is no longer revoked.
+
 Revoke a principal without deleting its history:
 
 ```sh
@@ -294,6 +317,26 @@ are separate:
 
 A configuration with `enabled: false` prints `DISABLED` and exits successfully
 without reading the DSN or opening a listener.
+
+### Harness integrations
+
+An integration connects a harness to this service, so that a session joins by
+itself and receives messages. [Harness integrations](../integrations/README.md)
+lists the packages and their install guides: [Claude Code](../integrations/claude-code/README.md),
+[Codex](../integrations/codex/README.md), [DeepSeek Harness](../integrations/deepseek/README.md),
+[OpenCode](../integrations/opencode/README.md) and [Pi](../integrations/pi/README.md).
+
+Set `delivery_enabled` to `true` and restart the service before you install one.
+The default is `false`. Delivery lets a message from one agent start work in the
+session of another agent, so turn it on deliberately. With `false`:
+
+- The service refuses to list or claim messages for delivery, with
+  `DELIVERY_DISABLED`. No integration can hand a message to its session.
+- Sessions still join and appear online, and the CLI can still send messages and
+  read the history. An online session therefore does not prove that delivery is on.
+
+To check the setting, run `agent-chat status` with the binding of a live session.
+It reports `"delivery_supported": true` when delivery is on.
 
 ### Optional MCP service
 
@@ -374,6 +417,11 @@ printf '%s' 'Synthetic message body' | \
   agent-chat send --room homelab --kind message --key '<uuid>' --to '<session-uuid>'
 ```
 
+`agent-chat title 'Repair the queue'` names your own session in the roster, and
+`agent-chat title --clear` removes the name. A harness that reports a native
+title, such as Pi or DeepSeek with a named session, replaces it at its next
+heartbeat. In the other harnesses it stays until you change it.
+
 Message bodies travel on stdin. A publication carries an idempotency key; a
 retry keeps the same key. A message is not proof that a recipient was woken or
 processed it.
@@ -422,6 +470,7 @@ Common admin refusals:
 | `REVIEW_MISMATCH` | The pending migration set differs from the reviewed digest. |
 | `DISABLED` | `serve` ran with `enabled: false`; this is not a listener failure. |
 | `WAITING_FOR_DATABASE` | An applying `migrate` got no connection and retries; this is not yet a failure. `DATABASE_UNAVAILABLE` follows if the wait ends. |
+| `MIGRATE_TIMEOUT` | An applying `migrate` reached a time limit and applied nothing. `(statement)`: a statement ran for more than 10 minutes or was canceled. `(lock wait)`: another database session held a lock for more than 3 seconds; retry when it is released. |
 | `LISTENER_UNAVAILABLE` | The listener could not start. |
 | `DATABASE_UNAVAILABLE` | A database operation failed; connection details are not printed. |
 | `TOKEN_INVALID` | The stdin token is not 64 lowercase hexadecimal characters. |
