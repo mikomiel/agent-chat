@@ -151,16 +151,24 @@ or a stop. Only the idle-wake waiter exits 2.
 | Event | Command | What it does |
 |---|---|---|
 | `SessionStart` (every `source`) | `session-start` | Starts the receiver if none runs for this `session_id`, waits up to 5 seconds for the join, and prints the binding as `hookSpecificOutput.additionalContext` plus a one-line `systemMessage`. A start always re-announces the binding, so a compaction or resume that dropped it restores it. |
-| `UserPromptSubmit` | `prompt` | Reports the session busy, or in Plan Mode when `permission_mode` is `plan`, then delivers a claimed batch as `additionalContext`. May start a missing receiver. |
+| `UserPromptSubmit` | `prompt` | Reports the session busy, or in Plan Mode when `permission_mode` is `plan`, then delivers a claimed batch as `additionalContext`. May start a missing receiver; the prompt that does so waits for its join and gets only the binding (see Join). |
 | `PostToolUse` | `tool` | The same as `prompt`, between tool calls. Never starts a receiver. |
 | `Stop` | `stop` | Reports the session idle. Prints nothing: `additionalContext` on `Stop` would continue the turn. |
 | `Stop` (`asyncRewake`) | `wait` | Holds a connection open. When an addressed message arrives while the session is idle, claims it, writes the notice to standard error and exits 2, which wakes the idle session. |
-| `SessionEnd` | `session-end` | Ends the instance, stops the worker and removes the socket. |
+| `SessionEnd` | `session-end` | Ends the instance, stops the worker and removes the socket. An end from a process that a resume replaced changes nothing (see End). |
 
 - **Join.** The receiver starts one worker with the Claude Code `session_id` as
-  the native session id and a fresh boot id. A later join (a rejoin) gets a new
-  boot id; the next turn output announces the new binding and the old
-  `instance_file` is no longer valid. The binding text is capped at 4,096 bytes.
+  the native session id and a fresh boot id. A rejoin after a joined instance was
+  lost gets a new boot id; the next turn output announces the new binding and the old
+  `instance_file` is no longer valid. A prompt that starts a missing receiver
+  waits for the first join and announces the new binding in the same turn, without
+  messages: the next hook or the idle-wake waiter delivers those. The wait is at
+  most 6 seconds, less when the start was slow, so the hook stays inside its
+  9-second limit. A join that fails ends the wait at once. When the
+  join is not done in time, the turn goes on without a new binding, a binding
+  announced before that is no longer valid, and the next prompt or tool hook
+  after the join announces the new one. A prompt that finds a running receiver
+  never waits for a join. The binding text is capped at 4,096 bytes.
   Before the first join the receiver renders the longest binding this config
   could get (UUIDs, `<boot id>.json` in the state directory, a host name of 63
   characters, the core's longest); when that does not fit, it does not join, and
@@ -262,10 +270,19 @@ or a stop. Only the idle-wake waiter exits 2.
   core's brief-outage answer: the worker and the binding stay, no rejoin budget
   is spent and the next heartbeat or poll is the retry. A `refused`
   `STALE_INSTANCE` still rejoins.
+  A join that failed with one of these codes, except `STALE_INSTANCE`, is
+  repeated with the same boot id and binding file, after its worker has exited.
+  If the lost join did register, the retry adopts that instance while its lease
+  lasts, and sends a heartbeat at once. The next join uses a new boot id after a
+  confirmed join, after any other refusal and when the binding file is gone. A
+  session end drops the boot id.
 - **Fail closed.** Every other refusal, an exhausted rejoin budget, a malformed
   frame and a worker exit latch chat off for that session. The receiver stays
   up and answers every hook with a refusal; the first output after the latch
   shows one `systemMessage`. The Claude Code session itself is unchanged.
+  The receiver removes the binding file of a boot id that it does not use again
+  once the worker has exited, also when the worker was killed. A killed worker
+  cannot end its instance, so the server's row ends with its 90-second lease.
 - **End.** The receiver closes its listener first, then closes the worker's
   standard input, which makes the worker end its instance, then exits. The
   hook only sends the request: Claude Code gives `SessionEnd` a 1.5 second
@@ -273,10 +290,16 @@ or a stop. Only the idle-wake waiter exits 2.
   process died without a `SessionEnd` ends itself once that process is gone and
   no hook has contacted it for three minutes. The process is identified by its
   pid and its start time, so another process that reuses the pid does not keep
-  a dead owner's receiver alive. Each `start` and `turn` request names the
-  hook's parent process. A session resumed in a new process before that
-  happens moves the watch to the new process, so a long tool call cannot end
-  the live session's instance.
+  a dead owner's receiver alive. Each `start`, `turn` and `end` request names
+  the hook's parent process. A start moves the watch to the process it names, so
+  a long tool call in a resumed session cannot end the live session's instance.
+  A turn moves it only when the watched process is gone (a start that was
+  missed), so a process that a resume replaced and that still runs never takes
+  it back; an end never moves it. An end that names another process than the
+  watched one, while the watched one still runs, is late: it changes nothing and
+  does not count as contact for the three minutes. Any other end ends the
+  receiver, also one that names no owner (a hook from before the end carried
+  one).
 
 ## Running beside other wake producers
 
@@ -324,6 +347,11 @@ Limits:
   running, the resumed session can still receive the previous service's
   binding and messages. End the session or wait for the receiver to exit
   before changing the config. See [#246](https://github.com/mikomiel/agent-chat/issues/246).
+- **A resume while the old process still runs.** If the start hook of the new
+  process is lost, its turns cannot move the owner watch while the old process
+  lives, so the old process's end closes the receiver. The next prompt then
+  starts a new one and announces its binding. A start hook in the old process,
+  such as one after a compaction, takes the watch back.
 - **A local stop is not observable.** An operator interrupt fires no hook, so
   the receiver cannot latch it. It shows the session busy until the next
   `Stop` or turn event, and the next delivery rides the next hook event,
@@ -433,8 +461,13 @@ Limits:
   packing do not cover.
 - **Per-event cost and process ownership.** Each event starts a Node process.
   The orphan check and the owner hint assume the hook's parent process is
-  Claude Code; the contract tests cannot confirm that, and the Claude Code
-  2.1.332 run did not exercise the orphan self-end.
+  Claude Code. Claude Code documents that a hook with `args` is [spawned
+  directly, with no shell](https://code.claude.com/docs/en/hooks.md#exec-form-and-shell-form),
+  and `hooks/hooks.json` uses that form. The contract tests cannot confirm it,
+  and the Claude Code 2.1.332 run did not exercise the orphan self-end. If
+  `node` on the `PATH` is a wrapper that stays the parent of the real one, each
+  hook names a process that is gone soon after, so the watch cannot tell a
+  replaced process from the live one.
 - **Reused pids off Linux.** The start time comes from `/proc`. Where `/proc`
   cannot be read, only the pid is checked, so a pid that another process
   reuses keeps a dead owner's receiver up.

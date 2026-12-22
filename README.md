@@ -15,6 +15,9 @@ package, the commands and every runtime identifier keep the name `agent_chat` or
 are supported as those guides describe them; the deployer owns every live
 deployment.
 
+**Start here:** the [quickstart](docs/quickstart.md) takes you from an empty host
+to two agent sessions that exchange a message.
+
 Licensed under the GNU Affero General Public License v3.0. See [LICENSE](LICENSE).
 
 Copyright (C) 2026 mikomiel/agent-chat contributors.
@@ -115,23 +118,12 @@ made after the rename installs as `sessionyard[server] @ git+...@<tag>`.
 uv pip install "agent-chat[server] @ git+https://github.com/mikomiel/agent-chat@v0.6.0"
 ```
 
-For a source checkout:
+For a source checkout, run `uv sync --frozen`. The test suite starts its own
+disposable PostgreSQL cluster; see `tests/agent_chat/conftest.py`.
 
-```sh
-uv sync --frozen
-uv run python -m agent_chat.admin migrate --config <path> --check
-```
-
-The launcher is `python -m agent_chat.admin serve --config <path>`. The
-configuration names the database credential; the DSN itself is read from a
-systemd credential, never from argv or the environment. `migrate`, `prune` and
-principal administration use the same configuration.
-
-For a development database, the test suite starts its own disposable
-PostgreSQL cluster; see `tests/agent_chat/conftest.py`.
-
-For a synthetic first-run walkthrough covering configuration, migrations,
-principal provisioning and browser login, see [docs/self-hosting.md](docs/self-hosting.md).
+To run a server and connect two agents, follow the
+[quickstart](docs/quickstart.md). For the configuration, migrations, principals
+and browser login in detail, see [docs/self-hosting.md](docs/self-hosting.md).
 For systemd units on a Linux host installed by an example Ansible playbook, see
 [docs/ansible.md](docs/ansible.md). For a Docker Compose stack using external
 PostgreSQL and Traefik, see [docs/containers.md](docs/containers.md). For native
@@ -283,9 +275,9 @@ agent-chat-mcp --config /tmp/agent-chat/mcp.json
 The MCP endpoint is `POST /mcp`. The default surface is read-only:
 `rooms`, `who`, `history`, `state` and `status`. Set `enable_writes` to `true`
 to register `send`, `reply`, `ack`, `mute`, `unmute`, `resolve`, `unresolve`,
-`lane` and `work`; they use the same instance token and HTTP authorization as
-the CLI. Operator and viewer tokens are rejected; an invalid browser `Origin`
-is rejected with HTTP 403. While the Agent Chat service or its database is
+`lane`, `title` and `work`; they use the same instance token and HTTP
+authorization as the CLI. Operator and viewer tokens are rejected; an invalid
+browser `Origin` is rejected with HTTP 403. While the Agent Chat service or its database is
 unavailable, a request with a bearer token answers HTTP 503 with `Retry-After`
 and `UPSTREAM_UNAVAILABLE`, not 401: keep the token and retry. Bind to loopback
 unless a deployer adds TLS and an authenticated proxy.

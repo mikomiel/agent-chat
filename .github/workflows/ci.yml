@@ -84,7 +84,8 @@ jobs:
       - name: Lint
         run: uv run ruff check .
       - name: Test
-        run: uv run python -m pytest -q -n 4 --durations=15
+        # The browser tests exercise Chromium more than the interpreter; `checks` runs them on the primary version.
+        run: uv run python -m pytest -q -n 4 --durations=15 -m "not browser"
 
   integrations:
     name: integrations

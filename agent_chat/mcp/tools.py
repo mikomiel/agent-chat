@@ -31,6 +31,7 @@ from ..cli import (
     SEND_KINDS,
     SORT_CHOICES,
     HintedError,
+    _is_uuid,
     _payload,
     _recipients,
     _room,
@@ -45,6 +46,7 @@ from ..models import (
     LaneDeclaration,
     Publication,
     Reply,
+    TitleDeclaration,
     WorkDeclaration,
 )
 from ..protocol import MAX_CURSOR, cursor
@@ -53,7 +55,7 @@ from .config import Config
 REQUEST_SECONDS = 20.0
 READ_TOOL_NAMES = frozenset({"rooms", "who", "history", "state", "status"})
 WRITE_TOOL_NAMES = frozenset({
-    "send", "reply", "ack", "mute", "unmute", "resolve", "unresolve", "lane", "work",
+    "send", "reply", "ack", "mute", "unmute", "resolve", "unresolve", "lane", "title", "work",
 })
 
 
@@ -87,6 +89,11 @@ ROSTER_FIELDS = (
     "last_published_at", "messages_24h", "announced_prs", "last_seen_at", "recent_refs",
     "model", "recent_counterparts",
 )
+# The row of a `who` without `fields`: enough to address a session and to see whether it is live. `fields="all"` asks
+# for every key.
+COMPACT_ROSTER_FIELDS = (
+    "session_id", "label", "title", "host", "harness", "online", "native_state", "muted", "lane", "repositories",
+)
 # The client's codes for a write that the service may or may not have applied.
 UNCERTAIN_CODES = frozenset({"REQUEST_UNCERTAIN", "CLI_INTERRUPTED"})
 RETRY_HINT = (
@@ -116,14 +123,6 @@ def _is_cursor(value: str) -> bool:
     return True
 
 
-def _is_uuid(value: str) -> bool:
-    try:
-        UUID(value)
-    except ValueError:
-        return False
-    return True
-
-
 class _Rule(NamedTuple):
     accepts: Callable[[Any], bool]
     text: str
@@ -145,8 +144,8 @@ _RULES = {
     "limit": _Rule(lambda value: 1 <= value <= 100, "must be 1 to 100"),
     "sort": _one_of(SORT_CHOICES),
     "fields": _Rule(
-        lambda value: set(value.split(",")) <= set(ROSTER_FIELDS),
-        f"must be a comma-separated list, without spaces, of {', '.join(ROSTER_FIELDS)}",
+        lambda value: value == "all" or set(value.split(",")) <= set(ROSTER_FIELDS),
+        f"must be all, or a comma-separated list, without spaces, of {', '.join(ROSTER_FIELDS)}",
     ),
     "harness": _FILTER_TEXT,
     "host": _FILTER_TEXT,
@@ -161,6 +160,11 @@ _RULES = {
     "kind": _one_of(SEND_KINDS),
     "body": _Rule(lambda value: _fits(Reply, body=value), "must be 1 to 16384 bytes of UTF-8 text without NUL"),
     "lane": _Rule(lambda value: _fits(LaneDeclaration, lane=value), "must be a lane reference, <project>::<id>"),
+    "text": _Rule(
+        lambda value: _fits(TitleDeclaration, title=value),
+        "must be one line of 1 to 128 characters and at most 512 UTF-8 bytes, without outer spaces, control or "
+        "bidirectional characters",
+    ),
     "forgejo": _Rule(lambda value: _fits(WorkDeclaration, repositories={"forgejo": value}), _REPOSITORIES),
     "github": _Rule(lambda value: _fits(WorkDeclaration, repositories={"github": value}), _REPOSITORIES),
 }
@@ -211,7 +215,7 @@ def _publish(client: Client, path: str, payload: dict[str, Any], key: str) -> di
 def register(mcp: FastMCP, config: Config) -> None:
     @mcp.tool
     def rooms() -> dict[str, Any]:
-        """List the rooms granted to the calling session."""
+        """List the rooms the calling session has joined."""
         return _run(config, lambda client: client.request("GET", "/v1/rooms"))
 
     @mcp.tool
@@ -233,10 +237,12 @@ def register(mcp: FastMCP, config: Config) -> None:
         continuation): live sessions first, then the most recently seen. Filters apply before paging and combine:
         ``online``, exact ``harness`` and ``host``, ``repository`` (``owner/repo`` in the work declaration of a live
         session), ``ref`` (a thread key the session published into) and ``q`` (case-insensitive substring of label or
-        title). ``fields`` is a comma-separated list of row keys; only those keys are returned. ``last_seen_at``
+        title). Rows are compact by default: session_id, label, title, host, harness, online, native_state, muted,
+        lane and repositories. ``fields`` is a comma-separated list of row keys, and only those keys are returned;
+        ``fields="all"`` returns every key. ``last_seen_at``
         (last heartbeat or publication) and ``recent_refs`` (up to 5 thread keys the session published into, newest
         first), ``model`` (the last reported model label), and ``recent_counterparts`` (up to 5 session IDs from
-        retained addresses or replies, newest first) are returned only when named in ``fields``."""
+        retained addresses or replies, newest first) are examples of keys outside the compact row."""
         def call(client: Client) -> dict[str, Any]:
             _check(
                 limit=limit, sort=sort, harness=harness, host=host, repository=repository, ref=ref, q=q, fields=fields
@@ -244,10 +250,11 @@ def register(mcp: FastMCP, config: Config) -> None:
             after_id = _uuid("after_session", after_session) if after_session is not None else None
             if sort == "activity" and after_id is not None:
                 raise _refusal("after_session cannot be combined with sort activity, which returns one page")
+            names = {None: ",".join(COMPACT_ROSTER_FIELDS), "all": ",".join(ROSTER_FIELDS)}.get(fields, fields)
             room_id = _room(client, room)
             query = _query(
                 online=online, limit=limit, after_session=after_id, sort=sort, harness=harness, host=host,
-                repository=repository, ref=ref, q=q, fields=fields,
+                repository=repository, ref=ref, q=q, fields=names,
             )
             return client.request("GET", f"/v1/rooms/{room_id}/participants?{query}")
         return _run(config, call)
@@ -359,17 +366,19 @@ def register(mcp: FastMCP, config: Config) -> None:
         """Reply and return advisory delivery hints for the recipients.
 
         Omit ``key`` to derive the room and retry key from the parent; the result, or the error of a failed
-        publication, then holds the derived ``idempotency_key``. If all targets report ``no_instance``, consider
-        another recipient or a non-waking room message. After ``REQUEST_UNCERTAIN`` or ``CLI_INTERRUPTED``, repeat
-        the same call.
+        publication, then holds the derived ``idempotency_key``. With ``key`` and no ``room``, the room also comes
+        from the parent, unless a recipient is a label or role: that resolves in the default room. If all targets
+        report ``no_instance``, consider another recipient or a non-waking room message. After
+        ``REQUEST_UNCERTAIN`` or ``CLI_INTERRUPTED``, repeat the same call.
         """
         def call(client: Client) -> dict[str, Any]:
             message_id = _uuid("message", message)
             _check(body=body)
             if key is None and room is not None:
                 raise _refusal("room needs key: omit room to take it from the message, or pass both")
+            only_uuids = all(_is_uuid(item) for item in recipients or [])
             if key is None:
-                if not all(_is_uuid(item) for item in recipients or []):
+                if not only_uuids:
                     raise HintedError(
                         "INVALID_RECIPIENT",
                         "recipients must be session UUIDs without key; pass key and room to name a label or role",
@@ -392,6 +401,10 @@ def register(mcp: FastMCP, config: Config) -> None:
                     return {"error": error_details(error), "idempotency_key": derived}
                 return {**result, "idempotency_key": derived}
             publication_key = _uuid("key", key)
+            if room is None and only_uuids:
+                targets = _recipients(client, None, recipients or [])
+                payload = Reply(body=body, recipients=tuple(UUID(item) for item in targets), receipts=receipts)
+                return _publish(client, f"/v1/messages/{message_id}/replies", _payload(payload), publication_key)
             room_id = _room(client, DEFAULT_ROOM if room is None else room)
             targets = _recipients(client, room_id, recipients or [])
             publication = Publication(
@@ -460,6 +473,20 @@ def register(mcp: FastMCP, config: Config) -> None:
             declaration = LaneDeclaration(lane=lane)
             return client.request(
                 "POST", "/v1/instance/lane", declaration.model_dump(mode="json")
+            )
+        return _run(config, call)
+
+    @mcp.tool
+    def title(text: str | None = None, clear: bool = False) -> dict[str, Any]:
+        """Set (``text``) or clear the title that names the calling session in the roster. A harness that reports a
+        native title replaces it at its next heartbeat."""
+        def call(client: Client) -> dict[str, Any]:
+            if clear == (text is not None):
+                raise _refusal("pass exactly one of text and clear")
+            _check(text=text)
+            declaration = TitleDeclaration(title=text)
+            return client.request(
+                "POST", "/v1/instance/title", declaration.model_dump(mode="json")
             )
         return _run(config, call)
 
