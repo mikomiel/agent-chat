@@ -69,12 +69,12 @@
       ]
     },
     {
-      "id": 8, "type": "timeseries", "title": "HTTP errors by code",
+      "id": 8, "type": "timeseries", "title": "HTTP errors by code since the server start",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "gridPos": {"x": 12, "y": 24, "w": 12, "h": 8},
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
       "targets": [
-        {"refId": "A", "expr": "sum by (code) (increase(agent_chat_http_errors_total[$__rate_interval]))", "legendFormat": "{{code}}"}
+        {"refId": "A", "expr": "sum by (code) (agent_chat_http_errors_total)", "legendFormat": "{{code}}"}
       ]
     }
   ]

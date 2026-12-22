@@ -73,7 +73,8 @@ The alerts on uncertain deliveries, pool timeouts and HTTP errors fire on an
 increase and clear by themselves when the window (1 hour or 15 minutes) has
 passed without another one. The server exports the series of the two alerted
 error codes from its start, with the value 0. The series of any other code
-starts at its first error, which an `increase()` in the dashboard does not show.
+starts at its first error, which `increase()` does not see. For this reason the
+dashboard shows the totals of the HTTP errors, not their increase.
 
 `AgentChatDeliveryBacklog` fires on age, not on the size of the backlog. Remove
 it when the server runs with delivery disabled: nothing is handed over then.
