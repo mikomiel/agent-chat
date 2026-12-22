@@ -7,6 +7,7 @@ import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import BinaryIO
 from uuid import UUID
 
 from .models import ChatError, Registration
@@ -35,20 +36,22 @@ def _directory(directory: Path) -> int:
     return fd
 
 
-def _read(directory_fd: int, name: str, *, sync: bool = False) -> InstanceSecret:
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.geteuid()
-            or stat.S_IMODE(info.st_mode) != 0o600
-            or info.st_nlink != 1
-        ):
-            raise ChatError("BINDING_FILE_UNSAFE")
-        content = stream.read(4097)
-        if sync:
-            os.fsync(stream.fileno())
+def _open(directory_fd: int, name: str) -> BinaryIO:
+    return os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd), "rb")
+
+
+def _read(stream: BinaryIO, name: str) -> InstanceSecret:
+    info = os.fstat(stream.fileno())
+    if info.st_nlink == 0:
+        raise FileNotFoundError(name)  # removed since it was opened: missing, not unsafe
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or stat.S_IMODE(info.st_mode) != 0o600
+        or info.st_nlink != 1
+    ):
+        raise ChatError("BINDING_FILE_UNSAFE")
+    content = stream.read(4097)
     try:
         data = json.loads(content)
         if (
@@ -94,7 +97,8 @@ def read_instance(path: Path) -> InstanceSecret:
         raise ChatError("BINDING_FILE_UNSAFE") from None
     try:
         try:
-            return _read(fd, path.name)
+            with _open(fd, path.name) as stream:
+                return _read(stream, path.name)
         except FileNotFoundError:
             raise ChatError("BINDING_FILE_MISSING") from None
         except OSError:
@@ -103,11 +107,44 @@ def read_instance(path: Path) -> InstanceSecret:
         os.close(fd)
 
 
+def _adopt(fd: int) -> None:
+    """Refresh an existing record's mtime, or refuse it with STALE_INSTANCE when a sweep may be about to unlink it.
+
+    A sweep reads the clock, then the mtime, then unlinks, and it can pause between any two steps. If it read this
+    record as stale before the refresh, the old mtime was over SWEEP_STALE_SECONDS old by then, so the check after
+    the refresh, which reads the clock last, refuses it. If it reads the mtime after the refresh, the record is
+    fresh. So the order is fixed: the clock is read again after the refresh, whatever the first check said.
+
+    The first check refuses without a refresh. A refresh there would make the next attempt with the same boot
+    accept a record that the paused sweep still unlinks. The link count covers a record that was removed, or
+    replaced under its name, since it was opened.
+
+    Half the limit leaves 30 minutes for a clock that steps back between the sweep's reading and this one. Limits
+    that remain, all without a lock:
+    - A clock step back by more than that in that interval, or a step forward by more than SWEEP_STALE_SECONDS after
+      the refresh and before the next heartbeat touches the record.
+    - A process paused here for longer than half the limit, and a second attempt with the same boot meanwhile; or a
+      process paused for over SWEEP_STALE_SECONDS after this returns.
+    - A sweep unlinks by name. When a record is removed and the same boot then creates it again, a sweep that read
+      the removed one can unlink the new one, and the server refuses the new secret if it knew the old one. The
+      adapter reads its record before a retry, so this needs a removal between that read and the create.
+    """
+    touched = os.fstat(fd).st_mtime
+    if time.time() - touched > SWEEP_STALE_SECONDS / 2:
+        raise ChatError("STALE_INSTANCE")
+    os.utime(fd)
+    if time.time() - touched > SWEEP_STALE_SECONDS / 2 or os.fstat(fd).st_nlink == 0:
+        raise ChatError("STALE_INSTANCE")
+
+
 def prepare_instance(directory: Path, native_session_id: str, boot_id: UUID, *, server_origin: str) -> InstanceSecret:
     """Adapter supplies a fresh boot UUID and destination before registration.
 
     A retry must match native identity, boot and destination. Partial/older-format
     files fail closed and are not overwritten. The CLI is only a reader.
+
+    A retry whose record a sibling's sweep may be removing, or has removed since the create was refused, fails with
+    ``STALE_INSTANCE``: the caller must mint a new boot, because this one cannot get its secret back.
     """
     validate_origin(server_origin)
     token = secrets.token_hex(32)
@@ -120,11 +157,17 @@ def prepare_instance(directory: Path, native_session_id: str, boot_id: UUID, *, 
         try:
             fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
         except FileExistsError as exc:
-            record = _read(directory_fd, name, sync=True)
-            if record.native_session_id != native_session_id or record.server_origin != server_origin:
-                raise ChatError("BINDING_FILE_CONFLICT") from exc
-            os.fsync(directory_fd)
-            return record
+            try:
+                with _open(directory_fd, name) as stream:
+                    record = _read(stream, name)
+                    if record.native_session_id != native_session_id or record.server_origin != server_origin:
+                        raise ChatError("BINDING_FILE_CONFLICT") from exc
+                    os.fsync(stream.fileno())
+                    os.fsync(directory_fd)
+                    _adopt(stream.fileno())  # last, so that no slow step follows the check
+                    return record
+            except FileNotFoundError:
+                raise ChatError("STALE_INSTANCE") from None
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             os.fchmod(stream.fileno(), 0o600)
             json.dump(
