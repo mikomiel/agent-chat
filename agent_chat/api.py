@@ -5,7 +5,6 @@ import asyncio
 import json
 import logging
 import secrets
-import threading
 import time
 import weakref
 from collections.abc import AsyncIterator, Iterator
@@ -67,6 +66,7 @@ from .storage import (
     MIGRATIONS,
     BoundedConnection,
     ConnectionPool,
+    PoolSlot,
     connect,
 )
 
@@ -191,12 +191,12 @@ def create_app(
             metrics.inc("agent_chat_http_errors_total", {"route": route, "status": "500", "code": "INTERNAL_ERROR"})
         return error_response("INTERNAL_ERROR", 500)
 
-    async def pool_slot() -> AsyncIterator[threading.Lock]:
+    async def pool_slot() -> AsyncIterator[PoolSlot]:
         """Wait for a connection on the event loop: a wait in a worker thread starves the requests that hold one."""
         async with pool.reserve() as slot:
             yield slot
 
-    def connection(slot: Annotated[threading.Lock, Depends(pool_slot)]) -> Iterator[BoundedConnection]:
+    def connection(slot: Annotated[PoolSlot, Depends(pool_slot)]) -> Iterator[BoundedConnection]:
         with pool.acquire(slot) as db:
             yield db
 
@@ -606,7 +606,7 @@ def create_app(
         if header is not None:
             position = cursor(header)  # Both inputs are validated; header wins.
 
-        def read_events(slot: threading.Lock, cursor: int, expected: tuple[UUID, ...] | None):
+        def read_events(slot: PoolSlot, cursor: int, expected: tuple[UUID, ...] | None):
             # Never suspend an HTTP stream with a database connection or row lock held.
             with pool.acquire(slot) as db:
                 return feed.events(db, current_actor(request, db), cursor, expected)
@@ -724,7 +724,7 @@ def create_app(
         scrape = Metrics()
         scrape.gauge("agent_chat_pool_slots_in_use", pool.slots_in_use)  # before this scrape takes a slot itself
 
-        def read(slot: threading.Lock) -> dict[str, Any] | None:
+        def read(slot: PoolSlot) -> dict[str, Any] | None:
             with pool.acquire(slot) as db:
                 return database_counts(db)
 

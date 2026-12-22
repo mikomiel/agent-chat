@@ -23,7 +23,7 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from agent_chat import api, storage
 from agent_chat.api import create_app
 from agent_chat.models import ChatError
-from agent_chat.storage import ConnectionPool, PoolExhaustedError, connect, migrate
+from agent_chat.storage import ConnectionPool, PoolExhaustedError, PoolSlot, connect, migrate
 
 
 class _FakeTime:
@@ -591,7 +591,7 @@ def test_requests_beyond_the_pool_queue_without_starving_the_server(database, db
 
 def test_async_and_thread_waiters_share_the_bound_and_time_out(database):
     async def scenario(pool: ConnectionPool) -> None:
-        def checkout(slot: threading.Lock | None = None) -> None:
+        def checkout(slot: PoolSlot | None = None) -> None:
             with pool.acquire(slot):
                 pass
 
@@ -661,7 +661,7 @@ def test_task_cancelled_during_connect_keeps_its_slot_until_the_connection_close
     pool = ConnectionPool(blocked_connect, max_size=1, acquire_timeout=5)
 
     async def scenario() -> None:
-        def checkout(slot: threading.Lock) -> None:
+        def checkout(slot: PoolSlot) -> None:
             with pool.acquire(slot):
                 pass
 

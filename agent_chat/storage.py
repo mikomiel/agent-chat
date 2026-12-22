@@ -155,6 +155,16 @@ class PoolExhaustedError(psycopg.OperationalError):
     """Raised when all connection pool slots remain busy past acquire_timeout or the pool is closed."""
 
 
+class PoolSlot:
+    """One slot from `ConnectionPool.reserve`. Whoever claims it first, and only that caller, must free it."""
+
+    def __init__(self) -> None:
+        self._claimed = threading.Lock()
+
+    def claim(self) -> bool:
+        return self._claimed.acquire(blocking=False)
+
+
 def _close_quietly(db: BoundedConnection) -> None:
     with contextlib.suppress(Exception):
         db.close()
@@ -280,12 +290,11 @@ class ConnectionPool:
         self._free_slot()
 
     @asynccontextmanager
-    async def reserve(self) -> AsyncGenerator[threading.Lock, None]:
+    async def reserve(self) -> AsyncGenerator[PoolSlot, None]:
         """Wait for a slot on the event loop and yield it for one `acquire(slot)`.
 
-        The slot is a one-shot lock: whoever locks it must free the slot. `acquire` locks it as soon as its thread
-        runs, so a task cancelled while that thread still connects cannot free the slot under it. If no `acquire` took
-        it, this block frees it.
+        `acquire` claims the slot as soon as its thread runs, so a task cancelled while that thread still connects
+        cannot free the slot under it. If no `acquire` claimed it, this block frees it.
         """
         loop = asyncio.get_running_loop()
         granted = asyncio.Event()
@@ -304,11 +313,11 @@ class ConnectionPool:
             except BaseException:
                 self._stop_waiting(wake)
                 raise
-        slot = threading.Lock()
+        slot = PoolSlot()
         try:
             yield slot
         finally:
-            if slot.acquire(blocking=False):
+            if slot.claim():
                 self._free_slot()
 
     def _wait_in_thread(self) -> None:
@@ -325,11 +334,11 @@ class ConnectionPool:
             raise
 
     @contextmanager
-    def acquire(self, slot: threading.Lock | None = None) -> Generator[BoundedConnection, None, None]:
+    def acquire(self, slot: PoolSlot | None = None) -> Generator[BoundedConnection, None, None]:
         """Check out a connection on the slot from `reserve`, or wait for a slot in this thread."""
         if slot is None:
             self._wait_in_thread()
-        elif not slot.acquire(blocking=False):
+        elif not slot.claim():
             raise PoolExhaustedError("connection pool slot already used or given up")
         db: BoundedConnection | None = None
         discard = False
