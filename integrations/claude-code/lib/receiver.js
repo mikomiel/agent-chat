@@ -627,10 +627,10 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     if (joinWait > 0) await within(attempted, joinWait)
     if (failure) return link.send(disabledReply())
     let replied = false
-    if (inflight) void report() // a slow request never stacks up behind every tool call
-    // The prompt that waited gets the binding alone and at once: a slow delivery request could hold it past the hook's
-    // limit. The next hook or the waiter asks for messages.
-    else if (!(joinWait > 0)) {
+    // A slow request never stacks up behind every tool call. The prompt that waited for the join gets the binding alone and
+    // at once: a slow request could hold it past the hook's limit. The next hook or the waiter asks for messages.
+    if (inflight || joinWait > 0) void report()
+    else {
       await report({ atOnce: true }) // the head of this hook's claim sequence
       replied = (await guard(deliver({ link, wake: false, from, deadline }))) === true
     }

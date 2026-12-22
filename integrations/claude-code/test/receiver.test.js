@@ -353,6 +353,17 @@ test("a prompt that started the receiver waits for the join, then announces the 
   assert.doesNotMatch(next.sent[0].context, /Agent Chat is available/, "and does not repeat the binding")
 })
 
+test("a prompt that started the receiver still reports busy when the first heartbeat left before it arrived", async () => {
+  const r = await rig()
+  await settle()
+  const states = () => r.worker.ops("heartbeat").map(entry => entry.state.native_state)
+  assert.ok(states().length > 0 && !states().includes("busy"), "the join reported the state before the prompt")
+  const hook = await r.op(turn({ wait_ms: 6000 }))
+  assert.match(hook.sent[0].context, /Agent Chat is available/)
+  await settle()
+  assert.equal(states().at(-1), "busy")
+})
+
 test("a prompt's wait for the join ends with its patience, and the next hook announces", { timeout: 10_000 }, async () => {
   let open
   const gate = { promise: new Promise(resolve => { open = resolve }) }
