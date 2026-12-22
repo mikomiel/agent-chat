@@ -3177,8 +3177,8 @@ def test_a_sessions_refresh_keeps_the_loaded_pages_filter_scroll_and_focus(ui, d
     row.locator('button[data-role="github_pm"]').focus()
     position = ui.page.locator("#sessions-view").evaluate("(node) => node.scrollTop")
     assert position > 0
-    db.execute("UPDATE agent_chat.sessions SET title = 'renamed on page two' WHERE id = %s", (last.session_id,))
-    # The new title sorts elsewhere; the scroll offset, not the row, is what stays.
+    db.execute("UPDATE agent_chat.sessions SET title = 'a row renamed on page two' WHERE id = %s", (last.session_id,))
+    # The new title sorts first; the scroll offset, not the row, is what stays.
     _pass_refresh_interval(ui.page)
     expect(row).to_contain_text("renamed on page two")
     expect(ui.page.locator("#sessions-table tbody tr[data-session-id]")).to_have_count(101)
@@ -3218,9 +3218,50 @@ def test_a_failed_sessions_refresh_keeps_the_list_marked_old_until_a_later_read(
     held = hold_response(ui.page, "**/v1/browser/session", first=True)
     _pass_refresh_interval(ui.page)
     wait_held(ui.page, held)
+    reads = _record_sessions_reads(ui.page)
+    retry = hold_response(ui.page, "**/v1/browser/session", first=True)
     held[0][0].fulfill(status=500, body="{}", content_type="application/json")
     expect(updated).to_contain_text("Dane są nieaktualne")
     expect(_sessions_row(ui.page, first.session_id)).to_be_visible()
+    # The table is read again only after a retry has revalidated the binding.
+    ui.page.clock.fast_forward(1_000)
+    wait_held(ui.page, retry)
+    assert reads == []
+    expect(updated).to_contain_text("Dane są nieaktualne")
+    release(retry[0])
+    expect(updated).to_contain_text("Ostatnia aktualizacja listy")
+    assert len(reads) == 1
+
+
+def test_stopping_live_events_during_a_revalidation_reads_no_sessions(ui, actors):
+    _open_live_sessions(ui)
+    held = hold_response(ui.page, "**/v1/browser/session", first=True)
+    reads = _record_sessions_reads(ui.page)
+    _pass_refresh_interval(ui.page)
+    wait_held(ui.page, held)
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Zdarzenia na żywo wyłączone")
+    ui.page.wait_for_timeout(500)
+    assert reads == []
+
+
+def test_a_live_event_while_the_next_sessions_page_loads_keeps_that_page(ui, db, actors, actor_factory):
+    room, first, *_ = actors
+    for _ in range(99):
+        actor_factory(room)
+    _open_live_sessions(ui)
+    rows = ui.page.locator("#sessions-table tbody tr[data-session-id]")
+    held = hold_response(ui.page, "**/v1/rooms/*/participants?limit=100&after_session=*", first=True)
+    ui.page.get_by_role("button", name="Kolejne sesje", exact=True).click()
+    wait_held(ui.page, held)
+    received = ui.page.locator("#live-count").text_content()
+    publish(db, first, room, uuid4(), Publication(kind="message", body="activity"))
+    expect(ui.page.locator("#live-count")).not_to_have_text(received)
+    release(held[0])
+    expect(rows).to_have_count(101)
+    ui.page.clock.fast_forward(1_000)
+    expect(_sessions_row(ui.page, first.session_id)).to_contain_text("1 w 24 h")
+    expect(rows).to_have_count(101)
 
 
 def test_the_sessions_table_is_not_polled_while_hidden_or_closed(ui, actors, actor_factory):

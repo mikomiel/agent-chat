@@ -15,7 +15,8 @@
 // `session.forked` or child `session.created` event that arrives after it adds no fork record, because the tombstone
 // already refuses the id. A fork record is dropped when its session is deleted, so `forks` holds the forks and child
 // sessions that are not deleted yet. `deletions` holds one id for each deleted session. These two sets are the only
-// state that grows with the sessions the process sees.
+// state that grows with the sessions the process sees. `inherited` holds the fork and child ids whose copied binding entry the
+// owner has not removed yet; it is handed on the same way, and the owner takes an id out when it starts that removal.
 // Definitive evidence that an owner learns from the host is dispatched as the event that says the same: a missing-session
 // answer as `session.deleted`, a lookup answer that names a parent or a fork as `session.forked`. It takes the same path
 // as one from the stream, so the current owner ends its record even when an older owner asked, and even when the answer
@@ -43,6 +44,7 @@ export function createRegistry() {
   const members = []
   const forks = new Set() // sessions known to be forks: every owner gets this set, so a promotion forgets none
   const deletions = new Set() // deletion tombstones: handed to every owner the same way
+  const inherited = new Set() // refused sessions whose inherited binding entry is still to be removed by an owner
   let owner = null
   let turn = Promise.resolve()
 
@@ -50,20 +52,23 @@ export function createRegistry() {
 
   function promote() {
     owner = members[0] ?? null
-    if (owner) owner.activate(forks, deletions, { reportDeleted, reportNotRoot })
+    if (owner) owner.activate(forks, deletions, { reportDeleted, reportNotRoot, reportLateWrite, inherited })
   }
 
   // Evidence an owner learned from the host, not from the stream. Each is a received event: recorded as a tombstone or as
   // fork evidence, then fed to the current owner, which need not be the one that asked, so it ends its own record.
   const reportDeleted = sessionID => dispatch({ type: "session.deleted", data: { sessionID } })
   const reportNotRoot = sessionID => dispatch({ type: "session.forked", data: { sessionID } })
+  // A write of an ended binding context landed late. It is not evidence about the session, so it opens nothing: the current
+  // owner reads the entry again if it holds the session. With no owner there is no newer binding to protect.
+  const reportLateWrite = sessionID => owner?.recheck(sessionID)
 
   function dispatch(event) {
     // Recorded before the owner check: a fork or deletion event between two owners is kept for the next one.
     const notRoot = notRootSessionOf(event)
-    if (notRoot !== null && !deletions.has(notRoot)) forks.add(notRoot)
+    if (notRoot !== null && !deletions.has(notRoot) && !forks.has(notRoot)) { forks.add(notRoot); inherited.add(notRoot) }
     const gone = deletedSessionOf(event)
-    if (gone !== null) { deletions.add(gone); forks.delete(gone) }
+    if (gone !== null) { deletions.add(gone); forks.delete(gone); inherited.delete(gone) }
     if (!owner || sessionOf(event) === null) return
     try { owner.feed(event) } catch { /* one event must not stop the stream */ }
   }
@@ -183,5 +188,6 @@ export function createMember(ctx, config, parts, { managerOptions = {}, sleep = 
     },
     feed(event) { manager?.feed(event) },
     reset() { manager?.reset() },
+    recheck(sessionID) { manager?.recheck(sessionID) },
   }
 }

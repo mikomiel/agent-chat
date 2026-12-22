@@ -1503,3 +1503,104 @@ test("a gap that a joined session's context throws on faults that session only, 
   assert.equal(parts.contexts.get("ses_good").resets, 1)
   assert.deepEqual(manager.sessions(), ["ses_good"])
 })
+
+// Issue #216: the host copies a session's instruction entries into its fork, so a refused session can hold the binding text
+// of its root. A host double with entries per session; every write to an entry is recorded.
+function inheritHost(infoOf = root) {
+  const entries = new Map([
+    ["ses_root", new Map([[BINDING_KEY, "root binding, synthetic-secret"], ["other-plugin", "kept"]])],
+    ["ses_fork", new Map([[BINDING_KEY, "root binding, synthetic-secret"], ["other-plugin", "kept"]])],
+    ["ses_child", new Map([["other-plugin", "kept"]])],
+  ])
+  const writes = []
+  const calls = { list: [], started: [] }
+  const ctx = {
+    session: {
+      get: async ({ sessionID }) => infoOf(sessionID),
+      synthetic: async () => { calls.started.push("synthetic") },
+      prompt: async () => { calls.started.push("prompt") },
+      instructions: {
+        entry: {
+          async list({ sessionID }) { calls.list.push(sessionID); return [...(entries.get(sessionID) ?? [])].map(([key, value]) => ({ key, value })) },
+          async put({ sessionID, key }) { writes.push(`put ${sessionID}/${key}`) },
+          async remove({ sessionID, key }) { writes.push(`remove ${sessionID}/${key}`); entries.get(sessionID)?.delete(key) },
+        },
+      },
+    },
+  }
+  return { ctx, entries, writes, calls, entry: ctx.session.instructions.entry }
+}
+const REMOVED = `remove ses_fork/${BINDING_KEY}`
+
+for (const [label, infoOf, evidence] of [
+  ["a session.forked event", root, event("session.forked", "ses_fork", { parentID: "ses_root" })],
+  ["a lookup answer that names its fork source", id => ({ id, fork: { sessionID: "ses_root" } }), event("session.execution.started", "ses_fork")],
+  ["a lookup answer that names a parent", id => ({ id, parentID: "ses_root" }), event("session.execution.started", "ses_fork")],
+]) {
+  test(`a session refused by ${label} loses the binding entry it inherited, once, and nothing else changes`, async () => {
+    const host = inheritHost(infoOf)
+    const notices = []
+    const manager = createManager(host.ctx, config, stubParts(), { notice: text => notices.push(text) })
+    manager.feed(evidence)
+    await flush()
+    assert.deepEqual(host.writes, [REMOVED])
+    assert.deepEqual([...host.entries.get("ses_fork").keys()], ["other-plugin"])
+    assert.deepEqual([...host.entries.get("ses_root").keys()], [BINDING_KEY, "other-plugin"])
+    host.entries.get("ses_fork").set(BINDING_KEY, "written by someone else later")
+    manager.feed(event("session.forked", "ses_fork", { parentID: "ses_root" })) // a replay
+    manager.feed(event("session.execution.started", "ses_fork"))
+    await flush()
+    assert.deepEqual(host.writes, [REMOVED])
+    assert.deepEqual(host.calls.started, [])
+    assert.deepEqual(notices, [])
+  })
+}
+
+test("a refused child that holds no binding entry gets one read and no write", async () => {
+  const host = inheritHost()
+  const manager = createManager(host.ctx, config, stubParts())
+  manager.feed(event("session.created", "ses_child", { parentID: "ses_root" }))
+  await flush()
+  assert.deepEqual(host.calls.list, ["ses_child"])
+  assert.deepEqual(host.writes, [])
+})
+
+test("a root, and a session refused with no proof that it is a fork, keep their binding entry", async () => {
+  const host = inheritHost(id => (id === "ses_root" ? root(id) : { id: "ses_unrelated" }))
+  const manager = createManager(host.ctx, config, stubParts())
+  manager.feed(event("session.execution.started", "ses_root"))
+  manager.feed(event("session.execution.started", "ses_fork")) // the answer is for another session: it proves nothing
+  await flush()
+  assert.deepEqual(manager.sessions(), ["ses_root"])
+  assert.deepEqual(host.writes, [])
+})
+
+test("an inherited entry that cannot be removed is noted once, without its text, and starts nothing", async () => {
+  const host = inheritHost()
+  const notices = []
+  let tries = 0
+  host.entry.remove = async () => { tries += 1; throw new Error("refused: root binding, synthetic-secret") }
+  const manager = createManager(host.ctx, config, stubParts(), { notice: text => notices.push(text) })
+  manager.feed(event("session.forked", "ses_fork"))
+  await flush()
+  manager.feed(event("session.forked", "ses_fork"))
+  manager.feed(event("session.execution.started", "ses_fork"))
+  await flush()
+  assert.equal(tries, 1)
+  assert.equal(notices.length, 1)
+  assert.match(notices[0], /^inherited binding entry not removed from a refused session/)
+  assert.doesNotMatch(notices[0], /synthetic-secret|root binding/)
+  assert.deepEqual(host.calls.started, [])
+})
+
+test("a refused session that the host no longer has is a deletion, not a failed removal", async () => {
+  const host = inheritHost()
+  const notices = []
+  const deleted = new Set()
+  host.entry.list = async () => { throw lookupMissing("ses_fork") }
+  const manager = createManager(host.ctx, config, stubParts(), { deleted, notice: text => notices.push(text) })
+  manager.feed(event("session.forked", "ses_fork"))
+  await flush()
+  assert.deepEqual([...deleted], ["ses_fork"])
+  assert.deepEqual(notices, [])
+})
