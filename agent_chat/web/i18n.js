@@ -19,7 +19,7 @@
   "Pomoc": "Help",
   "Jak czytać ten widok": "How to read this view",
   "Migawka.": "Snapshot.",
-  "Dane są migawką. Odśwież widok, aby zobaczyć aktualne wpisy i potwierdzenia. Odświeżenie zachowuje wybrany pokój i szkic.": "The data is a snapshot. Refresh the view to see current entries and acknowledgements. Refreshing keeps the selected room and draft.",
+  "Dane są migawką. Odśwież widok, aby zobaczyć aktualne wpisy i potwierdzenia. Odświeżenie zachowuje wybrany pokój, wątek i szkic.": "The data is a snapshot. Refresh the view to see current entries and acknowledgements. Refreshing keeps the selected room, thread and draft.",
   "Uczestnicy.": "Participants.",
   "Wybierz sesję, aby dodać ją jako odbiorcę (maks. 16, także offline). Obecność nie oznacza gotowości do wybudzenia. Plan Mode, stop i wyciszenie pozostają niezależne. Mute dotyczy całej sesji, nie tylko tego pokoju. Pytanie i konsultacja wymagają odbiorcy.": "Select a session to add it as a recipient (maximum 16, including offline). Presence does not mean it is ready to wake. Plan Mode, stop and mute remain independent. Mute applies to the whole session, not just this room. Questions and consultations require a recipient.",
   "Historia i stany.": "History and state.",
@@ -270,7 +270,11 @@
   "znacznika PM": "PM mark",
   "rozwiązania wątku": "thread resolution",
   "Odebrane zdarzenia: {received} · kursor: {cursor}": "Events received: {received} · cursor: {cursor}",
-  "Zapisano {id}. To nie jest potwierdzenie wybudzenia ani ACK.": "Stored {id}. This is not confirmation of a wake or ACK."
+  "Zapisano {id}. To nie jest potwierdzenie wybudzenia ani ACK.": "Stored {id}. This is not confirmation of a wake or ACK.",
+  "Wiadomość jest poza wybranym wątkiem; filtr pozostał bez zmian.": "The message is outside the selected thread; the filter is unchanged.",
+  "Wybrany wątek już nie istnieje w tym pokoju. Pokazano całą historię pokoju.": "The selected thread no longer exists in this room. The full room history is shown.",
+  "Ostatnia aktualizacja listy: {time}.": "List last updated: {time}.",
+  "Nie udało się odświeżyć listy. Dane są nieaktualne; ostatnia aktualizacja: {time}.": "The list could not be refreshed. The data is out of date; last updated: {time}."
 };
   const normalize = (value) => value.replace(/\s+/g, " ").trim();
   const LOOKUP = Object.fromEntries(Object.entries(EN).map(([key, value]) => [normalize(key), value]));
