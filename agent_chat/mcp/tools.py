@@ -45,6 +45,7 @@ from ..models import (
     LaneDeclaration,
     Publication,
     Reply,
+    TitleDeclaration,
     WorkDeclaration,
 )
 from ..protocol import MAX_CURSOR, cursor
@@ -53,7 +54,7 @@ from .config import Config
 REQUEST_SECONDS = 20.0
 READ_TOOL_NAMES = frozenset({"rooms", "who", "history", "state", "status"})
 WRITE_TOOL_NAMES = frozenset({
-    "send", "reply", "ack", "mute", "unmute", "resolve", "unresolve", "lane", "work",
+    "send", "reply", "ack", "mute", "unmute", "resolve", "unresolve", "lane", "title", "work",
 })
 
 
@@ -86,6 +87,11 @@ ROSTER_FIELDS = (
     "online", "native_state", "stopped", "plan_mode", "lane", "lane_since", "lane_age_seconds", "repositories",
     "last_published_at", "messages_24h", "announced_prs", "last_seen_at", "recent_refs",
     "model", "recent_counterparts",
+)
+# The row of a `who` without `fields`: enough to address a session and to see whether it is live. `fields="all"` asks
+# for every key.
+COMPACT_ROSTER_FIELDS = (
+    "session_id", "label", "title", "host", "harness", "online", "native_state", "muted", "lane", "repositories",
 )
 # The client's codes for a write that the service may or may not have applied.
 UNCERTAIN_CODES = frozenset({"REQUEST_UNCERTAIN", "CLI_INTERRUPTED"})
@@ -145,8 +151,8 @@ _RULES = {
     "limit": _Rule(lambda value: 1 <= value <= 100, "must be 1 to 100"),
     "sort": _one_of(SORT_CHOICES),
     "fields": _Rule(
-        lambda value: set(value.split(",")) <= set(ROSTER_FIELDS),
-        f"must be a comma-separated list, without spaces, of {', '.join(ROSTER_FIELDS)}",
+        lambda value: value == "all" or set(value.split(",")) <= set(ROSTER_FIELDS),
+        f"must be all, or a comma-separated list, without spaces, of {', '.join(ROSTER_FIELDS)}",
     ),
     "harness": _FILTER_TEXT,
     "host": _FILTER_TEXT,
@@ -161,6 +167,11 @@ _RULES = {
     "kind": _one_of(SEND_KINDS),
     "body": _Rule(lambda value: _fits(Reply, body=value), "must be 1 to 16384 bytes of UTF-8 text without NUL"),
     "lane": _Rule(lambda value: _fits(LaneDeclaration, lane=value), "must be a lane reference, <project>::<id>"),
+    "text": _Rule(
+        lambda value: _fits(TitleDeclaration, title=value),
+        "must be one line of 1 to 128 characters and at most 512 UTF-8 bytes, without outer spaces, control or "
+        "bidirectional characters",
+    ),
     "forgejo": _Rule(lambda value: _fits(WorkDeclaration, repositories={"forgejo": value}), _REPOSITORIES),
     "github": _Rule(lambda value: _fits(WorkDeclaration, repositories={"github": value}), _REPOSITORIES),
 }
@@ -233,10 +244,12 @@ def register(mcp: FastMCP, config: Config) -> None:
         continuation): live sessions first, then the most recently seen. Filters apply before paging and combine:
         ``online``, exact ``harness`` and ``host``, ``repository`` (``owner/repo`` in the work declaration of a live
         session), ``ref`` (a thread key the session published into) and ``q`` (case-insensitive substring of label or
-        title). ``fields`` is a comma-separated list of row keys; only those keys are returned. ``last_seen_at``
+        title). Rows are compact by default: session_id, label, title, host, harness, online, native_state, muted,
+        lane and repositories. ``fields`` is a comma-separated list of row keys, and only those keys are returned;
+        ``fields="all"`` returns every key. ``last_seen_at``
         (last heartbeat or publication) and ``recent_refs`` (up to 5 thread keys the session published into, newest
         first), ``model`` (the last reported model label), and ``recent_counterparts`` (up to 5 session IDs from
-        retained addresses or replies, newest first) are returned only when named in ``fields``."""
+        retained addresses or replies, newest first) are examples of keys outside the compact row."""
         def call(client: Client) -> dict[str, Any]:
             _check(
                 limit=limit, sort=sort, harness=harness, host=host, repository=repository, ref=ref, q=q, fields=fields
@@ -244,10 +257,11 @@ def register(mcp: FastMCP, config: Config) -> None:
             after_id = _uuid("after_session", after_session) if after_session is not None else None
             if sort == "activity" and after_id is not None:
                 raise _refusal("after_session cannot be combined with sort activity, which returns one page")
+            names = {None: ",".join(COMPACT_ROSTER_FIELDS), "all": ",".join(ROSTER_FIELDS)}.get(fields, fields)
             room_id = _room(client, room)
             query = _query(
                 online=online, limit=limit, after_session=after_id, sort=sort, harness=harness, host=host,
-                repository=repository, ref=ref, q=q, fields=fields,
+                repository=repository, ref=ref, q=q, fields=names,
             )
             return client.request("GET", f"/v1/rooms/{room_id}/participants?{query}")
         return _run(config, call)
@@ -460,6 +474,20 @@ def register(mcp: FastMCP, config: Config) -> None:
             declaration = LaneDeclaration(lane=lane)
             return client.request(
                 "POST", "/v1/instance/lane", declaration.model_dump(mode="json")
+            )
+        return _run(config, call)
+
+    @mcp.tool
+    def title(text: str | None = None, clear: bool = False) -> dict[str, Any]:
+        """Set (``text``) or clear the title that names the calling session in the roster. A harness that reports a
+        native title replaces it at its next heartbeat."""
+        def call(client: Client) -> dict[str, Any]:
+            if clear == (text is not None):
+                raise _refusal("pass exactly one of text and clear")
+            _check(text=text)
+            declaration = TitleDeclaration(title=text)
+            return client.request(
+                "POST", "/v1/instance/title", declaration.model_dump(mode="json")
             )
         return _run(config, call)
 

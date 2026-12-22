@@ -119,6 +119,16 @@ def test_lane_sets_shows_and_clears(cli):
     assert cli.run("status").json["result"]["lane"] is None
 
 
+def test_title_sets_shows_and_clears(cli):
+    declared = cli.run("title", "Repair the queue")
+    assert declared.code == 0 and declared.json["result"]["title"] == "Repair the queue"
+    assert cli.run("title", "two\nlines").code == 2
+    assert cli.run("status").json["result"]["title"] == "Repair the queue"
+    cleared = cli.run("title", "--clear")
+    assert cleared.code == 0 and cleared.json["result"]["title"] is None
+    assert cli.run("status").json["result"]["title"] is None
+
+
 @pytest.mark.parametrize("arguments", [(), ("--clear", LANE), ("no-separator",), ("a b::c",)])
 def test_lane_needs_exactly_one_valid_choice(cli, arguments):
     result = cli.run("lane", *arguments)
