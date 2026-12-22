@@ -73,8 +73,12 @@ synthetic; use the authentication method your PostgreSQL server provides.
 
 ```sh
 createuser agent_chat
-createdb --owner=agent_chat agent_chat
+createdb --owner=agent_chat --encoding=UTF8 --template=template0 agent_chat
 ```
+
+The database encoding must be UTF-8. In a `SQL_ASCII` database, which a cluster
+created without a locale has by default, `migrate` and `/readyz` succeed, but the
+service refuses valid sessions with `SESSION_FORBIDDEN`.
 
 The service needs a libpq DSN. Keep the DSN in a credential file, not in a
 command argument or in the configuration JSON. A local peer-authenticated

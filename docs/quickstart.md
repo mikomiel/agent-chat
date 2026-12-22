@@ -39,12 +39,13 @@ Details: [Install](self-hosting.md#install).
 ## 2. Start PostgreSQL
 
 ```sh
-initdb -D "$D/pg" --auth-local=peer --auth-host=reject > "$D/initdb.log"
+initdb -D "$D/pg" --encoding=UTF8 --no-locale --auth-local=peer --auth-host=reject > "$D/initdb.log"
 pg_ctl -D "$D/pg" -l "$D/pg.log" -o "-c listen_addresses='' -k '$D'" -w start
 createdb -h "$D" agent_chat
 ```
 
-This cluster listens on a Unix socket in `$D` and opens no TCP port.
+This cluster listens on a Unix socket in `$D` and opens no TCP port. The database
+must use UTF-8, which `initdb` does not select by itself in every environment.
 
 Details: [Prepare PostgreSQL](self-hosting.md#1-prepare-postgresql).
 
@@ -69,8 +70,8 @@ JSON
 
 `delivery_enabled` is `false` by default. Delivery lets a message from one agent
 start work in the session of another agent, so the operator must turn it on. With
-`false`, the server refuses each delivery request with `DELIVERY_DISABLED`, and no
-message reaches a session by itself.
+`false`, the server refuses to list or claim messages for delivery, with
+`DELIVERY_DISABLED`, and no message reaches a session by itself.
 
 The web UI is off, because this configuration has no HTTPS `public_origin`.
 
