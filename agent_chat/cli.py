@@ -44,6 +44,10 @@ COMMANDS = (
 # The history filter's accepted selectors come from the shared table, so a documented alias
 # cannot be missing from the parser. They are reserved: a session label never captures one.
 ROLE_CHOICES = tuple(ROLE_FILTER_STAMPS)
+# The kinds `send` may publish; a reply has its own command and tool.
+SEND_KINDS = ("message", "status", "question", "consultation", *COORDINATION_KINDS)
+SORT_CHOICES = ("session", "activity")
+REF_KEY_RULE = "must be pr:OWNER/REPO#N, lane:<lane-ref> or resource:<host>:<name>"
 
 
 class HintedError(ChatError):
@@ -60,7 +64,7 @@ def invalid_arguments(hint: str) -> HintedError:
 
 def ref_key(value: str) -> str:
     if not re.fullmatch(REF_KEY_PATTERN, value):
-        raise invalid_arguments("--ref must be pr:OWNER/REPO#N, lane:<lane-ref> or resource:<host>:<name>")
+        raise invalid_arguments(f"--ref {REF_KEY_RULE}")
     return value
 
 
@@ -142,6 +146,16 @@ class AmbiguousRecipient(ChatError):
         self.candidates = candidates
 
 
+def error_details(error: ChatError) -> dict[str, Any]:
+    """The `error` object of a refusal, for the CLI and the MCP tools: its code and what helps to correct the call."""
+    details: dict[str, Any] = {"code": error.code}
+    if isinstance(error, AmbiguousRecipient):
+        details["candidates"] = error.candidates
+    if isinstance(error, HintedError):
+        details["hint"] = error.hint
+    return details
+
+
 def parser() -> Parser:
     root = Parser(
         prog="agent-chat", description="Instance-bound chat; JSON output, message bodies on stdin.", allow_abbrev=False
@@ -162,7 +176,7 @@ def parser() -> Parser:
             command.add_argument("--online", action="store_true", help="Only sessions with a live lease")
             command.add_argument(
                 "--sort",
-                choices=("session", "activity"),
+                choices=SORT_CHOICES,
                 help="session (default): by session id, paged with --after-session. activity: one page, no "
                 "continuation, live sessions first then most recently seen; not with --after-session",
             )
@@ -232,7 +246,7 @@ def parser() -> Parser:
         if name == "send":
             command.add_argument(
                 "--kind",
-                choices=("message", "status", "question", "consultation", *COORDINATION_KINDS),
+                choices=SEND_KINDS,
                 default="message",
             )
             command.add_argument("--thread", type=UUID)
@@ -293,7 +307,7 @@ def _role_holder(client: Client, room: str, role: str) -> str:
 def _recipients(client: Client, room: str | None, selectors: list[str]) -> list[str]:
     """`room` is None for a one-step reply, whose room the server derives: only session UUIDs resolve then."""
     if len(selectors) > 16:
-        raise ChatError("INVALID_RECIPIENT")
+        raise HintedError("INVALID_RECIPIENT", "a message takes at most 16 recipients")
     resolved: list[str] = []
     participants: list[dict[str, Any]] | None = None
     holders: dict[str, str] = {}
@@ -354,7 +368,9 @@ def _recipients(client: Client, room: str | None, selectors: list[str]) -> list[
                 ]
             )
         if not matches:
-            raise ChatError("INVALID_RECIPIENT")
+            raise HintedError(
+                "INVALID_RECIPIENT", "a recipient matches no session UUID, label, harness@host or role in this room"
+            )
         resolved.append(str(UUID(matches[0]["session_id"])))
     return sorted(set(resolved))
 
@@ -520,14 +536,9 @@ def main() -> int:
                 raise ChatError("BINDING_FILE_UNSAFE") from None
             token = binding.token
             output = {"result": execute(args, Client(binding.server_origin, binding.token))}
-    except AmbiguousRecipient as error:
-        output = {"error": {"code": error.code, "candidates": error.candidates}}
-        code = 3
     except ChatError as error:
-        output = {"error": {"code": error.code}}
-        if isinstance(error, HintedError):
-            output["error"]["hint"] = error.hint
-        code = 4 if error.code == "REQUEST_UNCERTAIN" else 1
+        output = {"error": error_details(error)}
+        code = {"AMBIGUOUS_RECIPIENT": 3, "REQUEST_UNCERTAIN": 4}.get(error.code, 1)
         if error.code in {
             "INVALID_ARGUMENTS",
             "INVALID_REQUEST",
