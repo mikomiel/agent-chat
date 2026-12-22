@@ -511,6 +511,7 @@ _HINT_REF = "resource:host:name"
             "--thread and --ref are mutually exclusive",
         ),
         (("lane",), "pass exactly one of a lane reference and --clear"),
+        (("title",), "pass exactly one of a title and --clear"),
         (("lane", "--clear", "owner/project::0123456789ab-0123"), "pass exactly one of a lane reference and --clear"),
         (
             ("send", "--key", _HINT_KEY, "--ref", "free text"),

@@ -27,6 +27,7 @@ from .models import (
     LaneDeclaration,
     Publication,
     Reply,
+    TitleDeclaration,
 )
 from .producer import produce, read_credential
 from .protocol import MAX_CURSOR, cursor, session_label
@@ -39,7 +40,7 @@ DEFAULT_ROOM = "homelab"
 REPLY_KEY_NAMESPACE = UUID("231e60c5-f032-4827-bd6f-848f18ac6ef7")
 COMMANDS = (
     "who", "history", "send", "reply", "ack", "status", "mute", "unmute", "resolve", "unresolve", "lane", "state",
-    "work",
+    "title", "work",
 )
 # The history filter's accepted selectors come from the shared table, so a documented alias
 # cannot be missing from the parser. They are reserved: a session label never captures one.
@@ -259,6 +260,12 @@ def parser() -> Parser:
                 "lane", nargs="?", help="Advisory lane reference, e.g. project::0123456789ab-0123"
             )
             command.add_argument("--clear", action="store_true")
+        if name == "title":
+            command.add_argument(
+                "title", nargs="?", help="Name of your own session in the roster; one line, at most 128 characters. "
+                "A harness that reports a native title replaces it at its next heartbeat",
+            )
+            command.add_argument("--clear", action="store_true", help="Remove the title")
         if name == "work":
             command.add_argument("--forgejo", action="append", default=[], metavar="OWNER/REPO",
                                  help="A repository this session works on, via Forgejo; repeatable")
@@ -448,6 +455,12 @@ def execute(args: argparse.Namespace, client: Client, *, body: str | None = None
             raise invalid_arguments("pass exactly one of a lane reference and --clear")
         declaration = LaneDeclaration(lane=args.lane)
         return client.request("POST", "/v1/instance/lane", declaration.model_dump(mode="json"))
+    if command == "title":
+        if args.clear == (args.title is not None):
+            raise invalid_arguments("pass exactly one of a title and --clear")
+        return client.request(
+            "POST", "/v1/instance/title", TitleDeclaration(title=args.title).model_dump(mode="json")
+        )
     if command == "history" and args.thread is not None and args.ref is not None:
         raise invalid_arguments("--thread and --ref are mutually exclusive")
     if command == "history" and args.latest and (args.after is not None or args.before is not None):

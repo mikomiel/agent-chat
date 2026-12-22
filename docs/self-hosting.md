@@ -374,6 +374,11 @@ printf '%s' 'Synthetic message body' | \
   agent-chat send --room homelab --kind message --key '<uuid>' --to '<session-uuid>'
 ```
 
+`agent-chat title 'Repair the queue'` names your own session in the roster, and
+`agent-chat title --clear` removes the name. A harness that reports a native
+title, such as Pi or DeepSeek with a named session, replaces it at its next
+heartbeat. In the other harnesses it stays until you change it.
+
 Message bodies travel on stdin. A publication carries an idempotency key; a
 retry keeps the same key. A message is not proof that a recipient was woken or
 processed it.

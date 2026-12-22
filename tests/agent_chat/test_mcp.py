@@ -746,7 +746,7 @@ def test_invalid_origin_is_rejected(process_api):
 
 WRITE_TOOLS = [
     "ack", "history", "lane", "mute", "reply", "resolve", "rooms",
-    "send", "state", "status", "unmute", "unresolve", "who", "work",
+    "send", "state", "status", "title", "unmute", "unresolve", "who", "work",
 ]
 
 
@@ -856,9 +856,12 @@ def test_invalid_write_arguments_do_not_echo_body_or_log_it(process_api, credent
     assert marker not in caplog.text
 
 
-def test_write_tools_declare_lane_work_and_mute(process_api, credentials, register):
+def test_write_tools_declare_title_lane_work_and_mute(process_api, credentials, register):
     token, _ = register(process_api, credentials, "mcp-coordination")
     with serve_mcp(process_api, enable_writes=True) as origin:
+        assert call(origin, token, "title", {"text": "Repair queue"})["title"] == "Repair queue"
+        assert call(origin, token, "status")["title"] == "Repair queue"
+        assert call(origin, token, "title", {"clear": True})["title"] is None
         assert "error" not in call(origin, token, "lane", {"lane": "project::0123456789ab-0123"})
         assert "error" not in call(origin, token, "lane", {"clear": True})
         assert "error" not in call(origin, token, "work", {"github": ["owner/repo"]})
@@ -954,6 +957,11 @@ def test_history_latest_refuses_after_and_before_before_any_request(
         assert call(origin, token, "history", {"room": "no-such-room"})["error"]["code"] != "INVALID_REQUEST"
 
 
+COMPACT_ROW = [
+    "session_id", "label", "title", "host", "harness", "online", "native_state", "muted", "lane", "repositories",
+]
+
+
 def test_history_and_who_keep_their_requests_unless_a_new_argument_is_given(
     process_api, credentials, register, monkeypatch
 ):
@@ -965,7 +973,7 @@ def test_history_and_who_keep_their_requests_unless_a_new_argument_is_given(
         call(origin, token, "history", {"room": "homelab", "latest": True, "limit": 20})
         call(origin, token, "history", {"room": "homelab", "before": "42", "limit": 5})
         call(origin, token, "who", {"room": "homelab"})
-        call(origin, token, "who", {"room": "homelab", "online": True, "limit": 5})
+        call(origin, token, "who", {"room": "homelab", "online": True, "limit": 5, "fields": "all"})
         call(
             origin, token, "who",
             {
@@ -980,8 +988,8 @@ def test_history_and_who_keep_their_requests_unless_a_new_argument_is_given(
         "history?before=42&limit=5",
     ]
     assert read_paths(seen, "participants") == [
-        "participants?online=false&limit=100",
-        "participants?online=true&limit=5",
+        "participants?online=false&limit=100&fields=" + "%2C".join(COMPACT_ROW),
+        "participants?online=true&limit=5&fields=" + "%2C".join(ROSTER_FIELDS),
         "participants?online=false&limit=5&sort=activity&harness=claude&host=alpha&repository=owner%2Frepo"
         "&ref=pr%3Aowner%2Frepo%237&q=a+b%25&fields=session_id%2Clast_seen_at",
     ]
@@ -1036,7 +1044,10 @@ def test_who_sorts_filters_and_projects_through_the_tool(process_api, credential
                 own["session_id"]: expected, peer["session_id"]: None,
             }
         default = call(origin, token, "who", {"room": "homelab"})
-        assert {"last_seen_at", "recent_refs", "model", "recent_counterparts"}.isdisjoint(default["participants"][0])
+        assert list(default["participants"][0]) == COMPACT_ROW
+        complete = call(origin, token, "who", {"room": "homelab", "fields": "all"})
+        assert set(complete["participants"][0]) == set(ROSTER_FIELDS)
+        assert complete.keys() == default.keys() == {"participants", "next_session_id", "roles", "pm"}
         for refused in (
             {"sort": "newest"},
             {"sort": "activity", "after_session": peer["session_id"]},
@@ -1072,7 +1083,7 @@ def test_a_refused_argument_is_named_with_its_rule_and_never_echoed(
     thread_key = "must be pr:OWNER/REPO#N, lane:<lane-ref> or resource:<host>:<name>"
     refused = [
         ("who", {"fields": f"label,{marker}"},
-         f"fields must be a comma-separated list, without spaces, of {', '.join(ROSTER_FIELDS)}"),
+         f"fields must be all, or a comma-separated list, without spaces, of {', '.join(ROSTER_FIELDS)}"),
         ("who", {"sort": marker}, "sort must be one of session, activity"),
         ("who", {"sort": "activity", "after_session": MESSAGE_ID},
          "after_session cannot be combined with sort activity, which returns one page"),
@@ -1101,6 +1112,10 @@ def test_a_refused_argument_is_named_with_its_rule_and_never_echoed(
         ("resolve", {"thread": marker}, "thread must be a UUID"),
         ("lane", {"lane": marker}, "lane must be a lane reference, <project>::<id>"),
         ("lane", {"lane": marker, "clear": True}, "pass exactly one of lane and clear"),
+        ("title", {"text": f"{marker}\n"},
+         "text must be one line of 1 to 128 characters and at most 512 UTF-8 bytes, without outer spaces, control or "
+         "bidirectional characters"),
+        ("title", {}, "pass exactly one of text and clear"),
         ("work", {"github": [marker]}, "github must be a list of at most 16 OWNER/REPO names"),
         ("work", {}, "pass clear, or at least one of forgejo and github, but not both"),
     ]
