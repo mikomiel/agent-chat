@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, LiteralString
 from uuid import UUID
 
 from psycopg import Connection
 
 from . import receipts
-from .auth import authorize_room, lock_actor, require_current
-from .models import ROLE_FILTER_STAMPS, Actor, ChatError
+from .auth import Access, authorize_room, lock_actor, require_current
+from .models import LEASE_SECONDS, ROLE_FILTER_STAMPS, WAITING_FOR, Actor, ChatError
 from .rooms import visible
 
 
@@ -79,6 +79,48 @@ _OLDEST_FIRST = _HISTORY_HEAD + " ORDER BY e.position LIMIT %(limit)s" + _HISTOR
 _NEWEST_FIRST = (
     _HISTORY_HEAD + " ORDER BY e.position DESC LIMIT %(limit)s" + _HISTORY_TAIL + " ORDER BY page.position DESC"
 )
+# What still waits for an answer, added to the retention and room predicates of `_HISTORY_HEAD`.
+_ATTENTION_OPEN = """
+          AND t.resolved_at IS NULL AND (
+              m.id IN (SELECT undecided.id FROM undecided)
+              OR (m.kind IN ('question', 'consultation')
+                  AND (%(asker)s::uuid IS NULL OR m.sender_session_id = %(asker)s)
+                  AND EXISTS (
+                      SELECT 1 FROM agent_chat.recipients r
+                      WHERE r.message_id = m.id AND r.acknowledged_at IS NULL AND r.replying_message_id IS NULL
+                        AND (%(asked)s::uuid IS NULL OR r.session_id = %(asked)s))))
+"""
+# `undecided` finds the decisions and blockers without a later operator message, by position, in one pass over the
+# room: a lookup for each of them would read a long thread again for every item. An operator message is one without a
+# sending session.
+_ATTENTION = (
+    """
+    WITH undecided AS MATERIALIZED (
+        SELECT entry.id FROM (
+            SELECT m.id, m.kind, e.position,
+                   max(e.position) FILTER (WHERE m.sender_session_id IS NULL)
+                       OVER (PARTITION BY m.thread_id) AS answered
+            FROM agent_chat.events e JOIN agent_chat.messages m ON m.id = e.message_id
+            WHERE e.room_id = %(room)s AND e.kind = 'message' AND e.position > COALESCE(%(after)s::bigint, 0)
+              AND (m.sender_session_id IS NULL OR m.kind IN ('decision_needed', 'blocked_on'))
+              AND %(asker)s::uuid IS NULL AND %(asked)s::uuid IS NULL
+        ) entry
+        WHERE entry.kind IN ('decision_needed', 'blocked_on')
+          AND (entry.answered IS NULL OR entry.answered <= entry.position)
+    )
+    SELECT item.*, ARRAY(
+        SELECT i.session_id FROM agent_chat.instances i
+        WHERE i.session_id = ANY(item.recipients) AND i.ended_at IS NULL
+          AND i.heartbeat_at > clock_timestamp() - make_interval(secs => %(lease)s)
+    ) AS online
+    FROM (
+"""
+    + _HISTORY_HEAD
+    + _ATTENTION_OPEN
+    + " ORDER BY e.position LIMIT %(limit)s"
+    + _HISTORY_TAIL
+    + ") item ORDER BY item.position"
+)
 _EVENTS = (
     """
     WITH instant AS MATERIALIZED (
@@ -131,6 +173,26 @@ _SNAPSHOT_META_KEYS = ("clock_position", "clock_retained_floor", "receipt_messag
 _MIN_BIGINT = -(1 << 63)
 _NO_UPPER_BOUND = 9223372036854775807
 EVENT_PAGE = 16
+# The most characters of a body that an attention item shows; a cut body ends with an ellipsis inside this length.
+EXCERPT_CHARS = 240
+
+
+def _snapshot(
+    db: Connection[dict[str, Any]], actor: Actor, access: Access, query: LiteralString, params: dict[str, Any]
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Run one page statement; return its clock and rows if the caller's access and its start cursor still hold."""
+    rows = db.execute(query, params).fetchall()
+    # Fence against time-based expiry between authorization and the payload snapshot while locks are still held.
+    require_current(db, actor, access)
+    if not rows:
+        raise ChatError("SCHEMA_MISMATCH")
+    clock = {"position": rows[0]["clock_position"], "retained_floor": rows[0]["clock_retained_floor"]}
+    _check_cursor(clock["retained_floor"] if params["after"] is None else params["after"], clock)
+    return clock, [
+        {key: value for key, value in row.items() if key not in _SNAPSHOT_META_KEYS}
+        for row in rows
+        if row["position"] is not None
+    ]
 
 
 def history(
@@ -166,7 +228,10 @@ def history(
             raise ChatError("INVALID_CURSOR")
         # Every event writer holds `event_clock` exclusively until commit, so reading `event_clock` and `events`
         # inside one SQL statement sees a gap-free MVCC snapshot without locking `event_clock` (#176).
-        rows = db.execute(
+        clock, matched = _snapshot(
+            db,
+            actor,
+            access,
             _OLDEST_FIRST if before is None else _NEWEST_FIRST,
             {
                 "room": room,
@@ -177,19 +242,7 @@ def history(
                 "sender_role": stamp,
                 "limit": limit + 1,
             },
-        ).fetchall()
-        # Fence against time-based expiry between authorization and the payload snapshot while locks are still held.
-        require_current(db, actor, access)
-        if not rows:
-            raise ChatError("SCHEMA_MISMATCH")
-        clock = {"position": rows[0]["clock_position"], "retained_floor": rows[0]["clock_retained_floor"]}
-        start = clock["retained_floor"] if after is None else after
-        _check_cursor(start, clock)
-        matched = [
-            {key: value for key, value in row.items() if key not in _SNAPSHOT_META_KEYS}
-            for row in rows
-            if row["id"] is not None
-        ]
+        )
         more = len(matched) > limit
         page = matched[:limit]
         if before is not None:
@@ -214,6 +267,69 @@ def history(
         }
 
 
+def _attention_item(row: dict[str, Any]) -> dict[str, Any]:
+    message, body = message_view(row), row["body"]
+    item = {key: message[key] for key in ("id", "kind", "sender", "thread_id", "thread_ref_key", "created_at")}
+    item["excerpt"] = body if len(body) <= EXCERPT_CHARS else body[: EXCERPT_CHARS - 1] + "\u2026"
+    if row["kind"] in ("question", "consultation"):
+        item["open_recipients"] = [
+            {
+                **{key: receipt[key] for key in ("session_id", "title", "harness", "host", "native_session_id")},
+                "online": receipt["session_id"] in row["online"],
+            }
+            for receipt in map(receipts.hydrate_snapshot, row["receipts"])
+            if receipt["acknowledged_at"] is None and receipt["replying_message_id"] is None
+        ]
+    return item
+
+
+def attention(
+    db: Connection[dict[str, Any]],
+    actor: Actor,
+    room: UUID,
+    after: int | None = None,
+    limit: int = 100,
+    waiting_for: str | None = None,
+) -> dict[str, Any]:
+    """The retained messages of the room that still wait for an answer, oldest first. It reads what `history` reads
+    and changes nothing.
+
+    A decision or blocker is open until its thread is resolved or an operator writes later in the thread. A question
+    or consultation is open while a recipient has neither acknowledged it nor replied to it, until its thread is
+    resolved. `waiting_for` keeps only questions: `me` those the calling session has not answered, `others` those it
+    asked. A decision waits for an operator, so neither value returns it.
+    """
+    if not 1 <= limit <= 100 or waiting_for not in (None, *WAITING_FOR):
+        raise ChatError("INVALID_REQUEST")
+    with db.transaction():
+        access = authorize_room(db, actor, room, read=True)
+        if waiting_for is not None and access != "instance":
+            raise ChatError("SESSION_FORBIDDEN")
+        _clock, matched = _snapshot(
+            db,
+            actor,
+            access,
+            _ATTENTION,
+            {
+                "room": room,
+                "after": after,
+                "before": _NO_UPPER_BOUND,
+                "thread": None,
+                "ref_key": None,
+                "sender_role": None,
+                "asked": actor.session_id if waiting_for == "me" else None,
+                "asker": actor.session_id if waiting_for == "others" else None,
+                "lease": LEASE_SECONDS,
+                "limit": limit + 1,
+            },
+        )
+        # The last page has no cursor, not the clock: an older item can open again, so the next read starts over.
+        return {
+            "items": [_attention_item(row) for row in matched[:limit]],
+            "next_cursor": str(matched[limit - 1]["position"]) if len(matched) > limit else None,
+        }
+
+
 def events(
     db: Connection[dict[str, Any]], actor: Actor, after: int, expected_rooms: tuple[UUID, ...] | None = None
 ) -> dict[str, Any]:
@@ -227,21 +343,9 @@ def events(
             raise ChatError("CURSOR_EXPIRED")
         if after > _NO_UPPER_BOUND:
             raise ChatError("INVALID_CURSOR")
-        rows = db.execute(
-            _EVENTS,
-            {"allowed": list(allowed), "after": after, "limit": EVENT_PAGE},
-        ).fetchall()
-        # Fence against time-based expiry between authorization and the payload snapshot while locks are still held.
-        require_current(db, actor, access)
-        if not rows:
-            raise ChatError("SCHEMA_MISMATCH")
-        clock = {"position": rows[0]["clock_position"], "retained_floor": rows[0]["clock_retained_floor"]}
-        _check_cursor(after, clock)
-        matched = [
-            {key: value for key, value in row.items() if key not in _SNAPSHOT_META_KEYS}
-            for row in rows
-            if row["position"] is not None
-        ]
+        clock, matched = _snapshot(
+            db, actor, access, _EVENTS, {"allowed": list(allowed), "after": after, "limit": EVENT_PAGE}
+        )
         result: list[dict[str, Any]] = []
         for row in matched:
             position, kind, room, message_id = (

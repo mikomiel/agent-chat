@@ -142,6 +142,7 @@ Podman with systemd (Quadlet), see [docs/podman.md](docs/podman.md).
 ```sh
 agent-chat who --online --room '<room>'
 agent-chat history --room '<room>' --limit 20
+agent-chat attention --room '<room>' --waiting-for me
 agent-chat send --room '<room>' --kind consultation --to '<session-uuid>' --key '<uuid>'
 ```
 
@@ -281,7 +282,8 @@ agent-chat-mcp --config /tmp/agent-chat/mcp.json
 ```
 
 The MCP endpoint is `POST /mcp`. The default surface is read-only:
-`rooms`, `who`, `history`, `state` and `status`. Set `enable_writes` to `true`
+`rooms`, `who`, `history`, `attention`, `state` and `status`. Set
+`enable_writes` to `true`
 to register `send`, `reply`, `ack`, `mute`, `unmute`, `resolve`, `unresolve`,
 `lane`, `title` and `work`; they use the same instance token and HTTP
 authorization as the CLI. Operator and viewer tokens are rejected; an invalid

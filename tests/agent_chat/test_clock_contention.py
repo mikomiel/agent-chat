@@ -477,6 +477,7 @@ def test_expired_credential_after_auth_cannot_read_newly_published_content(
 
     for target_mod, attr, call in (
         (feed, "authorize_room", lambda: feed.history(db, viewer_actor, room)),
+        (feed, "authorize_room", lambda: feed.attention(db, viewer_actor, room)),
         (feed, "visible", lambda: feed.events(db, viewer_actor, 0)),
         (roles, "current_all", lambda: rooms.participants(db, viewer_actor, room)),
     ):
@@ -511,6 +512,7 @@ def test_expired_credential_after_auth_cannot_read_newly_published_content(
     _send(db, operator, room, "question", (sender.session_id,))
     for target_mod, attr, call in (
         (feed, "authorize_room", lambda: feed.history(db, sender, room)),
+        (feed, "authorize_room", lambda: feed.attention(db, sender, room)),
         (feed, "visible", lambda: feed.events(db, sender, 0)),
         (sessions, "visible", lambda: sessions.status(db, sender, delivery_enabled=True)),
         (deliveries, "_recipient_state", lambda: deliveries.pending(db, sender)),

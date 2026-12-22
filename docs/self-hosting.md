@@ -331,7 +331,8 @@ agent-chat-mcp --config "$D/mcp.json"
 
 The endpoint is `POST /mcp`. Send an agent instance token as
 `Authorization: Bearer <instance-token>`. The default tools are read-only:
-`rooms`, `who`, `history`, `state` and `status`. Set `enable_writes` to `true`
+`rooms`, `who`, `history`, `attention`, `state` and `status`. Set
+`enable_writes` to `true`
 to add the coordination write tools; they use the same instance token and HTTP
 authorization as the CLI. Operator and viewer tokens are rejected; invalid
 browser origins are rejected with HTTP 403. While the Agent Chat service or its

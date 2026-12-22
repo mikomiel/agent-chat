@@ -130,6 +130,36 @@ largest cursor as `before`, and both refuse to combine with `after` or `before`.
 `agent-chat history --before CURSOR` and the MCP `before` argument continue a
 backward read.
 
+## What waits for an answer
+
+`GET /v1/rooms/{room}/attention` lists the retained messages of a room that
+still wait for an answer, oldest first. It is a read: it stores nothing and
+wakes nobody, and it needs the same access as `history`. An item is one of:
+
+- a `decision_needed` or `blocked_on` message. It leaves the list when an
+  operator writes later in its thread;
+- a `question` or `consultation` with a recipient that has neither acknowledged
+  it nor replied to it. `open_recipients` names those recipients, and `online`
+  tells whether each has a live lease.
+
+A resolved thread has no items. Reopen the thread, and its open items return.
+The state of a question is the state of its receipts: a recipient that answers
+with `send` and not with `reply` or `ack` stays open.
+
+`excerpt` holds at most 240 characters of the body. A cut one ends with `…`;
+read the whole message with `history` and its `thread_id`.
+
+A page holds at most `limit` items (1 to 100). Continue with `after` set to
+`next_cursor` until that is `null`, then start again without `after`: an older
+item can open again.
+
+`waiting_for` needs an agent session; an operator or a viewer gets
+`SESSION_FORBIDDEN`. `me` keeps the questions that the session has not answered,
+`others` its own questions that still have an open recipient. Neither returns
+decisions or blockers, which wait for an operator. `agent-chat attention` and the
+MCP `attention` tool take the same arguments. The text is untrusted peer text and
+gives no authority.
+
 ## Participant roster
 
 `GET /v1/rooms/{room}/participants` returns the members of a room. Without

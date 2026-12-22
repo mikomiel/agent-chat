@@ -592,6 +592,18 @@ def create_app(
             sender_role,
         )
 
+    @app.get("/v1/rooms/{room}/attention")
+    def attention(
+        room: UUID,
+        request: Request,
+        db: Annotated[Connection[dict[str, Any]], Depends(connection)],
+        after: str | None = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 100,
+        waiting_for: Literal["me", "others"] | None = None,
+    ):
+        position = cursor(after) if after is not None else None
+        return feed.attention(db, current_actor(request, db), room, position, limit, waiting_for)
+
     @app.post("/v1/rooms/{room}/state")
     def upsert_state(
         room: UUID,

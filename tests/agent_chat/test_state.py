@@ -129,6 +129,7 @@ def test_a_producer_token_is_refused_on_every_other_route(http_api, database, cr
             producer.token),
         ("GET", "/v1/rooms/{room}/participants"): (f"/v1/rooms/{room}/participants", None, None, producer.token),
         ("GET", "/v1/rooms/{room}/history"): (f"/v1/rooms/{room}/history", None, None, producer.token),
+        ("GET", "/v1/rooms/{room}/attention"): (f"/v1/rooms/{room}/attention", None, None, producer.token),
         ("GET", "/v1/events"): ("/v1/events", None, None, producer.token),
         ("POST", "/v1/rooms/{room}/messages"): (
             f"/v1/rooms/{room}/messages", {"kind": "message", "body": "x"}, key, producer.token),

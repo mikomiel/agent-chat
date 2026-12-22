@@ -171,7 +171,7 @@ def test_granted_reads_use_shared_views_without_presence_or_receipt_effects(
     assert {frame["data"]["room_id"] for frame in batch["events"]} == {room}
     assert batch["rooms"] == (room,)
     for denied in (hidden, uuid4()):
-        for route in ("participants", "history", "state"):
+        for route in ("participants", "history", "attention", "state"):
             assert http_api("GET", f"/v1/rooms/{denied}/{route}", headers=headers) == (
                 403,
                 {"error": {"code": "ROOM_FORBIDDEN", "message": "ROOM_FORBIDDEN"}},

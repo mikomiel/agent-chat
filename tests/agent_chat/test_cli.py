@@ -968,6 +968,8 @@ def test_history_and_who_requests_keep_their_default_query_and_add_only_what_is_
         ("history", "--room", room, "--latest", "--limit", "20"),
         ("history", "--room", room, "--before", "42", "--limit", "5"),
         ("history", "--room", room, "--after", "42"),
+        ("attention", "--room", room),
+        ("attention", "--room", room, "--waiting-for", "others", "--after", "42", "--limit", "5"),
         ("who", "--room", room),
         ("who", "--room", room, "--online"),
         (
@@ -976,7 +978,7 @@ def test_history_and_who_requests_keep_their_default_query_and_add_only_what_is_
             "--fields", "session_id,last_seen_at",
         ),
     )
-    with protocol_server(recording_server(reads, {"messages": [], "participants": []})) as origin:
+    with protocol_server(recording_server(reads, {"messages": [], "items": [], "participants": []})) as origin:
         for args in runs:
             code, result = transport_cli(origin, args)
             assert code == 0, result
@@ -985,6 +987,8 @@ def test_history_and_who_requests_keep_their_default_query_and_add_only_what_is_
         f"/v1/rooms/{room}/history?limit=20&before=9223372036854775807",
         f"/v1/rooms/{room}/history?limit=5&before=42",
         f"/v1/rooms/{room}/history?limit=100&after=42",
+        f"/v1/rooms/{room}/attention?limit=100",
+        f"/v1/rooms/{room}/attention?limit=5&after=42&waiting_for=others",
         f"/v1/rooms/{room}/participants?limit=100",
         f"/v1/rooms/{room}/participants?limit=100&online=true",
         f"/v1/rooms/{room}/participants?limit=100&sort=activity&harness=claude&host=alpha&repository=owner%2Frepo"
@@ -1015,6 +1019,12 @@ def test_history_latest_refuses_after_and_before_without_a_request(transport_cli
             "INVALID_ARGUMENTS",
             "--latest takes no value; pass --latest on its own; see `agent-chat history --help`",
         ),
+        (
+            ("attention", "--waiting-for", "all"),
+            "INVALID_ARGUMENTS",
+            "--waiting-for: must be one of me, others; see `agent-chat attention --help`",
+        ),
+        (("attention", "--after", "nope"), "INVALID_CURSOR", None),
         (
             ("who", "--sort", "newest"),
             "INVALID_ARGUMENTS",
