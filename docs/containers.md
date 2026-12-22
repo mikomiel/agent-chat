@@ -142,11 +142,18 @@ Follow the [shared reverse-proxy requirements](self-hosting.md#reverse-proxy-req
 
 ## Start
 
-Build the images and inspect the pending migrations before creating the
+Each release publishes `ghcr.io/mikomiel/agent-chat` (server and migration) and
+`ghcr.io/mikomiel/agent-chat-mcp` for `linux/amd64` and `linux/arm64`, starting
+with the first release after 0.9.3. In `.env`, set `AGENT_CHAT_SERVER_IMAGE` and
+`AGENT_CHAT_MCP_IMAGE` to the same released version. `.env.example` names the
+version of its release. Compose stops if a variable is not set: there is no
+default, because `migrate` applies the schema of the image that it gets.
+
+Pull the images and inspect the pending migrations before creating the
 long-running containers:
 
 ```sh
-docker compose --env-file .env -f compose.yaml build --pull migrate agent-chat-mcp
+docker compose --env-file .env -f compose.yaml pull
 docker compose --env-file .env -f compose.yaml run --rm --no-deps --pull never migrate \
   migrate --config /etc/agent-chat/config.json --check
 ```
@@ -163,6 +170,23 @@ docker compose --env-file .env -f compose.yaml ps
 The one-shot `migrate` service applies the pending set before the server
 starts. An apply waits up to five minutes for PostgreSQL. Wrong connection
 parameters also end with `DATABASE_UNAVAILABLE` after that wait.
+
+`--pull never` keeps the image that you checked as the image that migrates and
+serves, also when a tag moves in the meantime.
+
+### Build from source
+
+To run other code than a release, build both images from the repository root:
+
+```sh
+docker build --pull --target server -t agent-chat-server:local .
+docker build --pull --target mcp -t agent-chat-mcp:local .
+```
+
+Set `AGENT_CHAT_SERVER_IMAGE=agent-chat-server:local` and
+`AGENT_CHAT_MCP_IMAGE=agent-chat-mcp:local` in `deploy/.env`, and do not run
+`docker compose pull`. Use a new tag for each later build, so that the previous
+images stay for a rollback.
 
 ## Provision principals with Compose
 
@@ -219,11 +243,12 @@ not create a listening service.
 Before upgrading, save the working deployment configuration and take a
 PostgreSQL backup with your deployment's tested restore procedure. Record
 which backup belongs to this upgrade. Use versioned values for
-`AGENT_CHAT_SERVER_IMAGE` and `AGENT_CHAT_MCP_IMAGE` in `.env`. Keep the previous
-tags until the upgrade is verified. If the current stack uses the default `:local` tags, tag the image
-IDs of the running containers with unused rollback tags before rebuilding.
-Use `docker compose ps -q SERVICE` to get each container ID and
-`docker inspect --format '{{.Image}}' CONTAINER_ID` to find its image ID.
+`AGENT_CHAT_SERVER_IMAGE` and `AGENT_CHAT_MCP_IMAGE` in `.env`, both at the same
+version. Keep the previous values until the upgrade is verified.
+
+An install that did not set these variables used the old defaults
+`agent-chat-server:local` and `agent-chat-mcp:local`. Compose now stops until
+both variables are set. A rollback sets them to these local tags.
 
 Compose resolves these inputs from exported shell variables first, the
 file given to `--env-file` second and the defaults in `compose.yaml` last.
@@ -231,13 +256,15 @@ Unset any unintended shell overrides for the image tags,
 `AGENT_CHAT_CONFIG_DIR`, `AGENT_CHAT_DSN_FILE` and `TRAEFIK_NETWORK`.
 Run `docker compose --env-file .env -f compose.yaml config` in your terminal
 and confirm the resolved image tags, configuration mounts, DSN file path
-and network before building or migrating. Check the DSN path without
+and network before pulling or migrating. Check the DSN path without
 printing its contents.
 
-Build the candidate from the intended source version using new image tags.
-Run the same build and migration check as in [Start](#start). If the check
-fails, keep serving from the previous containers while you investigate.
-Keep the candidate images and Compose inputs fixed through the upgrade.
+Set the new version in both image variables. Then run the same pull and
+migration check as in [Start](#start). For a
+[build from source](#build-from-source), build with new tags instead of the
+pull. If the check fails, keep serving from the previous containers while you
+investigate. Keep the candidate images and Compose inputs fixed through the
+upgrade.
 Schedule a maintenance window if the schema change can interrupt the
 previous version.
 

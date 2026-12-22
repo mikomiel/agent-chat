@@ -398,6 +398,7 @@ def postgres_cluster():
                 "--auth-host=reject",
                 "-U",
                 "postgres",
+                "--no-sync",
             ],
             check=True,
             cwd=root,
@@ -422,6 +423,9 @@ def postgres_cluster():
                     "unix_socket_permissions=0700",
                     "-c",
                     "shared_buffers=16MB",
+                    # The cluster is deleted after the run, so nothing needs to survive a host crash.
+                    "-c",
+                    "fsync=off",
                     "-c",
                     "max_connections=20",
                 ],

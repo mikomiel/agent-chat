@@ -770,26 +770,29 @@ package directory, and the output directory must hold no link. The checks:
 - A tarball holds only regular files and directories under `package/`. The
   archive headers are read as written: no `.`, `..`, empty or backslash
   segment and no duplicate.
-- `SHA256SUMS` has one line per tarball in the GNU text form
+- The `SHA256SUMS` of the pack step has one line per tarball in the GNU text form
   `<64 lowercase hex digits><two spaces><tarball name>`, with LF line endings
   and a name of letters, digits and `._+-`. The install block below checks
   every line of the file against that form before it selects one, and
   accepts nothing else.
 
-The release workflow `release-integrations.yml` runs the script before it
-attaches the tarballs to the draft release, and publishes the release after.
+The `packages` job of the release workflow `release.yml` runs the script. The
+last job attaches the tarballs to the draft release, writes `SHA256SUMS` over all
+its files in the same form, and publishes the release.
 
 ## Install a pinned release
 
 A GitHub Release `v<version>` carries one tarball per integration,
-`agent-chat-<harness>-<version>.tgz`, and `SHA256SUMS` over them. Install the
+`agent-chat-<harness>-<version>.tgz`, and `SHA256SUMS`. Releases after `v0.9.3`
+also carry the wheel and the sdist of the core, and `SHA256SUMS` covers them too;
+the steps below work for both. Install the
 core and the integration from the same release: an integration is tested only
 with the core of its own version. Releases up to and including `v0.9.0` carry
 no integration assets, and those up to and including `v0.8.0` no Claude Code
 marketplace manifest, so use a release after `v0.9.0`.
 
 1. **Core.** Install the PyPI distribution `sessionyard` at the same version,
-   as the product [README](../README.md#install-and-run) describes. The
+   as the product [README](../README.md#install) describes. The
    import is `agent_chat`. Do not install `agent-chat` from PyPI: that name
    belongs to an unrelated project. A client install,
    `sessionyard==<version>`, is enough for an integration, because

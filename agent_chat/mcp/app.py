@@ -13,7 +13,8 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.server.middleware import Middleware
-from fastmcp.server.providers.skills import SkillsDirectoryProvider
+from fastmcp.skills.provider import SkillsDirectoryProvider
+from pydantic import ValidationError
 from starlette.responses import JSONResponse, Response
 
 from ..metrics import Metrics
@@ -21,9 +22,33 @@ from .auth import UPSTREAM_UNAVAILABLE_BODY, AgentChatTokenVerifier
 from .config import Config
 from .tools import register, registered_tool_names
 
+# The start of a pydantic error type -> the rule it broke. pydantic's own message can quote the refused value.
+_ARGUMENT_RULES = {
+    "missing": "is required",
+    "int": "must be an integer",
+    "bool": "must be true or false",
+    "string": "must be a string",
+    "list": "must be a list of strings",
+}
+
+
+def _argument_hint(error: BaseException | None, declared: list[str]) -> str:
+    """Name each refused argument and its rule. Only declared names and fixed text are used: the name of an
+    unexpected argument comes from the caller, as a value does."""
+    hints: list[str] = []
+    for detail in error.errors(include_url=False, include_input=False) if isinstance(error, ValidationError) else ():
+        name = detail["loc"][0] if detail["loc"] else None
+        if name not in declared:
+            hints.append(f"unknown argument; this tool takes {', '.join(declared) or 'no arguments'}")
+        elif len(detail["loc"]) > 1:
+            hints.append(f"{name} must be a list of strings")
+        else:
+            hints.append(f"{name} {_ARGUMENT_RULES.get(detail['type'].split('_')[0], 'has the wrong type')}")
+    return "; ".join(dict.fromkeys(hints)) or "invalid arguments"
+
 
 class SafeToolErrors(Middleware):
-    """Replace framework argument-validation details with a stable code."""
+    """Replace framework argument-validation details with a stable code and a value-free hint."""
 
     def __init__(self, metrics: Metrics, tools: frozenset[str]):
         self.metrics = metrics
@@ -34,9 +59,11 @@ class SafeToolErrors(Middleware):
         tool = requested if requested in self.tools else "unknown"
         try:
             result = await call_next(context)
-        except FastMCPValidationError:
+        except FastMCPValidationError as error:
             self.metrics.inc("agent_chat_mcp_tool_calls_total", {"tool": tool, "outcome": "error"})
-            raise ToolError("INVALID_REQUEST") from None
+            called = await context.fastmcp_context.fastmcp.get_tool(requested)
+            declared = list(called.parameters.get("properties", {})) if called is not None else []
+            raise ToolError(f"INVALID_REQUEST: {_argument_hint(error.__cause__, declared)}") from None
         except Exception:
             self.metrics.inc("agent_chat_mcp_tool_calls_total", {"tool": tool, "outcome": "error"})
             raise
@@ -70,7 +97,7 @@ def create_mcp(config: Config, metrics: Metrics) -> FastMCP:
     )
     skills = Path(__file__).resolve().parent.parent / "skills"
     if skills.is_dir():
-        mcp.add_provider(SkillsDirectoryProvider(roots=skills))
+        mcp.add_provider(SkillsDirectoryProvider(skills))
     register(mcp, config)
     return mcp
 

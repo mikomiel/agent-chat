@@ -5,7 +5,10 @@ Wants=network-online.target
 Requires=agent-chat.service
 
 [Container]
-Image=localhost/agent-chat-mcp:local
+# The version of this release. Use one version in all units.
+# x-release-please-start-version
+Image=ghcr.io/mikomiel/agent-chat-mcp:0.10.0
+# x-release-please-end
 ContainerName=agent-chat-mcp
 Exec=--config /etc/agent-chat/mcp.json
 Volume=/etc/agent-chat/mcp.json:/etc/agent-chat/mcp.json:ro
