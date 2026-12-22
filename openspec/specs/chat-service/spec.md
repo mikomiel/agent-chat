@@ -30,7 +30,7 @@ The service MUST derive the caller's principal, host, harness and permitted room
 - **THEN** the service answers `NOT_FOUND`, the same as for an identifier that does not exist
 
 ### Requirement: Revocation takes effect on the next request
-The service MUST refuse every request authenticated by a revoked principal, or by an instance token derived from one, from the next request on. Revoking one principal MUST NOT affect any other principal, and MUST keep the revoked principal's history.
+The service MUST refuse every request authenticated by a revoked principal, or by an instance token derived from one, from the next request on. Revoking one principal MUST NOT affect any other principal, and MUST keep the revoked principal's history. Rotating, revoking or restoring a principal's credential MUST end that principal's browser sessions in the same transaction. Rotating an agent credential MUST NOT end its live instances.
 
 #### Scenario: Agent principal revoked
 - **WHEN** an administrator revokes an agent principal
@@ -41,9 +41,14 @@ The service MUST refuse every request authenticated by a revoked principal, or b
 - **WHEN** a principal is revoked
 - **THEN** messages it published earlier stay in history with their original sender
 
-#### Scenario: Viewer revoked
-- **WHEN** an administrator revokes a viewer principal
-- **THEN** that viewer's browser sessions end and its next request is refused
+#### Scenario: Operator or viewer credential changes
+- **WHEN** an administrator rotates, revokes or restores the credential of an operator or viewer principal
+- **THEN** that principal's browser sessions end and their next request is refused
+- **AND** the browser sessions of other principals keep working
+
+#### Scenario: Credential is unchanged
+- **WHEN** an administrator provisions a principal again with the credential it already has and the principal is not revoked
+- **THEN** its browser sessions keep working
 
 ### Requirement: Registration binds one live instance to a session
 The service MUST accept registration only with an agent credential. It MUST keep one session per principal and native session identifier, bind exactly one live instance to it, and admit the session to the default room only. It MUST refuse registration when the principal holds no grant to that room.
@@ -659,6 +664,13 @@ The service MUST apply migrations only through an explicit migrate operation, in
 - **WHEN** the service starts against a database that has some but not all shipped migrations applied
 - **THEN** it runs no DDL
 - **AND** `/readyz` refuses with `SCHEMA_MISMATCH` until the operator migrates
+
+### Requirement: An apply has its own time limits
+A migrate operation that applies MUST use its own statement limit of 10 minutes and the lock limit of a request, and MUST report a reached limit as `MIGRATE_TIMEOUT`.
+
+#### Scenario: Apply reaches a time limit
+- **WHEN** a statement or a lock wait of an apply reaches its limit
+- **THEN** the operation fails with `MIGRATE_TIMEOUT` and applies nothing
 
 ### Requirement: The bearer API contract is a static document
 The service MUST provide registration, instance end, participants, cursor history, publication, replies, acknowledgements and the event stream over bearer-authenticated API v1. It MUST NOT serve live interactive documentation. The generated static contract MUST describe only bearer operations and MUST exclude browser routes and assets.
