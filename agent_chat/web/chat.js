@@ -18,7 +18,10 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       error.status = 401;
       throw error;
     }
-    if (principal !== data.principal_id || access !== data.access) scopeEpoch += 1;
+    if (principal !== data.principal_id || access !== data.access) {
+      scopeEpoch += 1;
+      selectThread(null);
+    }
     principal = data.principal_id;
     csrf = data.csrf_token;
     access = data.access;
@@ -42,6 +45,9 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   let selectedRoom = "";
   let selectedThread = null;
   let selectedRef = null;
+  // True once the selected thread has shown a message, so an empty newest page later means that the thread is gone.
+  let threadSeen = false;
+  let lostThread = "";
   let lastMessages = [];
   const participantNames = new Map();
   // Which roster rows, and whether the PM line, have their details open. A reload rebuilds both from the server's
@@ -66,6 +72,13 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   let sessionsPage = null;
   let sessionsLoading = false;
   let sessionsLoadingMore = false;
+  // "Kolejne sesje" pressed while a refresh is reading; the next page follows when that read settles.
+  let sessionsMoreWanted = false;
+  let sessionsTimer = null;
+  // Join, heartbeat, end, lane and work changes emit no event, so an open table is also re-read on a timer. A live
+  // session heartbeats every 30 s against a 90 s lease: a shorter interval would mostly re-read unchanged rows, and
+  // this one shows a lapsed lease at most about 30 s late for two refreshes a minute per open table.
+  const SESSIONS_REFRESH_MS = 30000;
   // A first visit to Sesje can arrive while a write or a live refresh is in flight; remember the request
   // and satisfy it when that operation settles instead of leaving the view empty.
   let sessionsDeferred = null;
@@ -120,6 +133,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     return detail ? `${error.code}: ${t(detail)}` : "";
   }
   const TIME_FORMAT = new Intl.DateTimeFormat(UI_LOCALE, { dateStyle: "short", timeStyle: "short" });
+  const UPDATED_FORMAT = new Intl.DateTimeFormat(UI_LOCALE, { dateStyle: "short", timeStyle: "medium" });
 
   // Secondary panels are disclosures where they would crowd the conversation: below 821 px the roster and the resource
   // observations stack under the app bar and start collapsed.
@@ -159,8 +173,10 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     el("ref-key-hint").hidden = replyTarget === null && !question;
     el("pending").hidden = pending === null;
     el("retry-write").disabled = el("abandon-write").disabled = !writable || sending;
-    for (const id of ["room", "refresh", "more-messages", "more-participants", "latest", "more-sessions"])
+    for (const id of ["room", "refresh", "more-messages", "more-participants", "latest"])
       el(id).disabled = busy();
+    // Like the message actions below: a background read must not blur this control.
+    el("more-sessions").disabled = sessionsLoadingMore || writesBusy();
     el("latest").hidden = historyPageStart === null;
     for (const id of ["thread", "apply-thread", "all-history"])
       el(id).disabled = busy() || !composerReady;
@@ -216,21 +232,14 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     return generation;
   }
 
-  function clearSnapshot() {
+  function clearSnapshot(keepSessions = false) {
     lastMessages = [];
     participantNames.clear();
     el("messages").replaceChildren();
     el("participants").replaceChildren();
     el("pm-mark").hidden = true;
-    // The sessions table is scope-sensitive too: clear its page and DOM with the rest of the snapshot.
-    sessionsPage = null;
-    sessionsDeferred = null;
-    // A read already in flight will settle against the old scope; the flush after it must run again.
-    if (sessionsLoading) sessionsFlushPending = true;
-    el("sessions-table").querySelector("tbody").replaceChildren();
-    el("sessions-count").textContent = "";
-    el("sessions-note").hidden = true;
-    el("more-sessions").hidden = true;
+    if (keepSessions) markSessionsStale();
+    else clearSessions();
     clearState();
     el("thread-header").hidden = true;
     el("more-messages").hidden = true;
@@ -239,12 +248,26 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     syncComposer();
   }
 
+  // The sessions table is scope-sensitive too: clear its page and DOM with the rest of the snapshot.
+  function clearSessions() {
+    sessionsPage = null;
+    sessionsDeferred = null;
+    sessionsMoreWanted = false;
+    // A read already in flight will settle against the old scope; the flush after it must run again.
+    if (sessionsLoading) sessionsFlushPending = true;
+    armSessions();
+    el("sessions-table").querySelector("tbody").replaceChildren();
+    el("sessions-count").textContent = "";
+    el("sessions-updated").textContent = "";
+    el("sessions-note").hidden = true;
+    el("more-sessions").hidden = true;
+  }
+
+  // Drops the loaded content. The thread filter stays: only `selectThread` changes it.
   function clearRoom() {
     scopeEpoch += 1;
     clearSnapshot();
-    historyCursor = historyPageStart = participantCursor = participantPageStart = selectedThread = selectedRef = null;
-    el("thread").value = "";
-    el("thread-scope").textContent = t("Cała historia pokoju");
+    historyCursor = historyPageStart = participantCursor = participantPageStart = null;
     composerReady = controlsReady = false;
     syncComposer();
   }
@@ -254,6 +277,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     clearState();
     invalidate();
     clearRoom();
+    selectThread(null);
     csrf = principal = access = null;
     delete el("viewer").dataset.access;
     el("read-only-indicator").hidden = true;
@@ -920,13 +944,40 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     el("more-participants").hidden = participantCursor === null;
   }
 
+  function selectThread(thread) {
+    const isRef = thread !== null && REF_KEY.test(thread);
+    selectedThread = isRef ? null : thread;
+    selectedRef = isRef ? thread : null;
+    threadSeen = false;
+    el("thread").value = thread ?? "";
+    el("thread-scope").textContent = thread
+      ? t("Wątek: {thread}", { thread })
+      : t("Cała historia pokoju");
+  }
+
+  // Reports a settled read. A thread that this read found gone stays part of the report.
+  function settled(message) {
+    el("notice").textContent = lostThread ? `${message} ${lostThread}` : message;
+  }
+
   async function history(current, before = null) {
+    lostThread = "";
     const query = new URLSearchParams({ limit: "50", before: before ?? NEWEST });
     if (selectedThread !== null) query.set("thread_id", selectedThread);
     else if (selectedRef !== null) query.set("ref_key", selectedRef);
     const data = await request(`${roomPath()}/history?${query}`);
     if (current !== generation) return;
     if (![data.next_cursor, data.retained_floor, data.position].every(cursorValid)) throw new Error("INVALID_HISTORY_CURSOR");
+    if (threadSeen && before === null && !data.messages.length) {
+      // Retention or expiry removed every message of the selected thread.
+      selectThread(null);
+      await history(current);
+      if (current !== generation) return;
+      lostThread = t("Wybrany wątek już nie istnieje w tym pokoju. Pokazano całą historię pokoju.");
+      el("notice").textContent = lostThread;
+      return;
+    }
+    threadSeen ||= data.messages.length > 0 && (selectedThread !== null || selectedRef !== null);
     historyEventCursor = data.position;
     historyFloor = data.retained_floor;
     const follow = before === null && atBottom();
@@ -971,18 +1022,12 @@ const UI_LOCALE = window.AgentChatI18n.locale;
 
   async function filterThread(thread) {
     if (busy() || !composerReady) return;
-    const isRef = thread !== null && !uuid(thread) && REF_KEY.test(thread);
-    if (thread !== null && !uuid(thread) && !isRef) {
+    if (thread !== null && !uuid(thread) && !REF_KEY.test(thread)) {
       el("notice").textContent = t("Podaj poprawny UUID wątku, klucz wątku albo pozostaw puste pole.");
       return;
     }
     const current = invalidate();
-    selectedThread = isRef ? null : thread;
-    selectedRef = isRef ? thread : null;
-    el("thread").value = thread ?? "";
-    el("thread-scope").textContent = thread
-      ? t("Wątek: {thread}", { thread })
-      : t("Cała historia pokoju");
+    selectThread(thread);
     el("thread-header").hidden = true;
     el("messages").replaceChildren();
     historyCursor = historyPageStart = null;
@@ -1004,7 +1049,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       await history(current);
       if (current === generation) {
         scrollMessagesToBottom();
-        el("notice").textContent = t("Migawka historii. Filtr nie zmienia szkicu ani odbiorców.");
+        settled(t("Migawka historii. Filtr nie zmienia szkicu ani odbiorców."));
       }
     }, current);
     syncComposer();
@@ -1030,7 +1075,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       if (selectedRoom) await Promise.all([participants(current, after), history(current, historyAfter), roomState(current)]);
       if (stale(controlRequest, attempt, current)) return;
       controlsReady = true;
-      el("notice").textContent = success(data);
+      settled(success(data));
       return data;
     } catch (error) {
       if (stale(controlRequest, attempt, current)) return;
@@ -1105,13 +1150,46 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       savedChatScroll = null;
     }
     if (next === "sessions") requestSessions();
+    else armSessions();
   }
 
-  function requestSessions() {
+  // The open table follows live events only while the page is visible; otherwise it stays a dated snapshot.
+  function sessionsLive() {
+    return live !== null && view === "sessions" && !document.hidden && sessionsPage !== null;
+  }
+
+  function armSessions() {
+    clearTimeout(sessionsTimer);
+    sessionsTimer = sessionsLive() ? setTimeout(refreshSessions, SESSIONS_REFRESH_MS) : null;
+  }
+
+  // Asks for the loaded pages again; the flush after the next successful live refresh reads them. The page count is
+  // taken when that read starts, because the operator can load another page before it. A visit that is still owed
+  // stays a visit.
+  function queueSessions() {
+    if (sessionsLive()) sessionsDeferred = { room: selectedRoom, automatic: sessionsDeferred?.automatic ?? true };
+  }
+
+  // Goes through the live refresh, which revalidates the binding and scope before anything is shown.
+  function refreshSessions() {
+    if (!sessionsLive()) return;
+    queueSessions();
+    live.dirty = true;
+    scheduleLive(live);
+  }
+
+  function markSessionsStale() {
+    if (!sessionsPage) return;
+    sessionsPage.stale = true;
+    renderSessionsUpdated();
+  }
+
+  function requestSessions(pages = 1) {
     if (!selectedRoom) return;
+    sessionsMoreWanted = false;
     // The request belongs to the room, not to the read that happened to be in flight when the operator
     // opened the tab: stopping or retrying a live refresh must not discard it.
-    sessionsDeferred = { room: selectedRoom };
+    sessionsDeferred = { room: selectedRoom, pages, automatic: false };
     flushSessions();
   }
 
@@ -1126,30 +1204,56 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       sessionsFlushPending = true;
       return;
     }
-    // Nothing is owed when the table still belongs to this scope and no visit asked for a fresh read.
-    if (!sessionsDeferred && sessionsPage !== null) return;
-    const room = selectedRoom;
-    const epoch = scopeEpoch;
-    const painted = await loadSessions(room, epoch);
-    if (painted) sessionsDeferred = null;
+    // Only a visit may read by itself. Every other read needs an open stream, which exists only after a live refresh
+    // has revalidated the binding and the scope; none is owed while the table still belongs to this scope.
+    if (sessionsDeferred?.automatic === false
+      || (live !== null && live.source !== null && (sessionsDeferred || sessionsPage === null))) {
+      const owed = sessionsDeferred;
+      const done = await loadSessions(selectedRoom, scopeEpoch, owed?.pages ?? sessionsPage?.pages ?? 1);
+      // A request made while this read was in flight is still owed.
+      if (done && sessionsDeferred === owed) sessionsDeferred = null;
+    }
+    if (sessionsMoreWanted) loadMoreSessions();
   }
 
-  async function loadSessions(room, epoch) {
+  // Reads the first `pages` pages and shows them together. Returns whether the request is settled: shown, or failed
+  // with the older table kept.
+  async function loadSessions(room, epoch, pages) {
     if (!selectedRoom || room !== selectedRoom || sessionsLoading) return false;
     sessionsLoading = true;
-    let painted = false;
+    const current = generation;
+    const at = new Date();
+    let done = false;
     let reported = false;
     try {
-      reported = await read(async () => {
-        const data = await request(`${roomPath(room)}/participants?limit=100`);
+      const participants = [];
+      let data;
+      let count = 0;
+      do {
+        const query = new URLSearchParams({ limit: "100" });
+        if (count) query.set("after_session", data.next_session_id);
+        data = await request(`${roomPath(room)}/participants?${query}`);
         // A harmless live-refresh restart bumps the generation; only a real scope change discards this read.
-        if (room !== selectedRoom || epoch !== scopeEpoch) return;
-        sessionsPage = data;
-        renderSessions();
-        painted = true;
-      }, generation);
+        if (room !== selectedRoom || epoch !== scopeEpoch) return false;
+        if (!Array.isArray(data.participants)) throw new Error("INVALID_RESPONSE");
+        participants.push(...data.participants);
+        count += 1;
+      } while (data.next_session_id && count < pages);
+      sessionsPage = { ...data, participants, pages: count, at, stale: false };
+      renderSessions();
+      done = true;
+    } catch (error) {
+      const superseded = current !== generation || room !== selectedRoom || epoch !== scopeEpoch;
+      if (!superseded && sessionsPage !== null && error.status !== 401 && error.status !== 403) {
+        // The older table is still useful while it says that it is old. The timer or the next event reads again.
+        markSessionsStale();
+        done = reported = true;
+      } else {
+        reported = failed(error, current);
+      }
     } finally {
       sessionsLoading = false;
+      armSessions();
       if (reported) {
         // The failure already told the operator to refresh; enqueuing its own replacement here would
         // loop on the same failing endpoint, so the next attempt needs that explicit refresh.
@@ -1159,11 +1263,16 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         flushSessions();
       }
     }
-    return painted;
+    return done;
   }
 
   async function loadMoreSessions() {
-    if (!selectedRoom || !sessionsPage?.next_session_id || sessionsLoading || sessionsLoadingMore || busy()) return;
+    sessionsMoreWanted = false;
+    if (!selectedRoom || !sessionsPage?.next_session_id || sessionsLoadingMore) return;
+    if (sessionsLoading || busy()) {
+      sessionsMoreWanted = true;
+      return;
+    }
     const room = selectedRoom;
     const epoch = scopeEpoch;
     const basePage = sessionsPage;
@@ -1185,6 +1294,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
           ...data.participants.filter((person) => !seen.has(person.session_id)),
         ],
         next_session_id: data.next_session_id,
+        pages: basePage.pages + 1,
         roles: data.roles ?? basePage.roles,
         pm: data.pm ?? basePage.pm,
       };
@@ -1216,7 +1326,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         : t("Potwierdzono: znacznik {label} zdjęty z {session}.", { label, session }),
       label: `znacznika ${label}`,
     });
-    if (result && view === "sessions") requestSessions();
+    if (result && view === "sessions") requestSessions(sessionsPage?.pages);
   }
 
   function sessionCell(person) {
@@ -1277,7 +1387,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       button.type = "button";
       button.className = "role-session";
       button.dataset.role = role;
-      button.disabled = busy() || !composerReady;
+      button.disabled = writesBusy() || !composerReady; // the same rule as syncComposer
       button.textContent = held ? t("Zdejmij") : t("Nadaj");
       button.setAttribute("aria-label", `${held ? t("Zdejmij") : t("Nadaj")} ${ROLE_LABELS[role]}`);
       button.addEventListener("click", () => setRole(person.session_id, role, !held));
@@ -1343,8 +1453,18 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     return cell;
   }
 
+  function renderSessionsUpdated() {
+    const line = el("sessions-updated");
+    const time = UPDATED_FORMAT.format(sessionsPage.at);
+    line.classList.toggle("is-stale", sessionsPage.stale);
+    line.textContent = sessionsPage.stale
+      ? t("Nie udało się odświeżyć listy. Dane są nieaktualne; ostatnia aktualizacja: {time}.", { time })
+      : t("Ostatnia aktualizacja listy: {time}.", { time });
+  }
+
   function renderSessions() {
     if (!sessionsPage) return;
+    renderSessionsUpdated();
     const query = el("sessions-filter").value.trim().toLowerCase();
     const roles = sessionsPage.roles ?? { pm: sessionsPage.pm ?? null, github_pm: null, delivery_manager: null };
     const rows = Array.isArray(sessionsPage.participants) ? sessionsPage.participants : [];
@@ -1353,6 +1473,12 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       return sessionName(a).localeCompare(sessionName(b), "pl");
     });
     const body = el("sessions-table").querySelector("tbody");
+    // The rows are rebuilt, so the open role controls and the focus inside a row are carried over.
+    const open = new Set(Array.from(body.querySelectorAll("details[open]"),
+      (details) => details.closest("tr").dataset.sessionId));
+    const focused = body.contains(document.activeElement) ? document.activeElement : null;
+    const focusedSession = focused?.closest("tr").dataset.sessionId;
+    const focusedControl = focused?.dataset.role ? `[data-role="${focused.dataset.role}"]` : "summary";
     body.replaceChildren();
     let shown = 0;
     for (const person of ordered) {
@@ -1380,7 +1506,12 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         prsCell(person),
       );
       body.append(row);
+      const controls = row.querySelector("details");
+      if (controls) controls.open = open.has(person.session_id);
     }
+    // After the last row: focus lays the table out, and a shorter table would cut the scroll position.
+    if (focusedSession)
+      body.querySelector(`tr[data-session-id="${focusedSession}"] ${focusedControl}`)?.focus({ preventScroll: true });
     if (!ordered.length) {
       const row = document.createElement("tr");
       row.className = "empty-row";
@@ -1399,7 +1530,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       : "";
     const more = el("more-sessions");
     more.hidden = !next;
-    more.disabled = sessionsLoadingMore || busy();
+    more.disabled = sessionsLoadingMore || writesBusy();
   }
 
   el("create-room").addEventListener("submit", async (event) => {
@@ -1438,6 +1569,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   // `keep` re-reads the same room without discarding its draft.
   async function room(saved = "", keep = false) {
     const current = invalidate();
+    if (selectedRoom !== el("room").value) selectThread(null);
     selectedRoom = el("room").value;
     clearRoom();
     if (!keep) clearDraft();
@@ -1456,7 +1588,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         syncComposer();
         // The composer changes the list height; keep the newest page at its true bottom.
         if (historyPageStart === null) scrollMessagesToBottom();
-        el("notice").textContent = saved || t("Migawka historii. Odczyt nie potwierdza przetworzenia wiadomości.");
+        settled(saved || t("Migawka historii. Odczyt nie potwierdza przetworzenia wiadomości."));
         if (view === "sessions") requestSessions();
         resumeLive();
       }
@@ -1480,6 +1612,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       // Never move the operator, or a draft written for that room, into another room unasked.
       selectedRoom = "";
       clearRoom();
+      selectThread(null);
       el("notice").textContent = t("Wybrany pokój nie jest już dostępny. Wybierz pokój z listy.") +
         (composerDraft() ? " Szkic został zachowany." : "");
     }
@@ -1525,6 +1658,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       owner.controller.abort();
       if (owner.loading) invalidate();
     }
+    armSessions();
     el("live-toggle").textContent = t("Włącz zdarzenia na żywo");
     el("live-status").textContent = message;
     el("live-count").textContent = "";
@@ -1545,7 +1679,9 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     // Fence old reads without aborting an outstanding, immutable mutation.
     invalidate(false);
     scopeEpoch += 1;
-    clearSnapshot();
+    // A lost connection leaves the sessions table readable but marked old; a changed scope clears it too.
+    clearSnapshot(!owner.resync);
+    queueSessions();
     if (pending) el("viewer").hidden = true;
     if (controlRequest) el("notice").textContent = t("Zmiana administracyjna niepotwierdzona; wymagany świeży odczyt.");
     el("live-indicator").dataset.live = "off";
@@ -1601,7 +1737,12 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         el("live-count").textContent = t("Odebrane zdarzenia: {received} · kursor: {cursor}", {
           received: owner.received, cursor: owner.cursor,
         });
-        if (data.room_id === selectedRoom) { owner.dirty = true; scheduleLive(owner); }
+        if (data.room_id === selectedRoom) {
+          // Receipt, state and thread events change nothing that the sessions table shows.
+          if (kind === "message" || kind === "control") queueSessions();
+          owner.dirty = true;
+          scheduleLive(owner);
+        }
       } catch {
         disconnectLive(owner);
         stopLive(t("Niepoprawna ramka zdarzeń. Odśwież widok ręcznie."));
@@ -1683,6 +1824,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     };
     el("live-toggle").textContent = t("Wyłącz zdarzenia na żywo");
     el("live-status").textContent = t("Sprawdzanie powiązania i zakresu…");
+    queueSessions();
     scheduleLive(live, 0);
     return true;
   }
@@ -1795,6 +1937,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   });
   el("tab-chat").addEventListener("click", () => showView("chat"));
   el("tab-sessions").addEventListener("click", () => showView("sessions"));
+  // A hidden page stops the timer; a page that becomes visible again catches up at once.
+  document.addEventListener("visibilitychange", () => { armSessions(); refreshSessions(); });
   el("sessions-filter").addEventListener("input", renderSessions);
   el("more-sessions").addEventListener("click", loadMoreSessions);
   el("thread-filter").addEventListener("submit", (event) => {
@@ -1840,7 +1984,10 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       pending = null;
       clearDraft();
       // The message is committed: report it before the read-back, which can only add to that report.
-      const saved = t("Zapisano {id}. To nie jest potwierdzenie wybudzenia ani ACK.", { id: data.id });
+      const elsewhere = selectedThread !== null ? data.thread_id !== selectedThread
+        : selectedRef !== null && data.thread_ref_key !== selectedRef;
+      const saved = t("Zapisano {id}. To nie jest potwierdzenie wybudzenia ani ACK.", { id: data.id }) +
+        (elsewhere ? ` ${t("Wiadomość jest poza wybranym wątkiem; filtr pozostał bez zmian.")}` : "");
       el("notice").textContent = saved;
       await room(saved);
       scrollMessagesToBottom();

@@ -158,8 +158,8 @@ or a stop. Only the idle-wake waiter exits 2.
 | `SessionEnd` | `session-end` | Ends the instance, stops the worker and removes the socket. |
 
 - **Join.** The receiver starts one worker with the Claude Code `session_id` as
-  the native session id and a fresh boot id. A later join (a rejoin) gets a new
-  boot id; the next turn output announces the new binding and the old
+  the native session id and a fresh boot id. A rejoin after a joined instance was
+  lost gets a new boot id; the next turn output announces the new binding and the old
   `instance_file` is no longer valid. The binding text is capped at 4,096 bytes.
   Before the first join the receiver renders the longest binding this config
   could get (UUIDs, `<boot id>.json` in the state directory, a host name of 63
@@ -262,10 +262,19 @@ or a stop. Only the idle-wake waiter exits 2.
   core's brief-outage answer: the worker and the binding stay, no rejoin budget
   is spent and the next heartbeat or poll is the retry. A `refused`
   `STALE_INSTANCE` still rejoins.
+  A join that failed with one of these codes, except `STALE_INSTANCE`, is
+  repeated with the same boot id and binding file, after its worker has exited.
+  If the lost join did register, the retry adopts that instance while its lease
+  lasts, and sends a heartbeat at once. The next join uses a new boot id after a
+  confirmed join, after any other refusal and when the binding file is gone. A
+  session end drops the boot id.
 - **Fail closed.** Every other refusal, an exhausted rejoin budget, a malformed
   frame and a worker exit latch chat off for that session. The receiver stays
   up and answers every hook with a refusal; the first output after the latch
   shows one `systemMessage`. The Claude Code session itself is unchanged.
+  The receiver removes the binding file of a boot id that it does not use again
+  once the worker has exited, also when the worker was killed. A killed worker
+  cannot end its instance, so the server's row ends with its 90-second lease.
 - **End.** The receiver closes its listener first, then closes the worker's
   standard input, which makes the worker end its instance, then exits. The
   hook only sends the request: Claude Code gives `SessionEnd` a 1.5 second
