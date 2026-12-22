@@ -75,6 +75,8 @@ def no_listener(monkeypatch):
         {"port": "8443"},
         {"port": True},
         {"enabled": "yes"},
+        {"max_live_instances_per_principal": 0},
+        {"max_live_instances_per_principal": 257},
         {"bind_host": ""},
         {"public_origin": "http://chat.example.test"},
         {"public_origin": "https://chat.example.test/path"},
@@ -174,7 +176,7 @@ def test_serve_enabled_starts_one_uvicorn_listener_with_the_pinned_options(workd
     environ = write_dsn(workdir, SECRET_DSN)
     config = write_config(
         workdir, enabled=True, delivery_enabled=True, bind_host="127.0.0.2", port=9443,
-        public_origin="https://chat.example.test",
+        public_origin="https://chat.example.test", max_live_instances_per_principal=256,
     )
     code, out, err = run(["serve", "--config", config], environ=environ)
     assert (code, out, err) == (0, "", "")
@@ -182,7 +184,10 @@ def test_serve_enabled_starts_one_uvicorn_listener_with_the_pinned_options(workd
     assert created == [
         (
             SECRET_DSN,
-            {"enabled": True, "public_origin": "https://chat.example.test", "delivery_enabled": True},
+            {
+                "enabled": True, "public_origin": "https://chat.example.test", "delivery_enabled": True,
+                "max_live_instances_per_principal": 256,
+            },
         )
     ]
     assert len(no_listener) == 1

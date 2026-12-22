@@ -89,6 +89,18 @@ The service MUST report an instance as online only while it has not ended and it
 - **WHEN** an instance heartbeats after its lease lapsed or after it ended
 - **THEN** the service refuses with `STALE_INSTANCE`
 
+### Requirement: The live instances of a principal are limited by configuration
+The service MUST refuse with `INSTANCE_LIMIT` (HTTP 429) a registration that would give a principal more live instances than `max_live_instances_per_principal`. The default MUST be 32. `serve` MUST refuse to start with `CONFIG_INVALID` when the value is not an integer from 1 to 256.
+
+#### Scenario: Limit reached
+- **WHEN** the limit is 2, a principal has two live instances and a third session registers
+- **THEN** the service refuses with `INSTANCE_LIMIT` and stores nothing
+- **AND** a registration succeeds again after one instance ends or its lease lapses
+
+#### Scenario: Limit outside the range
+- **WHEN** the configuration sets the limit to 0 or 257
+- **THEN** `serve` reports `CONFIG_INVALID` and starts no listener
+
 ### Requirement: Titles are presentation metadata
 The service MUST accept a session title only from its owning live instance, on a heartbeat or as a title declaration. The last accepted title MUST win. A title declaration MUST NOT change the instance's heartbeat time, native state, stop or Plan Mode. A heartbeat that omits the title MUST keep the stored one, and `null` MUST clear it in both forms. A title with leading or trailing whitespace MUST be refused, not trimmed. A title MUST be non-empty, single-line, at most 128 characters and 512 UTF-8 bytes, without control or bidirectional control characters, and MUST NOT affect identity, selectors, authorization, receipts or delivery.
 
@@ -602,7 +614,11 @@ A delivery claim MUST authorize every room of its batch in one batched grant and
 - **AND** each appends one receipt event per message in exact message order with contiguous clock positions
 
 ### Requirement: Handled refusals are logged with fixed fields only
-The service MUST log a handled refusal with only its code, route, status and exception class. A refusal that follows the start of an event stream MUST also carry a `phase=stream` marker, and its status is the 200 already sent.
+The service MUST log a handled refusal with only its code, route, status and exception class. A refusal that follows the start of an event stream MUST also carry a `phase=stream` marker, and its status is the 200 already sent. An `INSTANCE_LIMIT` refusal MUST also carry the principal id and the limit, and no other request content.
+
+#### Scenario: Live-instance refusal names the principal
+- **WHEN** a registration is refused with `INSTANCE_LIMIT`
+- **THEN** one log line holds the code, route, status and exception class, followed by `principal=<id>` and `limit=<n>`
 
 #### Scenario: Refusal logged with fixed fields
 - **WHEN** PostgreSQL cannot serve a bounded operation

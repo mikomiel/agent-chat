@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from . import retention
 from .api import create_app
-from .models import ChatError
+from .models import MAX_LIVE_INSTANCES_PER_PRINCIPAL, ChatError
 from .protocol import token_digest, validate_origin
 from .storage import connect, migrate, review_digest, review_lines
 
@@ -152,6 +152,7 @@ class Config(BaseModel):
     public_origin: str | None = None
     enabled: bool = False
     delivery_enabled: bool = False
+    max_live_instances_per_principal: int = Field(default=MAX_LIVE_INSTANCES_PER_PRINCIPAL, ge=1, le=256)
     dsn_credential: str = Field(default="agent-chat-dsn", max_length=255, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
     @field_validator("public_origin")
@@ -276,7 +277,13 @@ def _serve(config: Config, environ: Mapping[str, str], stderr: TextIO) -> int:
         return 0
     dsn = read_dsn(config, environ)
     # No database connection here: create_app connects per request, so liveness survives a database outage.
-    app = create_app(dsn, enabled=True, public_origin=config.public_origin, delivery_enabled=config.delivery_enabled)
+    app = create_app(
+        dsn,
+        enabled=True,
+        public_origin=config.public_origin,
+        delivery_enabled=config.delivery_enabled,
+        max_live_instances_per_principal=config.max_live_instances_per_principal,
+    )
     # proxy_headers=False is deliberate. Origin and CSRF checks compare against the configured public_origin
     # (RequestBoundary) and the login limit is global (browser.login, table agent_chat.login_guard), so no client
     # IP or forwarded header is trusted.
