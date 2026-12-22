@@ -9,7 +9,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import github_pr_automation as automation
 import pr_policy as policy
-import pytest
 
 HEAD = "b" * 40
 OTHER = "c" * 40
