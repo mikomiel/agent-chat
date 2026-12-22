@@ -35,7 +35,8 @@ contain no message bodies, identities, tokens, headers or query values.
   failed/deferred batches whose retry delay is over. It is not a promise that
   every item is currently offerable under a session's wake budget or blocked
   state. It also counts messages for offline sessions, so a level above 0 is
-  normal.
+  normal. A message in a thread that is closed by its reply limit or by the loop
+  detector is in neither this gauge nor the next one.
 - `agent_chat_delivery_oldest_pending_seconds` — age of the oldest delivery
   that waits for a session with a live instance that is not muted; 0 when there
   is none. It includes a batch in its retry delay. A session that comes back
@@ -70,9 +71,9 @@ backlog, Traefik access logs and the Agent Chat journal.
 
 The alerts on uncertain deliveries, pool timeouts and HTTP errors fire on an
 increase and clear by themselves when the window (1 hour or 15 minutes) has
-passed without another one. An error series does not exist before its first
-error, so those two alerts also fire on a new series. They can miss an error
-that repeats just after a server restart.
+passed without another one. The server exports the series of the two alerted
+error codes from its start, with the value 0. The series of any other code
+starts at its first error, which an `increase()` in the dashboard does not show.
 
 `AgentChatDeliveryBacklog` fires on age, not on the size of the backlog. Remove
 it when the server runs with delivery disabled: nothing is handed over then.

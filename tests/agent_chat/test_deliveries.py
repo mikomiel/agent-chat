@@ -14,7 +14,7 @@ from psycopg.pq import TransactionStatus
 
 from agent_chat import auth, deliveries, events, models, sessions, storage
 from agent_chat.deliveries import expire_undelivered
-from agent_chat.models import DELIVERY_MAX_AGE_SECONDS, LEASE_SECONDS
+from agent_chat.models import DELIVERY_MAX_AGE_SECONDS, DIRECT_REPLY_LIMIT, LEASE_SECONDS
 from agent_chat.retention import prune
 from agent_chat.storage import connect
 from tests.agent_chat.conftest import seed_actor
@@ -142,6 +142,11 @@ def test_oldest_pending_age_covers_a_retry_delay_but_not_an_absent_or_muted_sess
         db.execute("UPDATE agent_chat.sessions SET muted = true")
         assert age() == 0
         db.execute("UPDATE agent_chat.sessions SET muted = false")
+        # A claim refuses a message in a closed thread, so neither gauge counts it.
+        db.execute("UPDATE agent_chat.threads SET agent_replies = %s", (DIRECT_REPLY_LIMIT,))
+        assert (gauge(process_api), age()) == (0, 0)
+        db.execute("UPDATE agent_chat.threads SET agent_replies = 0")
+        assert 7200 <= age() < 7260
         db.execute("UPDATE agent_chat.instances SET heartbeat_at = clock_timestamp() - interval '91 seconds'")
         assert age() == 0
         assert gauge(process_api) == 1

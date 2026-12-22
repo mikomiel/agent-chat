@@ -32,13 +32,14 @@ from .models import (
 )
 from .storage import deadline_spent
 
-# The one judgement of a thread's consultation limit, for publication, pending and claim. `direct` is the thread's
-# class (008_direct_threads.sql), counting the sessions `joining` would add; a thread that existed before the
-# migration is never direct, because its participants are not known to be complete. `open` holds while its agent
-# replies are below the class's limit and the loop detector has not tripped. Both read the thread row alone, never
-# its messages. Every stamp is a counted reply and the detector needs LOOP_REPLIES of them, more than REPLY_LIMIT,
-# so a thread that is not direct is closed by its counter first and only a direct thread can trip. Joins on `t`.
-_CONSULTATION = """
+# The one judgement of a thread's consultation limit, for publication, pending, claim and the delivery gauges.
+# `direct` is the thread's class (008_direct_threads.sql), counting the sessions `joining` would add; a thread
+# that existed before the migration is never direct, because its participants are not known to be complete.
+# `open` holds while its agent replies are below the class's limit and the loop detector has not tripped. Both
+# read the thread row alone, never its messages. Every stamp is a counted reply and the detector needs
+# LOOP_REPLIES of them, more than REPLY_LIMIT, so a thread that is not direct is closed by its counter first and
+# only a direct thread can trip. Joins on `t`.
+CONSULTATION = """
     CROSS JOIN LATERAL (
         SELECT agent_chat.thread_direct(t.participants_complete, t.participants, %(joining)s::uuid[]) AS direct
     ) thread_class
@@ -49,7 +50,7 @@ _CONSULTATION = """
 """
 
 
-def _consultation_params(joining: Iterable[UUID] = ()) -> dict[str, Any]:
+def consultation_params(joining: Iterable[UUID] = ()) -> dict[str, Any]:
     return {
         "joining": list(joining),
         "reply_limit": REPLY_LIMIT,
@@ -82,9 +83,9 @@ def consultations(
     """`direct` and `open` per thread; reads only, so the caller's locks and the event clock keep it current."""
     rows = db.execute(
         "SELECT t.id, thread_class.direct, consultation.open FROM agent_chat.threads t"
-        + _CONSULTATION
+        + CONSULTATION
         + "WHERE t.id = ANY(%(threads)s::uuid[])",
-        {**_consultation_params(joining), "threads": list(threads)},
+        {**consultation_params(joining), "threads": list(threads)},
     ).fetchall()
     return {row["id"]: row for row in rows}
 
@@ -150,7 +151,7 @@ def pending(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
                 JOIN agent_chat.principal_rooms grant_row ON grant_row.room_id = m.room_id
                                                          AND grant_row.principal_id = %(principal)s
             """
-            + _CONSULTATION
+            + CONSULTATION
             + """
                 WHERE r.session_id = %(session)s AND m.kind IN ('question', 'consultation', 'reply')
                   AND m.body IS NOT NULL AND m.expires_at > clock_timestamp() AND consultation.open
@@ -180,7 +181,7 @@ def pending(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
             )) ORDER BY eligible.position LIMIT 16
             """,
             {
-                **_consultation_params(),
+                **consultation_params(),
                 **retry_params(),
                 "principal": actor.principal_id,
                 "session": actor.session_id,

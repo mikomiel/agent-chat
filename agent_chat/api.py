@@ -22,6 +22,7 @@ from psycopg import Error as DatabaseError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.responses import StreamingResponse
+from starlette.routing import Route
 
 from . import browser, deliveries, feed, receipts, roles, sessions, state, threads
 from . import events as event_store
@@ -697,7 +698,12 @@ def create_app(
                   SELECT r.message_id, r.session_id, r.delivery_batch_id, r.stored_at
                     FROM agent_chat.recipients r
                     JOIN agent_chat.messages m ON m.id = r.message_id
+                    JOIN agent_chat.threads t ON t.id = m.thread_id
+            """
+            + deliveries.CONSULTATION
+            + """
                    WHERE m.kind IN ('question', 'consultation', 'reply')
+                     AND consultation.open
                      AND m.body IS NOT NULL
                      AND m.expires_at > clock_timestamp()
                      AND r.handed_at IS NULL
@@ -733,7 +739,12 @@ def create_app(
                   FROM eligible e LEFT JOIN retry ON retry.id = e.delivery_batch_id
                  WHERE e.delivery_batch_id IS NULL OR retry.id IS NOT NULL) AS backlog
             """,
-            {**deliveries.retry_params(), "lease": LEASE_SECONDS, "max_age": DELIVERY_MAX_AGE_SECONDS},
+            {
+                **deliveries.consultation_params(),
+                **deliveries.retry_params(),
+                "lease": LEASE_SECONDS,
+                "max_age": DELIVERY_MAX_AGE_SECONDS,
+            },
         ).fetchone()
 
     @app.get("/metrics")
@@ -760,5 +771,16 @@ def create_app(
             scrape.gauge("agent_chat_delivery_oldest_pending_seconds", counts["oldest_pending"])
             scrape.gauge("agent_chat_delivery_uncertain", counts["uncertain"])
         return Response(metrics.render() + scrape.render(), media_type="text/plain; version=0.0.4")
+
+    # The two errors that an alert watches exist from the start: increase() cannot see the error that creates a series.
+    for route in sorted({UNMATCHED, *(route.path for route in app.routes if isinstance(route, Route))}):
+        metrics.inc(
+            "agent_chat_http_errors_total", {"route": route, "status": "500", "code": "INTERNAL_ERROR"}, value=0
+        )
+    metrics.inc(
+        "agent_chat_http_errors_total",
+        {"route": "/v1/sessions", "status": str(HTTP_ERROR_STATUS["INSTANCE_LIMIT"]), "code": "INSTANCE_LIMIT"},
+        value=0,
+    )
 
     return app

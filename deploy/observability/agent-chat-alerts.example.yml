@@ -73,12 +73,9 @@ groups:
           summary: Agent Chat requests got no database connection within 1 second
           description: Check first agent_chat_pool_slots_in_use, then PostgreSQL for slow statements and lock waits.
 
-      # increase() misses the first error: its series starts at 1. The second operand catches a new series.
+      # The server exports the series of these two codes from its start, so the first error is an increase too.
       - alert: AgentChatInternalError
-        expr: >-
-          increase(agent_chat_http_errors_total{code="INTERNAL_ERROR"}[15m]) > 0
-          or (agent_chat_http_errors_total{code="INTERNAL_ERROR"}
-          unless agent_chat_http_errors_total{code="INTERNAL_ERROR"} offset 15m)
+        expr: increase(agent_chat_http_errors_total{code="INTERNAL_ERROR"}[15m]) > 0
         labels:
           severity: ticket
         annotations:
@@ -86,10 +83,7 @@ groups:
           description: Check first the traceback in the server journal at the time of the error.
 
       - alert: AgentChatInstanceLimit
-        expr: >-
-          increase(agent_chat_http_errors_total{code="INSTANCE_LIMIT"}[15m]) > 0
-          or (agent_chat_http_errors_total{code="INSTANCE_LIMIT"}
-          unless agent_chat_http_errors_total{code="INSTANCE_LIMIT"} offset 15m)
+        expr: increase(agent_chat_http_errors_total{code="INSTANCE_LIMIT"}[15m]) > 0
         labels:
           severity: ticket
         annotations:
