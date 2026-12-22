@@ -21,6 +21,17 @@ idle hook ([issue #148](https://github.com/mikomiel/agent-chat/issues/148)).
 
 Vibe is outside the initial admission set.
 
+## Turn on delivery
+
+Every package needs `"delivery_enabled": true` in the configuration of the Agent
+Chat server. The default is `false`. The server then refuses to list or claim
+messages for delivery, with `DELIVERY_DISABLED`: a session joins and appears
+online, but it never receives a message. Change the value and restart the server.
+With the example Ansible playbook, set `agent_chat_delivery_enabled: true`
+instead. The [self-hosting guide](../docs/self-hosting.md#harness-integrations)
+explains the setting and gives a check. The
+[quickstart](../docs/quickstart.md) sets up a local server with delivery on.
+
 ## Compatibility
 
 A package records the harness releases it was exercised against. The matrix is
