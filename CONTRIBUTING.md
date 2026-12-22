@@ -97,11 +97,23 @@ status published from the default branch, and a complete policy evaluation.
 
 - The reviewer is the configured GitHub App. A comment is not an approval; an
   approval is valid only for the head it names.
-- `scripts/pr_policy.py` is the single owner of the merge policy. It admits
-  ordinary changes under `agent_chat/**`, root `README.md`/`CHANGELOG.md` and
-  the named OpenSpec documents. Everything else — workflows, scripts, tests,
-  dependency manifests, the licence, agent instructions and every unknown path
-  — needs a human merge.
+- `scripts/pr_policy.py` is the single owner of the merge policy. By the
+  maintainer decision of 2026-12-22 it admits these ordinary paths:
+  - `agent_chat/**` and root `README.md` and `CHANGELOG.md`;
+  - `tests/agent_chat/**/test_*.py`;
+  - `docs/**/*.md` and `docs/openapi.json`;
+  - `integrations/README.md`, the `.js` and `.mjs` files directly in
+    `integrations/shared/`, and, for each existing package, its `README.md` and
+    the `.js` files directly in `lib/`, `test/` and its `extensions/` or
+    `plugin/` directory;
+  - `openspec/specs/**/spec.md` and the named OpenSpec change documents.
+- Everything else needs a human merge: workflows, scripts, `deploy/`, the test
+  helpers (`conftest.py`, `http_server_fixture.py`, `postgres_binaries.py`), the
+  files directly under `tests/`, dependency manifests, each integration's
+  `package.json`, `scripts/`, `hooks/` and plugin manifest, the shared vectors,
+  the licence, agent instructions, new dotfiles and every unknown path. A rename
+  needs both names to be ordinary. Do not narrow that boundary to unblock a pull
+  request.
 - The merge automation re-reads the current base and head, required checks,
   the review decision and the immutable file comparison before a head-pinned
   squash merge. A timeout or unreadable result is not permission to repeat the
