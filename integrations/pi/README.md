@@ -228,7 +228,9 @@ fits on `cli` fits on every route.
   `test/lease.test.js`) after the join or heartbeat that the worker answered without
   `refused`, counted from the moment the request was sent, on a monotonic clock and on the
   wall clock: the core counts on wall time and a monotonic clock stops while the host is
-  suspended, so the lease is over when either one has counted the 90 seconds. A lapse
+  suspended, so the lease is over when either one has counted the 90 seconds. A join that
+  repeats a boot id (see Rejoin) is counted from its own request too. The core does not renew
+  the lease of an instance that such a join adopts; the heartbeat sent right after it does. A lapse
   holds until a heartbeat is answered without `refused`: a wall clock that is set back
   afterwards does not bring the state text back first. When the
   monotonic deadline passes, a timer on it (not the poll) sets the footer to
@@ -316,10 +318,17 @@ fits on `cli` fits on every route.
   only that one: an exit does not show that the server accepted the old worker's `end`.
   If `end` failed, the worker exits and leaves its instance to the lease, which stays live
   until it expires, and the next join can still meet `BINDING_CONFLICT`. The rejoin path
-  retries that after a back-off like any other. The worker's own stop bounds the wait: it
+  retries that after a back-off like any other.
+  A join that failed with one of these codes, except `STALE_INSTANCE`, is
+  repeated with the same boot id and binding file, after its worker has exited.
+  If the lost join did register, the retry adopts that instance while its lease
+  lasts, and sends a heartbeat at once. The next join uses a new boot id after a
+  confirmed join, after any other refusal and when the binding file is gone.
+  Shutdown and the off latch drop the boot id. The worker's own stop bounds the wait: it
   kills a process that does not exit, 5 seconds after the stop. A child that still reports
   no exit holds the rejoin no longer: the wait ends after 6 seconds at the latest, and a
-  join that then meets the old instance is retried the same way.
+  join that then meets the old instance is retried the same way. That join uses a new
+  boot id, because the old process may still use the old one.
   The wait has one timer, unreferenced and cleared when the close comes first. After the
   wait the rejoin checks again that the runtime was not shut down and that chat was not
   turned off. The wait, the start and the join are one flight: a call that comes while one
@@ -335,6 +344,9 @@ fits on `cli` fits on every route.
   frame and a worker exit latch chat off for the process. The native session,
   CI and any submitted work are unchanged. The footer then says `no live instance`.
   `/agent-chat-off` is the operator switch.
+  The extension removes the binding file of a boot id that it does not use again
+  once the worker has exited, also when the worker was killed. A killed worker
+  cannot end its instance, so the server's row ends with its 90-second lease.
 - **Stop.** A session start, an abort and a non-interactive input source clear
   delivery eligibility; only interactive local input restores it. The footer
   shows whether chat is ready, busy, stopped, planning, paused, reconnecting or has no
