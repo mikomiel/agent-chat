@@ -24,7 +24,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: mikomiel/merge-guard/actions/release-verify@53f11bb390559eb9a5f15e1ee0a377b5d0d3eeca  # v0.5.0-rc
+      - uses: mikomiel/merge-guard/actions/release-verify@acdee721d704342a4c361d3cbd670b3d141b87b2  # v0.5.0
 
   python:
     needs: verify
@@ -33,7 +33,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: mikomiel/merge-guard/actions/release-python@53f11bb390559eb9a5f15e1ee0a377b5d0d3eeca  # v0.5.0-rc
+      - uses: mikomiel/merge-guard/actions/release-python@acdee721d704342a4c361d3cbd670b3d141b87b2  # v0.5.0
         with:
           command: agent-chat --help
 
@@ -83,7 +83,7 @@ jobs:
       id-token: write      # sign the provenance attestation
       attestations: write  # publish it to the repository
     steps:
-      - uses: mikomiel/merge-guard/actions/release-image@53f11bb390559eb9a5f15e1ee0a377b5d0d3eeca  # v0.5.0-rc
+      - uses: mikomiel/merge-guard/actions/release-image@acdee721d704342a4c361d3cbd670b3d141b87b2  # v0.5.0
         with:
           image: ${{ matrix.image }}
           target: ${{ matrix.target }}
@@ -116,6 +116,6 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: mikomiel/merge-guard/actions/release-finalize@53f11bb390559eb9a5f15e1ee0a377b5d0d3eeca  # v0.5.0-rc
+      - uses: mikomiel/merge-guard/actions/release-finalize@acdee721d704342a4c361d3cbd670b3d141b87b2  # v0.5.0
         with:
           pypi-project: sessionyard
