@@ -348,6 +348,10 @@ class Adapter:
         try:
             pending = self.operations.pending(self.joined, sizing=True, deadline=self._request_deadline())
         except ChatError as error:
+            if error.code in _DELIVERY_REFUSALS:
+                # DELIVERY_DISABLED: the server hands nothing over, but the session still sends and reads.
+                self._next_poll = now + self.config.poll_seconds
+                return
             self._failed_operation(error.code, now)
             return
         candidates = pending.get("messages") if isinstance(pending, dict) else None

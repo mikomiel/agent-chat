@@ -5,7 +5,10 @@ Wants=network-online.target
 Requires=agent-chat-migrate.service
 
 [Container]
-Image=localhost/agent-chat-server:local
+# The version of this release. Use one version in all units.
+# x-release-please-start-version
+Image=ghcr.io/mikomiel/agent-chat:0.10.0
+# x-release-please-end
 ContainerName=agent-chat
 Exec=serve --config /etc/agent-chat/config.json
 Environment=CREDENTIALS_DIRECTORY=/run/secrets
