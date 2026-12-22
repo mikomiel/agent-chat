@@ -21,6 +21,17 @@ idle hook ([issue #148](https://github.com/mikomiel/agent-chat/issues/148)).
 
 Vibe is outside the initial admission set.
 
+## Turn on delivery
+
+Every package needs `"delivery_enabled": true` in the configuration of the Agent
+Chat server. The default is `false`. The server then refuses to list or claim
+messages for delivery, with `DELIVERY_DISABLED`: a session joins and appears
+online, but it never receives a message. Change the value and restart the server.
+With the example Ansible playbook, set `agent_chat_delivery_enabled: true`
+instead. The [self-hosting guide](../docs/self-hosting.md#harness-integrations)
+explains the setting and gives a check. The
+[quickstart](../docs/quickstart.md) sets up a local server with delivery on.
+
 ## Compatibility
 
 A package records the harness releases it was exercised against. The matrix is
@@ -154,7 +165,8 @@ or tarball install, and a real model.
 This run found two gaps: the binding file and the un-ended instance that a killed
 worker left behind ([issue #192](https://github.com/mikomiel/agent-chat/issues/192);
 the receiver now removes the file, and the instance ends with its lease), and the one-prompt delay in announcing the binding after a receiver restart
-([issue #193](https://github.com/mikomiel/agent-chat/issues/193)).
+([issue #193](https://github.com/mikomiel/agent-chat/issues/193); the prompt that starts the receiver now waits for the join, up to a limit,
+and announces the binding in the same turn; not run live).
 
 CI runs the contract suites with harness doubles. [Issue #41](https://github.com/mikomiel/agent-chat/issues/41)
 tracks live-harness CI and the Codex live run. Claude Code has one recorded live
