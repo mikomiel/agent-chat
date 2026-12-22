@@ -235,16 +235,37 @@ def test_slow_join_replay_heartbeats_before_polling(tmp_path, monkeypatch, now):
 def test_a_long_join_episode_keeps_the_pending_record_live_for_the_sweep(tmp_path):
     adapter, operations, record = _pending_join(tmp_path, "TRANSPORT_UNAVAILABLE")
     operations.join_errors = ["REQUEST_UNCERTAIN"]
-    age = instance_file.SWEEP_STALE_SECONDS + 60
+    age = instance_file.SWEEP_STALE_SECONDS // 2 - 60
     old = time.time() - age
     os.utime(record, (old, old))
 
     retry = adapter.tick(age)
     assert retry == age + 5
+    assert record.stat().st_mtime > time.time() - 60
     instance_file.sweep_stale(tmp_path, uuid4())
     assert record.exists()
     adapter.tick(retry)
     assert Path(adapter.binding()["instance_file"]) == record
+
+
+def test_a_retry_drops_a_pending_record_that_a_paused_sweep_is_about_to_remove(tmp_path, monkeypatch):
+    adapter, operations, record = _pending_join(tmp_path, "TRANSPORT_UNAVAILABLE")
+    old = time.time() - instance_file.SWEEP_STALE_SECONDS - 60
+    os.utime(record, (old, old))
+    held = []
+    with monkeypatch.context() as patch:  # the sweep read the old time and stops before its unlink
+        patch.setattr(os, "unlink", lambda name, *, dir_fd: held.append(name))
+        instance_file.sweep_stale(tmp_path, uuid4())
+    assert held == [record.name]
+
+    retry = adapter.tick(2.5)
+    record.unlink()  # the sweep goes on
+    if adapter.joined is None:
+        assert adapter.failed is None and retry == pytest.approx(7.5)
+        adapter.tick(retry)
+    assert adapter.available
+    assert adapter.joined.binding.boot_id != UUID(record.stem)
+    assert Path(adapter.binding()["instance_file"]).exists()
 
 
 @pytest.mark.parametrize("reason", ["missing", "stale"])

@@ -1,6 +1,7 @@
 """Adapter lifecycle against real HTTP/PostgreSQL, including lost commit receipts."""
 
 import json
+import os
 import socket
 import struct
 import subprocess
@@ -16,8 +17,8 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from agent_chat import instance_client, instance_worker
-from agent_chat.instance_file import InstanceSecret, read_instance
+from agent_chat import instance_client, instance_file, instance_worker
+from agent_chat.instance_file import InstanceSecret, prepare_instance, read_instance
 from agent_chat.models import ChatError, DeliveryClaim, DeliveryResult, Heartbeat, ReceiptDelivery
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -231,6 +232,23 @@ def peer(process_api, credentials, tmp_path):
         server.server_close()
         thread.join(timeout=3)
         assert not thread.is_alive(), "registration fault boundary survived teardown"
+
+
+@pytest.mark.parametrize("resolve", [False, True])
+def test_a_join_refuses_a_stale_record_before_any_lookup_or_request(monkeypatch, tmp_path, resolve):
+    boot = uuid4()
+    prepare_instance(tmp_path, "native", boot, server_origin="https://chat.test")
+    old = time.time() - instance_file.SWEEP_STALE_SECONDS - 60
+    os.utime(tmp_path / f"{boot}.json", (old, old))
+    sent = []
+    monkeypatch.setattr(instance_client, "resolve_origin", lambda *_args, **_kwargs: sent.append("lookup") or ())
+    monkeypatch.setattr(instance_client.Client, "request", lambda *_args, **_kwargs: sent.append("request"))
+    with pytest.raises(ChatError, match="^STALE_INSTANCE$"):
+        instance_client.join_instance(
+            tmp_path, "native", boot, server_origin="https://chat.test", host_token="a" * 64, harness="pi",
+            enabled=True, resolve_by=time.monotonic() + 60 if resolve else None,
+        )
+    assert sent == []
 
 
 @pytest.mark.parametrize("enabled", [{}, {"enabled": False}, {"enabled": 1}])
