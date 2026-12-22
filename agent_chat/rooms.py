@@ -13,14 +13,15 @@ from .models import LEASE_SECONDS, Actor, ChatError, RoomCreation, pr_ref_parts
 
 
 def visible(db: Connection[dict[str, Any]], actor: Actor, *, read: bool = False) -> list[dict[str, Any]]:
-    """Granted rooms, narrowed to joined rooms for an instance. Viewer reads must opt in."""
+    """Granted rooms, narrowed to joined rooms for an instance: the default room first, then by slug. Viewer reads
+    must opt in."""
     with db.transaction():
         access = lock_actor(db, actor, allow_closed=True, read=read)
         granted = db.execute(
             """
             SELECT r.id, r.slug, r.label FROM agent_chat.rooms r
             JOIN agent_chat.principal_rooms pr ON pr.room_id = r.id
-            WHERE pr.principal_id = %s ORDER BY r.slug FOR SHARE OF r, pr
+            WHERE pr.principal_id = %s ORDER BY r.slug <> 'homelab', r.slug FOR SHARE OF r, pr
         """,
             (actor.principal_id,),
         ).fetchall()
