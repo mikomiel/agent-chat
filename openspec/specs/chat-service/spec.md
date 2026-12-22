@@ -544,7 +544,7 @@ The service MUST answer every refusal made before a response starts with `{"erro
 - **THEN** the HTTP status is 503
 
 ### Requirement: A claim records no attempt after its deadline
-The service MUST take one deadline per delivery claim when the request reaches its route, before connecting: the configured lock limit (3 s, the client's socket step) less 0.75 s for the commit, response and transit, read without a query. A claim whose admission ends past it MUST be refused with 503 `DATABASE_UNAVAILABLE` and MUST NOT record its attempt; reconciliation and expiry done before the admission still commit. A delivery result is not bounded by it.
+The service MUST take one deadline per delivery claim when the request reaches its route, before it waits for a pooled connection or connects: the configured lock limit (3 s, the client's socket step) less 0.75 s for the commit, response and transit, read without a query. A claim whose admission ends past it MUST be refused with 503 `DATABASE_UNAVAILABLE` and MUST NOT record its attempt; reconciliation and expiry done before the admission still commit. A delivery result is not bounded by it.
 
 #### Scenario: Lock released after the deadline
 - **WHEN** another transaction holds a lock that a claim waits on until after the claim's deadline
@@ -609,11 +609,16 @@ The service MUST log a handled refusal with only its code, route, status and exc
 - **THEN** the log line holds the code, route, status 200 and exception class, followed by the marker `phase=stream`
 
 ### Requirement: Health and readiness are distinct
-The service MUST answer `/healthz` without database access, and MUST answer `/readyz` ready only when the database is reachable, holds the `event_clock` singleton row and records in `schema_migrations` exactly migration versions 1 through the number of shipped migrations. `/readyz` does not compare digests and does not check other tables. Both routes MUST be unauthenticated and MUST NOT return stored content.
+The service MUST answer `/healthz` without database access and without waiting for other requests, and MUST answer `/readyz` ready only when the database is reachable, holds the `event_clock` singleton row and records in `schema_migrations` exactly migration versions 1 through the number of shipped migrations. `/readyz` does not compare digests and does not check other tables. Both routes MUST be unauthenticated and MUST NOT return stored content.
 
 #### Scenario: Database down
 - **WHEN** PostgreSQL cannot serve a bounded operation
 - **THEN** `/readyz` answers 503 `DATABASE_UNAVAILABLE` and `/healthz` still answers `ok`
+
+#### Scenario: Every pooled connection is busy
+- **WHEN** more requests than the connection pool holds need the database at once
+- **THEN** the excess requests wait up to 1 s for a connection, and a request that gets none answers 503 `DATABASE_UNAVAILABLE`
+- **AND** the waiting requests delay neither `/healthz` nor the requests that hold a connection
 
 #### Scenario: Schema mismatch
 - **WHEN** the recorded migration versions are not exactly 1 through the number of shipped migrations

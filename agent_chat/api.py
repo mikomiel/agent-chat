@@ -5,9 +5,10 @@ import asyncio
 import json
 import logging
 import secrets
+import threading
 import time
 import weakref
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from http import HTTPStatus
 from importlib.resources import files
@@ -102,7 +103,13 @@ def create_app(
             raise ValueError("public_origin must be a canonical HTTPS origin") from None
     metrics = Metrics()
     metrics.gauge("agent_chat_sse_connections_active", 0)
-    pool = ConnectionPool(lambda: connect(dsn), max_size=pool_max_size, acquire_timeout=pool_acquire_timeout)
+    metrics.inc("agent_chat_pool_acquire_timeouts_total", value=0)
+    pool = ConnectionPool(
+        lambda: connect(dsn),
+        max_size=pool_max_size,
+        acquire_timeout=pool_acquire_timeout,
+        on_timeout=lambda: metrics.inc("agent_chat_pool_acquire_timeouts_total"),
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -173,17 +180,28 @@ def create_app(
         return error_response(code, error.status_code, error.headers)
 
     @app.exception_handler(Exception)
-    async def unexpected_error(_request: Request, _error: Exception):
+    async def unexpected_error(request: Request, _error: Exception):
         # Runs outside RequestBoundary, so the security headers come from error_response itself.
-        # The body names nothing; the server still logs the traceback.
+        # The body names nothing; the server still logs the traceback. Starlette also calls this for a failure after
+        # the response started, and then drops the answer: the client saw a 200 stream end, not a 500.
+        if getattr(request.state, "streaming", False):
+            metrics.inc("agent_chat_sse_failures_total", {"code": "INTERNAL_ERROR"})
+        else:
+            route = getattr(request.scope.get("route"), "path", UNMATCHED)
+            metrics.inc("agent_chat_http_errors_total", {"route": route, "status": "500", "code": "INTERNAL_ERROR"})
         return error_response("INTERNAL_ERROR", 500)
 
-    def connection() -> Iterator[BoundedConnection]:
-        with pool.acquire() as db:
+    async def pool_slot() -> AsyncIterator[threading.Lock]:
+        """Wait for a connection on the event loop: a wait in a worker thread starves the requests that hold one."""
+        async with pool.reserve() as slot:
+            yield slot
+
+    def connection(slot: Annotated[threading.Lock, Depends(pool_slot)]) -> Iterator[BoundedConnection]:
+        with pool.acquire(slot) as db:
             yield db
 
     async def accepted() -> float:
-        """When the request reached its route: on the event loop, before a threadpool queue, connect or auth."""
+        """When the request reached its route: on the event loop, before the wait for a pool slot, connect or auth."""
         return time.monotonic()
 
     def bearer(request: Request) -> str:
@@ -278,7 +296,8 @@ def create_app(
             return {"status": "logged_out"}
 
     @app.get("/healthz")
-    def health():
+    async def health():
+        # On the event loop: liveness needs neither a worker thread nor a pool slot.
         return {"status": "ok"}
 
     @app.get("/readyz")
@@ -587,12 +606,16 @@ def create_app(
         if header is not None:
             position = cursor(header)  # Both inputs are validated; header wins.
 
-        def read_batch(cursor: int, expected: tuple[UUID, ...] | None):
+        def read_events(slot: threading.Lock, cursor: int, expected: tuple[UUID, ...] | None):
             # Never suspend an HTTP stream with a database connection or row lock held.
-            with pool.acquire() as db:
+            with pool.acquire(slot) as db:
                 return feed.events(db, current_actor(request, db), cursor, expected)
 
-        batch = await run_in_threadpool(read_batch, position, None)
+        async def read_batch(cursor: int, expected: tuple[UUID, ...] | None):
+            async with pool.reserve() as slot:
+                return await run_in_threadpool(read_events, slot, cursor, expected)
+
+        batch = await read_batch(position, None)
 
         async def _stream():
             nonlocal batch
@@ -609,11 +632,12 @@ def create_app(
                 if not batch["full"]:
                     await asyncio.sleep(stream_poll)
                 try:
-                    batch = await run_in_threadpool(read_batch, batch["next_cursor"], batch["rooms"])
+                    batch = await read_batch(batch["next_cursor"], batch["rooms"])
                 except (ChatError, DatabaseError) as error:
                     code = error.code if isinstance(error, ChatError) else "DATABASE_UNAVAILABLE"
                     level = logging.WARNING if isinstance(error, ChatError) else logging.ERROR
                     _log_handled(level, request, code, 200, error, mid_stream=True)
+                    metrics.inc("agent_chat_sse_failures_total", {"code": code})
                     # Headers already went out. This control has no id and cannot advance replay.
                     yield "event: control\ndata: " + json.dumps({"error": {"code": code}}) + "\n\n"
                     return
@@ -622,6 +646,7 @@ def create_app(
                     last_comment = time.monotonic()
 
         async def stream():
+            request.state.streaming = True
             metrics.adjust("agent_chat_sse_connections_active", 1)
             try:
                 async for chunk in _stream():
@@ -644,9 +669,8 @@ def create_app(
         stored = publish(db, current_actor(request, db), room, key, payload)
         return feed.message_view(stored)
 
-    @app.get("/metrics")
-    def metrics_route(db: Annotated[Connection[dict[str, Any]], Depends(connection)]):
-        counts = db.execute(
+    def database_counts(db: Connection[dict[str, Any]]) -> dict[str, Any] | None:
+        return db.execute(
             """
             SELECT
               (SELECT count(*) FROM agent_chat.instances
@@ -692,11 +716,29 @@ def create_app(
             """,
             {**deliveries.retry_params(), "lease": LEASE_SECONDS, "max_age": DELIVERY_MAX_AGE_SECONDS},
         ).fetchone()
-        if counts is None:  # an aggregate SELECT always yields a row; this is the same refusal as `events._take`
-            raise ChatError("SCHEMA_MISMATCH")
-        metrics.gauge("agent_chat_instances_active", counts["instances"])
-        metrics.gauge("agent_chat_delivery_pending", counts["pending"])
-        metrics.gauge("agent_chat_delivery_uncertain", counts["uncertain"])
-        return Response(metrics.render(), media_type="text/plain; version=0.0.4")
+
+    @app.get("/metrics")
+    async def metrics_route(request: Request):
+        # The process metrics need no database, so an outage or a full pool leaves out only the database gauges. Those
+        # belong to this scrape alone: in `metrics` they would repeat their last value during the outage.
+        scrape = Metrics()
+        scrape.gauge("agent_chat_pool_slots_in_use", pool.slots_in_use)  # before this scrape takes a slot itself
+
+        def read(slot: threading.Lock) -> dict[str, Any] | None:
+            with pool.acquire(slot) as db:
+                return database_counts(db)
+
+        counts = None
+        try:
+            async with pool.reserve() as slot:
+                counts = await run_in_threadpool(read, slot)
+        except DatabaseError as error:
+            _log_handled(logging.ERROR, request, "DATABASE_UNAVAILABLE", 200, error)
+        scrape.gauge("agent_chat_database_up", int(counts is not None))
+        if counts is not None:
+            scrape.gauge("agent_chat_instances_active", counts["instances"])
+            scrape.gauge("agent_chat_delivery_pending", counts["pending"])
+            scrape.gauge("agent_chat_delivery_uncertain", counts["uncertain"])
+        return Response(metrics.render() + scrape.render(), media_type="text/plain; version=0.0.4")
 
     return app

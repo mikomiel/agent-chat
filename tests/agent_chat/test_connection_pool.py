@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import signal
 import socket
 import threading
 import time
-from contextlib import closing, contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing, contextmanager
 from http.client import HTTPConnection
 from uuid import uuid4
 
@@ -543,3 +545,164 @@ def test_create_app_is_lazy_and_reuses_pooled_connections_across_http_and_sse(
         completed += 1
         tracker.wait_completed(completed)
         assert len(opened) == 1
+
+
+def _get(port: int, path: str) -> tuple[int, float]:
+    started = time.monotonic()
+    with closing(HTTPConnection("127.0.0.1", port, timeout=15)) as client:
+        client.request("GET", path)
+        response = client.getresponse()
+        response.read()
+    return response.status, time.monotonic() - started
+
+
+def test_requests_beyond_the_pool_queue_without_starving_the_server(database, db, monkeypatch):
+    """Issue #271: 80 short requests, twice the 40 worker threads, wait for 8 slots that are all busy."""
+    real_connect = api.connect
+
+    def slow_connect(dsn: str):
+        conn = real_connect(dsn)
+        execute = conn.execute
+
+        def slow_execute(*args, **kwargs):
+            time.sleep(0.02)
+            return execute(*args, **kwargs)
+
+        monkeypatch.setattr(conn, "execute", slow_execute)
+        return conn
+
+    monkeypatch.setattr(api, "connect", slow_connect)
+    app = create_app(database, enabled=True, pool_max_size=8, pool_acquire_timeout=3)
+    with _running_app(app) as (port, _tracker), ThreadPoolExecutor(80) as clients:
+        with ExitStack() as held:
+            for _ in range(8):
+                held.enter_context(app.state.db_pool.acquire())
+            requests = [clients.submit(_get, port, "/readyz") for _ in range(80)]
+            time.sleep(0.5)  # every request reaches the server and waits
+            health = [_get(port, "/healthz")]
+        while not all(request.done() for request in requests):
+            health.append(_get(port, "/healthz"))
+            time.sleep(0.01)
+        statuses = [request.result()[0] for request in requests]
+    outcome = f"readyz 200s: {statuses.count(200)} of 80, slowest healthz: {max(took for _, took in health):.2f} s"
+    assert statuses == [200] * 80, outcome
+    assert all(status == 200 and took < 0.5 for status, took in health), outcome
+
+
+def test_async_and_thread_waiters_share_the_bound_and_time_out(database):
+    async def scenario(pool: ConnectionPool) -> None:
+        def checkout(slot: threading.Lock | None = None) -> None:
+            with pool.acquire(slot):
+                pass
+
+        async with pool.reserve() as slot:
+            with pytest.raises(PoolExhaustedError):
+                async with pool.reserve():
+                    pass
+            with pytest.raises(PoolExhaustedError):
+                await asyncio.to_thread(checkout)
+            assert not pool._waiters
+            await asyncio.to_thread(checkout, slot)
+            # The checkout above ended the reservation; a second one must not run without a slot.
+            assert pool._slots_in_use == 0
+            with pytest.raises(PoolExhaustedError):
+                await asyncio.to_thread(checkout, slot)
+        assert pool._slots_in_use == 0
+        await asyncio.to_thread(checkout)
+
+    pool = ConnectionPool(lambda: connect(database), max_size=1, acquire_timeout=0.05)
+    try:
+        asyncio.run(scenario(pool))
+        assert pool._slots_in_use == 0
+    finally:
+        pool.close()
+
+
+@pytest.mark.parametrize("handed_over", [False, True])
+def test_cancelled_waiter_returns_its_place_and_its_slot(database, handed_over):
+    async def scenario(pool: ConnectionPool) -> None:
+        async def wait() -> None:
+            async with pool.reserve():
+                pytest.fail("a cancelled waiter got the slot")
+
+        async with pool.reserve():
+            waiter = asyncio.create_task(wait())
+            await asyncio.sleep(0)
+            assert len(pool._waiters) == 1
+            if not handed_over:
+                waiter.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await waiter
+                assert not pool._waiters
+        if handed_over:
+            # The slot is the waiter's now, but its task has not run since.
+            assert pool._slots_in_use == 1 and not pool._waiters
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+        assert pool._slots_in_use == 0
+
+    pool = ConnectionPool(lambda: connect(database), max_size=1, acquire_timeout=5)
+    try:
+        asyncio.run(scenario(pool))
+    finally:
+        pool.close()
+
+
+def test_task_cancelled_during_connect_keeps_its_slot_until_the_connection_closes(database):
+    """`max_size` bounds live connections even when the event loop gives up a thread that still connects."""
+    connecting, proceed = threading.Event(), threading.Event()
+
+    def blocked_connect():
+        connecting.set()
+        assert proceed.wait(5)
+        return connect(database)
+
+    pool = ConnectionPool(blocked_connect, max_size=1, acquire_timeout=5)
+
+    async def scenario() -> None:
+        def checkout(slot: threading.Lock) -> None:
+            with pool.acquire(slot):
+                pass
+
+        async def request() -> None:
+            async with pool.reserve() as slot:
+                await asyncio.to_thread(checkout, slot)
+
+        task = asyncio.create_task(request())
+        assert await asyncio.to_thread(connecting.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert pool._slots_in_use == 1
+        proceed.set()
+        async with pool.reserve():
+            assert len(pool._idle) == 1
+
+    try:
+        asyncio.run(scenario())
+        assert pool._slots_in_use == 0
+    finally:
+        proceed.set()
+        pool.close()
+
+
+def test_disconnected_event_stream_leaves_the_pool_queue(database, credentials):
+    app = create_app(database, enabled=True, stream_poll=0.05, pool_max_size=1, pool_acquire_timeout=30)
+    pool = app.state.db_pool
+    with _running_app(app) as (port, tracker):
+        with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+            client.request("GET", "/v1/events", headers={"Authorization": "Bearer " + credentials.operator})
+            response = client.getresponse()
+            assert response.status == 200
+            with pool.acquire():
+                deadline = time.monotonic() + 5
+                while not pool._waiters:
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
+                response.close()
+                client.close()
+                # The slot is still held, so only the disconnect can end this request.
+                tracker.wait_completed(1)
+                assert not pool._waiters
+        assert pool._slots_in_use == 0
