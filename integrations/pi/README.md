@@ -229,10 +229,10 @@ fits on `cli` fits on every route.
   `refused`, counted from the moment the request was sent, on a monotonic clock and on the
   wall clock: the core counts on wall time and a monotonic clock stops while the host is
   suspended, so the lease is over when either one has counted the 90 seconds. A join that
-  repeats a boot id (see Rejoin) is counted from its own request too. The core does not renew
-  the lease of an instance that such a join adopts; the heartbeat sent right after it does. A lapse
-  holds until a heartbeat is answered without `refused`: a wall clock that is set back
-  afterwards does not bring the state text back first. When the
+  repeats a boot id (see Rejoin) is counted from the first request with that id, because the core
+  does not renew the lease of an instance that such a join adopts; the heartbeat sent right after
+  it does. A lapse holds until a heartbeat is answered without `refused`: a wall clock that is
+  set back afterwards does not bring the state text back first. When the
   monotonic deadline passes, a timer on it (not the poll) sets the footer to
   `Agent Chat: no live instance`; a lapse that only the wall clock shows, as after a
   suspend, is set by the next poll tick, whatever request is in flight then. It replaces

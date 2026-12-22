@@ -124,6 +124,7 @@ export function createAgentChat(pi, config, {
   const closing = new Set()
   const policy = createRejoinPolicy({ now, random })
   const boot = createBoot(config.directory) // the boot id of each join, and its binding file
+  let firstJoin = null // { id, at, wallAt }: the newest boot id and the lease stamp of its first join
   // Footer only: a lapsed lease changes the text and nothing else. It re-renders at its monotonic deadline and on a restoring
   // reply; a lapse that only the wall clock shows, as after a suspend, is rendered by the next tick, in showPresence.
   const lease = createLease({ ...leaseOptions, onChange: () => { if (live && joined) showPresence(chatState()) } })
@@ -709,10 +710,13 @@ export function createAgentChat(pi, config, {
     try { policy.check() } catch (error) { return failClosed(error) }
     rejoinTimer = null
     let worker
-    const stamp = lease.stamp() // the join is a lease request: it is stamped before it is written, a repeated one again
+    const stamp = lease.stamp() // the join is a lease request: it is stamped before it is written
     try {
       // `closing` did the wait of a repeated boot id. One whose worker outlived that bound is not repeated: the join gets a new id.
-      ({ worker } = boot.start(bootId => startProcess(config, { nativeSessionId, bootId })))
+      const started = boot.start(bootId => startProcess(config, { nativeSessionId, bootId }))
+      worker = started.worker
+      // The core does not renew the lease of an instance that a repeated id adopts, so the lease counts from that id's first join.
+      if (started.id !== firstJoin?.id) firstJoin = { id: started.id, at: stamp.at, wallAt: stamp.wallAt }
     } catch (error) { return failClosed(requestFailure(error, "join")) }
     const record = { worker, published: null } // `published`: the heartbeat snapshot, as JSON, that the worker last confirmed
     live = record
@@ -729,7 +733,7 @@ export function createAgentChat(pi, config, {
           failClosed(Object.assign(new Error("CHAT_WORKER_EXITED"), { code: "CHAT_WORKER_EXITED", operation: "end" }))
       })
       joined = result
-      lease.confirm(stamp)
+      lease.confirm({ ...stamp, at: firstJoin.at, wallAt: firstJoin.wallAt })
       policy.succeeded()
       notify(`Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.`)
       heartbeatTimer = setIntervalImpl(() => { void drive({ heartbeat: true }) }, HEARTBEAT_MS)

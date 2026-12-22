@@ -27,7 +27,7 @@ function createReceiver(config, { sessionId }, impls) {
 const lifecycle = { createBoot, createReceiver, harness: "pi" }
 runBootSuite("pi", lifecycle)
 
-test("the footer counts the lease of an adopted registration from the retry", async t => {
+test("the footer counts the lease of an adopted registration from the first join, not from the retry", async t => {
   let clock = 0
   const lease = { clock: () => clock, wall: () => clock, setTimeoutImpl: () => 0, clearTimeoutImpl() {} }
   const r = await bootRig(t, lifecycle, { answers: ["lost"], impls: { lease } })
@@ -35,7 +35,7 @@ test("the footer counts the lease of an adopted registration from the retry", as
   clock = 60_000
   await r.retry()
   assert.equal(r.ids()[1], r.ids()[0])
-  clock += LEASE_SECONDS * 1000 - 1
+  clock = LEASE_SECONDS * 1000 - 1
   await r.receiver.poll()
   assert.equal(r.receiver.footer(), "Agent Chat: stopped (type to resume)")
   clock += 1
