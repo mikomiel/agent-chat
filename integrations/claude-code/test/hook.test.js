@@ -34,25 +34,29 @@ function world(extra = {}) {
 // records each wait the waiter asked the connection for.
 async function run(name, payload, {
   env, config = {}, reply = { context: null }, frames = [], up = true, writeOk = true, writeDelay = 0,
-  hang = false, holdMs = 50, orphanMs = 10, ppid = () => 100, sleep = never, sendElapsedMs = 0, startElapsedMs = 0,
+  hang = false, holdMs = 50, orphanMs = 10, ppid = () => 100, sleep = never, sendElapsedMs = 0, startElapsedMs = 0, pauseMs = 0,
 } = {}) {
   const w = world(config)
   const out = { stdout: [], stderr: [], started: [], calls: [], sent: [], log: [], connects: 0, holds: [], waits: [] }
   const pending = [...frames]
   // A monotonic clock that moves only when a send or a receiver start takes time, so a test can delay either.
   let clock = 0
+  // The clock that a hook shares with its receiver. `pauseMs` is a pause of the hook just before each write.
+  let paused = 0
   const link = {
     async call(request, ms) {
       out.calls.push(request)
       out.waits.push(ms)
       out.log.push(`call:${request.op}`)
       if (hang) await never()
+      paused += pauseMs
       return typeof reply === "function" ? reply(request) : reply
     },
     async send(frame) { out.sent.push(frame); out.log.push(`send:${frame.op}`); clock += sendElapsedMs; return true },
     // A hold that the code under test got wrong must fail a test, not stall the run for the hour it asked for.
     next: ms => {
       out.holds.push(ms)
+      paused += pauseMs
       return pending.length ? Promise.resolve(pending.shift()) : idle(Math.min(ms, 10_000)).then(() => null)
     },
     close() { out.log.push("close") },
@@ -73,7 +77,7 @@ async function run(name, payload, {
       out[stream].push(text)
       return writeOk
     },
-    ppid, orphanMs, holdMs, sleep, mono: () => clock,
+    ppid, orphanMs, holdMs, sleep, mono: () => clock, since: () => clock + paused,
   }
   try {
     out.code = await runHook(name, io)
@@ -301,13 +305,13 @@ test("the waiter acknowledges the write only after stderr is flushed, then exits
   assert.deepEqual(result.stderr, ["Agent Chat notice."])
   assert.deepEqual(result.stdout, [])
   assert.deepEqual(result.log, ["send:wait", "write:stderr:start", "write:stderr:end", "send:done", "close"])
-  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 50 }, { op: "done", outcome: "written" }])
+  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 50, started_at: 0 }, { op: "done", outcome: "written" }])
 })
 
 test("a waiter whose stderr write failed exits 0 and reports failed", async () => {
   const result = await run("wait", base, { frames: [{ context: "notice", ack: true }], writeOk: false })
   assert.equal(result.code, 0)
-  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 50 }, { op: "done", outcome: "failed" }])
+  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 50, started_at: 0 }, { op: "done", outcome: "failed" }])
 })
 
 test("a waiter never writes an oversized notice", async () => {
@@ -315,7 +319,7 @@ test("a waiter never writes an oversized notice", async () => {
     const result = await run("wait", base, { frames: [{ context, ack: true }] })
     assert.equal(result.code, 0)
     assert.deepEqual(result.stderr, [])
-    assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 50 }, { op: "done", outcome: "refused" }])
+    assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 50, started_at: 0 }, { op: "done", outcome: "refused" }])
   }
   const exact = await run("wait", base, { frames: [{ context: "y".repeat(MAX_OUTPUT_BYTES), ack: true }] })
   assert.equal(exact.code, 2)
@@ -327,7 +331,7 @@ test("a waiter that is cancelled, disabled, closed or out of hold leaves quietly
     const result = await run("wait", base, { frames, holdMs: 30 })
     assert.equal(result.code, 0, JSON.stringify(frames))
     assert.deepEqual(result.stderr.concat(result.stdout), [])
-    assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 30 }], "no acknowledgement for a notice it never wrote")
+    assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 30, started_at: 0 }], "no acknowledgement for a notice it never wrote")
   }
 })
 
@@ -337,7 +341,7 @@ test("a waiter whose parent process vanished leaves without waiting out the hold
   const result = await run("wait", base, { ppid: () => (reads++ === 0 ? 100 : 1), orphanMs: 10, holdMs: 3000 })
   assert.equal(result.code, 0)
   assert.deepEqual(result.stderr, [])
-  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 3000 }])
+  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 3000, started_at: 0 }])
   assert.ok(Date.now() - started < 1500, "the orphan check, not the hold, ended the wait")
 })
 
@@ -375,7 +379,7 @@ test("the waiter holds for the configured seconds, raises a shorter hold, clamps
       config: seconds === undefined ? {} : { idleWakeHoldSeconds: seconds }, holdMs: null, frames: [{ cancelled: true }],
     })
     assert.equal(result.code, 0, String(seconds))
-    assert.deepEqual(result.sent, [{ op: "wait", hold_ms: expected }], `${seconds}: the waiter registered and named its hold`)
+    assert.deepEqual(result.sent, [{ op: "wait", hold_ms: expected, started_at: 0 }], `${seconds}: the waiter registered and named its hold`)
     assert.deepEqual(result.holds, [expected], String(seconds))
   }
 })
@@ -386,7 +390,7 @@ test("the wait frame carries hold_ms equal to the effective hold the waiter asks
   for (const [config, holdMs] of [[{}, null], [{ idleWakeHoldSeconds: 120 }, null], [{ idleWakeHoldSeconds: 1 }, null], [{}, 50]]) {
     const result = await run("wait", base, { config, holdMs, frames: [{ cancelled: true }] })
     assert.equal(result.holds.length, 1)
-    assert.deepEqual(result.sent, [{ op: "wait", hold_ms: result.holds[0] }], JSON.stringify([config, holdMs]))
+    assert.deepEqual(result.sent, [{ op: "wait", hold_ms: result.holds[0], started_at: 0 }], JSON.stringify([config, holdMs]))
   }
 })
 
@@ -395,7 +399,7 @@ test("the wait frame carries hold_ms equal to the effective hold the waiter asks
 // never outlasts the receiver's view of its hold by more than the receiver's safety margin.
 test("the hold starts before the wait frame is sent: a send that completes late shortens the wait by that time", async () => {
   const result = await run("wait", base, { holdMs: 3_540_000, sendElapsedMs: 30_000, frames: [{ cancelled: true }] })
-  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 3_540_000 }])
+  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 3_540_000, started_at: 0 }])
   assert.deepEqual(result.holds, [3_510_000])
 })
 
@@ -416,13 +420,37 @@ test("a hook that resumes after its hold is spent shows a context frame already 
   assert.equal(quiet.sent.length, 1, "no receipt")
 })
 
+// Issue #228: a delivery names the last moment for its write. A hook that was paused past it, by a stall or a host suspend, writes
+// nothing, does not wake the session and says so; its own monotonic clock can have stood still meanwhile.
+test("a hook paused between the receipt of a delivery and its write writes only before the delivery's write_by", async () => {
+  const frame = { context: "notice", ack: true, write_by: 5000 }
+  for (const [name, stream] of [["wait", "stderr"], ["prompt", "stdout"], ["tool", "stdout"]]) {
+    for (const [pauseMs, writes] of [[4999, true], [5000, false], [60_000, false]]) {
+      const result = await run(name, base, { frames: [frame], reply: frame, pauseMs })
+      const what = `${name}, paused ${pauseMs} ms`
+      assert.equal(result.code, writes && name === "wait" ? 2 : 0, what)
+      assert.equal(result[stream].length, writes ? 1 : 0, what)
+      assert.deepEqual(result.sent.at(-1), { op: "done", outcome: writes ? "written" : "refused" }, what)
+    }
+  }
+})
+
+test("a delivery without write_by, from an older receiver, is written however long the hook was paused", async () => {
+  const frame = { context: "notice", ack: true }
+  for (const [name, code] of [["wait", 2], ["prompt", 0]]) {
+    const result = await run(name, base, { frames: [frame], reply: frame, pauseMs: 60_000 })
+    assert.equal(result.code, code, name)
+    assert.deepEqual(result.sent.at(-1), { op: "done", outcome: "written" }, name)
+  }
+})
+
 // The test seam `holdMs` wins over the config, so a case that must see the hold run out does not wait for the
 // 10-second floor. The e2e suite runs the real 10-second hold.
 test("when the hold runs out the waiter leaves quietly and sends no receipt, and the seam wins over the config", async () => {
   const result = await run("wait", base, { config: { idleWakeHoldSeconds: 1 }, holdMs: 50 })
   assert.equal(result.code, 0)
   assert.deepEqual(result.stdout.concat(result.stderr), [])
-  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 50 }], "it registered, naming its hold, waited and acknowledged nothing: no done frame")
+  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 50, started_at: 0 }], "it registered, naming its hold, waited and acknowledged nothing: no done frame")
   assert.deepEqual(result.holds, [50])
 })
 

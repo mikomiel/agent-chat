@@ -19,10 +19,9 @@
 // request, and a notice is checked again when it is output: the latest mute flag any answer carried, and its age.
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
-import os from "node:os"
 import { createBoot } from "./boot.js"
 import { loadConfig } from "./config.js"
-import { assertPrivateDirectory, paths, serve } from "./ipc.js"
+import { assertPrivateDirectory, paths, serve, sinceReader } from "./ipc.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "./channel.js"
 import { batchFits, bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
@@ -30,13 +29,15 @@ import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
 import { cancelsReceipts, describeFailure, startWorker } from "./worker.js"
 
+export { sinceReader }
+
 const HEARTBEAT_MS = 30_000
 const POLL_MS = 2_000
 const HANDOFF_MS = 5_000
 const MIN_RESERVATION_MS = 500
 const CLAIM_MARGIN_MS = 2_500 // a hook consumer needs this long left to claim and answer
-// A waiter's hold, as the receiver sees it (the wait frame's `hold_ms`), ends WAIT_SAFETY_MS early: the hook began
-// its timer a little before the frame arrived (start-up, IPC lag), and a receiver that is early only defers a
+// A waiter's hold, as the receiver sees it (the wait frame's `hold_ms`, less the time since its `started_at`), ends
+// WAIT_SAFETY_MS early: an older hook does not say when it began its timer, and a receiver that is early only defers a
 // batch to a later consumer, while one that is late writes to a hook that has left. No claim starts with less than
 // WAKE_FLOOR_MS of that left: CLAIM_MARGIN_MS to claim and answer, plus 1.5 s for the status call and the write
 // receipt. The shortest hold (MIN_HOLD_MS, 10 s in lib/hook.js) less the safety and the first poll still leaves 7 s.
@@ -104,12 +105,6 @@ function workerPath(directory, name) {
   const root = /^\/\/(?!\/)/.test(directory) ? "//" : "/"
   return root + [...directory.split("/").filter(part => part && part !== "."), name].join("/")
 }
-
-// The clock that counts a reservation (reservation.js): milliseconds on a clock that counts time spent suspended, which neither the wall
-// clock (a step moves it) nor `performance.now` (on Linux a suspend stops it) does. On macOS it is process.hrtime, which libuv reads from
-// mach_continuous_time, a clock that counts sleep. Elsewhere it is os.uptime: on Linux CLOCK_BOOTTIME, read from /proc/uptime in steps
-// of 10 ms.
-export const sinceReader = platform => (platform === "darwin" ? () => Number(process.hrtime.bigint()) / 1e6 : () => os.uptime() * 1000)
 
 export function createReceiver(config, { sessionId, ownerPid }, {
   startProcess = startWorker,
@@ -369,13 +364,16 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   // Send `text` to the consumer, then wait for its write receipt. Handed means the
   // hook wrote and flushed the output; it does not mean the model has read it. `left` returns what is left of the reservation in
   // milliseconds, as `deliver` counts it (reservation.js), so the wait for the receipt ends with it, and no wall clock decides.
-  async function hand(link, text, left, wake, announce, gone) {
+  // `at` returns the clock reading that the last `left` used. `write_by` is the end of the wait for the receipt on that clock, which
+  // the hook reads too: a hook that comes to its write later finds the attempt settled `uncertain`, so it writes nothing.
+  async function hand(link, text, left, at, wake, announce, gone) {
     if (!eligible(wake)) return { result: { outcome: "deferred", reason: chatState() ?? "unknown" }, replied: false }
     // A consumer that left before the write has seen nothing, so the claimed batch stays offerable. Nothing is awaited
     // between this check and the write, so once a write was attempted, a missing receipt is ambiguous and stays uncertain.
     if (gone()) return { result: GONE, replied: false }
-    if (left() <= 0) return { result: UNCERTAIN, replied: false }
-    const sent = await link.send({ context: text, ack: true })
+    const rest = left()
+    if (rest <= 0) return { result: UNCERTAIN, replied: false }
+    const sent = await link.send({ context: text, ack: true, write_by: at() + Math.min(HANDOFF_MS, rest) })
     const done = sent ? await link.next(Math.max(0, Math.min(HANDOFF_MS, left()))) : null
     if (isDone(done, "written")) {
       if (announce) confirm(announce)
@@ -430,7 +428,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         if (announce && !fits(bound) && !fits(bareBound)) return false
         // The floor is checked after the candidate packing, with no await before the claim is sent.
         if (short()) return false
-        const reserve = startReservation({ since, mono }) // before the claim is sent, so that the claim's own round trip counts
+        let read
+        const reserve = startReservation({ since: () => (read = since()), mono }) // before the claim is sent, so that the claim's own round trip counts
         const grant = await ask("claim", { key: randomUUID(), messages: claimIds, ...(bodies ? { bodies: true } : {}) })
         if (!live || check(grant, "claim")) return false
         if (grant.dispatch !== true || typeof grant.attempt_id !== "string") return false
@@ -462,7 +461,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
               if (notice !== null) prefix = bare
             }
             if (notice === null) result = { outcome: "deferred", reason: "offline" }
-            else ({ result, replied } = await hand(link, prefix + notice, left, wake, announce, gone))
+            else ({ result, replied } = await hand(link, prefix + notice, left, () => read, wake, announce, gone))
           }
         }
         if (!live) return replied
@@ -654,7 +653,9 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     if (waiter) return link.send({ cancelled: true })
     // An older hook sends no hold, and a malformed one is no better: the receiver then knows no deadline.
     const hold = Number.isSafeInteger(request.hold_ms) && request.hold_ms > 0 ? request.hold_ms : null
-    const current = { link, delivering: false, ends: hold === null ? null : mono() + hold - WAIT_SAFETY_MS }
+    // The hook began its timer at `started_at`, on the clock both processes read. A frame handled late leaves that much less.
+    const late = Number.isFinite(request.started_at) ? Math.max(0, since() - request.started_at) : 0
+    const current = { link, delivering: false, ends: hold === null ? null : mono() + hold - late - WAIT_SAFETY_MS }
     waiter = current
     pollTimer = setIntervalImpl(() => { void wakePoll() }, POLL_MS)
     return new Promise(resolve => link.onClose(() => {

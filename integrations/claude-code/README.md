@@ -200,7 +200,14 @@ or a stop. Only the idle-wake waiter exits 2.
   failed write, a missing receipt, a connection that closed once the notice was
   sent, or a reservation too short to write inside settles `uncertain`, and the
   ledger does not offer that batch again. The receiver never writes the same
-  attempt twice.
+  attempt twice. It waits at most 5 seconds for the receipt, less when the
+  reservation ends sooner, and the delivery names the end of that wait
+  (`write_by`), on the host clock that also counts a suspend. A hook that was
+  paused and comes to its write after `write_by` writes nothing, does not wake
+  the session and answers `refused`. The receiver has settled `uncertain` by
+  then, unless the host slept or the receiver was paused too: a refusal that it
+  still reads settles `failed`. An older receiver names no `write_by`, and the
+  hook then writes as before.
 - **Output cap.** Claude Code caps each hook `additionalContext`,
   `systemMessage` and plain output string at 10,000 characters and replaces a
   longer one with a file and a preview. Nothing here relies on that. The
@@ -371,17 +378,16 @@ Limits:
   process and its socket sooner.
   Before any write, a waiter that has left or whose hold has ended defers the
   batch: it has shown nothing, so the batch settles `deferred`. The waiter sends
-  its hold in the `wait` frame (`hold_ms`), and the receiver counts the hold as
-  ended 1 second early, from when it handles that frame. The hook starts its own
-  timer before it sends the frame, so the receiver never stops waking it more
-  than 1 second before it leaves. The hold bounds how long the hook waits for
-  a notice; a notice the receiver wrote while the hold ran is still shown if
-  the hook resumes after a stall. That margin covers the
-  usual local socket lag, so a close the receiver has not yet seen does not lead
-  to a write to a hook that left. If the receiver handles the frame more than
-  1 second after the hook started its timer, the receiver's view of the hold
-  ends late. A write in that gap can reach a hook that left, and it settles
-  `uncertain` like any unconfirmed write (#182). It starts no claim when less than
+  its hold in the `wait` frame (`hold_ms`) and when it started its timer
+  (`started_at`, on the clock of `write_by`), and the receiver counts the hold
+  from that time and as ended 1 second early, however late it handles the frame.
+  So a close the receiver has not yet seen does not lead to a write to a hook
+  that left. The hold bounds how long the hook waits for a notice; a notice the
+  receiver wrote while the hold ran is still shown if the hook resumes after a
+  stall, before `write_by`. A hook that sends no `started_at` (an older one)
+  has its hold counted from when the receiver handles the frame, so a frame
+  handled more than 1 second late can still lead to a write to a hook that left,
+  which settles `uncertain`. The receiver starts no claim when less than
   4 seconds of the hold remain, by its own count. A deferred batch becomes eligible again at a later turn or waiter,
   after the ledger's backoff: 1 second after the first attempt, 5 after the
   second, 30 after the third, 120 after the fourth, 300 after the fifth and 900
