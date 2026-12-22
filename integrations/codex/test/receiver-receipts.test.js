@@ -12,7 +12,7 @@ import { startWorker } from "../lib/worker.js"
 // Sender receipts in the Codex receiver (#130). The shared state machine and notice have their own suites (notice.test.js,
 // receipts.test.js). These tests hold what the receiver decides: when it asks for receipts, where a notice may appear, what
 // confirms it, what is marked and when, and that none of it changes a delivery, a wake, an announcement, a heartbeat or a
-// settle. The doubles are those of receiver.test.js, with a worker that answers the receipts operations.
+// settle. The doubles are those of receiver-doubles.js, with a worker that answers the receipts operations.
 
 const ROOM = "33333333-3333-4333-8333-333333333333"
 const APP_SERVER = "unix:///tmp/agent-chat-app-server.sock"
@@ -410,7 +410,7 @@ test("a notice is shown only by an event that has nothing else to carry: never i
 })
 
 // #152: a staged notice is output only after a read of the collaboration mode that its own hook took after the event arrived
-// and that confirmed a mode that is not Plan Mode, as a claim is (receiver.test.js). The hint that the hook gave can be stale.
+// and that confirmed a mode that is not Plan Mode, as a claim is (receiver-state.test.js). The hint that the hook gave can be stale.
 test("Plan Mode set in the app-server while the hook's pending request is out: no claim, no receipt context and no mark", async () => {
   for (const batch of [[], [uid(1)]]) {
     let mode = { plan: false }

@@ -55,6 +55,7 @@ from .models import (
     RoleMark,
     RoomCreation,
     StateUpsert,
+    TitleDeclaration,
     WorkDeclaration,
 )
 from .protocol import cursor, validate_origin
@@ -339,6 +340,14 @@ def create_app(
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
     ):
         return sessions.declare_lane(db, authenticate(db, token), payload)
+
+    @app.post("/v1/instance/title")
+    def declare_title(
+        payload: TitleDeclaration,
+        token: Annotated[str, Depends(bearer)],
+        db: Annotated[Connection[dict[str, Any]], Depends(connection)],
+    ):
+        return sessions.declare_title(db, authenticate(db, token), payload)
 
     @app.post("/v1/instance/work")
     def declare_work(
