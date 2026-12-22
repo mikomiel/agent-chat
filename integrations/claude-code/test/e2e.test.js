@@ -31,7 +31,8 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
   if (frame.op === "join") {
     dir = frame.directory
     log({ op: "join", pid: process.pid, ppid: process.ppid, harness: frame.harness, native: frame.native_session_id, env: Object.keys(process.env) })
-    return reply(frame.id, {
+    const slow = fs.existsSync(dir + "/slow-join") ? 1000 : 0
+    return setTimeout(reply, slow, frame.id, {
       session_id: "11111111-1111-4111-8111-111111111111", instance_id: "22222222-2222-4222-8222-222222222222",
       room_id: "${ROOM}", host: "synthetic-host", harness: "claude", instance_file: dir + "/instance.json",
     })
@@ -257,6 +258,33 @@ test("a hook whose output pipe was closed exits 0, and the delivery it could not
     // A failed test must not leave processes behind: stop exactly the two this test started.
     const [first] = f.ops("join")
     for (const pid of [first?.pid, first?.ppid]) {
+      if (Number.isInteger(pid) && pid > 1 && alive(pid)) reap(pid)
+    }
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+// Issue #193: the receiver was killed, so the binding the model holds names an instance that has ended. The prompt that starts
+// the next receiver must itself carry the new binding, although the join takes longer than the start.
+test("the prompt that replaces a killed receiver announces the new binding in the same turn", { timeout: 90_000 }, async t => {
+  if (/\s/.test(process.execPath)) return t.skip("the fake worker needs an interpreter path without whitespace")
+  const f = fixture()
+  const common = { session_id: "e2e-restart", permission_mode: "default" }
+  try {
+    await hook(f.env, "session-start", { ...common, hook_event_name: "SessionStart", source: "startup" })
+    const [first] = f.ops("join")
+    reap(first.ppid)
+    await f.until(() => !alive(first.ppid) && f.ops("stdin-closed").length === 1, "the killed receiver and its worker to go")
+    writeFileSync(join(f.root, "s", "slow-join"), "")
+    const prompt = await hook(f.env, "prompt", { ...common, hook_event_name: "UserPromptSubmit", prompt: "go" })
+    assert.equal(prompt.code, 0)
+    assert.equal(f.ops("join").length, 2, "the prompt started a new receiver")
+    assert.match(prompt.stdout, /Agent Chat is available to this session/)
+    const next = await hook(f.env, "prompt", { ...common, hook_event_name: "UserPromptSubmit", prompt: "go" })
+    assert.equal(next.stdout, "", "and the next prompt does not repeat it")
+  } finally {
+    await hook(f.env, "session-end", { ...common, hook_event_name: "SessionEnd", reason: "other" })
+    for (const pid of f.ops("join").flatMap(entry => [entry.pid, entry.ppid])) {
       if (Number.isInteger(pid) && pid > 1 && alive(pid)) reap(pid)
     }
     rmSync(f.root, { recursive: true, force: true })
