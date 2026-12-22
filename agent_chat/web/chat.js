@@ -1163,9 +1163,11 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     sessionsTimer = sessionsLive() ? setTimeout(refreshSessions, SESSIONS_REFRESH_MS) : null;
   }
 
-  // Asks for the loaded pages again; the flush after the next live refresh reads them.
+  // Asks for the loaded pages again; the flush after the next successful live refresh reads them. The page count is
+  // taken when that read starts, because the operator can load another page before it. A visit that is still owed
+  // stays a visit.
   function queueSessions() {
-    if (sessionsLive()) sessionsDeferred = { room: selectedRoom, pages: sessionsPage.pages };
+    if (sessionsLive()) sessionsDeferred = { room: selectedRoom, automatic: sessionsDeferred?.automatic ?? true };
   }
 
   // Goes through the live refresh, which revalidates the binding and scope before anything is shown.
@@ -1187,7 +1189,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     sessionsMoreWanted = false;
     // The request belongs to the room, not to the read that happened to be in flight when the operator
     // opened the tab: stopping or retrying a live refresh must not discard it.
-    sessionsDeferred = { room: selectedRoom, pages };
+    sessionsDeferred = { room: selectedRoom, pages, automatic: false };
     flushSessions();
   }
 
@@ -1202,10 +1204,12 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       sessionsFlushPending = true;
       return;
     }
+    // Without a stream the last live refresh did not succeed: only a visit may read before the next one revalidates.
+    const unproven = live !== null && live.source === null && sessionsDeferred?.automatic !== false;
     // Nothing is owed when the table still belongs to this scope and no visit asked for a fresh read.
-    if (sessionsDeferred || sessionsPage === null) {
+    if (!unproven && (sessionsDeferred || sessionsPage === null)) {
       const owed = sessionsDeferred;
-      const done = await loadSessions(selectedRoom, scopeEpoch, owed?.pages ?? 1);
+      const done = await loadSessions(selectedRoom, scopeEpoch, owed?.pages ?? sessionsPage?.pages ?? 1);
       // A request made while this read was in flight is still owed.
       if (done && sessionsDeferred === owed) sessionsDeferred = null;
     }
