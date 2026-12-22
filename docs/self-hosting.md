@@ -65,13 +65,16 @@ environment or prefix the commands with `uv run`.
 
 ## 1. Prepare PostgreSQL
 
-Create a role and an empty database owned by that role. This example is
+Create a role and an empty UTF-8 database owned by that role. This example is
 synthetic; use the authentication method your PostgreSQL server provides.
 
 ```sh
 createuser agent_chat
-createdb --owner=agent_chat agent_chat
+createdb --owner=agent_chat --encoding=UTF8 --template=template0 agent_chat
 ```
+
+`migrate` and `/readyz` refuse a database with another encoding with
+`DATABASE_ENCODING`.
 
 The service needs a libpq DSN. Keep the DSN in a credential file, not in a
 command argument or in the configuration JSON. A local peer-authenticated
@@ -441,6 +444,7 @@ Common admin refusals:
 | `SCHEMA_MISSING` | The application schema has not been migrated. |
 | `SCHEMA_MISMATCH` | The recorded migration ledger does not match this release. |
 | `REVIEW_MISMATCH` | The pending migration set differs from the reviewed digest. |
+| `DATABASE_ENCODING` | The encoding of the database is not `UTF8`. The message names it. Create the database again with `--encoding=UTF8 --template=template0`. |
 | `DISABLED` | `serve` ran with `enabled: false`; this is not a listener failure. |
 | `WAITING_FOR_DATABASE` | An applying `migrate` got no connection and retries; this is not yet a failure. `DATABASE_UNAVAILABLE` follows if the wait ends. |
 | `MIGRATE_TIMEOUT` | An applying `migrate` reached a time limit and applied nothing. `(statement)`: a statement ran for more than 10 minutes or was canceled. `(lock wait)`: another database session held a lock for more than 3 seconds; retry when it is released. |

@@ -23,12 +23,15 @@ import psycopg
 import pytest
 import uvicorn
 from psycopg import Connection
+from psycopg.conninfo import make_conninfo
+from starlette.testclient import TestClient
 
 from agent_chat import admin, browser, retention, storage
+from agent_chat.api import create_app
 from agent_chat.auth import authenticate
 from agent_chat.models import ChatError, Publication
 from agent_chat.publication import publish
-from agent_chat.storage import connect
+from agent_chat.storage import connect, migrate
 
 # Synthetic DSN with recognisable markers and no credential field; output checks look for the markers.
 SECRET_DSN = "host=/nonexistent dbname=chat user=sentinel-dsn-user application_name=sentinel-dsn-marker"
@@ -351,6 +354,27 @@ def test_migrate_reports_a_schema_mismatch_by_code(workdir, database):
     with connect(database) as db:
         db.execute("UPDATE agent_chat.schema_migrations SET digest = repeat('0', 64) WHERE version = 1")
     assert run(["migrate", "--config", config], environ=environ) == (1, "", "agent-chat-admin: SCHEMA_MISMATCH\n")
+
+
+def test_a_database_that_is_not_utf8_is_refused_by_migrate_and_readiness(workdir, postgres_cluster):
+    name = "chat_test_ascii_" + uuid4().hex
+    dsn = make_conninfo(postgres_cluster, dbname=name)
+    environ = write_dsn(workdir, dsn)
+    config = write_config(workdir)
+    refusal = "agent-chat-admin: DATABASE_ENCODING (server_encoding is SQL_ASCII; create the database with UTF8)\n"
+    with connect(postgres_cluster) as admin:
+        admin.execute(f"CREATE DATABASE {name} ENCODING 'SQL_ASCII' LOCALE 'C' TEMPLATE template0")
+        try:
+            for command in (["migrate"], ["migrate", "--check"]):
+                assert run([*command, "--config", config], environ=environ) == (1, "", refusal)
+            with connect(dsn) as db:
+                assert db.execute("SELECT to_regnamespace('agent_chat') IS NULL AS absent").fetchone()["absent"]
+                migrate(db)  # An earlier release migrated such a database.
+            with TestClient(create_app(dsn, enabled=True)) as client:
+                answer = client.get("/readyz")
+            assert (answer.status_code, answer.json()["error"]["code"]) == (503, "DATABASE_ENCODING")
+        finally:
+            admin.execute(f"DROP DATABASE {name} WITH (FORCE)")
 
 
 def _record_legacy_digests(database):
