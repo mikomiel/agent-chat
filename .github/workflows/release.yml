@@ -1,0 +1,121 @@
+# Release: a vX.Y.Z tag publishes two images to GHCR and `sessionyard` to PyPI, and then the GitHub Release.
+# release-please creates the tag and a draft release when a maintainer merges its release pull request - that
+# merge is the one consent to publish. The shared release actions of mikomiel/merge-guard own the steps and their
+# checks: `verify` refuses a tag that is not a release of main, `image` tags only an attested image that anyone
+# can pull, and `finalize` publishes the draft last. CONTRIBUTING.md "Releases" has the setup of this repository.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  # Continues a release that failed halfway: run it on the tag.
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: mikomiel/merge-guard/actions/release-verify@acdee721d704342a4c361d3cbd670b3d141b87b2  # v0.5.0
+
+  python:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: mikomiel/merge-guard/actions/release-python@acdee721d704342a4c361d3cbd670b3d141b87b2  # v0.5.0
+        with:
+          command: agent-chat --help
+
+  # The harness packages of the GitHub Release. `finalize` writes one SHA256SUMS over all files of the release
+  # and refuses one from a build job, so the one of the pack step is removed.
+  packages:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Pack and check the integrations
+        run: python scripts/check_release_artifacts.py --pack --integrations-only assets
+      - name: Leave the checksums to release-finalize
+        run: rm assets/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          # `finalize` attaches every artifact whose name starts with `release-`.
+          name: release-integrations
+          path: assets/
+          if-no-files-found: error
+          # A failed attempt can leave its artifact behind, and a name is taken for the whole run.
+          overwrite: true
+
+  image:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      # A first release stops on each private package. Both images get that far, so both can be made public at once.
+      fail-fast: false
+      matrix:
+        include:
+          - {image: ghcr.io/mikomiel/agent-chat, target: server}
+          - {image: ghcr.io/mikomiel/agent-chat-mcp, target: mcp}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write      # sign the provenance attestation
+      attestations: write  # publish it to the repository
+    steps:
+      - uses: mikomiel/merge-guard/actions/release-image@acdee721d704342a4c361d3cbd670b3d141b87b2  # v0.5.0
+        with:
+          image: ${{ matrix.image }}
+          target: ${{ matrix.target }}
+
+  # PyPI trusts this file name, so this job cannot move to a shared workflow or action. It runs no code of the
+  # repository. An upload cannot be taken back, so it waits for everything that can fail.
+  pypi:
+    needs: [python, packages, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-python
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          # A second run is allowed. `finalize` proves that PyPI has the same files.
+          skip-existing: true
+
+  finalize:
+    needs: [verify, python, packages, image, pypi]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: mikomiel/merge-guard/actions/release-finalize@acdee721d704342a4c361d3cbd670b3d141b87b2  # v0.5.0
+        with:
+          pypi-project: sessionyard

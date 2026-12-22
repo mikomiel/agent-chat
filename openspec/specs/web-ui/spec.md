@@ -241,6 +241,7 @@ Before each live refresh the page MUST re-read the browser session and the room 
 #### Scenario: Scope changed
 - **WHEN** the stream sends a `control` frame with `ROOM_SCOPE_CHANGED`
 - **THEN** the page re-reads the room list and the history of the new scope and resumes from the retained floor
+- **AND** it clears the sessions table until the table is read in the new scope
 - **AND** the control frame does not advance the cursor, even when the browser reuses an earlier event id
 
 #### Scenario: Cursor expired
@@ -261,16 +262,16 @@ Before each live refresh the page MUST re-read the browser session and the room 
 - **THEN** the page anchors on the first visible message, or the nearest surviving one, at the same offset
 
 ### Requirement: A failing live stream is retried by reading again
-After an error of a stream that is not being re-established, the page MUST show live events as off, clear the snapshot and re-read after 1 second. After a stream that had opened ends and is being re-established, it MUST keep the snapshot, revalidate and reconnect from the last cursor after 1 second. After a failed re-read it MUST wait 1 second, double the wait to at most 10 seconds on each further failure, and reset it after a success.
+After an error of a stream that is not being re-established, the page MUST show live events as off, clear the snapshot except a loaded sessions table, which it marks as out of date, and re-read after 1 second. After a stream that had opened ends and is being re-established, it MUST keep the snapshot, revalidate and reconnect from the last cursor after 1 second. After a failed re-read it MUST wait 1 second, double the wait to at most 10 seconds on each further failure, and reset it after a success.
 
 #### Scenario: Stream refused or never opened
 - **WHEN** the event stream errors before it has opened
-- **THEN** the page shows live events as off, clears the snapshot and re-reads after 1 second
+- **THEN** the page shows live events as off, clears the snapshot except a loaded sessions table, which it marks as out of date, and re-reads after 1 second
 - **AND** a stream that errors again after each successful re-read is retried after 1 second each time
 
 #### Scenario: Transient failure
 - **WHEN** a refresh fails with an error that is not an access refusal
-- **THEN** the page shows live events as off, clears the snapshot and retries after 1 second
+- **THEN** the page shows live events as off, clears the snapshot except a loaded sessions table, which it marks as out of date, and retries after 1 second
 - **AND** the delay doubles to at most 10 seconds and a success resets it
 
 #### Scenario: Stream ended at its lifetime limit
@@ -372,12 +373,22 @@ The page MUST offer mute, role marks, thread resolution, room creation and room 
 - **AND** no membership and no grant is created
 
 ### Requirement: Refresh, revocation and room changes never move work into another room
-A refresh MUST revalidate the session and scope in place and keep the selected room and the draft. A room that has left the caller's scope MUST be reported and MUST NOT be replaced by another room. A response for an earlier room, filter or scope MUST NOT be rendered. Unloading the page, navigating away from it or putting it into the back-forward cache MUST lock it, and signing out MUST hide private data at once even if the network call fails.
+A refresh MUST revalidate the session and scope in place and keep the selected room, the thread filter and the draft. Only an explicit user action, or a change of room or identity, MUST clear the thread filter; a send, a reply, a live event, a refresh and a failed read MUST keep it. A room that has left the caller's scope MUST be reported and MUST NOT be replaced by another room. A response for an earlier room, filter or scope MUST NOT be rendered. Unloading the page, navigating away from it or putting it into the back-forward cache MUST lock it, and signing out MUST hide private data at once even if the network call fails.
 
 #### Scenario: Refresh keeps room and draft
 - **WHEN** the operator refreshes with a selected room and a draft
-- **THEN** the page re-reads the room and keeps the room, the draft and the chosen recipients
+- **THEN** the page re-reads the room and keeps the room, the thread filter, the draft and the chosen recipients
 - **AND** it asks for no confirmation
+
+#### Scenario: Message sent while a thread is selected
+- **WHEN** the operator sends a reply or a new message while a thread is selected
+- **THEN** the page keeps the thread filter and shows the thread again, with the reply when it belongs to that thread
+- **AND** when the message belongs to another thread, the report of the saved message says that it is outside the selected thread
+
+#### Scenario: Selected thread no longer exists
+- **WHEN** a read of the newest page finds no message in a selected thread that showed messages before
+- **THEN** the page clears the thread filter, shows the room history and says that the thread no longer exists
+- **AND** a filter that never matched a message stays selected and shows that the thread has no messages
 
 #### Scenario: Room left the scope
 - **WHEN** a refresh finds that the selected room is no longer in the caller's scope
@@ -395,7 +406,8 @@ A refresh MUST revalidate the session and scope in place and keep the selected r
 
 #### Scenario: Read fails for a reason other than access
 - **WHEN** a read fails with an error that is not an access refusal
-- **THEN** the page drops the loaded room content and keeps the draft, the room list and the selected room
+- **THEN** the page drops the loaded room content and keeps the draft, the room list, the selected room and the thread filter
+- **AND** a failed refresh of a loaded sessions table keeps that table instead
 - **AND** it disables sending until a fresh read succeeds, and a refresh recovers in place without a confirmation
 
 #### Scenario: Access lost
@@ -457,9 +469,29 @@ The roster and sessions views MUST list online sessions before offline ones, nam
 - **WHEN** a sessions page for an earlier room or snapshot arrives late, or a later page fails
 - **THEN** the page discards the late page and keeps the current snapshot
 
-#### Scenario: Sessions read fails
-- **WHEN** a sessions read fails
-- **THEN** the page does not retry until the operator refreshes explicitly
+#### Scenario: Sessions table follows live events
+- **WHEN** the sessions view is open and visible while live events are on
+- **THEN** the page re-reads the loaded pages after a message or control event for the room and 30 seconds after the last read, because join, heartbeat, end, lane and work changes emit no event
+- **AND** each of these reads follows a live refresh that revalidates the binding and the scope, and no two of them overlap
+- **AND** the number of loaded pages, the filter, the scroll position, open role controls and the focus are kept
+
+#### Scenario: Sessions table not in view
+- **WHEN** the page is hidden, another view is selected or live events are off
+- **THEN** no sessions timer runs
+- **AND** a page that becomes visible again with the sessions view open and live events on re-reads the table at once
+
+#### Scenario: Age of the sessions table
+- **WHEN** the sessions view shows a table
+- **THEN** it shows when the table was last updated
+
+#### Scenario: First sessions read fails
+- **WHEN** a sessions read fails and no sessions table is loaded
+- **THEN** the page does not retry until the operator refreshes explicitly or a live refresh succeeds
+
+#### Scenario: Sessions refresh fails
+- **WHEN** a re-read of a loaded sessions table fails with an error that is not an access refusal
+- **THEN** the page keeps the older table and says that it is out of date and when it was last updated
+- **AND** while live events are on, the next event or timer reads it again
 
 #### Scenario: Reading position across tabs
 - **WHEN** the user switches from the conversation to the sessions view and back

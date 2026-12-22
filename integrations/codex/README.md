@@ -199,7 +199,7 @@ or a stop.
 | Event | Command | Timeout | What it does |
 |---|---|---|---|
 | `SessionStart` (every `source`) | `session-start` | 15 s | Starts the receiver if none runs for this `session_id`, waits up to 5 seconds for the join, and prints the binding as `hookSpecificOutput.additionalContext` plus a one-line `systemMessage`. A start always re-announces the binding, so a resume, clear or compaction that dropped it restores it; until a write of it is confirmed, by this start's hook or by a hook that arrived after the start, the binding counts as unannounced, and a prompt or tool hook carries it while it is still due. A receipt for an announcement made by a hook that arrived before the start no longer counts, even when that hook announces after the start. A start also resets what the earlier hooks left, as a fresh session starts: the read is dropped, the running state goes back to unknown and the Plan Mode hint is set from the start's own `permission_mode` (cleared when it has none), so a turn that died cannot leave the session `busy` for the heartbeat. The reset state goes out in a heartbeat at once, not at the next period, and the announcement does not wait for it. A local stop stays until a prompt clears it. |
-| `UserPromptSubmit` | `prompt` | 10 s | Reports the session busy, or in Plan Mode when `permission_mode` is `plan`, and clears a local stop. Then delivers a claimed batch as `additionalContext`. May start a missing receiver; the prompt that does so waits for its join (see Join). |
+| `UserPromptSubmit` | `prompt` | 10 s | Reports the session busy, or in Plan Mode when `permission_mode` is `plan`, and clears a local stop. Then delivers a claimed batch as `additionalContext`. May start a missing receiver; the prompt that does so waits for its join and gets only the binding (see Join). |
 | `PostToolUse` | `tool` | 10 s | The same as `prompt`, between tool calls, without clearing a stop. Never starts a receiver. |
 | `Stop` | `stop` | 5 s | Reports the session idle. Prints nothing: Codex expects JSON or nothing from `Stop`, and a decision there would continue the turn. |
 | `Interrupt` | `interrupt` | 3 s | Latches a local stop. Prints nothing. It names the Codex process as `SessionEnd` does, and one from a process that a resume replaced changes nothing (see End). |
@@ -215,7 +215,7 @@ sends its request: it does not wait for the worker to end its instance.
   supersedes every earlier one, and the old `instance_file` is no longer valid.
   A prompt that starts a missing receiver waits for the first join, at most 6
   seconds and less when the start was slow, so the hook stays inside its limit,
-  and announces the new binding in the same turn. When the join is not done in
+  and announces the new binding in the same turn, without messages. When the join is not done in
   time, the next prompt or tool hook announces it. A prompt that finds a running
   receiver never waits for a join.
   The binding text is capped at 2,048 bytes. Before the first join the receiver

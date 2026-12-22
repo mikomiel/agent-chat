@@ -964,11 +964,14 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     // a read that it would not get past anyway. Only a hook that may claim waits: in Plan Mode, stopped or unknown it delivers
     // nothing, and an unknown state does not stop a wake. A queued poll always has a request in the queue, so `inflight` is
     // implied.
-    const patience = deadline - now() - CLAIM_MARGIN_MS
+    // The prompt that waited for the join waits for nothing more.
+    const patience = joinWait > 0 ? 0 : deadline - now() - CLAIM_MARGIN_MS
     const wake = eligible(false) && waking !== null && waking.queued && !waking.claimed && patience > 0 ? waking : null
     if (wake) await within(wake.done, patience)
     let replied = false
-    if (inflight || (wake && waking === wake)) void report() // a slow request never stacks up behind every tool call
+    // A slow request never stacks up behind every tool call. The prompt that waited for the join gets the binding alone and
+    // at once: a slow request could hold it past the hook's limit. The next hook or a wake asks for messages.
+    if (inflight || joinWait > 0 || (wake && waking === wake)) void report()
     else {
       // The server offers nothing while the heartbeat reports Plan Mode, and only a read that started later lifts a Plan reading: a hook
       // that may claim takes one before its state report. It authorizes nothing; the claim takes its own (modeAllows).

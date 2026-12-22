@@ -9,9 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import re
-import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -122,20 +120,85 @@ def test_write_token_workflows_have_no_pr_head_trigger(name: str) -> None:
     assert declared["schedule"]
 
 
+def test_no_workflow_uses_the_event_that_github_blocks() -> None:
+    # GitHub's default Actions policy blocks `pull_request_target` in a public repository. Each run then ends as
+    # a startup failure without a job, so nothing that this event should start ever runs.
+    paths = sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
+    assert paths
+    for path in paths:
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert "pull_request_target" not in document.get("on", document.get(True)), path.name
+
+
 def test_review_gate_observes_lifecycle_without_executing_the_head() -> None:
     document = workflow("review-gate.yml")
     declared = triggers(document)
-    assert set(declared["pull_request_target"]["types"]) == {
-        "opened",
-        "reopened",
-        "synchronize",
-        "ready_for_review",
-        "converted_to_draft",
-        "closed",
-    }
-    steps = document["jobs"]["publish-review"]["steps"]
-    assert steps[1]["env"]["EVENT_HEAD"] == "${{ github.event.pull_request.head.sha }}"
+    assert set(declared) == {"workflow_run", "schedule"}
+    assert declared["workflow_run"] == {"workflows": ["CI", "review-signal"], "types": ["completed"]}
     assert declared["schedule"][0]["cron"] == "*/5 * * * *"
+    job = document["jobs"]["publish-review"]
+    assert "if" not in job, "each relayed event must lead to an evaluation"
+    # Only a lifecycle event names a head: a CI run of a push to main would mark a commit without a pull request.
+    assert job["steps"][1]["env"]["EVENT_HEAD"] == (
+        "${{ github.event.workflow_run.name == 'review-signal' && github.event.workflow_run.event == 'pull_request'"
+        " && github.event.workflow_run.head_sha || '' }}"
+    )
+
+
+def test_the_review_signal_relays_every_event_and_holds_nothing() -> None:
+    document = workflow("review-signal.yml")
+    assert document["name"] == "review-signal", "review-gate observes this workflow by name"
+    assert triggers(document) == {
+        "pull_request": {
+            "branches": ["main"],
+            "types": ["opened", "reopened", "synchronize", "ready_for_review", "converted_to_draft", "closed"],
+        },
+        "pull_request_review": {"types": ["submitted", "dismissed"]},
+    }
+    # It runs the copy of the pull request head, from a fork too: no token scope, no checkout and no expression.
+    assert document["permissions"] == {}
+    assert set(document) - {True, "on"} == {"name", "permissions", "jobs"}
+    assert document["jobs"] == {
+        "signal": {
+            "runs-on": DEFAULT_RUNNER,
+            "steps": [
+                {
+                    "name": "Hand the event to the default branch",
+                    "run": 'echo "event relayed to review-gate and automerge"',
+                }
+            ],
+        }
+    }
+
+
+@pytest.mark.parametrize("open_heads", [[], ["e" * 40], ["f" * 40]], ids=["closed", "new-head", "superseded"])
+def test_a_relayed_head_always_gets_a_verdict(open_heads: list[str]) -> None:
+    module = automation_module()
+    published: dict[str, str] = {}
+
+    class Api:
+        def open_pulls(self):
+            return [self.pull(number) for number in range(1, len(open_heads) + 1)]
+
+        def pull(self, number):
+            repository = {"full_name": module.policy.REPOSITORY}
+            return {
+                "number": number, "state": "open", "draft": False, "user": {"login": "author"},
+                "head": {"sha": open_heads[number - 1], "ref": "task", "repo": repository},
+                "base": {"sha": "a" * 40, "ref": module.policy.BASE_BRANCH, "repo": repository},
+            }
+
+        def reviews(self, _number):
+            return []
+
+        def maintainer_ids(self, _reviews, _author):
+            return set()
+
+        def publish(self, head, state, _reason):
+            published[head] = state
+
+    module.run_review(Api(), apply=True, event_head="e" * 40)
+    assert published == {head: "pending" for head in {"e" * 40, *open_heads}}
 
 
 def test_automerge_wakes_only_from_trusted_completion_or_its_sweep() -> None:
@@ -157,6 +220,9 @@ def test_validation_ci_is_read_only_and_runs_the_declared_checks() -> None:
     assert "uv run ty check" in commands
     assert "uv run python -m pytest -q -n 4 --durations=15" in commands
     assert "uv sync --frozen" in commands
+    # Only the additional job may leave tests out; the required `checks` runs the whole suite.
+    second = [step.get("run") for step in jobs["checks-python-3-11"]["steps"]]
+    assert 'uv run python -m pytest -q -n 4 --durations=15 -m "not browser"' in second
     checkout = next(step for step in jobs["checks"]["steps"] if step.get("uses", "").startswith("actions/checkout@"))
     assert checkout["with"]["persist-credentials"] is False
     scan = [step["run"] for step in jobs["public-content"]["steps"] if "run" in step]
@@ -192,10 +258,7 @@ def test_every_action_reference_is_sha_pinned() -> None:
             if "uses" in job:
                 # A reusable workflow in this repository is addressed by path: it
                 # runs the default-branch file the caller already trusts.
-                assert job["uses"] in {
-                    "./.github/workflows/release-please.yml",
-                    "./.github/workflows/release-integrations.yml",
-                }, f"{path.name}: {job['uses']}"
+                assert job["uses"] == "./.github/workflows/release-please.yml", f"{path.name}: {job['uses']}"
             for step in job.get("steps", ()):
                 if "uses" in step:
                     assert PINNED_ACTION.match(step["uses"]), f"{path.name}: unpinned {step['uses']}"
@@ -246,7 +309,8 @@ def test_release_please_is_called_or_pushed_and_never_observes_a_completion() ->
     assert "workflow_call" in declared
     assert "workflow_dispatch" in declared
     assert "workflow_run" not in declared
-    assert document["permissions"] == {"contents": "write", "pull-requests": "write"}
+    assert document["permissions"] == {"contents": "read"}
+    assert document["concurrency"] == {"group": "release-please", "cancel-in-progress": False}
     job = document["jobs"]["release-please"]
     assert "if" not in job
     assert job["runs-on"] == DEFAULT_RUNNER
@@ -258,29 +322,6 @@ def test_release_please_is_called_or_pushed_and_never_observes_a_completion() ->
         "token": "${{ secrets.RELEASE_PLEASE_TOKEN }}",
         "config-file": "release-please-config.json",
         "manifest-file": ".release-please-manifest.json",
-    }
-
-
-def test_the_release_run_packs_and_publishes_only_the_release_it_created() -> None:
-    """The draft exists only after release-please made it, and the values come from that step, not from a tag."""
-    jobs = workflow("release-please.yml")["jobs"]
-    assert set(jobs) == {"release-please", "integrations"}
-    (step,) = jobs["release-please"]["steps"]
-    assert step["id"] == "release"
-    assert jobs["release-please"]["outputs"] == {
-        name: f"${{{{ steps.release.outputs.{name} }}}}" for name in ("release_created", "tag_name", "sha", "id")
-    }
-    assert jobs["integrations"] == {
-        "needs": "release-please",
-        "if": "needs.release-please.outputs.release_created == 'true'",
-        "uses": "./.github/workflows/release-integrations.yml",
-        "with": {
-            "tag": "${{ needs.release-please.outputs.tag_name }}",
-            "sha": "${{ needs.release-please.outputs.sha }}",
-            "release_id": "${{ needs.release-please.outputs.id }}",
-        },
-        "secrets": {"RELEASE_PLEASE_TOKEN": "${{ secrets.RELEASE_PLEASE_TOKEN }}"},
-        "permissions": {"contents": "write"},
     }
 
 
@@ -387,133 +428,79 @@ def test_checks_asserts_the_lockfile_is_current() -> None:
     assert runs.index("uv lock --check") == sync + 1
 
 
-TAG_CHECK_STEP = "Release tag matches the project version"
+SHARED = "mikomiel/merge-guard/actions/"
 
 
-def test_publish_runs_only_for_a_published_release_with_per_job_scopes() -> None:
-    """Publication is its own top-level workflow, because PyPI trusted publishing has no reusable-workflow support.
+def test_a_release_starts_only_from_a_version_tag_or_by_hand_on_one() -> None:
+    document = workflow("release.yml")
+    assert triggers(document) == {"push": {"tags": ["v*.*.*"]}, "workflow_dispatch": None}
+    assert document["concurrency"]["cancel-in-progress"] is False
+    assert "secrets" not in str(document), "the release needs no stored secret, only the job token and OIDC"
 
-    The only trigger is a published release. Nothing is granted by default,
-    ``build`` may read the repository, and only ``publish`` may mint the OIDC
-    token, inside the ``pypi`` environment where a required reviewer approves
-    each release.
-    """
-    document = workflow("publish.yml")
-    assert triggers(document) == {"release": {"types": ["published"]}}
+
+def test_the_release_steps_are_the_shared_actions_at_one_commit() -> None:
+    """merge-guard owns and tests the steps. What can go wrong here is the wiring."""
+    jobs = workflow("release.yml")["jobs"]
+    commits = set()
+    for name, action in (
+        ("verify", "release-verify"),
+        ("python", "release-python"),
+        ("image", "release-image"),
+        ("finalize", "release-finalize"),
+    ):
+        # One action and nothing else: no repository step shares the grants of these jobs.
+        (step,) = jobs[name]["steps"]
+        used, _, commit = step["uses"].partition("@")
+        assert used == SHARED + action
+        commits.add(commit)
+    assert len(commits) == 1, "one merge-guard release, not a mix"
+
+
+def test_the_release_uploads_to_pypi_and_publishes_only_after_what_can_fail() -> None:
+    jobs = workflow("release.yml")["jobs"]
+    assert {name: job.get("needs") for name, job in jobs.items()} == {
+        "verify": None,
+        "python": "verify",
+        "packages": "verify",
+        "image": "verify",
+        "pypi": ["python", "packages", "image"],
+        "finalize": ["verify", "python", "packages", "image", "pypi"],
+    }
+    for name, job in jobs.items():
+        assert job["runs-on"] == DEFAULT_RUNNER, name
+        # A condition or a tolerated failure would let a later job run after a failed one.
+        for item in (job, *job["steps"]):
+            assert "if" not in item and "continue-on-error" not in item, name
+
+
+def test_each_release_job_holds_only_the_permissions_it_needs() -> None:
+    document = workflow("release.yml")
     assert document["permissions"] == {}
-    assert document.get("env") is None
-    assert document.get("defaults") is None
-    jobs = document["jobs"]
-    assert set(jobs) == {"build", "publish"}
-    for job in jobs.values():
-        assert job["runs-on"] == DEFAULT_RUNNER
-        assert job["timeout-minutes"] <= 15
-        assert job.get("env") is None
-        assert job.get("container") is None
-        assert job.get("services") is None
-    assert jobs["build"]["permissions"] == {"contents": "read"}
-    assert jobs["build"].get("environment") is None
-    assert jobs["publish"]["permissions"] == {"id-token": "write"}
-    assert jobs["publish"]["environment"] == "pypi"
-    assert jobs["publish"]["needs"] == "build"
+    read = {"contents": "read"}
+    attest = {"id-token": "write", "attestations": "write"}
+    assert {name: job["permissions"] for name, job in document["jobs"].items()} == {
+        "verify": read,
+        "python": read,
+        "packages": read,
+        "image": {**read, "packages": "write", **attest},
+        "pypi": {"id-token": "write"},
+        "finalize": {"contents": "write", **attest},
+    }
 
 
-def test_publish_builds_the_release_tag_and_publishes_only_what_was_built() -> None:
-    document = workflow("publish.yml")
-    build = document["jobs"]["build"]["steps"]
-    publish = document["jobs"]["publish"]["steps"]
-    commit, checkout = build[:2]
-    assert commit["env"] == {"RELEASE_COMMIT": "${{ github.event.release.target_commitish }}"}
-    assert set(commit) == {"name", "env", "run"}
-    assert "${{" not in commit["run"]
-    assert checkout["uses"].startswith("actions/checkout@")
-    # The release event commit, not the tag name: a same-named branch or a
-    # moved tag must not change what is built (review of #86).
-    assert checkout["with"] == {"persist-credentials": False, "ref": "${{ github.sha }}"}
-    commands = [step["run"] for step in build if "run" in step]
-    install = re.compile(r"^python -m pip install --disable-pip-version-check uv==\d+\.\d+\.\d+$")
-    assert any(install.match(command) for command in commands)
-    (build_step,) = [step for step in build if step.get("run") == "uv build"]
-    (upload,) = [step for step in build if step.get("uses", "").startswith("actions/upload-artifact@")]
-    assert build.index(build_step) < build.index(upload)
-    assert upload["with"] == {"name": "dist", "path": "dist/", "if-no-files-found": "error", "overwrite": True}
-    # The job that holds the OIDC token runs no shell and no repository code, and
-    # the publisher takes no password: trusted publishing is its only credential.
-    assert [step["uses"].split("@")[0] for step in publish] == [
-        "actions/download-artifact",
-        "pypa/gh-action-pypi-publish",
-    ]
-    assert all("run" not in step for step in publish)
-    assert publish[0]["with"] == {"name": "dist", "path": "dist/"}
-    assert "password" not in (publish[1].get("with") or {})
-    for step in (*build, *publish):
-        if "uses" in step:
-            assert PINNED_ACTION.match(step["uses"]), step["uses"]
-
-
-@pytest.mark.parametrize(
-    ("target", "code"),
-    [("a" * 40, 0), ("b" * 40, 1), ("main", 1), ("", 1)],
-    ids=["the release commit", "another commit", "a branch", "none"],
-)
-def test_publish_builds_only_the_commit_the_release_was_made_for(target: str, code: int) -> None:
-    """A release whose target is not the event's commit stops before the checkout."""
-    step = workflow("publish.yml")["jobs"]["build"]["steps"][0]
-    result = subprocess.run(
-        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
-        capture_output=True,
-        timeout=60,
-        check=False,
-        env={"PATH": os.environ["PATH"], "RELEASE_COMMIT": target, "GITHUB_SHA": "a" * 40},
-    )
-    assert result.returncode == code
-
-
-def test_publish_refuses_a_tag_that_is_not_the_project_version() -> None:
-    """A release names its version by tag, so a mismatch must stop the build before ``uv build``.
-
-    The tag reaches the shell through ``env:`` and never inside ``run:``,
-    because a tag name may carry shell metacharacters. Like the lock check, the
-    step has no ``if`` or ``continue-on-error`` that would turn it into a no-op.
-    """
-    steps = workflow("publish.yml")["jobs"]["build"]["steps"]
-    (step,) = [item for item in steps if item.get("name") == TAG_CHECK_STEP]
-    assert "if" not in step
-    assert "continue-on-error" not in step
-    assert step["env"] == {"RELEASE_TAG": "${{ github.event.release.tag_name }}"}
-    assert "${{" not in step["run"]
-    assert "set -euo pipefail" in step["run"]
-    runs = [item.get("run") for item in steps]
-    assert runs.index(step["run"]) < runs.index("uv build")
-
-
-def test_publish_tag_check_passes_only_the_exact_project_version(tmp_path: Path) -> None:
-    """Run the committed script: the text assertions cannot catch an inverted comparison."""
-    steps = workflow("publish.yml")["jobs"]["build"]["steps"]
-    (step,) = [item for item in steps if item.get("name") == TAG_CHECK_STEP]
-    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "python").symlink_to(sys.executable)
-    marker = tmp_path / "injected"
-
-    def check(tag: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-            cwd=ROOT,
-            env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "RELEASE_TAG": tag},
-        )
-
-    assert check(f"v{version}").returncode == 0
-    for tag in (version, f"v{version}.1", f"v{version}-rc1", "", f"v{version}$(touch {marker})"):
-        result = check(tag)
-        assert result.returncode == 1, tag
-        assert f"v{version}" in result.stderr
-    assert not marker.exists()
+def test_the_pypi_job_runs_no_repository_code() -> None:
+    """PyPI trusts this workflow file, so the upload is a job of it that only downloads and uploads."""
+    jobs = workflow("release.yml")["jobs"]
+    assert jobs["pypi"]["environment"] == "pypi"
+    download, upload = jobs["pypi"]["steps"]
+    assert download["uses"].startswith("actions/download-artifact@")
+    assert download["with"] == {"name": "release-python", "path": "dist/"}
+    assert upload["uses"].startswith("pypa/gh-action-pypi-publish@")
+    # No password: trusted publishing is the only credential.
+    assert upload["with"] == {"skip-existing": True}
+    # `finalize` publishes the release only when PyPI serves the files of this project.
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["name"]
+    assert jobs["finalize"]["steps"][0]["with"] == {"pypi-project": project}
 
 
 def test_uv_is_pinned_to_one_version_everywhere() -> None:

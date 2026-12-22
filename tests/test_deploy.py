@@ -8,13 +8,14 @@ import json
 import os
 import re
 import runpy
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import yaml
 
-from agent_chat.admin import MIGRATE_WAIT_SECONDS
+from agent_chat.admin import MIGRATE_STATEMENT_TIMEOUT_MS, MIGRATE_WAIT_SECONDS
 from agent_chat.admin import Config as ServerConfig
 from agent_chat.mcp.config import Config as McpConfig
 
@@ -56,7 +57,6 @@ def test_quadlet_units_are_native_and_secure():
 
     server = _quadlet("agent-chat.container")
     server_raw = (QUADLET / "agent-chat.container").read_text()
-    assert server["Container"]["image"] == "localhost/agent-chat-server:local"
     assert server["Container"]["exec"].startswith("serve ")
     assert "agent-chat-dsn" in server["Container"]["secret"]
     assert server["Container"]["environment"] == "CREDENTIALS_DIRECTORY=/run/secrets"
@@ -75,7 +75,6 @@ def test_quadlet_units_are_native_and_secure():
         assert "Tmpfs=/run/secrets:rw,noexec,nosuid,size=1m,mode=0755" in lines
 
     mcp = _quadlet("agent-chat-mcp.container")
-    assert mcp["Container"]["image"] == "localhost/agent-chat-mcp:local"
     assert mcp["Container"]["exec"].startswith("--config ")
     assert "secret" not in mcp["Container"]
     assert "agent-chat.service" in mcp["Unit"]["requires"]
@@ -91,6 +90,12 @@ def test_migrate_unit_start_limit_outlasts_the_database_wait():
     # is the last connect timeout, the container start and the migration run that follows the wait.
     limit = int(_quadlet("agent-chat-migrate.container")["Service"]["timeoutstartsec"])
     assert limit >= MIGRATE_WAIT_SECONDS + 60
+
+
+def test_migrate_unit_start_limit_leaves_room_for_one_statement_after_the_wait():
+    # A lower limit would have systemd end the run before `migrate` can report its own statement timeout.
+    limit = int(_quadlet("agent-chat-migrate.container")["Service"]["timeoutstartsec"])
+    assert limit >= MIGRATE_WAIT_SECONDS + MIGRATE_STATEMENT_TIMEOUT_MS / 1000 + 60
 
 
 def test_quadlet_health_commands_survive_the_generator():
@@ -216,26 +221,35 @@ def test_compose_health_commands_are_shell_strings_that_run_the_original_probe()
         ]
 
 
-def test_compose_builds_each_image_once_and_agent_chat_only_runs_the_server_image():
-    # One image tag, one build. `migrate` and `agent-chat` run the same tag. With a build section on both, each
-    # `build` or `up --build` built it twice and kept whichever finished last, so a later `up -d` could recreate the
-    # live server with no source change. `migrate` owns the build because `agent-chat` depends on it (pinned in
-    # test_compose_wires_migration_health_and_mcp_scope), so `up`, `up agent-chat` and `run --rm migrate` each build
-    # a missing image before they create a container. A build kept on `agent-chat` would leave `run --rm migrate`
-    # with no image on a fresh host. `never` keeps Compose from trying to pull a tag that exists only locally.
-    services = _compose()["services"]
-    builders: dict[str, list[str]] = {}
-    for name, service in services.items():
-        if "build" in service:
-            builders.setdefault(service["image"], []).append(name)
-    assert all(len(names) == 1 for names in builders.values()), builders
+def test_compose_and_quadlet_run_the_images_that_the_release_publishes():
+    # The release owns the image names. `migrate` and `agent-chat` must run one image, so that the image that was
+    # checked is the image that migrates and serves. A `build` section would let `up` run other code under that name.
+    release = yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text())
+    published = {
+        entry["target"]: entry["image"] for entry in release["jobs"]["image"]["strategy"]["matrix"]["include"]
+    }
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    for target in published:
+        assert f" AS {target}\n" in dockerfile
 
-    migrate = services["migrate"]
-    assert migrate["build"]["target"] == "server"
-    server = services["agent-chat"]
-    assert "build" not in server
-    assert server["image"] == migrate["image"]
-    assert server["pull_policy"] == "never"
+    # Nothing defaults to a moving tag: `migrate` changes the schema, so a pull and a restart must not select
+    # a new version. The examples name the product version, which release-please rewrites between the markers.
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    pinned = {target: f"{image}:{version}" for target, image in published.items()}
+    start, end = "# x-release-please-start-version", "# x-release-please-end"
+    server, mcp = f"AGENT_CHAT_SERVER_IMAGE={pinned['server']}", f"AGENT_CHAT_MCP_IMAGE={pinned['mcp']}"
+    assert f"{start}\n{server}\n{mcp}\n{end}\n" in (DEPLOY / ".env.example").read_text()
+
+    services = _compose()["services"]
+    for name, variable in (
+        ("migrate", "AGENT_CHAT_SERVER_IMAGE"),
+        ("agent-chat", "AGENT_CHAT_SERVER_IMAGE"),
+        ("agent-chat-mcp", "AGENT_CHAT_MCP_IMAGE"),
+    ):
+        assert services[name]["image"] == f"${{{variable}:?set it in .env, see .env.example}}"
+        assert "build" not in services[name]
+    for unit, target in (("agent-chat", "server"), ("agent-chat-migrate", "server"), ("agent-chat-mcp", "mcp")):
+        assert f"{start}\nImage={pinned[target]}\n{end}\n" in (QUADLET / f"{unit}.container").read_text()
 
 
 def test_compose_migrate_does_not_inherit_the_server_healthcheck():

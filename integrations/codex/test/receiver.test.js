@@ -182,9 +182,12 @@ test("a start event does not wait past its budget for a join that is still pendi
 })
 
 // Issue #193: the prompt whose hook started the receiver carries `wait_ms`, and its own reply announces the new binding.
-test("a prompt that started the receiver waits for the join, then delivers beside the new binding in the same turn", async () => {
+test("a prompt that started the receiver waits for the join, then announces the new binding without a delivery request", async () => {
   let open
-  const r = await rig({ gate: { promise: new Promise(resolve => { open = resolve }) }, handlers: deliverable() })
+  // A pending request that never answers must not hold the binding.
+  const calls = deliverable()
+  let pending = () => new Promise(() => {})
+  const r = await rig({ gate: { promise: new Promise(resolve => { open = resolve }) }, handlers: { ...calls, pending: fields => pending(fields) } })
   const hook = hookDouble()
   const answered = r.receiver.handle(turn({ wait_ms: 6000 }), hook)
   await r.clock.advance(3000)
@@ -193,8 +196,22 @@ test("a prompt that started the receiver waits for the join, then delivers besid
   await answered
   assert.equal(hook.sent.length, 1)
   assert.match(hook.sent[0].context, /Agent Chat is available/)
-  assert.ok(hook.sent[0].context.includes(uid(1)), "the batch is beside the binding")
-  assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), [{ outcome: "handed", reason: null }])
+  assert.equal(r.worker.ops("pending").length, 0)
+  pending = calls.pending
+  const next = await r.op(turn())
+  assert.ok(next.sent[0].context.includes(uid(1)), "the next hook delivers")
+  assert.doesNotMatch(next.sent[0].context, /Agent Chat is available/, "and does not repeat the binding")
+})
+
+test("a prompt that started the receiver still reports busy when the first heartbeat left before it arrived", async () => {
+  const r = await rig()
+  await settle()
+  const states = () => r.worker.ops("heartbeat").map(entry => entry.state.native_state)
+  assert.ok(states().length > 0 && !states().includes("busy"), "the join reported the state before the prompt")
+  const hook = await r.op(turn({ wait_ms: 6000 }))
+  assert.match(hook.sent[0].context, /Agent Chat is available/)
+  await settle()
+  assert.equal(states().at(-1), "busy")
 })
 
 test("a prompt's wait for the join ends with its patience, and a prompt that found a running receiver does not wait", { timeout: 10_000 }, async () => {
