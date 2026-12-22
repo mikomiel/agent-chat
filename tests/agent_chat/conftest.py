@@ -37,6 +37,22 @@ from agent_chat.api import create_app
 from agent_chat.models import Actor
 from agent_chat.storage import connect, migrate
 
+#: Fixtures that launch the pinned Chromium, or that only a test of the real verifier command uses. A test that
+#: uses one gets the `browser` marker, so CI can run these tests on one Python version.
+BROWSER_FIXTURES = frozenset({"chromium", "browser_capability", "viewer_https"})
+
+#: Seconds one statement may run in the test cluster when its session sets no limit; `storage.connect` sets 5 s.
+#: It ends a lock wait of a plain connection, which PostgreSQL otherwise lets wait forever. A cleanup drop can wait
+#: on a checkpoint, so it uses this budget too.
+STATEMENT_BUDGET = 30
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items):
+    for item in items:
+        if not BROWSER_FIXTURES.isdisjoint(getattr(item, "fixturenames", ())):
+            item.add_marker(pytest.mark.browser)
+
 
 def _register(service, credentials, name):
     token = secrets.token_hex(32)
@@ -398,6 +414,7 @@ def postgres_cluster():
                 "--auth-host=reject",
                 "-U",
                 "postgres",
+                "--no-sync",
             ],
             check=True,
             cwd=root,
@@ -422,8 +439,13 @@ def postgres_cluster():
                     "unix_socket_permissions=0700",
                     "-c",
                     "shared_buffers=16MB",
+                    # The cluster is deleted after the run, so nothing needs to survive a host crash.
+                    "-c",
+                    "fsync=off",
                     "-c",
                     "max_connections=20",
+                    "-c",
+                    f"statement_timeout={STATEMENT_BUDGET}s",
                 ],
                 stdout=log,
                 stderr=subprocess.STDOUT,
@@ -454,10 +476,10 @@ def postgres_cluster():
                     proc.wait(timeout=5)
 
 
-def _drop_database(admin, dsn, name):
+def _drop_database(admin, dsn, name, budget):
     # Cleanup can wait on a checkpoint. A 5s product statement timeout is too short
     # when several xdist workers drop databases together; this budget is test-only.
-    admin.execute("SET statement_timeout = '30s'")
+    admin.execute(sql.SQL("SET statement_timeout = {}").format(sql.Literal(f"{budget}s")))
     # Observe only slow cleanup. No extra connection on the normal fast path;
     # no query text, DSN, database names, credentials or conversation content.
     done = Event()
@@ -520,14 +542,14 @@ def isolated_database(postgres_cluster):
     """Expose the actual fixture lifecycle for teardown failure regression tests."""
 
     @contextmanager
-    def create():
+    def create(*, drop_budget=STATEMENT_BUDGET):
         name = "chat_test_" + uuid4().hex
         with connect(postgres_cluster) as admin:
             admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
             try:
                 yield make_conninfo(postgres_cluster, dbname=name)
             finally:
-                _drop_database(admin, postgres_cluster, name)
+                _drop_database(admin, postgres_cluster, name, drop_budget)
 
     return create
 

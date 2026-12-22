@@ -210,6 +210,10 @@ The CLI MUST arm a 20-second alarm after parsing the arguments and cancel it bef
 - **WHEN** the alarm fires while host name resolution or the TLS handshake is still in progress
 - **THEN** the CLI fails with `TRANSPORT_UNAVAILABLE` and exits with 1, for a POST too
 
+#### Scenario: Alarm while one of several addresses is tried
+- **WHEN** the service's host name has several addresses and the alarm fires while the CLI waits for a connection to one of them
+- **THEN** the CLI fails with `TRANSPORT_UNAVAILABLE` and exits with 1, and does not try the next address
+
 ### Requirement: Socket steps time out after 3 seconds
 The CLI MUST time out each socket connect, send and receive step of a request after 3 seconds. The bound does not cover host name resolution; only the 20-second alarm limits it.
 
@@ -436,7 +440,7 @@ The adapter MUST join only when `enabled` is true and the harness is `pi`, `code
 - **AND** an earlier binding file stays on disk, and the server's 90-second lease ends any live instance
 
 ### Requirement: The adapter rejoins after a jittered back-off
-When a request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, when it runs past the adapter's own 20-second request deadline, or when a join meets `BINDING_CONFLICT`, the adapter MUST rejoin with a fresh instance. The nominal wait MUST start at 5 seconds and double to at most 120 seconds, and each wait MUST be multiplied by a random factor from 0.5 to 1, so the first wait lasts 2.5 to 5 seconds.
+When a request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, when it runs past the adapter's own 20-second request deadline, or when a join meets `BINDING_CONFLICT`, the adapter MUST rejoin after a back-off. A rejoin after the loss of a joined instance MUST use a new boot identifier. A rejoin after a failed join MUST repeat the pending boot identifier with its saved binding file, and MUST use a new one only when that file is gone or the join ended with `STALE_INSTANCE`. A join MUST refuse with `STALE_INSTANCE`, before it sends a request, an existing binding file that was not touched for more than 30 minutes, because the sweep of another session removes a file that was not touched for 1 hour. The nominal wait MUST start at 5 seconds and double to at most 120 seconds, and each wait MUST be multiplied by a random factor from 0.5 to 1, so the first wait lasts 2.5 to 5 seconds.
 
 #### Scenario: Lease lost
 - **WHEN** a heartbeat returns `STALE_INSTANCE`
@@ -445,8 +449,18 @@ When a request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UN
 
 #### Scenario: Join response lost
 - **WHEN** a join ends without a definitive answer, or meets `BINDING_CONFLICT` from the earlier instance that is still live
-- **THEN** the adapter publishes no binding context and joins again with a new boot identifier after the back-off
-- **AND** the retry succeeds once the earlier instance's lease has lapsed
+- **THEN** the adapter publishes no binding context and, after the back-off, joins again with the same boot identifier and the same binding file
+- **AND** when the lost join did register, the retry adopts that instance while its lease is live
+- **AND** a retry that meets another instance of the session succeeds once the lease of that instance has lapsed
+
+#### Scenario: Pending binding file gone
+- **WHEN** the binding file of the pending boot identifier no longer exists when the adapter retries the join
+- **THEN** the adapter joins with a new boot identifier and a new binding file
+
+#### Scenario: Pending binding file stale
+- **WHEN** the adapter retries a join and the binding file of the pending boot identifier was not touched for more than 30 minutes, or is removed while the join opens it
+- **THEN** the join sends no request and ends with `STALE_INSTANCE`, and it does not mark a file that it finds stale as live
+- **AND** the adapter drops the pending boot identifier and, after the back-off, joins with a new one
 
 #### Scenario: Request deadline
 - **WHEN** a join or heartbeat request runs past the adapter's 20-second request deadline

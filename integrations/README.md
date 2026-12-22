@@ -151,9 +151,9 @@ These surfaces were not run: sender receipts, a model acknowledgement or reply,
 sources, an Esc interrupt, mute, the orphan self-end, subagents, a marketplace
 or tarball install, and a real model.
 
-Two gaps from this run are open: the binding file and the un-ended instance that
-a killed worker leaves behind ([issue #192](https://github.com/mikomiel/agent-chat/issues/192)),
-and the one-prompt delay in announcing the binding after a receiver restart
+This run found two gaps: the binding file and the un-ended instance that a killed
+worker left behind ([issue #192](https://github.com/mikomiel/agent-chat/issues/192);
+the receiver now removes the file, and the instance ends with its lease), and the one-prompt delay in announcing the binding after a receiver restart
 ([issue #193](https://github.com/mikomiel/agent-chat/issues/193)).
 
 CI runs the contract suites with harness doubles. [Issue #41](https://github.com/mikomiel/agent-chat/issues/41)
@@ -186,9 +186,11 @@ at run time, so each package ships a byte-identical copy as `lib/notice.js`. Ope
 [tool route](#tool-route) lines of its binding and for the metadata notice of its idle delivery. A test in each package
 fails when its copy differs from the shared source, and so does `tests/test_shared_copies.py` in the required `checks`
 job. `shared/` holds the sources of the byte-identical modules, `notice.js`, `receipts.js`, `reservation.js`,
-`worker-core.js`, `config-core.js` and `policy.js`, and four suites that each package's tests run: `notice-suite.mjs`
+`worker-core.js`, `config-core.js`, `policy.js` and `boot.js`, and the suites that the packages' tests run: `notice-suite.mjs`
 against its copies, `worker-suite.mjs` against its own `lib/worker.js`, `config-suite.mjs` against its own
-`lib/config.js`, and `policy-suite.mjs` against its copy of the rejoin policy, `lib/policy.js`.
+`lib/config.js`, and `policy-suite.mjs` against its copy of the rejoin policy, `lib/policy.js`. `claude-code` and
+`codex` ship `boot.js`, which decides when a join repeats its boot id, and run `boot-suite.mjs` against their receivers
+([#265](https://github.com/mikomiel/agent-chat/issues/265)).
 In every package, `lib/worker.js` only fixes the harness name with `workerFor` from its copy of `worker-core.js`.
 `opencode` also passes the operations it takes, without `receipts_delivered`, and never calls the handle's `cancel`
 ([#250](https://github.com/mikomiel/agent-chat/issues/250)). A package passes the worker suite its harness name and
@@ -767,26 +769,29 @@ package directory, and the output directory must hold no link. The checks:
 - A tarball holds only regular files and directories under `package/`. The
   archive headers are read as written: no `.`, `..`, empty or backslash
   segment and no duplicate.
-- `SHA256SUMS` has one line per tarball in the GNU text form
+- The `SHA256SUMS` of the pack step has one line per tarball in the GNU text form
   `<64 lowercase hex digits><two spaces><tarball name>`, with LF line endings
   and a name of letters, digits and `._+-`. The install block below checks
   every line of the file against that form before it selects one, and
   accepts nothing else.
 
-The release workflow `release-integrations.yml` runs the script before it
-attaches the tarballs to the draft release, and publishes the release after.
+The `packages` job of the release workflow `release.yml` runs the script. The
+last job attaches the tarballs to the draft release, writes `SHA256SUMS` over all
+its files in the same form, and publishes the release.
 
 ## Install a pinned release
 
 A GitHub Release `v<version>` carries one tarball per integration,
-`agent-chat-<harness>-<version>.tgz`, and `SHA256SUMS` over them. Install the
+`agent-chat-<harness>-<version>.tgz`, and `SHA256SUMS`. Releases after `v0.9.3`
+also carry the wheel and the sdist of the core, and `SHA256SUMS` covers them too;
+the steps below work for both. Install the
 core and the integration from the same release: an integration is tested only
 with the core of its own version. Releases up to and including `v0.9.0` carry
 no integration assets, and those up to and including `v0.8.0` no Claude Code
 marketplace manifest, so use a release after `v0.9.0`.
 
 1. **Core.** Install the PyPI distribution `sessionyard` at the same version,
-   as the product [README](../README.md#install-and-run) describes. The
+   as the product [README](../README.md#install) describes. The
    import is `agent_chat`. Do not install `agent-chat` from PyPI: that name
    belongs to an unrelated project. A client install,
    `sessionyard==<version>`, is enough for an integration, because
