@@ -1,14 +1,12 @@
 name: agent-chat
 
+# Each release publishes both images. Set both variables to one version: there is no
+# default, because `migrate` changes the database schema with the image that it gets.
+# docs/containers.md also describes a build from source.
+
 services:
   migrate:
-    # The only build of the server image; agent-chat runs the same tag. migrate is
-    # the root of the dependency chain, so `up` and `run --rm migrate` both build
-    # the image when it is missing, before they create any container.
-    build:
-      context: ..
-      target: server
-    image: ${AGENT_CHAT_SERVER_IMAGE:-agent-chat-server:local}
+    image: ${AGENT_CHAT_SERVER_IMAGE:?set it in .env, see .env.example}
     command: ["migrate", "--config", "/etc/agent-chat/config.json"]
     environment:
       CREDENTIALS_DIRECTORY: /run/secrets
@@ -31,10 +29,8 @@ services:
       - no-new-privileges:true
 
   agent-chat:
-    # Runs the image that migrate builds. `never` stops Compose from trying to
-    # pull a tag that only exists locally.
-    image: ${AGENT_CHAT_SERVER_IMAGE:-agent-chat-server:local}
-    pull_policy: never
+    # The same image as migrate: the schema and the server must be one version.
+    image: ${AGENT_CHAT_SERVER_IMAGE:?set it in .env, see .env.example}
     command: ["serve", "--config", "/etc/agent-chat/config.json"]
     depends_on:
       migrate:
@@ -70,10 +66,7 @@ services:
       - no-new-privileges:true
 
   agent-chat-mcp:
-    build:
-      context: ..
-      target: mcp
-    image: ${AGENT_CHAT_MCP_IMAGE:-agent-chat-mcp:local}
+    image: ${AGENT_CHAT_MCP_IMAGE:?set it in .env, see .env.example}
     command: ["--config", "/etc/agent-chat/mcp.json"]
     depends_on:
       agent-chat:
