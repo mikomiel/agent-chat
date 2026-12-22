@@ -6,8 +6,9 @@
 ``<dist-dir>`` holds what a release ships. ``uv build`` puts the sdist and the
 wheel there. ``--pack`` first runs ``npm pack`` on every ``integrations/*/``
 directory into it and writes ``SHA256SUMS`` over the tarballs. The release
-workflow runs this one command before it attaches anything, so the check proves
-the packing that the release performs. Run it over a ``uv build`` output
+workflow runs this one command before it uploads the tarballs, so the check proves
+the packing that the release performs; the release writes its own ``SHA256SUMS``
+over all its files. Run it over a ``uv build`` output
 directory to check the sdist and the wheel as well. Directories are enumerated,
 never listed: a new harness package is packed, and checked, when its directory
 appears. ``npm pack`` runs on a copy of each directory that also holds the
