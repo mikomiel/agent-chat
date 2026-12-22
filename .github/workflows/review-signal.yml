@@ -1,7 +1,7 @@
 # The review signal: a workflow that does nothing, on purpose.
 #
-# `pull_request_review` runs the pull request's own copy of the workflow that declares it, so neither
-# `review-gate.yml` nor `automerge.yml` may listen for a review directly: a pull request could rewrite that
+# `pull_request` and `pull_request_review` run the pull request's own copy of the workflow that declares them, so
+# neither `review-gate.yml` nor `automerge.yml` may listen for them directly: a pull request could rewrite that
 # copy to do work of its own choosing. This file may run from a head because, *as committed here*, it does
 # nothing -- no checkout, no secret, no expression that reads the pull request, and `permissions: {}`, so the
 # token this version receives can act on nothing. A rewritten copy could declare permissions for itself; what
@@ -10,7 +10,7 @@
 #
 # Its only product is a completed run. That completion starts `review-gate`, and `review-gate`'s own completion
 # starts `automerge`: each hop runs the default branch's copy, and those two are where the privileged work
-# happens. Nothing downstream reads this workflow's result as a verdict -- a review is a reason to look again,
+# happens. Nothing downstream reads this workflow's result as a verdict -- an event is a reason to look again,
 # not an answer.
 #
 # A review posted through the reviewer App's installation token does start this workflow. A status or comment
@@ -19,6 +19,10 @@
 name: review-signal
 
 on:
+  # GitHub starts no `pull_request` run while the pull request has a merge conflict; the sweep covers that case.
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, closed]
   pull_request_review:
     types: [submitted, dismissed]
 
@@ -28,5 +32,5 @@ jobs:
   signal:
     runs-on: ubuntu-24.04
     steps:
-      - name: Hand the review event to the default branch
-        run: echo "review event relayed to review-gate and automerge"
+      - name: Hand the event to the default branch
+        run: echo "event relayed to review-gate and automerge"

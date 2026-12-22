@@ -122,20 +122,85 @@ def test_write_token_workflows_have_no_pr_head_trigger(name: str) -> None:
     assert declared["schedule"]
 
 
+def test_no_workflow_uses_the_event_that_github_blocks() -> None:
+    # GitHub's default Actions policy blocks `pull_request_target` in a public repository. Each run then ends as
+    # a startup failure without a job, so nothing that this event should start ever runs.
+    paths = sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
+    assert paths
+    for path in paths:
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert "pull_request_target" not in document.get("on", document.get(True)), path.name
+
+
 def test_review_gate_observes_lifecycle_without_executing_the_head() -> None:
     document = workflow("review-gate.yml")
     declared = triggers(document)
-    assert set(declared["pull_request_target"]["types"]) == {
-        "opened",
-        "reopened",
-        "synchronize",
-        "ready_for_review",
-        "converted_to_draft",
-        "closed",
-    }
-    steps = document["jobs"]["publish-review"]["steps"]
-    assert steps[1]["env"]["EVENT_HEAD"] == "${{ github.event.pull_request.head.sha }}"
+    assert set(declared) == {"workflow_run", "schedule"}
+    assert declared["workflow_run"] == {"workflows": ["CI", "review-signal"], "types": ["completed"]}
     assert declared["schedule"][0]["cron"] == "*/5 * * * *"
+    job = document["jobs"]["publish-review"]
+    assert "if" not in job, "each relayed event must lead to an evaluation"
+    # Only a lifecycle event names a head: a CI run of a push to main would mark a commit without a pull request.
+    assert job["steps"][1]["env"]["EVENT_HEAD"] == (
+        "${{ github.event.workflow_run.name == 'review-signal' && github.event.workflow_run.event == 'pull_request'"
+        " && github.event.workflow_run.head_sha || '' }}"
+    )
+
+
+def test_the_review_signal_relays_every_event_and_holds_nothing() -> None:
+    document = workflow("review-signal.yml")
+    assert document["name"] == "review-signal", "review-gate observes this workflow by name"
+    assert triggers(document) == {
+        "pull_request": {
+            "branches": ["main"],
+            "types": ["opened", "reopened", "synchronize", "ready_for_review", "converted_to_draft", "closed"],
+        },
+        "pull_request_review": {"types": ["submitted", "dismissed"]},
+    }
+    # It runs the copy of the pull request head, from a fork too: no token scope, no checkout and no expression.
+    assert document["permissions"] == {}
+    assert set(document) - {True, "on"} == {"name", "permissions", "jobs"}
+    assert document["jobs"] == {
+        "signal": {
+            "runs-on": DEFAULT_RUNNER,
+            "steps": [
+                {
+                    "name": "Hand the event to the default branch",
+                    "run": 'echo "event relayed to review-gate and automerge"',
+                }
+            ],
+        }
+    }
+
+
+@pytest.mark.parametrize("open_heads", [[], ["e" * 40], ["f" * 40]], ids=["closed", "new-head", "superseded"])
+def test_a_relayed_head_always_gets_a_verdict(open_heads: list[str]) -> None:
+    module = automation_module()
+    published: dict[str, str] = {}
+
+    class Api:
+        def open_pulls(self):
+            return [self.pull(number) for number in range(1, len(open_heads) + 1)]
+
+        def pull(self, number):
+            repository = {"full_name": module.policy.REPOSITORY}
+            return {
+                "number": number, "state": "open", "draft": False, "user": {"login": "author"},
+                "head": {"sha": open_heads[number - 1], "ref": "task", "repo": repository},
+                "base": {"sha": "a" * 40, "ref": module.policy.BASE_BRANCH, "repo": repository},
+            }
+
+        def reviews(self, _number):
+            return []
+
+        def maintainer_ids(self, _reviews, _author):
+            return set()
+
+        def publish(self, head, state, _reason):
+            published[head] = state
+
+    module.run_review(Api(), apply=True, event_head="e" * 40)
+    assert published == {head: "pending" for head in {"e" * 40, *open_heads}}
 
 
 def test_automerge_wakes_only_from_trusted_completion_or_its_sweep() -> None:
@@ -157,6 +222,9 @@ def test_validation_ci_is_read_only_and_runs_the_declared_checks() -> None:
     assert "uv run ty check" in commands
     assert "uv run python -m pytest -q -n 4 --durations=15" in commands
     assert "uv sync --frozen" in commands
+    # Only the additional job may leave tests out; the required `checks` runs the whole suite.
+    second = [step.get("run") for step in jobs["checks-python-3-11"]["steps"]]
+    assert 'uv run python -m pytest -q -n 4 --durations=15 -m "not browser"' in second
     checkout = next(step for step in jobs["checks"]["steps"] if step.get("uses", "").startswith("actions/checkout@"))
     assert checkout["with"]["persist-credentials"] is False
     scan = [step["run"] for step in jobs["public-content"]["steps"] if "run" in step]
