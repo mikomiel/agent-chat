@@ -68,7 +68,7 @@ result is tolerated, while a reported failure, cancellation or timeout refuses
 the merge (`additional_check_not_green`). `build` builds and verifies the Python
 distribution, not a container image; `checks` already runs the suite on the
 primary interpreter, and the second-version job is an extra compatibility
-signal. Making either a required context is a maintainer decision.
+signal that leaves out the tests with the `browser` marker. Making either a required context is a maintainer decision.
 
 ## Pull requests
 

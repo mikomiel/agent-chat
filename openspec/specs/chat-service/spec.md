@@ -95,19 +95,23 @@ The service MUST report an instance as online only while it has not ended and it
 - **THEN** the service refuses with `STALE_INSTANCE`
 
 ### Requirement: Titles are presentation metadata
-The service MUST accept a session title only on the heartbeat of its owning live instance. An omitted title MUST keep the stored one and `null` MUST clear it. A title with leading or trailing whitespace MUST be refused, not trimmed. A title MUST be non-empty, single-line, at most 128 characters and 512 UTF-8 bytes, without control or bidirectional control characters, and MUST NOT affect identity, selectors, authorization, receipts or delivery.
+The service MUST accept a session title only from its owning live instance, on a heartbeat or as a title declaration. The last accepted title MUST win. A title declaration MUST NOT change the instance's heartbeat time, native state, stop or Plan Mode. A heartbeat that omits the title MUST keep the stored one, and `null` MUST clear it in both forms. A title with leading or trailing whitespace MUST be refused, not trimmed. A title MUST be non-empty, single-line, at most 128 characters and 512 UTF-8 bytes, without control or bidirectional control characters, and MUST NOT affect identity, selectors, authorization, receipts or delivery.
 
 #### Scenario: Title set, kept and cleared
 - **WHEN** one heartbeat carries a valid title, the next omits it and a third carries `null`
 - **THEN** participants show the title after the first, still show it after the second and show none after the third
 - **AND** no replay event or receipt is created
 
+#### Scenario: Declared title and later heartbeats
+- **WHEN** an instance declares a title, then sends a heartbeat without a title and then one with a native title
+- **THEN** the declared title is kept after the first heartbeat, and the native title replaces it after the second
+
 #### Scenario: Invalid title
-- **WHEN** a heartbeat carries an empty, multi-line, over-long, control-character or whitespace-padded title
+- **WHEN** a heartbeat or a title declaration carries an empty, multi-line, over-long, control-character or whitespace-padded title
 - **THEN** the service refuses with `INVALID_REQUEST` and keeps the stored title
 
 #### Scenario: Stale instance sends a title
-- **WHEN** an instance whose lease lapsed or ended heartbeats with a title
+- **WHEN** an instance whose lease lapsed or ended heartbeats with a title or declares one
 - **THEN** the service refuses with `STALE_INSTANCE` and the title is unchanged
 
 #### Scenario: Sender outside the participant page

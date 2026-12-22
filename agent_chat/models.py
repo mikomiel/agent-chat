@@ -3,10 +3,10 @@
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 BIDI_CONTROLS = frozenset(map(chr, (*range(0x202A, 0x202F), *range(0x2066, 0x206A))))
 
@@ -181,6 +181,17 @@ class Registration(BaseModel):
         return value
 
 
+def _safe_metadata(value: str) -> str:
+    if (not value.strip() or value != value.strip() or len(value.encode("utf-8")) > 512
+            or any(ord(char) < 32 or 127 <= ord(char) < 160 for char in value)
+            or (BIDI_CONTROLS | frozenset("\u061c\u200e\u200f\u2028\u2029")).intersection(value)):
+        raise ValueError("invalid session metadata")
+    return value
+
+
+SessionMetadata = Annotated[str, Field(strict=True, min_length=1, max_length=128), AfterValidator(_safe_metadata)]
+
+
 class Heartbeat(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -189,20 +200,17 @@ class Heartbeat(BaseModel):
     plan_mode: bool = Field(strict=True)
     # Omission preserves the stored title: the normal path for harnesses without a native title owner (Claude,
     # Codex). JSON null clears it.
-    title: str | None = Field(default=None, strict=True, min_length=1, max_length=128)
+    title: SessionMetadata | None = None
 
     # Keep the last reported model on the logical session across rejoins.
-    model: str | None = Field(default=None, strict=True, min_length=1, max_length=128)
+    model: SessionMetadata | None = None
 
-    @field_validator("title", "model")
-    @classmethod
-    def safe_metadata(cls, value: str | None) -> str | None:
-        if value is not None:
-            if (not value.strip() or value != value.strip() or len(value.encode("utf-8")) > 512
-                    or any(ord(char) < 32 or 127 <= ord(char) < 160 for char in value)
-                    or (BIDI_CONTROLS | frozenset("\u061c\u200e\u200f\u2028\u2029")).intersection(value)):
-                raise ValueError("invalid session metadata")
-        return value
+
+class TitleDeclaration(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    # Required: null clears the title, so an omitted field is not a silent clear.
+    title: SessionMetadata | None
 
 
 class LaneDeclaration(BaseModel):
