@@ -176,11 +176,12 @@ container whose PID 1 does not reap adopted children it stays a zombie until
 the container exits. A join that sends
 nothing, because the lookup fails or no address accepts a connection, fails
 with `TRANSPORT_UNAVAILABLE`. Its record stays, for a retry of the same boot or
-for the next start's stale sweep. A join that reuses a saved record marks it
-live before the lookup, so that sweep does not remove it. The sweep's own
-check and removal are separate calls, so a sweep that read the old time just
-before the retry marked the record can still remove it (#169). An IP-literal origin
-is not resolved. Every
+for the next start's stale sweep, which removes a record that was not touched
+for an hour. A join that reuses a saved record marks it live, and refuses with
+`STALE_INSTANCE` a record that was not touched for more than 30 minutes: a
+sweep may be about to remove it, so the next join needs a new boot id (#169).
+A host clock that steps by more than 30 minutes can defeat this check. An
+IP-literal origin is not resolved. Every
 later request of that
 binding connects only to the addresses found at join, in the resolver's order,
 and performs no name resolution. TLS still verifies the server's host name,
