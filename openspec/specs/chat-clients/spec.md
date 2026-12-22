@@ -210,6 +210,10 @@ The CLI MUST arm a 20-second alarm after parsing the arguments and cancel it bef
 - **WHEN** the alarm fires while host name resolution or the TLS handshake is still in progress
 - **THEN** the CLI fails with `TRANSPORT_UNAVAILABLE` and exits with 1, for a POST too
 
+#### Scenario: Alarm while one of several addresses is tried
+- **WHEN** the service's host name has several addresses and the alarm fires while the CLI waits for a connection to one of them
+- **THEN** the CLI fails with `TRANSPORT_UNAVAILABLE` and exits with 1, and does not try the next address
+
 ### Requirement: Socket steps time out after 3 seconds
 The CLI MUST time out each socket connect, send and receive step of a request after 3 seconds. The bound does not cover host name resolution; only the 20-second alarm limits it.
 
