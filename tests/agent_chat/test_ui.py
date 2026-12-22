@@ -3121,3 +3121,173 @@ def test_the_mobile_document_position_survives_the_sessions_tab(ui, db, credenti
     ui.page.locator("#tab-chat").evaluate("el => el.click()")
     expect(ui.page.locator("#chat-view")).to_be_visible()
     assert ui.page.evaluate("window.scrollY") == position
+
+
+def _open_live_sessions(ui):
+    """Sign in under a controllable clock, start live events and open the sessions table."""
+    ui.page.clock.install()
+    ui.login()
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+    ui.page.get_by_role("button", name="Sesje", exact=True).click()
+    expect(ui.page.locator("#sessions-table tbody tr[data-session-id]")).not_to_have_count(0)
+
+
+def _record_sessions_reads(page):
+    reads = []
+    page.on("request", lambda request: reads.append(request.url) if "/participants?limit=100" in request.url else None)
+    return reads
+
+
+def _pass_refresh_interval(page):
+    # The first jump fires the 30 s timer, the second the short delay before the live refresh that it asks for.
+    page.clock.fast_forward(31_000)
+    page.clock.fast_forward(1_000)
+
+
+def test_an_open_sessions_table_follows_a_join_and_an_end_that_emit_no_event(ui, db, actors, actor_factory):
+    room, first, _second, _operator = actors
+    _open_live_sessions(ui)
+    expect(_sessions_row(ui.page, first.session_id)).to_contain_text("online, stan nieznany")
+    joined = actor_factory(room)
+    sessions.end(db, first)
+    _pass_refresh_interval(ui.page)
+    expect(_sessions_row(ui.page, joined.session_id)).to_be_visible()
+    expect(_sessions_row(ui.page, first.session_id)).to_contain_text("offline")
+
+
+def test_a_message_event_refreshes_the_open_sessions_table(ui, db, actors):
+    room, first, _second, _operator = actors
+    _open_live_sessions(ui)
+    expect(_sessions_row(ui.page, first.session_id)).to_contain_text("0 w 24 h")
+    publish(db, first, room, uuid4(), Publication(kind="message", body="activity"))
+    expect(_sessions_row(ui.page, first.session_id)).to_contain_text("1 w 24 h")
+
+
+def test_a_sessions_refresh_keeps_the_loaded_pages_filter_scroll_and_focus(ui, db, actors, actor_factory):
+    room, first, second, _ = actors
+    everyone = sorted([first, second, *[actor_factory(room) for _ in range(99)]], key=lambda actor: actor.session_id)
+    last = everyone[-1]
+    _open_live_sessions(ui)
+    ui.page.get_by_role("button", name="Kolejne sesje", exact=True).click()
+    expect(_sessions_row(ui.page, last.session_id)).to_have_count(1)
+    ui.page.locator("#sessions-filter").fill("synthetic-host")
+    row = _sessions_row(ui.page, last.session_id)
+    row.locator("details.role-controls summary").click()
+    row.locator('button[data-role="github_pm"]').focus()
+    position = ui.page.locator("#sessions-view").evaluate("(node) => node.scrollTop")
+    assert position > 0
+    db.execute("UPDATE agent_chat.sessions SET title = 'renamed on page two' WHERE id = %s", (last.session_id,))
+    # The new title sorts elsewhere; the scroll offset, not the row, is what stays.
+    _pass_refresh_interval(ui.page)
+    expect(row).to_contain_text("renamed on page two")
+    expect(ui.page.locator("#sessions-table tbody tr[data-session-id]")).to_have_count(101)
+    expect(ui.page.locator("#sessions-filter")).to_have_value("synthetic-host")
+    expect(row.locator('button[data-role="github_pm"]')).to_be_focused()
+    assert ui.page.locator("#sessions-view").evaluate("(node) => node.scrollTop") == position
+
+
+def test_the_next_sessions_page_asked_for_during_a_refresh_follows_it(ui, actors, actor_factory):
+    room, *_ = actors
+    for _ in range(99):
+        actor_factory(room)
+    _open_live_sessions(ui)
+    held = hold_response(ui.page, "**/v1/rooms/*/participants?limit=100", first=True)
+    _pass_refresh_interval(ui.page)
+    wait_held(ui.page, held)
+    ui.page.get_by_role("button", name="Kolejne sesje", exact=True).click()
+    release(held[0])
+    expect(ui.page.locator("#sessions-table tbody tr[data-session-id]")).to_have_count(101)
+
+
+def test_a_failed_sessions_refresh_keeps_the_list_marked_old_until_a_later_read(ui, actors, actor_factory):
+    room, first, _second, _operator = actors
+    _open_live_sessions(ui)
+    updated = ui.page.locator("#sessions-updated")
+    pattern = "**/v1/rooms/*/participants?limit=100"
+    ui.page.route(pattern, lambda route: route.fulfill(status=500, body="{}", content_type="application/json"))
+    joined = actor_factory(room)
+    _pass_refresh_interval(ui.page)
+    expect(updated).to_contain_text("Dane są nieaktualne")
+    expect(_sessions_row(ui.page, first.session_id)).to_be_visible()
+    ui.page.unroute(pattern)
+    _pass_refresh_interval(ui.page)
+    expect(_sessions_row(ui.page, joined.session_id)).to_be_visible()
+    expect(updated).to_contain_text("Ostatnia aktualizacja listy")
+    # A live refresh that fails before the sessions read leaves the table readable too.
+    held = hold_response(ui.page, "**/v1/browser/session", first=True)
+    _pass_refresh_interval(ui.page)
+    wait_held(ui.page, held)
+    held[0][0].fulfill(status=500, body="{}", content_type="application/json")
+    expect(updated).to_contain_text("Dane są nieaktualne")
+    expect(_sessions_row(ui.page, first.session_id)).to_be_visible()
+
+
+def test_the_sessions_table_is_not_polled_while_hidden_or_closed(ui, actors, actor_factory):
+    room, _first, _second, _operator = actors
+    _open_live_sessions(ui)
+    reads = _record_sessions_reads(ui.page)
+    show = """(hidden) => {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+        document.dispatchEvent(new Event('visibilitychange'));
+    }"""
+    ui.page.evaluate(show, True)
+    _pass_refresh_interval(ui.page)
+    _pass_refresh_interval(ui.page)
+    assert reads == []
+    # A page that becomes visible again catches up at once.
+    joined = actor_factory(room)
+    ui.page.evaluate(show, False)
+    ui.page.clock.fast_forward(1_000)
+    expect(_sessions_row(ui.page, joined.session_id)).to_be_visible()
+    assert len(reads) == 1
+    ui.page.get_by_role("button", name="Rozmowy", exact=True).click()
+    _pass_refresh_interval(ui.page)
+    _pass_refresh_interval(ui.page)
+    assert len(reads) == 1
+
+
+def test_a_reply_a_live_event_and_a_refresh_keep_the_open_thread(ui, db, credentials, actors):
+    room, first, _second, _operator = actors
+    parent = publish(db, first, room, uuid4(), Publication(kind="message", body="thread root"))
+    stored(db, credentials, "another thread")
+    ui.login()
+    row = ui.page.locator(f'li[data-message-id="{parent["id"]}"]')
+    row.get_by_role("button", name="Wątek", exact=True).click()
+    bodies = ui.page.locator(".body")
+    expect(bodies).to_have_text(["thread root"])
+    row.get_by_role("button", name="Odpowiedz", exact=True).click()
+    send(ui.page, "reply inside")
+    expect(ui.page.locator("#notice")).to_contain_text("Zapisano")
+    expect(bodies).to_have_text(["thread root", "reply inside"])
+    expect(ui.page.locator("#thread")).to_have_value(str(parent["thread_id"]))
+    expect(ui.page.locator("#thread-scope")).to_contain_text(str(parent["thread_id"]))
+    ui.page.locator("#refresh").click()
+    expect(ui.page.locator("#notice")).to_contain_text("Migawka historii")
+    expect(bodies).to_have_text(["thread root", "reply inside"])
+    # A new post starts its own thread, so the page says why it is not in the list.
+    send(ui.page, "new root")
+    expect(ui.page.locator("#notice")).to_contain_text("poza wybranym wątkiem")
+    expect(bodies).to_have_text(["thread root", "reply inside"])
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+    publish(db, first, room, uuid4(), Publication(kind="reply", body="live reply", reply_to=parent["id"]))
+    expect(bodies).to_have_text(["thread root", "reply inside", "live reply"])
+    ui.page.locator("#all-history").click()
+    expect(bodies).to_have_count(5)
+
+
+def test_a_thread_that_no_longer_exists_falls_back_to_the_room_with_a_notice(ui, db, credentials):
+    gone = stored(db, credentials, "expiring thread")
+    stored(db, credentials, "surviving message")
+    ui.login()
+    ui.page.locator("#thread").fill(str(gone["thread_id"]))
+    ui.page.locator("#apply-thread").click()
+    expect(ui.page.locator(".body")).to_have_text(["expiring thread"])
+    db.execute("""UPDATE agent_chat.messages SET created_at = clock_timestamp() - interval '31 days',
+                  expires_at = clock_timestamp() - interval '1 day' WHERE id = %s""", (gone["id"],))
+    ui.page.locator("#refresh").click()
+    expect(ui.page.locator(".body")).to_have_text(["surviving message"])
+    expect(ui.page.locator("#notice")).to_contain_text("Wybrany wątek już nie istnieje")
+    expect(ui.page.locator("#thread")).to_have_value("")
+    expect(ui.page.locator("#thread-scope")).to_have_text("Cała historia pokoju")
