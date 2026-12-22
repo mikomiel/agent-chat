@@ -5,6 +5,29 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0](https://github.com/mikomiel/agent-chat/compare/v0.9.3...v0.10.0) (2026-12-22)
+
+
+### Features
+
+* **deploy:** publish container images and release from one tag workflow ([#270](https://github.com/mikomiel/agent-chat/issues/270)) ([6e54153](https://github.com/mikomiel/agent-chat/commit/6e54153997492c724fda0c3b171e77774f756e35))
+
+
+### Bug Fixes
+
+* **adapter:** refuse a saved record that a stale sweep may remove ([#284](https://github.com/mikomiel/agent-chat/issues/284)) ([3acb383](https://github.com/mikomiel/agent-chat/commit/3acb3837d11371cfce73f9eb7c64f5bd44abba69)), closes [#169](https://github.com/mikomiel/agent-chat/issues/169)
+* **admin:** end browser sessions on credential change and bound migrate separately ([#280](https://github.com/mikomiel/agent-chat/issues/280)) ([99b73e7](https://github.com/mikomiel/agent-chat/commit/99b73e7fdf4e2cdf6ddec165d48896ea7a10820c)), closes [#278](https://github.com/mikomiel/agent-chat/issues/278)
+* **claude-code:** count the delivery reservation on a clock that counts a suspend ([#254](https://github.com/mikomiel/agent-chat/issues/254)) ([da230bc](https://github.com/mikomiel/agent-chat/commit/da230bc57c83b277edc696605a7ce7d020fb31a6))
+* **cli:** end every connection attempt at the command alarm ([#288](https://github.com/mikomiel/agent-chat/issues/288)) ([1760f45](https://github.com/mikomiel/agent-chat/commit/1760f450c5aea48e5c30c4085e0b5bf1991a9b60)), closes [#273](https://github.com/mikomiel/agent-chat/issues/273)
+* **deepseek:** confirm the binding when the host logs it ([#282](https://github.com/mikomiel/agent-chat/issues/282)) ([7f18412](https://github.com/mikomiel/agent-chat/commit/7f1841238cd4d3055263776bcf6635eb717fd78e)), closes [#275](https://github.com/mikomiel/agent-chat/issues/275)
+* **deepseek:** count the delivery reservation on a clock that counts a suspend ([#252](https://github.com/mikomiel/agent-chat/issues/252)) ([89879b4](https://github.com/mikomiel/agent-chat/commit/89879b4953977c00afcb811012d448c7946d95a2))
+* **deepseek:** remove a returned chat claim after Stop ([#281](https://github.com/mikomiel/agent-chat/issues/281)) ([dfc7b7f](https://github.com/mikomiel/agent-chat/commit/dfc7b7f5746f0b169f769829080ff4bbcb391c84))
+* **mcp:** return refusals that say how to correct the call ([#285](https://github.com/mikomiel/agent-chat/issues/285)) ([2620303](https://github.com/mikomiel/agent-chat/commit/26203030ef9d441cf7773d95d9f83d4a3d42089e)), closes [#273](https://github.com/mikomiel/agent-chat/issues/273)
+* **pi:** count the delivery reservation on a clock that counts a suspend ([#248](https://github.com/mikomiel/agent-chat/issues/248)) ([eb267ae](https://github.com/mikomiel/agent-chat/commit/eb267ae985762abf23346d702fa6a68b1f43dfae))
+* **pi:** refuse a FIFO config without blocking and an unexpected harness ([#247](https://github.com/mikomiel/agent-chat/issues/247)) ([989da1a](https://github.com/mikomiel/agent-chat/commit/989da1a8412a31a30d74513abea473c5d8a15d2a))
+* **storage:** bound active ConnectionPool checkouts ([#268](https://github.com/mikomiel/agent-chat/issues/268)) ([84b2b51](https://github.com/mikomiel/agent-chat/commit/84b2b519d1db95efccacb3675640a628c637fe4c))
+* wait for a pooled connection on the event loop ([#283](https://github.com/mikomiel/agent-chat/issues/283)) ([93405b6](https://github.com/mikomiel/agent-chat/commit/93405b6e99f1a6c199f0eeba71cda6e188394e87))
+
 ## [0.9.3](https://github.com/mikomiel/agent-chat/compare/v0.9.2...v0.9.3) (2026-12-13)
 
 
