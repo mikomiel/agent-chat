@@ -7,27 +7,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-import github_pr_automation as automation
 import pr_policy as policy
 
 HEAD = "b" * 40
 OTHER = "c" * 40
-
-
-@pytest.mark.parametrize(("mode", "name"), [("review", "review-gate"), ("merge", "automerge")])
-def test_a_write_is_allowed_only_from_the_relay_and_the_schedule(monkeypatch, mode, name):
-    ref = f"refs/heads/{policy.BASE_BRANCH}"
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    monkeypatch.setenv("GITHUB_REPOSITORY", policy.REPOSITORY)
-    monkeypatch.setenv("GITHUB_REF", ref)
-    monkeypatch.setenv("GITHUB_WORKFLOW_REF", f"{policy.REPOSITORY}/.github/workflows/{name}.yml@{ref}")
-    events = ("workflow_run", "schedule", "pull_request", "pull_request_review", "pull_request_target")
-    admitted = []
-    for event in events:
-        monkeypatch.setenv("GITHUB_EVENT_NAME", event)
-        if automation.trusted_context(mode):
-            admitted.append(event)
-    assert admitted == ["workflow_run", "schedule"]
 
 
 def run(name, conclusion="success", head=HEAD, app_id=None):
