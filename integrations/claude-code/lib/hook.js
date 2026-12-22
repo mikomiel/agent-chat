@@ -36,6 +36,11 @@ export const effectiveHoldMs = seconds => (
 
 export const LIMITS_MS = { "session-start": 13_000, prompt: 9_000, tool: 9_000, stop: 4_000, "session-end": 1_000 }
 const PATIENCE_MS = 6_000
+// A turn hook's reply comes within its own limit: what the connect (and a receiver start) took comes off the REPLY_MS it waits,
+// EXIT_MS stays for the write, the receipt and the exit, and the receiver's patience ends REPLY_MARGIN_MS before that wait.
+const REPLY_MS = 7_500
+const REPLY_MARGIN_MS = 1_500
+const EXIT_MS = 500
 const MAX_STDIN = 32 * 1024 * 1024
 const ORPHAN_MS = 5_000
 const RECEIVER = fileURLToPath(new URL("../scripts/receiver.js", import.meta.url))
@@ -116,22 +121,33 @@ async function dispatch(name, { payload, config, where, io }) {
   // Only a session start and a prompt start a missing receiver; tool, stop and
   // end events just connect, so a receiver that cannot start costs one refused
   // connect per tool call and nothing more.
+  let startedReceiver = false
   const open = startMs => (startMs
     ? connectOrStart(where, {
-      start: () => io.startReceiver(config, payload.session_id), connectImpl: io.connect, startMs,
+      start: () => { startedReceiver = true; io.startReceiver(config, payload.session_id) }, connectImpl: io.connect, startMs,
     })
     : io.connect(where.socket))
-  // A start and a turn name this hook's parent, Claude Code. A session resumed in a
-  // new process reattaches to the old receiver, which must then watch the new one.
-  const turn = () => ({ op: "turn", permission_mode: mode, patience_ms: PATIENCE_MS, owner_pid: io.ppid() })
+  // A start, a turn and an end name this hook's parent. hooks/hooks.json uses the exec form (`args`), which runs node with no
+  // shell, so that is Claude Code. A session resumed in a new process reattaches to the old receiver, which must then watch
+  // the new one and ignore a late end from the old one (`handle` in lib/receiver.js).
+  // Only the prompt that started the receiver waits for its join (`wait_ms`), so that this turn already has the new binding.
+  const turn = async (event, startMs) => {
+    const mono = io.mono ?? (() => performance.now())
+    const began = mono()
+    const link = await open(startMs)
+    const waitMs = Math.min(REPLY_MS, LIMITS_MS[name] - EXIT_MS - Math.ceil(mono() - began))
+    const patience = Math.min(PATIENCE_MS, waitMs - REPLY_MARGIN_MS)
+    const request = { op: "turn", permission_mode: mode, patience_ms: patience, owner_pid: io.ppid(), ...(startedReceiver ? { wait_ms: patience } : {}) }
+    return converse(link, event, request, waitMs, io)
+  }
   switch (name) {
     case "session-start":
       return converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: io.ppid() }, 8_000, io)
-    case "prompt": return converse(await open(2_500), "UserPromptSubmit", turn(), 7_500, io)
-    case "tool": return converse(await open(0), "PostToolUse", turn(), 7_500, io)
+    case "prompt": return turn("UserPromptSubmit", 2_500)
+    case "tool": return turn("PostToolUse", 0)
     case "stop": return quiet(await open(0), { op: "stop", permission_mode: mode }, 3_500)
     case "wait": return waitForWake(await open(0), io, config)
-    default: return quiet(await open(0), { op: "end" }, 800)
+    default: return quiet(await open(0), { op: "end", owner_pid: io.ppid() }, 800)
   }
 }
 
