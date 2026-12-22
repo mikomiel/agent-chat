@@ -27,8 +27,12 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
+
+# Two runs at once can each create a draft for the same tag.
+concurrency:
+  group: release-please
+  cancel-in-progress: false
 
 jobs:
   release-please:

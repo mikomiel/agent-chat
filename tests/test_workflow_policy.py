@@ -241,7 +241,8 @@ def test_release_please_is_called_or_pushed_and_never_observes_a_completion() ->
     assert "workflow_call" in declared
     assert "workflow_dispatch" in declared
     assert "workflow_run" not in declared
-    assert document["permissions"] == {"contents": "write", "pull-requests": "write"}
+    assert document["permissions"] == {"contents": "read"}
+    assert document["concurrency"] == {"group": "release-please", "cancel-in-progress": False}
     job = document["jobs"]["release-please"]
     assert "if" not in job
     assert job["runs-on"] == DEFAULT_RUNNER
