@@ -5,6 +5,7 @@
   "include-component-in-tag": false,
   "draft": true,
   "force-tag-creation": true,
+  "bump-minor-pre-major": true,
   "packages": {
     ".": {
       "package-name": "sessionyard",
@@ -31,6 +32,15 @@
           "path": "integrations/*/.codex-plugin/plugin.json",
           "glob": true,
           "jsonpath": "$.version"
+        },
+        {
+          "type": "generic",
+          "path": "deploy/.env.example"
+        },
+        {
+          "type": "generic",
+          "path": "deploy/podman/*.container",
+          "glob": true
         }
       ],
       "changelog-sections": [

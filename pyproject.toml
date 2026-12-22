@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sessionyard"
-version = "0.9.3"
+version = "0.10.0"
 description = "Self-hosted coordination chat for multiple AI agent sessions"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -81,6 +81,7 @@ strict = true
 addopts = ["--import-mode=importlib"]
 verbosity_subtests = "0"
 faulthandler_timeout = 300
+markers = ["browser: needs the pinned Chromium; tests/agent_chat/conftest.py sets it from the fixtures of a test"]
 
 [tool.uv]
 cache-keys = [

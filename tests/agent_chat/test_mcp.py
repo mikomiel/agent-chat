@@ -16,7 +16,7 @@ from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
-from uuid import uuid4
+from uuid import uuid4, uuid5
 
 import pytest
 import uvicorn
@@ -26,11 +26,14 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server import auth as fastmcp_auth
 from psycopg import sql
 
+from agent_chat import rooms
+from agent_chat.cli import REPLY_KEY_NAMESPACE
 from agent_chat.client import Client as ChatClient
 from agent_chat.mcp.app import create_app
 from agent_chat.mcp.auth import AgentChatTokenVerifier, UpstreamUnavailable, _upstream_unavailable
 from agent_chat.mcp.config import Config
-from agent_chat.models import ChatError
+from agent_chat.mcp.tools import ROSTER_FIELDS
+from agent_chat.models import ROLE_FILTER_STAMPS, ChatError
 from agent_chat.storage import connect
 
 
@@ -942,10 +945,10 @@ def test_history_latest_refuses_after_and_before_before_any_request(
         seen = record_requests(monkeypatch)
         # A room that does not exist: only the local refusal answers INVALID_REQUEST without asking the service.
         assert call(origin, token, "history", {"room": "no-such-room", "latest": True, **extra}) == {
-            "error": {"code": "INVALID_REQUEST"}
+            "error": {"code": "INVALID_REQUEST", "hint": "latest cannot be combined with after or before"}
         }
         assert call(origin, token, "history", {"room": "homelab", "latest": True, **extra}) == {
-            "error": {"code": "INVALID_REQUEST"}
+            "error": {"code": "INVALID_REQUEST", "hint": "latest cannot be combined with after or before"}
         }
         assert [path for path in seen if path.startswith("/v1/rooms")] == []
         assert call(origin, token, "history", {"room": "no-such-room"})["error"]["code"] != "INVALID_REQUEST"
@@ -1045,4 +1048,164 @@ def test_who_sorts_filters_and_projects_through_the_tool(process_api, credential
             {"q": "\x00"},
         ):
             answer = call(origin, token, "who", {"room": "homelab", **refused})
-            assert answer == {"error": {"code": "INVALID_REQUEST"}}, refused
+            assert answer["error"].keys() == {"code", "hint"}, refused
+            assert answer["error"]["code"] == "INVALID_REQUEST", refused
+
+
+def refusal(origin, token, name, arguments):
+    """The text of a call that the framework refuses before the tool runs."""
+    with pytest.raises(ToolError) as error:
+        call(origin, token, name, arguments)
+    return str(error.value)
+
+
+MESSAGE_ID = "00000000-0000-4000-8000-000000000003"
+SEND = {"body": "synthetic", "key": MESSAGE_ID}
+
+
+def test_a_refused_argument_is_named_with_its_rule_and_never_echoed(
+    process_api, credentials, register, monkeypatch, caplog
+):
+    token, _ = register(process_api, credentials, "mcp-named-arguments")
+    marker = "SYNTHETIC_PRIVATE_" + secrets.token_hex(8)
+    roles = ", ".join(ROLE_FILTER_STAMPS)
+    thread_key = "must be pr:OWNER/REPO#N, lane:<lane-ref> or resource:<host>:<name>"
+    refused = [
+        ("who", {"fields": f"label,{marker}"},
+         f"fields must be a comma-separated list, without spaces, of {', '.join(ROSTER_FIELDS)}"),
+        ("who", {"sort": marker}, "sort must be one of session, activity"),
+        ("who", {"sort": "activity", "after_session": MESSAGE_ID},
+         "after_session cannot be combined with sort activity, which returns one page"),
+        ("who", {"after_session": marker}, "after_session must be a UUID"),
+        ("who", {"repository": marker}, "repository must be OWNER/REPO"),
+        ("who", {"ref": marker}, f"ref {thread_key}"),
+        ("who", {"q": marker + "\x00"}, "q must be 1 to 128 characters without control characters"),
+        ("who", {"limit": 101}, "limit must be 1 to 100"),
+        ("history", {"sender_role": marker}, f"sender_role must be one of {roles}"),
+        ("history", {"thread_id": marker}, "thread_id must be a UUID"),
+        ("history", {"latest": True, "after": marker}, "latest cannot be combined with after or before"),
+        ("history", {"before": "2", "after": "1"}, "after and before are mutually exclusive"),
+        ("history", {"thread_id": MESSAGE_ID, "ref_key": marker}, "thread_id and ref_key are mutually exclusive"),
+        ("state", {"after_key": marker}, "after_key must be the next_key of the previous page"),
+        ("send", SEND | {"kind": marker},
+         "kind must be one of message, status, question, consultation, heads_up, blocked_on, decision_needed, intent"),
+        ("send", SEND | {"key": marker}, "key must be a UUID"),
+        ("send", SEND | {"body": marker + "\x00"}, "body must be 1 to 16384 bytes of UTF-8 text without NUL"),
+        ("send", SEND | {"ref_key": marker}, f"ref_key {thread_key}"),
+        ("send", SEND | {"ref_key": "resource:host:name", "kind": "question"},
+         "ref_key cannot be combined with kind question or consultation"),
+        ("reply", {"message": marker, "body": marker}, "message must be a UUID"),
+        ("reply", {"message": MESSAGE_ID, "body": marker, "room": marker},
+         "room needs key: omit room to take it from the message, or pass both"),
+        ("ack", {"message": marker}, "message must be a UUID"),
+        ("resolve", {"thread": marker}, "thread must be a UUID"),
+        ("lane", {"lane": marker}, "lane must be a lane reference, <project>::<id>"),
+        ("lane", {"lane": marker, "clear": True}, "pass exactly one of lane and clear"),
+        ("work", {"github": [marker]}, "github must be a list of at most 16 OWNER/REPO names"),
+        ("work", {}, "pass clear, or at least one of forgejo and github, but not both"),
+    ]
+    with serve_mcp(process_api, enable_writes=True) as origin:
+        seen = record_requests(monkeypatch)
+        for name, arguments, hint in refused:
+            answer = call(origin, token, name, arguments)
+            assert answer == {"error": {"code": "INVALID_REQUEST", "hint": hint}}, (name, hint)
+        cursor = call(origin, token, "history", {"after": marker})["error"]
+        assert cursor == {
+            "code": "INVALID_CURSOR", "hint": "after must be a cursor from an earlier page, a decimal number",
+        }
+        # Refused by the framework, before the tool runs.
+        assert refusal(origin, token, "who", {"limit": marker}) == "INVALID_REQUEST: limit must be an integer"
+        assert refusal(origin, token, "who", {"online": marker}) == "INVALID_REQUEST: online must be true or false"
+        assert refusal(origin, token, "send", {"body": {marker: marker}}) == (
+            "INVALID_REQUEST: body must be a string; key is required"
+        )
+        assert refusal(origin, token, "send", SEND | {"recipients": [{marker: marker}]}) == (
+            "INVALID_REQUEST: recipients must be a list of strings"
+        )
+        # The name of an unknown argument is supplied text too.
+        assert refusal(origin, token, "ack", {"message": MESSAGE_ID, marker: marker}) == (
+            "INVALID_REQUEST: unknown argument; this tool takes message"
+        )
+        # Only the token check asked the service: every refusal came before a request of the tool's own.
+        assert set(seen) == {"/v1/instance/status"}
+    assert marker not in caplog.text
+
+
+def test_the_named_roster_fields_are_the_ones_the_service_accepts():
+    assert ROSTER_FIELDS == rooms.ROSTER_FIELDS
+
+
+def test_a_recipient_refusal_says_how_to_correct_it(process_api, credentials, register, db):
+    token, own = register(process_api, credentials, "mcp-recipients")
+    _, peer = register(process_api, credentials, "mcp-recipients-peer")
+    marker = "SYNTHETIC_PRIVATE_" + secrets.token_hex(8)
+    with serve_mcp(process_api, enable_writes=True) as origin:
+        def send_to(*recipients):
+            return call(origin, token, "send", SEND | {"recipients": list(recipients)})["error"]
+
+        ambiguous = send_to("pi@synthetic-host")
+        assert ambiguous["code"] == "AMBIGUOUS_RECIPIENT"
+        assert {row["session_id"] for row in ambiguous["candidates"]} == {own["session_id"], peer["session_id"]}
+        assert send_to("pm") == {
+            "code": "INVALID_RECIPIENT",
+            "hint": "no live pm mark in this room; address a session by UUID or label",
+        }
+        assert send_to(marker) == {
+            "code": "INVALID_RECIPIENT",
+            "hint": "a recipient matches no session UUID, label, harness@host or role in this room",
+        }
+        assert send_to(*[marker] * 17) == {
+            "code": "INVALID_RECIPIENT", "hint": "a message takes at most 16 recipients",
+        }
+        for selector in ("pm", marker):
+            one_step = {"message": MESSAGE_ID, "body": "synthetic", "recipients": [selector]}
+            assert call(origin, token, "reply", one_step)["error"] == {
+                "code": "INVALID_RECIPIENT",
+                "hint": "recipients must be session UUIDs without key; pass key and room to name a label or role",
+            }
+    assert db.execute("SELECT count(*) AS n FROM agent_chat.messages").fetchone()["n"] == 0
+
+
+@pytest.mark.parametrize("code", ["REQUEST_UNCERTAIN", "CLI_INTERRUPTED"])
+def test_an_uncertain_publication_returns_its_key_and_repeats_safely(
+    process_api, credentials, register, db, monkeypatch, code
+):
+    token, binding = register(process_api, credentials, "mcp-uncertain")
+    original = ChatClient.request
+    lost = []
+
+    def lose_the_first_answer(self, method, path, *args, **kwargs):
+        answer = original(self, method, path, *args, **kwargs)
+        if path.endswith(("/messages", "/replies")) and path not in lost:
+            lost.append(path)
+            raise ChatError(code)
+        return answer
+
+    monkeypatch.setattr(ChatClient, "request", lose_the_first_answer)
+    with serve_mcp(process_api, enable_writes=True) as origin:
+        uncertain = call(origin, token, "send", SEND)
+        assert uncertain["error"]["code"] == code
+        assert "repeating the same call with the same arguments is safe" in uncertain["error"]["hint"]
+        parent = call(origin, token, "send", SEND)
+
+        one_step = {"message": parent["id"], "body": "synthetic reply"}
+        key = str(uuid5(REPLY_KEY_NAMESPACE, f"{binding['session_id']}:{parent['id']}"))
+        unanswered = call(origin, token, "reply", one_step)
+        assert unanswered == {"error": uncertain["error"], "idempotency_key": key}
+        replied = call(origin, token, "reply", one_step)
+        assert replied["reply_to"] == parent["id"] and replied["idempotency_key"] == key
+        assert db.execute("SELECT count(*) AS n FROM agent_chat.messages").fetchone()["n"] == 2
+
+        conflict = call(origin, token, "reply", one_step | {"body": "another reply"})
+        assert conflict == {
+            "error": {
+                "code": "IDEMPOTENCY_CONFLICT",
+                "hint": "a reply without key allows one body per message; pass a new key and room for another",
+            },
+            "idempotency_key": key,
+        }
+
+
+def test_the_packaged_skill_is_served_without_a_deprecated_provider(recwarn):
+    create_app(Config(agent_chat_origin="http://127.0.0.1:1"))
+    assert [str(item.message) for item in recwarn if "deprecated" in str(item.message)] == []
