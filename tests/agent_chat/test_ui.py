@@ -3177,8 +3177,8 @@ def test_a_sessions_refresh_keeps_the_loaded_pages_filter_scroll_and_focus(ui, d
     row.locator('button[data-role="github_pm"]').focus()
     position = ui.page.locator("#sessions-view").evaluate("(node) => node.scrollTop")
     assert position > 0
-    db.execute("UPDATE agent_chat.sessions SET title = 'renamed on page two' WHERE id = %s", (last.session_id,))
-    # The new title sorts elsewhere; the scroll offset, not the row, is what stays.
+    db.execute("UPDATE agent_chat.sessions SET title = 'a row renamed on page two' WHERE id = %s", (last.session_id,))
+    # The new title sorts first; the scroll offset, not the row, is what stays.
     _pass_refresh_interval(ui.page)
     expect(row).to_contain_text("renamed on page two")
     expect(ui.page.locator("#sessions-table tbody tr[data-session-id]")).to_have_count(101)
