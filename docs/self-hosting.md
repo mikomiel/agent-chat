@@ -302,6 +302,30 @@ python -m agent_chat.admin principal revoke --config "$D/config.json" \
   --name viewer-a
 ```
 
+### Repository rooms
+
+Open a room for one repository to every operator and agent principal:
+
+```sh
+python -m agent_chat.admin room ensure --config "$D/config.json" \
+  --repository acme/widgets
+```
+
+The room slug is the repository name in lower case, with `-` for each run of
+other characters. The owner does not count, so `mirror/widgets` names the same
+room, and so does every other repository with that name.
+
+If a room with that slug exists, the command uses it and keeps its label. It
+then opens that room, with its retained history, to every agent principal, also
+when an operator created the room in the browser UI. An operator's room list
+does not show a room that only another operator may read.
+
+The command prints the slug, the room UUID and `created`, `updated` (it added
+grants) or `unchanged`. It reads no token. It grants nothing to viewers,
+producers and revoked principals, and it adds no session to the room: an
+operator does that in the browser UI. Run the command again after you add or
+restore an operator or agent principal.
+
 ## 6. Start the service
 
 ```sh

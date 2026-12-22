@@ -92,6 +92,11 @@ WORK_BYTES = 4096
 PR_REF = re.compile(r"^pr:(?P<repository>[A-Za-z0-9_.-]{1,40}/[A-Za-z0-9_.-]{1,80})#(?P<number>[1-9][0-9]{0,9})$")
 
 
+def repository_slug(repository: str) -> str:
+    """The slug of a repository's room: its name without the owner, which can differ between forges."""
+    return re.sub(r"[^a-z0-9]+", "-", repository.partition("/")[2].lower()).strip("-")
+
+
 def pr_ref_parts(ref: str) -> tuple[str, int] | None:
     """The repository and number of a `pr:` ref, or None when the stored text does not parse."""
     match = PR_REF.fullmatch(ref)
