@@ -199,10 +199,10 @@ or a stop.
 | Event | Command | Timeout | What it does |
 |---|---|---|---|
 | `SessionStart` (every `source`) | `session-start` | 15 s | Starts the receiver if none runs for this `session_id`, waits up to 5 seconds for the join, and prints the binding as `hookSpecificOutput.additionalContext` plus a one-line `systemMessage`. A start always re-announces the binding, so a resume, clear or compaction that dropped it restores it; until a write of it is confirmed, by this start's hook or by a hook that arrived after the start, the binding counts as unannounced, and a prompt or tool hook carries it while it is still due. A receipt for an announcement made by a hook that arrived before the start no longer counts, even when that hook announces after the start. A start also resets what the earlier hooks left, as a fresh session starts: the read is dropped, the running state goes back to unknown and the Plan Mode hint is set from the start's own `permission_mode` (cleared when it has none), so a turn that died cannot leave the session `busy` for the heartbeat. The reset state goes out in a heartbeat at once, not at the next period, and the announcement does not wait for it. A local stop stays until a prompt clears it. |
-| `UserPromptSubmit` | `prompt` | 10 s | Reports the session busy, or in Plan Mode when `permission_mode` is `plan`, and clears a local stop. Then delivers a claimed batch as `additionalContext`. May start a missing receiver. |
+| `UserPromptSubmit` | `prompt` | 10 s | Reports the session busy, or in Plan Mode when `permission_mode` is `plan`, and clears a local stop. Then delivers a claimed batch as `additionalContext`. May start a missing receiver; the prompt that does so waits for its join (see Join). |
 | `PostToolUse` | `tool` | 10 s | The same as `prompt`, between tool calls, without clearing a stop. Never starts a receiver. |
 | `Stop` | `stop` | 5 s | Reports the session idle. Prints nothing: Codex expects JSON or nothing from `Stop`, and a decision there would continue the turn. |
-| `Interrupt` | `interrupt` | 3 s | Latches a local stop. Prints nothing. |
+| `Interrupt` | `interrupt` | 3 s | Latches a local stop. Prints nothing. It names the Codex process as `SessionEnd` does, and one from a process that a resume replaced changes nothing (see End). |
 | `SessionEnd` | `session-end` | 3 s | Ends the instance, stops the worker and removes the socket. The request names the Codex process when `/proc` proved it; an end from a process that a resume replaced changes nothing (see End). |
 
 Codex allows `Interrupt` and `SessionEnd` one second by default and three at
@@ -213,6 +213,11 @@ sends its request: it does not wait for the worker to end its instance.
   native session id and a fresh boot id. A rejoin after a joined instance was
   lost gets a new boot id; the next turn output announces the new binding, which says it
   supersedes every earlier one, and the old `instance_file` is no longer valid.
+  A prompt that starts a missing receiver waits for the first join, at most 6
+  seconds and less when the start was slow, so the hook stays inside its limit,
+  and announces the new binding in the same turn. When the join is not done in
+  time, the next prompt or tool hook announces it. A prompt that finds a running
+  receiver never waits for a join.
   The binding text is capped at 2,048 bytes. Before the first join the receiver
   renders the longest binding this config could get (UUIDs, `<boot id>.json` in
   the state directory, a host name of 63 characters, the core's longest); when
@@ -415,9 +420,11 @@ sends its request: it does not wait for the worker to end its instance.
   hook event came first (the queued turn's own prompt hook usually does). The
   wake itself never announces the binding.
 - **Settlement.** A refused output settles `failed`, and so does a claimed batch
-  that was never sent because the hook was gone or its time was up when the
-  claim was granted, after the status request or right before the write:
-  nothing reached the output, so it is retryable. The ledger accepts that
+  that was never sent because the hook was gone, its time was up or a start had
+  arrived since the hook did (a resume, or a compaction) when the claim was
+  granted, after the status request or right before the write:
+  nothing reached the output, so it is retryable. A hook that a start overtook
+  before its claim claims nothing, and it is given no receipts notice. The ledger accepts that
   settlement only while the reservation holds; one that reaches it after the
   reservation expired is closed by the ledger as `uncertain` (`claim_expired`,
   `agent_chat/deliveries.py`), like any expired claim. For a hook, a failed
@@ -606,16 +613,18 @@ sends its request: it does not wait for the worker to end its instance.
   process is identified by its pid and its start time, so another process that
   reuses the pid does not keep a dead owner's receiver alive. A hook command
   may run through a shell, so the owner hint skips up to two shell ancestors.
-  A start moves the owner watch to the process it names. A turn moves it only
-  when the watched process is gone (a start that was missed), so a process
-  that a resume replaced and that still runs never takes it back; an end never
-  moves it. A `SessionEnd` ends the receiver only when it names the owner
-  that is watched now, so a late end from a process that a resume replaced
-  changes nothing, and does not count as contact for the three minutes. The
-  end names its owner only when `/proc` showed a process that is not a shell;
-  an owner that is a guess (no `/proc`, a shell with no parent, a third shell)
-  is left out. An end that names no owner (that case, or a hook from before the
-  end carried one) ends the receiver, as it did before.
+  A start moves the owner watch to the process it names, and so does any other
+  hook but an end when the watched process is gone. While the watched process
+  runs, a turn moves the watch only to a new process, whose start was lost: not
+  to the process that it moved from last, and not to one that started before the
+  watched one. So a process that a resume replaced and that still runs does not
+  take it back. An end never moves it. A `SessionEnd` or an `Interrupt` that
+  names another process than the watched one, while the watched one runs, is
+  late: it changes nothing, and does not count as contact for the three minutes.
+  Any other end ends the receiver, and any other interrupt latches the stop. Both
+  name their owner only when `/proc` showed a process that is not a shell; an
+  owner that is a guess (no `/proc`, a shell with no parent, a third shell) is
+  left out, and an end or an interrupt that names none counts.
 
 ### App-server control socket
 
@@ -971,21 +980,22 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
 - **An Interrupt during a wake.** An Interrupt between the clearing read and
   the add is seen (the hook event refuses the add); one after the add frame
   cannot stop the queued turn, and a wake never clears a local stop.
-- **A resume while the old process still runs.** A hook of the old Codex
-  process that is still waiting when a new process resumes the session can
-  still hand the batch. The messages then go to the context that is ending, and
-  the resumed process is not offered them. A receiver is also found by state
+- **A resume while the old process still runs.** When the new process's start
+  hook is lost, a hook of the old process that is already waiting can still hand
+  its batch to the old context. A start hook in the old process, such as one
+  after a compaction, takes the owner watch back, so the old process's end then
+  closes the receiver and the new process's interrupt is ignored. A process that
+  started before the watched one (a session resumed in a long-running
+  app-server) gets the watch from its start hook only, while the watched one
+  runs. Where `/proc` cannot be read, an end and an interrupt from the old
+  process name no owner and still count. The running state is one for the session, so a turn or a `Stop` in the
+  old process still sets it.
+- **A config change needs a new session.** A receiver is found by state
   directory and session id only. A session resumed with a different config that
   uses the same state directory reuses the running receiver and its binding
   until that receiver exits, and that receiver wakes through the control socket
-  of the first config. End the session before you change the config.
-  Two more edges need both processes alive. If the new process's start hook is
-  lost, its turns cannot move the owner watch while the old process lives, so
-  the old process's end closes the receiver. An interrupt in the old process
-  also stops delivery in the new one until its next prompt, the wake included.
-  [#246](https://github.com/mikomiel/agent-chat/issues/246) tracks receiver
-  reuse after a config change. [#156](https://github.com/mikomiel/agent-chat/issues/156)
-  tracks the other three cases.
+  of the first config. End the session before you change the config. Tracked in
+  [#246](https://github.com/mikomiel/agent-chat/issues/246).
 - **Codex as PID 1.** A pid of 1 is never taken as a live owner. A Codex that
   runs as a container's entrypoint therefore loses its receiver after the quiet
   window, though Codex still runs. Run the container with an init process
