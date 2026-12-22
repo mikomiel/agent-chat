@@ -23,6 +23,15 @@
 // A lookup answer for the session that names a fork or a parent is the same evidence and is kept the same way, so the
 // next owner never asks again. An answer that is unreadable or for another session is not: it only refuses locally.
 //
+// A REFUSED FORK OR CHILD LOSES THE ENTRY IT INHERITED. The host copies the instruction entries of a session into its fork, so
+// a fork starts with the binding of its source. The evidence above is therefore also a removal owed: `inherited` holds the
+// ids whose removal has not started. Each gets one read of its entries and, when the binding key is there, one removal of
+// that key and of no other. The set is shared with the next owner, which makes the removals that evidence between two
+// owners left. A session refused without that evidence (a failed or unreadable lookup) may be a root, so its entry is not
+// touched. A session that had joined ends first, so the removal follows its own binding's. A removal that fails is noted
+// once and not repeated. The host keeps the copied text in the fork's earlier context, so the binding text also names its
+// session (lib/lifecycle.js).
+//
 // DEFINITIVE EVIDENCE IS REPORTED WHENEVER IT LANDS. A not-found from an instruction-entry call or from the eligibility
 // lookup, and a lookup answer that names a parent or a fork, are facts about the session, not about the call. Each goes
 // to `reportDeleted` or `reportNotRoot`, which the registry sets to a received event, even when the answer comes after the
@@ -67,7 +76,7 @@
 // that faulted stays out while its refusal is in the bounded lookup cache, so a worker that is still ending is not
 // raced by a second join until that entry is evicted.
 import { CHAT_SOURCE, monotonicNow } from "./channel.js"
-import { CALL_TIMEOUT_MS, isMissing } from "./context.js"
+import { CALL_TIMEOUT_MS, createContext, isMissing } from "./context.js"
 import { createDelivery, inboxIDOf } from "./delivery.js"
 import { describeFailure } from "./worker.js"
 
@@ -127,6 +136,9 @@ export function createManager(ctx, config, parts, {
   // sets both, so the evidence reaches the current owner, which may not be this one. Alone, the manager acts on its own.
   reportDeleted = null,
   reportNotRoot = null,
+  // Where an ended context's late write goes: the session's current owner reads the entry again. Alone, this manager does.
+  reportLateWrite = null,
+  inherited = new Set(), // refused forks and children whose inherited binding entry is still to be removed; shared like `forked`
   idleBudgetMs = IDLE_BUDGET_MS,
   // The clock of the hook's own deadline, the hook's start plus the budget. Monotonic, so a wall-clock step cannot move it.
   monotonic = monotonicNow,
@@ -168,6 +180,16 @@ export function createManager(ctx, config, parts, {
     closings.add(record.closing)
     void record.closing.then(() => closings.delete(record.closing))
     return record.closing
+  }
+
+  // Removes the binding entry that a refused session inherited: once, whatever the outcome. A session that the host no longer
+  // has is reported as a deletion, not as a failure. The note carries fixed codes only, never the entry.
+  function removeInherited(id) {
+    if (!inherited.delete(id)) return
+    const onMissing = () => (reportDeleted ?? markDeleted)(id)
+    createContext(ctx, id, { setTimeoutImpl, clearTimeoutImpl, onMissing }).removeInherited().catch(error => {
+      if (!isMissing(error, id)) notice(`inherited binding entry not removed from a refused session (${describeFailure(error)})`)
+    })
   }
 
   // One session's fault ends that session's chat, nothing else.
@@ -231,7 +253,10 @@ export function createManager(ctx, config, parts, {
     const handlers = new Map()
     const bus = { on(name, fn) { handlers.set(name, [...(handlers.get(name) ?? []), fn]) } }
     record.fire = (name, payload) => { for (const fn of handlers.get(name) ?? []) fn(payload) }
-    record.context = parts.createContext(ctx, record.id, { onMissing: () => (reportDeleted ?? markDeleted)(record.id) })
+    record.context = parts.createContext(ctx, record.id, {
+      onMissing: () => (reportDeleted ?? markDeleted)(record.id),
+      onLateWrite: () => (reportLateWrite ?? recheck)(record.id),
+    })
     record.lifecycle = parts.createLifecycle(bus, record.context, config, {
       startProcess: parts.startProcess,
       notice: text => notice(String(text)),
@@ -260,11 +285,19 @@ export function createManager(ctx, config, parts, {
     return true
   }
 
+  // A write of an ended context landed late, so this session's entry may have changed under its current binding. The proof is
+  // taken back now and the entry is read again. It opens no record, and a context that is not made yet publishes afterwards.
+  function recheck(id) {
+    const record = records.get(id)
+    if (record && applyNow(record, context => context.reset())) void record.context.repair()
+  }
+
   // Fenced here, not on the record's chain: a lookup still in flight finds its record dead before it can join. The
   // tombstone refuses the id from now on, so a fork record for it is spent.
   function markDeleted(id) {
     deleted.add(id)
     forked.delete(id)
+    inherited.delete(id)
     const known = records.get(id)
     if (known) void dispose(known)
   }
@@ -274,9 +307,11 @@ export function createManager(ctx, config, parts, {
   // the deletion it is late: the tombstone already refuses the id, and a fork record for it would never be removed.
   function markNotRoot(id) {
     if (deleted.has(id)) return
+    if (!forked.has(id)) inherited.add(id)
     forked.add(id)
     const known = records.get(id)
-    if (known) void dispose(known)
+    if (known) void dispose(known).then(() => removeInherited(id))
+    else removeInherited(id)
   }
 
   function feed(event) {
@@ -410,5 +445,8 @@ export function createManager(ctx, config, parts, {
     return results.every(proved => proved === true)
   }
 
-  return { feed, reset, idle, stop, sessions: () => [...records.keys()] }
+  // Evidence that arrived while there was no owner left its removals to this one.
+  for (const id of [...inherited]) removeInherited(id)
+
+  return { feed, reset, recheck, idle, stop, sessions: () => [...records.keys()] }
 }
