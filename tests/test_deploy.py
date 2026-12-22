@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from agent_chat.admin import MIGRATE_WAIT_SECONDS
+from agent_chat.admin import MIGRATE_STATEMENT_TIMEOUT_MS, MIGRATE_WAIT_SECONDS
 from agent_chat.admin import Config as ServerConfig
 from agent_chat.mcp.config import Config as McpConfig
 
@@ -91,6 +91,12 @@ def test_migrate_unit_start_limit_outlasts_the_database_wait():
     # is the last connect timeout, the container start and the migration run that follows the wait.
     limit = int(_quadlet("agent-chat-migrate.container")["Service"]["timeoutstartsec"])
     assert limit >= MIGRATE_WAIT_SECONDS + 60
+
+
+def test_migrate_unit_start_limit_leaves_room_for_one_statement_after_the_wait():
+    # A lower limit would have systemd end the run before `migrate` can report its own statement timeout.
+    limit = int(_quadlet("agent-chat-migrate.container")["Service"]["timeoutstartsec"])
+    assert limit >= MIGRATE_WAIT_SECONDS + MIGRATE_STATEMENT_TIMEOUT_MS / 1000 + 60
 
 
 def test_quadlet_health_commands_survive_the_generator():
