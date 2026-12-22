@@ -323,6 +323,73 @@ test("content outside the notice budget or a malformed attempt id fails without 
   assert.equal(steers.length, 0)
 })
 
+const userStop = { kind: "aborted", reason: { kind: "user" } }
+
+async function claimedTurn() {
+  const state = setup()
+  const { delivery, steers } = state
+  delivery.onInserted({ source: { kind: "user", rpcId: "first" } })
+  const result = delivery.deliver({ content: "notice", attemptId: ATTEMPT }, DEADLINE)
+  delivery.onClaimed(steers[0])
+  assert.deepEqual(await result, { outcome: "handed", reason: null })
+  return { ...state, message: steers[0] }
+}
+
+test("Stop removes only the returned chat claim after turn/end finishes publishing", async () => {
+  const { agent, delivery, message } = await claimedTurn()
+  const other = { ...message, id: "another-notice" }
+  const prompt = { id: "prompt", source: { kind: "user", rpcId: "next" } }
+  const queue = agent.inbox.nextTurn
+  queue.push(message, prompt, other)
+  assert.equal(delivery.onInserted(message), false)
+  let publishing = true
+  agent.inbox.remove = id => {
+    if (publishing) throw new Error("cannot append from a turn/end listener")
+    const [item] = queue.splice(queue.findIndex(row => row.id === id), 1)
+    delivery.onDiscarded(item)
+    return true
+  }
+  delivery.onTurnEnd(userStop)
+  assert.equal(delivery.state(), "stopped")
+  publishing = false
+  await Promise.resolve()
+  assert.deepEqual(queue, [prompt, other])
+  assert.equal(delivery.state(), "stopped")
+  assert.equal(delivery.onInserted(queue.shift()), true)
+})
+
+test("a completed turn, a different source or a retired agent cannot lose an inbox item", async () => {
+  for (const kind of ["complete", "other abort", "source", "disposed", "replacement", "absent"]) {
+    const { agent, ctx, delivery, message, removed } = await claimedTurn()
+    if (kind !== "absent") agent.inbox.nextTurn.push(kind === "source"
+      ? { ...message, source: { kind: "user", rpcId: "input" } } : message)
+    if (kind === "complete") delivery.onTurnEnd({ kind: "completed" })
+    if (kind === "other abort") delivery.onTurnEnd({ kind: "aborted", reason: { kind: "hook" } })
+    delivery.onTurnEnd(userStop)
+    if (kind === "disposed") delivery.dispose()
+    if (kind === "replacement") ctx.agents.get = () => ({ ...agent })
+    await Promise.resolve()
+    assert.deepEqual(removed, [], kind)
+  }
+})
+
+test("a refused or unreadable return keeps Stop latched and logs no message content", async () => {
+  for (const kind of ["refused", "throws", "unreadable"]) {
+    const { agent, ctx, delivery, message } = await claimedTurn()
+    const warnings = []
+    ctx.logger.warn = text => warnings.push(text)
+    agent.inbox.nextTurn = kind === "unreadable" ? undefined : [message]
+    agent.inbox.remove = () => {
+      if (kind === "throws") throw new Error("private prompt")
+      return false
+    }
+    delivery.onTurnEnd(userStop)
+    await Promise.resolve()
+    assert.equal(delivery.state(), "stopped")
+    assert.deepEqual(warnings, ["agent-chat: could not remove a returned message after Stop"])
+  }
+})
+
 test("an operator Stop latches the stop until the next Web prompt", () => {
   const { delivery } = setup()
   delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })

@@ -91,6 +91,7 @@ export function createDelivery(ctx, agent, {
   let stopped = true // every agent starts chat-stopped
   let generation = 0
   let pending = null // at most one in-flight steered message
+  let handedId = null // the claim in this turn, until turn/end
   const attempts = new Map()
 
   function finish(outcome, reason = null) {
@@ -244,15 +245,42 @@ export function createDelivery(ctx, agent, {
     return true
   }
 
-  // `turn/end`: an operator Stop (`cancel({kind:'user'})`) latches.
+  // A turn aborted before its first step can put its claims back in nextTurn.
+  // Removing a message publishes another session event. Wait until the current
+  // event has finished publishing, then check both the agent and the message.
+  function removeReturnedClaim(id) {
+    if (closed || !live()) return
+    try {
+      const { nextTurn } = agent.inbox
+      if (Array.isArray(nextTurn)) {
+        let returned = false
+        for (let i = 0; i < nextTurn.length; i++) {
+          const item = own(nextTurn, i)
+          if (own(item, "id") !== id) continue
+          if (own(own(item, "source"), "kind") !== CHAT_SOURCE_KIND) return
+          returned = true
+          break
+        }
+        if (!returned || agent.inbox.remove(id) === true) return
+      }
+    } catch { /* warn without reporting inbox contents */ }
+    try { ctx.logger?.warn?.("agent-chat: could not remove a returned message after Stop") } catch { /* advisory */ }
+  }
+
   function onTurnEnd(reason) {
     if (closed) return
-    if (reason?.kind === "aborted" && reason.reason?.kind === "user") latch()
+    const id = handedId
+    handedId = null
+    if (reason?.kind !== "aborted" || reason.reason?.kind !== "user") return
+    latch()
+    if (id !== null) queueMicrotask(() => removeReturnedClaim(id))
   }
 
   // `agent/inbox/claimed`: the only source of `handed`.
   function onClaimed(message) {
-    if (pending && message?.id === pending.id) finish("handed")
+    if (!pending || message?.id !== pending.id) return
+    handedId = pending.id
+    finish("handed")
   }
 
   // `agent/inbox/discarded` for our id that we did not cause: a plain cancel
