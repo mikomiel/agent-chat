@@ -284,8 +284,8 @@ class Adapter:
                 # a new secret would conflict even after the old lease expires.
                 return uuid4(), now
             raise
-        # An active retry episode can outlast the age limit of a sibling's sweep.
-        instance_file.touch_instance(self.config.directory, boot_id)
+        # No touch here: the join judges the record's age itself, and a refresh first would hide a record that a
+        # sibling's sweep is about to remove.
         return boot_id, first_attempt
 
     def _join(self, now: float) -> None:
@@ -310,7 +310,7 @@ class Adapter:
             )
         except ChatError as error:
             if error.code == "STALE_INSTANCE":
-                self._pending_boot = None  # The server cannot revive an expired boot.
+                self._pending_boot = None  # An expired boot, or a record that a sweep may remove.
             self._failed_operation(error.code, now, joining=True)
             return
         except OSError:
@@ -348,6 +348,10 @@ class Adapter:
         try:
             pending = self.operations.pending(self.joined, sizing=True, deadline=self._request_deadline())
         except ChatError as error:
+            if error.code in _DELIVERY_REFUSALS:
+                # DELIVERY_DISABLED: the server hands nothing over, but the session still sends and reads.
+                self._next_poll = now + self.config.poll_seconds
+                return
             self._failed_operation(error.code, now)
             return
         candidates = pending.get("messages") if isinstance(pending, dict) else None

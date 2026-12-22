@@ -5,6 +5,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -511,6 +512,7 @@ _HINT_REF = "resource:host:name"
             "--thread and --ref are mutually exclusive",
         ),
         (("lane",), "pass exactly one of a lane reference and --clear"),
+        (("title",), "pass exactly one of a title and --clear"),
         (("lane", "--clear", "owner/project::0123456789ab-0123"), "pass exactly one of a lane reference and --clear"),
         (
             ("send", "--key", _HINT_KEY, "--ref", "free text"),
@@ -1094,3 +1096,50 @@ def test_a_closed_stdout_pipe_exits_1_without_a_warning(tmp_path):
     finally:
         os.close(write_end)
     assert (result.returncode, result.stderr) == (1, b"")
+
+
+# Runs the CLI with a one-second alarm and a host name that resolves to the two ports in argv[1:3], whichever
+# resolver the client uses.
+_TWO_ADDRESSES = """
+import socket, sys
+from agent_chat import cli, client
+ports = [int(sys.argv.pop(1)), int(sys.argv.pop(1))]
+def resolve(*_args, **_kwargs):
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, ("127.0.0.1", port)) for port in ports]
+client._resolve = resolve
+socket.getaddrinfo = lambda *_args, **_kwargs: [(*row[:3], "", row[3]) for row in resolve()]
+cli.CLI_REQUEST_SECONDS = 1
+raise SystemExit(cli.main())
+"""
+
+
+def test_the_alarm_ends_the_command_and_does_not_start_the_next_address(tmp_path):
+    directory = tmp_path / "binding"
+    directory.mkdir(mode=0o700)
+    boot = uuid4()
+    prepare_instance(directory, "blocked-address", boot, server_origin="https://chat.example.invalid:8443")
+    waiting = []
+    with socket.create_server(("127.0.0.1", 0), backlog=0) as blocked, socket.create_server(("127.0.0.1", 0)) as live:
+        try:
+            # A full accept queue: Linux leaves the next connection unanswered, as an unreachable host does.
+            for _ in range(4):
+                waiting.append(socket.socket())
+                waiting[-1].setblocking(False)
+                waiting[-1].connect_ex(blocked.getsockname())
+            ports = [str(server.getsockname()[1]) for server in (blocked, live)]
+            started = time.monotonic()
+            result = subprocess.run(
+                [sys.executable, "-c", _TWO_ADDRESSES, *ports, "status"],
+                capture_output=True, cwd=tmp_path, timeout=25,
+                env={"PATH": os.defpath, "AGENT_CHAT_INSTANCE_FILE": str(directory / f"{boot}.json")},
+            )
+            elapsed = time.monotonic() - started
+            live.setblocking(False)
+            with pytest.raises(BlockingIOError):
+                live.accept()
+        finally:
+            for connection in waiting:
+                connection.close()
+    assert (result.returncode, json.loads(result.stdout)) == (1, {"error": {"code": "TRANSPORT_UNAVAILABLE"}})
+    # The alarm, not the 3-second connect timeout, ended the only attempt.
+    assert 1 <= elapsed < 3

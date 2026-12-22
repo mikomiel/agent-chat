@@ -59,10 +59,12 @@ def _not_refused(result: Any) -> None:
 
 
 def _mark_live(directory: Path, boot_id: UUID) -> None:
-    """Refresh the record's mtime before the lookup, so a sibling's stale sweep sees an adopted record as live.
+    """Refresh the record's mtime before the lookup, so the whole sweep age limit is ahead of it.
 
-    Best effort like `touch_instance`, except that a timeout, the caller's alarm included, ends the join: the
-    lookup that follows must not start, and the registration must not be sent, once the deadline has passed.
+    `prepare_instance` alone decides whether a record is safe to use, and has just created or refreshed it, so
+    nothing depends on this second refresh. Best effort like `touch_instance`, except that a timeout, the caller's
+    alarm included, ends the join: the lookup that follows must not start, and the registration must not be sent,
+    once the deadline has passed.
     """
     try:
         os.utime(directory / f"{boot_id}.json", follow_symlinks=False)
@@ -89,6 +91,8 @@ def join_instance(
     On uncertainty the owner may explicitly repeat this exact boot/origin/ID.
     It must not rotate the secret or turn a retry into a replacement process.
     A malformed response remains uncertain even if registration committed.
+    `STALE_INSTANCE` ends the repeats: the boot is over, or its record is one that a sibling's sweep may be removing.
+    The owner mints a new boot.
 
     With `resolve_by`, a monotonic time, the server host is resolved once before that time, after the record's own
     checks. The registration and every later request of the binding connect only to those addresses.

@@ -753,6 +753,62 @@ def test_module_entry_point_prints_usage_without_a_traceback():
     assert failure.stderr == "agent-chat-admin: USAGE (see --help)\n"
 
 
+# The limits of an applying `migrate`. The request limit is lowered instead of waiting for the real 5 s.
+
+
+@pytest.fixture
+def pending_statement(workdir, database, monkeypatch):
+    """Apply the shipped migrations, then return a function that makes one synthetic SQL text the only pending one."""
+    environ = write_dsn(workdir, database)
+    argv = ["migrate", "--config", write_config(workdir)]
+    assert run(argv, environ=environ)[0] == 0
+    copy = workdir / "migrations"
+    copy.mkdir()
+    for name in storage.MIGRATIONS:
+        (copy / name).write_bytes((Path(storage.__file__).parent / name).read_bytes())
+    monkeypatch.setattr(storage, "STATEMENT_TIMEOUT_MS", 300)
+
+    def migrate_with(sql):
+        (copy / "014_synthetic.sql").write_text(sql, encoding="utf-8")
+        monkeypatch.setattr(storage, "__file__", str(copy / "storage.py"))
+        monkeypatch.setattr(storage, "MIGRATIONS", (*storage.MIGRATIONS, "014_synthetic.sql"))
+        return run(argv, environ=environ)
+
+    return migrate_with
+
+
+def test_migrate_statement_outlasts_the_request_limit_and_keeps_the_lock_limit(pending_statement, database):
+    result = pending_statement(
+        """CREATE TABLE agent_chat.synthetic_limits AS SELECT
+        current_setting('statement_timeout') AS statement, current_setting('lock_timeout') AS lock;
+        SELECT pg_sleep(0.6);"""
+    )
+    assert result == (0, "applied=14 current=14\n", "")
+    with connect(database) as db:
+        assert db.execute("SELECT * FROM agent_chat.synthetic_limits").fetchall() == [
+            {"statement": "10min", "lock": "3s"}
+        ]
+
+
+def test_migrate_statement_timeout_has_its_own_code_and_applies_nothing(pending_statement, database, monkeypatch):
+    monkeypatch.setattr(admin, "MIGRATE_STATEMENT_TIMEOUT_MS", 200)
+    result = pending_statement("CREATE TABLE agent_chat.synthetic (id integer); SELECT pg_sleep(30);")
+    assert result == (1, "", "agent-chat-admin: MIGRATE_TIMEOUT (statement)\n")
+    assert _schema_state(database) == list(range(1, 14))
+    with connect(database) as db:
+        found = db.execute("SELECT to_regclass('agent_chat.synthetic') AS name").fetchone()
+        assert found is not None and found["name"] is None
+
+
+def test_migrate_lock_timeout_has_its_own_code(pending_statement, database, monkeypatch):
+    monkeypatch.setattr(admin, "LOCK_TIMEOUT_MS", 200)
+    with connect(database) as holder, holder.transaction():
+        holder.execute("LOCK TABLE agent_chat.rooms IN ACCESS SHARE MODE")
+        result = pending_statement("ALTER TABLE agent_chat.rooms ADD COLUMN synthetic integer;")
+    assert result == (1, "", "agent-chat-admin: MIGRATE_TIMEOUT (lock wait)\n")
+    assert _schema_state(database) == list(range(1, 14))
+
+
 # Principal provisioning. A name maps to uuid5(PRINCIPAL_NAMESPACE, name); the schema stores no name.
 
 
@@ -1203,6 +1259,81 @@ def test_viewer_rotation_and_revocation_invalidate_only_its_cookies(
     assert ensure(workdir, database, credentials.agent, *flags, name="host-token")[2] == (
         "agent-chat-admin: TOKEN_IN_USE\n"
     )
+
+
+@pytest.mark.parametrize("kind", ["operator", "viewer"])
+@pytest.mark.parametrize(
+    ("change", "outcomes"),
+    [("rotate", ["rotated"]), ("revoke", ["revoked"]), ("restore", ["revoked", "restored"])],
+)
+def test_a_credential_change_ends_the_browser_sessions_of_that_principal_only(
+    workdir: Path, db: Connection[dict[str, Any]], database: str, credentials: Any,
+    kind: str, change: str, outcomes: list[str],
+) -> None:
+    token = secrets.token_hex(32)
+    flags = ("--kind", kind, *(("--room", credentials.room) if kind == "viewer" else ()))
+    assert ensure(workdir, database, token, *flags)[1].endswith(" created\n")
+    session = browser.login(db, token).token
+    unrelated = browser.login(db, credentials.operator).token
+    if change == "rotate":
+        results = [ensure(workdir, database, secrets.token_hex(32), *flags)]
+    else:
+        results = [revoke(workdir, database)]
+        if change == "restore":
+            results.append(ensure(workdir, database, token, *flags))
+    assert [out.split()[-1] for _, out, _ in results] == outcomes
+    with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
+        browser.authenticate_cookie(db, session)
+    assert db.execute(
+        "SELECT 1 FROM agent_chat.browser_sessions WHERE principal_id = %s", (expected_id("alpha"),)
+    ).fetchone() is None
+    assert browser.authenticate_cookie(db, unrelated)
+
+
+@pytest.mark.parametrize("kind", ["operator", "viewer"])
+def test_restore_ends_a_browser_session_that_outlived_the_revocation(
+    workdir: Path, db: Connection[dict[str, Any]], database: str, credentials: Any, kind: str,
+) -> None:
+    # A revocation recorded by an earlier release can leave the session row behind.
+    token = secrets.token_hex(32)
+    flags = ("--kind", kind, *(("--room", credentials.room) if kind == "viewer" else ()))
+    assert ensure(workdir, database, token, *flags)[0] == 0
+    session = browser.login(db, token).token
+    db.execute("UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (expected_id("alpha"),))
+    assert ensure(workdir, database, token, *flags)[1].endswith(" restored\n")
+    with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
+        browser.authenticate_cookie(db, session)
+
+
+@pytest.mark.parametrize("kind", ["operator", "viewer"])
+def test_an_unchanged_ensure_keeps_the_browser_session(
+    workdir: Path, db: Connection[dict[str, Any]], database: str, credentials: Any, kind: str,
+) -> None:
+    token = secrets.token_hex(32)
+    flags = ("--kind", kind, *(("--room", credentials.room) if kind == "viewer" else ()))
+    assert ensure(workdir, database, token, *flags)[0] == 0
+    session = browser.login(db, token).token
+    assert ensure(workdir, database, token, *flags)[1].endswith(" unchanged\n")
+    assert browser.authenticate_cookie(db, session).principal_id == expected_id("alpha")
+
+
+def test_agent_rotation_keeps_live_instances_and_revocation_refuses_them(
+    workdir: Path, db: Connection[dict[str, Any]], database: str,
+) -> None:
+    from agent_chat import sessions
+    from agent_chat.models import Registration
+
+    token, instance = secrets.token_hex(32), secrets.token_hex(32)
+    assert ensure(workdir, database, token, *AGENT)[0] == 0
+    sessions.register(db, authenticate(db, token, registration=True), Registration(
+        native_session_id="synthetic-instance", boot_id=uuid4(),
+        instance_token_hash=sha256(instance.encode()).hexdigest(),
+    ))
+    assert ensure(workdir, database, secrets.token_hex(32), *AGENT)[1].endswith(" rotated\n")
+    assert authenticate(db, instance).principal_id == expected_id("alpha")
+    assert revoke(workdir, database)[0] == 0
+    with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
+        authenticate(db, instance)
 
 
 def test_viewer_ensure_does_not_reclassify_an_instance_credential(

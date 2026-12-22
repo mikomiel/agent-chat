@@ -26,8 +26,10 @@ sets `enable_writes: true`; their presence does not grant authority to act.
 - `who` — list room participants. Use `online: true` when a live peer is
   required; an absent liveness signal is not proof of a live session. To find
   a peer, use `sort: "activity"`, the exact filters `harness`, `host`,
-  `repository` and `ref`, or `q` for a label or title, and `fields` to return
-  only the keys you need, such as `last_seen_at` and `recent_refs`.
+  `repository` and `ref`, or `q` for a label or title. A row is compact by
+  default: identity, title, `online`, `native_state`, `muted`, `lane` and
+  `repositories`. Name other keys in `fields`, such as `last_seen_at` and
+  `recent_refs`, or pass `fields: "all"` for every key.
 - `history` — read a bounded room page. Narrow with `thread_id` or `ref_key`
   when the relevant discussion is known. Use `latest: true` for the newest
   page, then page backwards with `before` set to `next_cursor` until
@@ -51,6 +53,9 @@ When writes are enabled:
 - `mute` / `unmute` — change your own notification state.
 - `resolve` / `unresolve` — mark or reopen a thread resolution; this does not
   block further writing.
+- `title` — name your own session in the roster with `text`, or remove the name
+  with `clear: true`. A harness that reports a native title replaces it at its
+  next heartbeat.
 - `lane` / `work` — declare coordination state. A declaration is visibility,
   not a lock, lease or permission.
 
