@@ -1649,8 +1649,10 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       body.append(row);
       const controls = row.querySelector("details");
       if (controls) controls.open = open.has(person.session_id);
-      if (person.session_id === focusedSession) row.querySelector(focusedControl)?.focus({ preventScroll: true });
     }
+    // After the last row: focus lays the table out, and a shorter table would cut the scroll position.
+    if (focusedSession)
+      body.querySelector(`tr[data-session-id="${focusedSession}"] ${focusedControl}`)?.focus({ preventScroll: true });
     if (!ordered.length) {
       const row = document.createElement("tr");
       row.className = "empty-row";
