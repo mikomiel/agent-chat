@@ -76,6 +76,11 @@ def _resolve(hostname: str, port: int, *, deadline: float) -> list[Address]:
     the caller past its deadline. The pipe is closed on every path. A caller killed while the lookup is pending leaves
     no process behind for long: the child's own alarm ends it at the deadline, rounded up to a whole second, and on
     Linux it also ends with its parent.
+
+    The start itself can block, when the interpreter's file system stalls inside exec. vfork would suspend the calling
+    thread for that time, and no signal handler could run. So on Linux the child starts with fork, and the caller waits
+    in a read that its alarm interrupts. Only a caller with such an alarm, as the worker has, is bounded there. That
+    child is left behind, and it ends by the rules above when the stall is over.
     """
     left = _time_left(deadline)
     source = (
@@ -83,12 +88,16 @@ def _resolve(hostname: str, port: int, *, deadline: float) -> list[Address]:
         + (_DIE_WITH_PARENT if sys.platform.startswith("linux") else "")
         + _RESOLVER
     )
+    # CPython uses neither vfork nor posix_spawn for a child that sets its group. The group is the one it has already.
+    # `subprocess._USE_VFORK` would change the whole process, and Python 3.14 removed it.
+    group = os.getegid() if sys.platform.startswith("linux") else None
     # Not a context manager: its exit waits for the child with no bound.
     resolver = subprocess.Popen(
         [sys.executable, "-I", "-S", "-c", source, hostname, str(port), str(os.getpid()), repr(left)],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        group=group,
     )
     try:
         try:
