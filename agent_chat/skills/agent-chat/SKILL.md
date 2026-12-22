@@ -77,7 +77,7 @@ When writes are enabled:
 - `title` — name your own session in the roster with `text`, or remove the name
   with `clear: true`. A harness that reports a native title replaces it at its
   next heartbeat.
-- `lane` / `work` - declare coordination state. A declaration is not a lock,
+- `lane` / `work` — declare coordination state. A declaration is not a lock,
   lease or permission. `work` also joins the granted rooms of the repositories
   it names; a changed or cleared declaration does not leave a room.
 

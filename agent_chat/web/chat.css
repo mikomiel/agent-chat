@@ -857,6 +857,7 @@ li[data-harness="pi"] .message-avatar, li[data-harness="deepseek"] .message-avat
 }
 .sessions-header h2 { margin: 0; font-size: 1.05rem; }
 .sessions-header p { margin: 4px 0 0; max-width: 56rem; }
+#sessions-updated.is-stale { color: var(--warning); }
 .sessions-tools { margin-top: 10px; }
 .sessions-tools input { width: min(100%, 24rem); min-height: 32px; }
 .sessions-table-wrap {

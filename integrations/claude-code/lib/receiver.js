@@ -20,6 +20,7 @@
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 import os from "node:os"
+import { createBoot } from "./boot.js"
 import { loadConfig } from "./config.js"
 import { assertPrivateDirectory, paths, serve } from "./ipc.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "./channel.js"
@@ -126,6 +127,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   exit = () => {},
 } = {}) {
   const policy = createRejoinPolicy({ now, random })
+  const boot = createBoot(config.directory) // the boot id of each join, and its binding file
   let live = null // { worker } while a worker runs
   let joined = null
   let bootId = null
@@ -288,7 +290,6 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     clearIntervalImpl(heartbeatTimer)
     heartbeatTimer = null
     if (record) void record.worker.stop()
-    return record?.worker.closed
   }
 
   function dropWaiter() {
@@ -312,7 +313,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     cancelWaiter({ disabled: true })
     clearTimeoutImpl(rejoinTimer)
     rejoinTimer = null
-    void stopLive()
+    stopLive()
+    void boot.drop()
     firstAttempt()
   }
 
@@ -322,6 +324,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     const join = error?.operation === "join"
     const rejoinable = typeof code === "string" && REJOIN_AFTER.has(code) && (code !== "BINDING_CONFLICT" || join)
     if (!rejoinable) return disable(describeFailure(error))
+    if (join) boot.failed(code)
     stopLive()
     let delay
     try { delay = policy.next(code) } catch (exhausted) { return disable(describeFailure(exhausted)) }
@@ -330,12 +333,13 @@ export function createReceiver(config, { sessionId, ownerPid }, {
 
   async function connect() {
     if (closed || failure) return
+    await boot.ready() // a repeated boot id waits for the worker that used it
+    if (closed || failure) return
     try { policy.check() } catch (error) { return disable(describeFailure(error)) }
     rejoinTimer = null
-    const id = randomUUID()
-    let worker
+    let id, worker
     try {
-      worker = startProcess(config, { nativeSessionId: sessionId, bootId: id })
+      ({ id, worker } = boot.start(bootId => startProcess(config, { nativeSessionId: sessionId, bootId })))
     } catch (error) { return disable(describeFailure(Object.assign(error ?? new Error(), { operation: "join" }))) }
     const record = { worker }
     live = record
@@ -618,9 +622,14 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     cancelWaiter({ cancelled: true })
     const from = shown // the start generation it arrived in: a receipt for this turn's announcement counts only under it
     setNative(request, "busy")
+    // Only the prompt that started this receiver asks for it. The first heartbeat of the join already reports it busy.
+    const joinWait = Math.min(clamp(request.wait_ms, 10_000), deadline - now())
+    if (joinWait > 0) await within(attempted, joinWait)
     if (failure) return link.send(disabledReply())
     let replied = false
-    if (inflight) void report() // a slow request never stacks up behind every tool call
+    // A slow request never stacks up behind every tool call. The prompt that waited for the join gets the binding alone and
+    // at once: a slow request could hold it past the hook's limit. The next hook or the waiter asks for messages.
+    if (inflight || joinWait > 0) void report()
     else {
       await report({ atOnce: true }) // the head of this hook's claim sequence
       replied = (await guard(deliver({ link, wake: false, from, deadline }))) === true
@@ -670,13 +679,13 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     cancelWaiter({ cancelled: true })
     for (const timer of [heartbeatTimer, pollTimer, watchTimer]) clearIntervalImpl(timer)
     clearTimeoutImpl(rejoinTimer)
-    const ended = stopLive()
-    if (ended) await within(ended, STOP_GRACE_MS)
+    stopLive()
+    await within(boot.drop(), STOP_GRACE_MS) // the worker's exit, then the removal of a binding file that it left
     exit(0)
   }
 
   // A session resumed in a new Claude Code process reattaches here before any cleanup,
-  // and its start and turn requests name that process. Following the dead one would
+  // and its start and turn requests name that process (`handle` says when each moves the watch). Following the dead one would
   // end the live session's instance after the quiet window. A hint that is not a
   // running process id never displaces the owner already followed.
   function adoptOwner(pid) {
@@ -694,10 +703,21 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     return current === null || current === ownerStart
   }
 
+  // An end from a process that a resume replaced is late: the session goes on in the new process, so it changes nothing, not
+  // even the time of the last contact. Any other end ends the receiver: the owner's own, one that names no owner (a hook from
+  // before owner_pid), and one that comes when the watched owner is gone, because Claude Code can exit before its end hook runs
+  // and the hook then names another parent.
+  const lateEnd = request => (
+    request.op === "end" && Number.isInteger(request.owner_pid) && request.owner_pid !== owner && ownerRunning()
+  )
+
   function handle(first, link) {
+    if (lateEnd(first)) return link.send({ ok: true })
     contact = now()
     if (closed) return link.send({ disabled: true })
-    adoptOwner(first.owner_pid)
+    // A start moves the owner watch: a session resumed in a new process names it. Any other hook only recovers a receiver whose
+    // owner is gone (a start that was missed), so a replaced process that still runs never takes it back. An end never does.
+    if (first.op === "start" || (first.op !== "end" && !ownerRunning())) adoptOwner(first.owner_pid)
     switch (first.op) {
       case "start": return onStart(first, link)
       case "turn": return onTurn(first, link).finally(receiptsPass)
