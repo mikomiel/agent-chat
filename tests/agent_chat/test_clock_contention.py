@@ -401,7 +401,12 @@ def test_history_and_events_fetch_receipts_in_same_statement_snapshot(db, actors
     assert receipt_events and receipt_events[-1]["data"]["receipt"] == expected[0]
 
 
-def _wait_until(database: str, query: str, params: tuple, timeout: float = 2.0) -> None:
+#: Seconds until an armed expiry. A runner that stalls can use up the short one before the call gets past
+#: authentication, so the call never reaches the point under test; it is then repeated with the long one.
+EXPIRY_SECONDS = (0.2, 3)
+
+
+def _wait_until(database: str, query: str, params: tuple, timeout: float = 5.0) -> None:
     deadline = time.monotonic() + timeout
     with connect(database) as probe:
         while time.monotonic() < deadline:
@@ -423,11 +428,11 @@ def test_expired_credential_after_auth_cannot_read_newly_published_content(
     viewer_actor = browser.authenticate_cookie(db, login_session.token)
     assert viewer_actor.browser_session_hash is not None
 
-    def arm_cookie_expiry() -> None:
+    def arm_cookie_expiry(seconds: float) -> None:
         db.execute(
-            "UPDATE agent_chat.browser_sessions SET expires_at = clock_timestamp() + interval '0.2 seconds' "
+            "UPDATE agent_chat.browser_sessions SET expires_at = clock_timestamp() + make_interval(secs => %s) "
             "WHERE token_hash = %s",
-            (viewer_actor.browser_session_hash,),
+            (seconds, viewer_actor.browser_session_hash),
         )
 
     def expire_cookie_and_publish() -> None:
@@ -449,12 +454,15 @@ def test_expired_credential_after_auth_cannot_read_newly_published_content(
             expire_and_publish()
             return result
 
-        arm()
-        with monkeypatch.context() as patch:
-            patch.setattr(target, attr, hook)
-            with pytest.raises(ChatError, match=f"^{code}$"):
-                call()
-        assert fired, f"{target.__name__}.{attr} was never reached"
+        for seconds in EXPIRY_SECONDS:
+            arm(seconds)
+            with monkeypatch.context() as patch:
+                patch.setattr(target, attr, hook)
+                with pytest.raises(ChatError, match=f"^{code}$"):
+                    call()
+            if fired:
+                return
+        raise AssertionError(f"{target.__name__}.{attr} was never reached")
 
     def assert_fenced_after_query(fragment, call, arm, expire_and_publish, code):
         conn_cls = type(db)
@@ -468,12 +476,15 @@ def test_expired_credential_after_auth_cannot_read_newly_published_content(
                 expire_and_publish()
             return result
 
-        arm()
-        with monkeypatch.context() as patch:
-            patch.setattr(conn_cls, "execute", execute_hook)
-            with pytest.raises(ChatError, match=f"^{code}$"):
-                call()
-        assert fired, f"{fragment!r} was never executed"
+        for seconds in EXPIRY_SECONDS:
+            arm(seconds)
+            with monkeypatch.context() as patch:
+                patch.setattr(conn_cls, "execute", execute_hook)
+                with pytest.raises(ChatError, match=f"^{code}$"):
+                    call()
+            if fired:
+                return
+        raise AssertionError(f"{fragment!r} was never executed")
 
     for target_mod, attr, call in (
         (feed, "authorize_room", lambda: feed.history(db, viewer_actor, room)),
@@ -490,12 +501,11 @@ def test_expired_credential_after_auth_cannot_read_newly_published_content(
         "UNAUTHENTICATED",
     )
 
-    def arm_lease_expiry() -> None:
+    def arm_lease_expiry(seconds: float) -> None:
         db.execute(
-            "UPDATE agent_chat.instances "
-            "SET heartbeat_at = clock_timestamp() - make_interval(secs => %s) + interval '0.2 seconds' "
+            "UPDATE agent_chat.instances SET heartbeat_at = clock_timestamp() - make_interval(secs => %s) "
             "WHERE id = %s",
-            (LEASE_SECONDS, sender.instance_id),
+            (LEASE_SECONDS - seconds, sender.instance_id),
         )
 
     def expire_lease_and_publish() -> None:
@@ -556,17 +566,16 @@ def test_expired_credential_after_auth_cannot_read_newly_published_content(
     real_blocked = deliveries._blocked
     blocked_values = []
 
-    def unmuted_then_expire(*args, **kwargs):
-        res = real_blocked(*args, **kwargs)
-        blocked_values.append(res)
-        expire_lease_and_publish()
-        return res
+    def unblocked(*args, **kwargs):
+        blocked_values.append(real_blocked(*args, **kwargs))
+        return blocked_values[-1]
 
-    arm_lease_expiry()
     with monkeypatch.context() as patch:
-        patch.setattr(deliveries, "_blocked", unmuted_then_expire)
-        with pytest.raises(ChatError, match="^STALE_INSTANCE$"):
-            deliveries.pending(db, sender)
+        patch.setattr(deliveries, "_blocked", unblocked)
+        assert_fenced(
+            deliveries, "_blocked", lambda: deliveries.pending(db, sender),
+            arm_lease_expiry, expire_lease_and_publish, "STALE_INSTANCE",
+        )
     assert blocked_values == [False]
 
 

@@ -516,6 +516,20 @@ def test_successful_heartbeat_keeps_the_record_alive_for_the_sweep(tmp_path):
     assert path.exists()
 
 
+def test_disabled_delivery_keeps_the_session_and_delivers_once_it_is_on(tmp_path):
+    adapter, operations, _delivery = make_adapter(tmp_path)
+    adapter.start("native-a")
+    operations.pending_errors = ["DELIVERY_DISABLED"]
+    operations.pending_result = {"messages": [str(uuid4())]}
+    operations.grant = {"dispatch": True, "attempt_id": str(uuid4()), "reservation_ms": 1000}
+    adapter.tick(0.0)
+    assert adapter.available
+    assert operations.claims == []
+    adapter.tick(adapter.config.poll_seconds)
+    assert len(operations.settles) == 1
+    assert operations.joins == 1
+
+
 @pytest.mark.parametrize("code", ["MESSAGE_EXPIRED", "DELIVERY_INELIGIBLE", "DELIVERY_BLOCKED"])
 def test_a_claim_refusal_does_not_disable_the_adapter(tmp_path, code):
     adapter, operations, delivery = make_adapter(tmp_path)

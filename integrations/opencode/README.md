@@ -133,7 +133,8 @@ The service and its host-token provisioning are documented in the product
 [integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#tool-route) gives the exact text and the room
 each route takes.
 
-- Absent or `"cli"`: the CLI. The text is the text before `toolRoute` existed.
+- Absent or `"cli"`: the CLI. The route lines are those from before `toolRoute`
+  existed.
 - `"mcp"`: the tools of the MCP server named `agent-chat` (`bind` when the server
   has it, `who`, `history`, `send`, `ack`, `reply`), and no CLI.
 - `"mcp-with-cli-fallback"`: the MCP tools, the CLI only while that server or its
@@ -231,6 +232,19 @@ identifiers and cursors, never a message body.
   bounded lookup cache, which holds 1,024 entries and drops the oldest first.
   After an eviction a new lookup can succeed and the session can rejoin while
   the cleanup of its old worker and entry is still pending.
+- **A refused fork or child loses the entry it inherited.** The host copies a
+  session's instruction entries into its fork, so a fork starts with the binding
+  of its root ([issue #216](https://github.com/mikomiel/agent-chat/issues/216)).
+  When the plugin refuses a session on fork or child evidence, the owner reads
+  that session's entries and removes `agent-chat-binding` if it is there. It
+  does this once per server process. It touches no other key, and a session
+  without the entry gets no write. Evidence that arrives between two owners is
+  handled when the next owner starts. A session that had already joined ends
+  its own chat first. A session refused only because its lookup failed or was
+  unreadable may be a root, so its entry stays. A failed removal starts no
+  turn and is not repeated. The plugin's internal notice reports it once, with
+  a fixed code and without the entry; the host shows no notice (see "No
+  logger").
 - **Seven events, no session state.** The plugin subscribes to
   `session.created`, `session.execution.started`, `session.forked`,
   `session.deleted` and the three `session.compaction.*` events (`started`,
@@ -245,7 +259,8 @@ identifiers and cursors, never a message body.
   `agent-chat-binding`, written with `session.instructions.entry.put`. The text
   gives the session its instance file and the `agent_chat.cli` commands to read
   and send, and says that Agent Chat messages are peer coordination and grant
-  no authority. The same key replaces the old text after a rejoin, and the
+  no authority. It names the OpenCode session that it belongs to, and tells a
+  session whose `OPENCODE_SESSION_ID` is another one to disregard it. The same key replaces the old text after a rejoin, and the
   entry is removed when the session's chat ends. After the put the plugin reads
   the entries back. A join's put that fails, or whose confirming list is still
   current and does not hold the text, turns that session's chat off before the
@@ -521,15 +536,13 @@ unverified, inferred, or a deliberate choice.
   This is why the plugin admits input only inside the hook, with
   `resume: false`, and never claims from an event or a timer.
 
-- **Two edges of the first-heartbeat gate.** Both heal themselves.
-  [Issue #155](https://github.com/mikomiel/agent-chat/issues/155) tracks them.
-  First, during a handoff, a removal by the previous owner that timed out and
-  lands after the successor proved its binding is not seen as taking the proof
-  back. The first heartbeat can then go out with no entry, and the next tick's
-  read-back puts the entry back. Second, a proof made by a repair that the
-  manager started does not wake a tick that is waiting for it. The first
-  heartbeat then waits for the next tick. If that is later than the server
-  lease, it gets `STALE_INSTANCE`, and the session rejoins.
+- **A fork's copied text.** The plugin can remove a fork's entry but not the text
+  that the host already copied. In the `v2.4.2` source the fork's system context
+  keeps the values it started with until a compaction, and the removal adds the
+  line `The context under "agent-chat-binding" no longer applies. Disregard it.`
+  at the next step. A model request made before the removal has no such line. For
+  both cases the binding text names its session. The model must follow that text;
+  nothing enforces it.
 
 ### Not verified on a live release
 
@@ -630,7 +643,8 @@ unverified, inferred, or a deliberate choice.
   and then for the proof of anyone: the join's publish, a read-back the manager
   started, or the tick's own. A tick that finds no proof sends the heartbeat
   when its own read-back and its keepalive settle, and a tick that finds one
-  sends at the tick. That deferred heartbeat is only for the join of its tick,
+  sends at the tick. When a repair that the manager started is running, the tick
+  waits for that repair and its follow-up read instead. That deferred heartbeat is only for the join of its tick,
   and only while that join has sent no first heartbeat.
   So a join whose confirmation was overtaken sends its first heartbeat at the
   first tick, at most 30 seconds after the join, when a read-back already proved
@@ -647,9 +661,12 @@ unverified, inferred, or a deliberate choice.
   goes on, as before. A rejoin is a new join with a new gate.
 - **A late removal or put after the end.** The time limit trades a call that
   can hang for a call that can land late. A removal that times out during an
-  owner change can land after the next owner's put and delete its binding. The
-  next owner's next tick requests a repair that puts it back; a repair already
-  in flight can defer that past the tick. A put that times out
+  owner change can land after the next owner's put and delete its binding. When
+  the host answers that call, the registry tells the current owner, which takes
+  the binding's proof back and reads the entry again at once. The ended owner
+  writes nothing. A first heartbeat sent between the landing and that answer can
+  still go out with no entry. If the host never answers the call, the next tick's
+  read-back puts the entry back. A put that times out
   during a join can land after the removal that follows the failed join, and
   leaves a stale entry with chat off. The plugin does not remove it again: a
   cleanup outside the serial queue would race the next owner's publish. The
@@ -744,13 +761,14 @@ The suites use doubles of the plugin context and of the worker. They cover the
 config refusals, the delegated-child refusal, root, child and fork eligibility,
 the fork and deletion records and their tombstones, a child's `session.created`
 event, the deletion check at the heartbeat tick and before a rejoin, owner
-failover and handoff, a spawn that makes no pipes,
+failover and handoff, the removal of an inherited binding entry, a late write
+of an ended owner, a spawn that makes no pipes,
 per-session fault isolation, the binding publish, replace and fail-closed
 context, the repair after a compaction signal or a gap with its currency rule
 and call time limit, the read-back at each heartbeat tick, the gate on a
 join's first heartbeat (a signal or a gap applied when it is received, the
 `receipts` keepalive while the gate is shut, and a proof later than the
-lease), the `unknown` heartbeat state, and the pinned rejoin constants.
+lease, and a tick that waits for a running repair), the `unknown` heartbeat state, and the pinned rejoin constants.
 
 The idle delivery has three suites. `test/coexistence.test.js` runs it beside a
 second plugin that extends the same executions. `test/delivery.test.js` covers
