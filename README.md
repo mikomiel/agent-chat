@@ -280,7 +280,7 @@ unauthenticated and contains aggregate counters/gauges only; do not route it
 through a public Traefik entrypoint. Scrape it from the private deployment
 network.
 
-An example Alloy scrape/probe and alert set is in
+An example Alloy scrape/probe, alert set and Grafana dashboard are in
 [deploy/observability](deploy/observability/README.md).
 
 ## Testing

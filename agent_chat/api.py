@@ -676,8 +676,16 @@ def create_app(
               (SELECT count(*) FROM agent_chat.instances
                 WHERE ended_at IS NULL
                   AND heartbeat_at > clock_timestamp() - make_interval(secs => %(lease)s)) AS instances,
-              (WITH eligible AS MATERIALIZED (
-                  SELECT r.message_id, r.session_id, r.delivery_batch_id
+              backlog.pending,
+              backlog.oldest_pending,
+              (SELECT count(*) FROM agent_chat.recipients r
+                 JOIN agent_chat.messages m ON m.id = r.message_id
+                WHERE r.uncertainty_reason IS NOT NULL
+                  AND r.acknowledged_at IS NULL
+                  AND r.replying_message_id IS NULL
+                  AND m.expires_at > clock_timestamp()) AS uncertain
+              FROM (WITH eligible AS MATERIALIZED (
+                  SELECT r.message_id, r.session_id, r.delivery_batch_id, r.stored_at
                     FROM agent_chat.recipients r
                     JOIN agent_chat.messages m ON m.id = r.message_id
                    WHERE m.kind IN ('question', 'consultation', 'reply')
@@ -689,13 +697,13 @@ def create_app(
                      AND r.uncertainty_reason IS NULL
                      AND r.stored_at > clock_timestamp() - make_interval(secs => %(max_age)s)
                 ), retry AS (
-                  SELECT b.id
+                  SELECT b.id, retry.refusal
                     FROM agent_chat.delivery_batches b
             """
             + deliveries.RETRY
             + """
                    WHERE b.id IN (SELECT delivery_batch_id FROM eligible)
-                     AND retry.refusal IS NULL
+                     AND (retry.refusal IS NULL OR retry.refusal = 'DELIVERY_BACKOFF')
                      AND NOT EXISTS (
                        SELECT 1 FROM unnest(b.message_ids) AS item(id)
                         WHERE NOT EXISTS (
@@ -704,15 +712,17 @@ def create_app(
                         )
                      )
                 )
-                SELECT count(*) FROM eligible e
-                 WHERE e.delivery_batch_id IS NULL
-                    OR e.delivery_batch_id IN (SELECT id FROM retry)) AS pending,
-              (SELECT count(*) FROM agent_chat.recipients r
-                 JOIN agent_chat.messages m ON m.id = r.message_id
-                WHERE r.uncertainty_reason IS NOT NULL
-                  AND r.acknowledged_at IS NULL
-                  AND r.replying_message_id IS NULL
-                  AND m.expires_at > clock_timestamp()) AS uncertain
+                -- A batch in its retry delay is not claimable, so only the age includes it.
+                SELECT count(*) FILTER (WHERE retry.refusal IS NULL) AS pending,
+                       COALESCE(EXTRACT(EPOCH FROM clock_timestamp() - min(e.stored_at) FILTER (
+                         WHERE e.session_id IN (
+                           SELECT s.id FROM agent_chat.sessions s JOIN agent_chat.instances i ON i.session_id = s.id
+                            WHERE NOT s.muted AND i.ended_at IS NULL
+                              AND i.heartbeat_at > clock_timestamp() - make_interval(secs => %(lease)s)
+                         )
+                       )), 0)::float8 AS oldest_pending
+                  FROM eligible e LEFT JOIN retry ON retry.id = e.delivery_batch_id
+                 WHERE e.delivery_batch_id IS NULL OR retry.id IS NOT NULL) AS backlog
             """,
             {**deliveries.retry_params(), "lease": LEASE_SECONDS, "max_age": DELIVERY_MAX_AGE_SECONDS},
         ).fetchone()
@@ -738,6 +748,7 @@ def create_app(
         if counts is not None:
             scrape.gauge("agent_chat_instances_active", counts["instances"])
             scrape.gauge("agent_chat_delivery_pending", counts["pending"])
+            scrape.gauge("agent_chat_delivery_oldest_pending_seconds", counts["oldest_pending"])
             scrape.gauge("agent_chat_delivery_uncertain", counts["uncertain"])
         return Response(metrics.render() + scrape.render(), media_type="text/plain; version=0.0.4")
 

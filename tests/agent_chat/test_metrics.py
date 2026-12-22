@@ -8,7 +8,10 @@ from agent_chat import api, feed
 from agent_chat.api import create_app
 from agent_chat.metrics import Metrics
 
-DATABASE_GAUGES = {"agent_chat_instances_active", "agent_chat_delivery_pending", "agent_chat_delivery_uncertain"}
+DATABASE_GAUGES = {
+    "agent_chat_instances_active", "agent_chat_delivery_pending", "agent_chat_delivery_oldest_pending_seconds",
+    "agent_chat_delivery_uncertain",
+}
 
 
 def test_counter_preserves_integer_values_above_one_million():
