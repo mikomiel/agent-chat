@@ -210,8 +210,8 @@ most. The hook's own limit for each is 2 seconds. A `SessionEnd` hook only
 sends its request: it does not wait for the worker to end its instance.
 
 - **Join.** The receiver starts one worker with the Codex `session_id` as the
-  native session id and a fresh boot id. A later join (a rejoin) gets a new
-  boot id; the next turn output announces the new binding, which says it
+  native session id and a fresh boot id. A rejoin after a joined instance was
+  lost gets a new boot id; the next turn output announces the new binding, which says it
   supersedes every earlier one, and the old `instance_file` is no longer valid.
   The binding text is capped at 2,048 bytes. Before the first join the receiver
   renders the longest binding this config could get (UUIDs, `<boot id>.json` in
@@ -586,10 +586,19 @@ sends its request: it does not wait for the worker to end its instance.
   A worker that is stopped, or that exits, with a request in flight reports
   `CHAT_REQUEST_UNCERTAIN` instead. That is not a rejoin code, so chat ends
   (see Fail closed).
+  A join that failed with one of the rejoin codes, except `STALE_INSTANCE`, is
+  repeated with the same boot id and binding file, after its worker has exited.
+  If the lost join did register, the retry adopts that instance while its lease
+  lasts, and sends a heartbeat at once. The next join uses a new boot id after a
+  confirmed join, after any other refusal and when the binding file is gone. A
+  session end drops the boot id.
 - **Fail closed.** Every other refusal, an exhausted rejoin budget, a malformed
   frame and a worker exit latch chat off for that session. The receiver stays
   up and answers every hook with a refusal; the first output after the latch
   shows one `systemMessage`. The Codex session itself is unchanged.
+  The receiver removes the binding file of a boot id that it does not use again
+  once the worker has exited, also when the worker was killed. A killed worker
+  cannot end its instance, so the server's row ends with its 90-second lease.
 - **End.** The receiver closes its listener first, then closes the worker's
   standard input, which makes the worker end its instance, then exits. A
   receiver whose Codex process died without a `SessionEnd` ends itself once
