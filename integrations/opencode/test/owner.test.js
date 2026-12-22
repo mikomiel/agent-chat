@@ -711,7 +711,7 @@ function twoMembers() {
   const callTimers = []
   const host = {
     registry, entries: new Map(), workers: [], lookups: [], timers: { old: {}, successor: {} },
-    held: null, heldLookup: null, holdList: false, holdLookup: false, stale: null,
+    removal: null, held: null, heldLookup: null, holdList: false, holdLookup: false, stale: null,
     armed: () => callTimers.filter(timer => !timer.cleared && timer.ms === CALL_TIMEOUT_MS),
   }
   const stale = Object.assign(new Error("STALE_INSTANCE"), { code: "STALE_INSTANCE" })
@@ -727,7 +727,7 @@ function twoMembers() {
       instructions: {
         entry: {
           put: ({ key, value }) => Promise.resolve(host.entries.set(key, value)),
-          remove: ({ key }) => Promise.resolve(host.entries.delete(key)),
+          remove: ({ key }) => (host.removal ? host.removal(key) : Promise.resolve(host.entries.delete(key))),
           list() {
             if (!host.holdList) return Promise.resolve([...host.entries].map(([key, value]) => ({ key, value })))
             host.holdList = false
@@ -934,4 +934,90 @@ test("a lookup that the old owner's host rejects with not-found stops the succes
   await flush()
   assert.equal(host.lookups.length, asked)
   assert.deepEqual(host.labels(), [])
+})
+
+// Issue #155, first edge: the old owner's removal ran out of time, so the successor was promoted, and it lands after the
+// successor's put and before its first heartbeat.
+test("a late removal by the previous owner takes the successor's proof back, and the entry is put back with no tick", async () => {
+  const host = twoMembers()
+  const detachOld = host.attach("old")
+  host.attach("successor")
+  await flush()
+  host.registry.dispatch(event("e1"))
+  await flush()
+  assert.deepEqual(host.labels(), ["old"])
+  let land = null
+  host.removal = key => new Promise(resolve => { land = () => { host.entries.delete(key); resolve() } })
+  const closing = detachOld()
+  await flush()
+  assert.equal(typeof land, "function") // the old owner's removal is in flight
+  for (const timer of host.armed()) timer.fn() // and it runs out of time
+  await closing
+  host.removal = null
+  host.holdList = true // the successor's confirming list
+  host.registry.dispatch(event("e2"))
+  await flush()
+  assert.deepEqual(host.labels(), ["old", "successor"])
+  const requests = []
+  host.workers[1].request = op => { requests.push({ op, bound: host.entries.has(BINDING_KEY) }); return Promise.resolve({}) }
+  const confirmed = [...host.entries].map(([key, value]) => ({ key, value })) // read by the host before the removal lands
+  assert.match(confirmed[0].value, /ses_a-1\.json/)
+  land()
+  assert.equal(host.entries.size, 0)
+  host.held.resolve(confirmed)
+  await flush()
+  assert.deepEqual(requests, []) // no first heartbeat on a proof that the late removal undid
+  assert.match(host.entries.get(BINDING_KEY) ?? "", /ses_a-1\.json/) // put back at once, not at the next tick
+  host.timers.successor.tick()
+  await flush()
+  assert.deepEqual(requests, [{ op: "heartbeat", bound: true }])
+})
+
+test("a late write of an ended owner opens no session in an owner that does not hold it", async () => {
+  const host = twoMembers()
+  const detachOld = host.attach("old")
+  await flush()
+  host.registry.dispatch(event("e1"))
+  await flush()
+  let land = null
+  host.removal = key => new Promise(resolve => { land = () => { host.entries.delete(key); resolve() } })
+  const closing = detachOld()
+  await flush()
+  for (const timer of host.armed()) timer.fn()
+  await closing
+  host.attach("successor")
+  await flush()
+  land() // the successor has seen no event of this session
+  await flush()
+  assert.deepEqual(host.labels(), ["old"])
+  assert.deepEqual(host.lookups, ["ses_a"])
+})
+
+// Issue #216: the entry that a fork inherited, when the fork's event arrived between two owners.
+test("a fork seen between two owners loses its inherited binding entry when the next owner starts, once", async () => {
+  const registry = createRegistry()
+  const removed = []
+  const held = { ses_fork: ["agent-chat-binding", "other-plugin"] }
+  const ctx = {
+    ...streamCtx([]),
+    session: {
+      instructions: {
+        entry: {
+          list: async ({ sessionID }) => (held[sessionID] ?? []).map(key => ({ key, value: "synthetic" })),
+          remove: async ({ sessionID, key }) => { removed.push(`${sessionID}/${key}`) }, // the host's list never changes
+        },
+      },
+    },
+  }
+  registry.dispatch(forkedEvent("e1", "ses_fork"))
+  registry.dispatch(forkedEvent("e2", "ses_gone"))
+  registry.dispatch(deletedEvent("e3", "ses_gone"))
+  const detach = registry.attach(createMember(ctx, {}, {}))
+  registry.attach(createMember(ctx, {}, {}))
+  await flush()
+  assert.deepEqual(removed, [`ses_fork/${BINDING_KEY}`])
+  registry.dispatch(forkedEvent("e1", "ses_fork")) // a replay
+  await detach()
+  await flush()
+  assert.deepEqual(removed, [`ses_fork/${BINDING_KEY}`]) // the next owner does not repeat it
 })
