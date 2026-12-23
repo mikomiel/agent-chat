@@ -181,6 +181,55 @@ test("a start event does not wait past its budget for a join that is still pendi
   assert.match(later.sent[0].context, /Agent Chat is available/, "the next event announces what the start could not")
 })
 
+// Issue #193: the prompt whose hook started the receiver carries `wait_ms`, and its own reply announces the new binding.
+test("a prompt that started the receiver waits for the join, then announces the new binding without a delivery request", async () => {
+  let open
+  // A pending request that never answers must not hold the binding.
+  const calls = deliverable()
+  let pending = () => new Promise(() => {})
+  const r = await rig({ gate: { promise: new Promise(resolve => { open = resolve }) }, handlers: { ...calls, pending: fields => pending(fields) } })
+  const hook = hookDouble()
+  const answered = r.receiver.handle(turn({ wait_ms: 6000 }), hook)
+  await r.clock.advance(3000)
+  assert.deepEqual(hook.sent, [], "still waiting for the join")
+  open()
+  await answered
+  assert.equal(hook.sent.length, 1)
+  assert.match(hook.sent[0].context, /Agent Chat is available/)
+  assert.equal(r.worker.ops("pending").length, 0)
+  pending = calls.pending
+  const next = await r.op(turn())
+  assert.ok(next.sent[0].context.includes(uid(1)), "the next hook delivers")
+  assert.doesNotMatch(next.sent[0].context, /Agent Chat is available/, "and does not repeat the binding")
+})
+
+test("a prompt that started the receiver still reports busy when the first heartbeat left before it arrived", async () => {
+  const r = await rig()
+  await settle()
+  const states = () => r.worker.ops("heartbeat").map(entry => entry.state.native_state)
+  assert.ok(states().length > 0 && !states().includes("busy"), "the join reported the state before the prompt")
+  const hook = await r.op(turn({ wait_ms: 6000 }))
+  assert.match(hook.sent[0].context, /Agent Chat is available/)
+  await settle()
+  assert.equal(states().at(-1), "busy")
+})
+
+test("a prompt's wait for the join ends with its patience, and a prompt that found a running receiver does not wait", { timeout: 10_000 }, async () => {
+  let open
+  const r = await rig({ gate: { promise: new Promise(resolve => { open = resolve }) } })
+  assert.deepEqual((await r.op(turn())).sent, [{ context: null }], "no wait_ms: answered with no time passed")
+  const hook = hookDouble()
+  const answered = r.receiver.handle(turn({ patience_ms: 4500, wait_ms: 60_000 }), hook)
+  await r.clock.advance(4499)
+  assert.deepEqual(hook.sent, [])
+  await r.clock.advance(1)
+  await answered
+  assert.deepEqual(hook.sent, [{ context: null }], "the turn goes on without a binding")
+  open()
+  await settle()
+  assert.match((await r.op(turn())).sent[0].context, /Agent Chat is available/, "the next hook announces it")
+})
+
 async function idle(r) {
   await r.begin()
   await r.op(turn())
@@ -482,18 +531,75 @@ test("a late session end from a replaced owner leaves the receiver to the owner 
   assert.equal(r.worker.state.stops, 1)
 })
 
-// A late end is rejected before it counts as contact: it does not keep a receiver whose owner is gone inside the quiet window.
-test("a late session end from a replaced owner does not extend the quiet window", async () => {
-  let ownerAlive = true
-  const r = await rig({ alive: pid => pid !== 5151 || ownerAlive })
-  await r.op({ op: "start", wait_ms: 5000, owner_pid: 4242, permission_mode: "default" })
-  await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, permission_mode: "default" }) // adopted
-  ownerAlive = false // the adopting process dies without a SessionEnd
+test("a late session end does not count as contact: the quiet window runs from the last real one", async () => {
+  let adopted = true
+  const r = await rig({ alive: pid => pid !== 5151 || adopted })
+  await r.begin()
+  await r.op({ op: "start", wait_ms: 0, owner_pid: 5151 })
   await r.clock.advance(150_000)
+  await r.op({ op: "end", owner_pid: 4242 }) // late: 5151 still runs
+  assert.equal(r.exitCode, undefined)
+  adopted = false // and now dies without a SessionEnd
+  await r.clock.advance(60_000)
+  assert.equal(r.exitCode, 0)
+})
+
+test("an end that comes when the watched owner is gone ends the receiver at once, whatever process it names", async () => {
+  let running = true
+  const r = await rig({ alive: () => running })
+  await r.begin()
+  running = false
+  await r.op({ op: "end", owner_pid: 1 }) // the hook outlived Codex, and its parent is another process now
+  await settle()
+  assert.equal(r.exitCode, 0)
+  assert.equal(r.worker.state.stops, 1)
+})
+
+// Issue #156: 5151 resumes the session, but its SessionStart never arrives. Its first turn shows the receiver the new process.
+test("a turn from a new live process whose start was lost moves the owner watch, so the old process's end leaves the receiver up", async () => {
+  const r = await rig({ startTime: pid => String(pid) }) // 5151 started after 4242
+  await r.begin()
+  await r.op(turn({ owner_pid: 5151 }))
+  await r.op(turn({ event: "tool", owner_pid: 4242 })) // the old process still runs a tool call: it does not take the watch back
+  await r.op({ op: "interrupt", owner_pid: 5151 })
+  assert.equal(r.receiver.state(), "stopped", "the new process's own interrupt counts")
   const late = await r.op({ op: "end", owner_pid: 4242 })
+  await settle()
   assert.deepEqual(late.sent, [{ ok: true }])
-  await r.clock.advance(60_000) // 210 s after the last real contact
-  assert.equal(r.exitCode, 0, "the quiet window ran from the last real contact")
+  assert.equal(r.exitCode, undefined, "the old process's end does not end the receiver")
+  assert.deepEqual((await r.op(turn({ owner_pid: 5151 }))).sent, [{ context: null }], "the new process is still served")
+  await r.op({ op: "end", owner_pid: 5151 })
+  await settle()
+  assert.equal(r.exitCode, 0, "the new process's end ends it")
+})
+
+// The receiver that the resumed process started never watched the older process, so only the start times tell which one is new.
+test("a turn from a live process that started before the watched one does not move the owner watch", async () => {
+  const r = await rig({ startTime: pid => String(pid) })
+  await r.begin()
+  await r.op(turn({ event: "tool", owner_pid: 999 })) // as numbers 999 is before 4242; as text it is after
+  await r.op({ op: "end", owner_pid: 999 })
+  await settle()
+  assert.equal(r.exitCode, undefined)
+})
+
+test("an interrupt from a process that a resume replaced does not stop the session, and any other interrupt does", async () => {
+  let running = true
+  const r = await rig({ alive: pid => pid !== 5151 || running, handlers: deliverable() })
+  await r.begin()
+  await r.op({ op: "start", wait_ms: 0, owner_pid: 5151 })
+  await r.op(turn({ owner_pid: 5151 }))
+  const late = await r.op({ op: "interrupt", owner_pid: 4242 })
+  assert.deepEqual(late.sent, [{ ok: true }])
+  assert.equal(r.receiver.state(), "busy", "delivery goes on in the new process")
+  for (const owner of [{ owner_pid: 5151 }, {}]) { // the watched process's own, and one from an older hook
+    await r.op({ op: "interrupt", ...owner })
+    assert.equal(r.receiver.state(), "stopped", JSON.stringify(owner))
+    await r.op(turn({ owner_pid: 5151 }))
+  }
+  running = false
+  await r.op({ op: "interrupt", owner_pid: 4242 })
+  assert.equal(r.receiver.state(), "stopped", "the watched process is gone: nothing says that this one was replaced")
 })
 
 // A receipt for an announcement sent before a start is not kept: the start dropped the receipts, and a write it confirms may
