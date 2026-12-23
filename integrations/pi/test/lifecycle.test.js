@@ -138,6 +138,23 @@ test("join, delivery and settlement run through the worker", async () => {
   assert.equal(sent[0].options.triggerTurn, true)
 })
 
+// No hook waits for a Pi claim, so its bound is the worker's own request deadline (integrations/README.md, "Claim budget").
+test("a claim carries the worker's deadline as its budget, and only to a worker that names claim-budget", async () => {
+  for (const [capabilities, expected] of [[["claim-budget"], 20_000], [["receipts-cancel"], undefined]]) {
+    const { pi, emit, ctx } = fakePi()
+    const worker = fakeWorker({
+      ready: Promise.resolve({ ...joined, capabilities }),
+      answer: op => (op === "pending" ? { messages: [message.id] } : op === "claim" ? { refused: "DELIVERY_BACKOFF" } : {}),
+    })
+    const lifecycle = createAgentChat(pi, config, { ...timers, startProcess: () => worker, now: () => 1000 })
+    emit("session_start", {}, ctx)
+    await flush()
+    emit("input", { source: "interactive" }, ctx)
+    await lifecycle.poll()
+    assert.equal(worker.requests.find(row => row.op === "claim").fields.budget_ms, expected)
+  }
+})
+
 test("the binding reaches the system prompt section", async () => {
   const { pi, emit, ctx } = fakePi()
   const lifecycle = createAgentChat(pi, config, { ...timers, startProcess: () => fakeWorker(), now: () => 1000 })

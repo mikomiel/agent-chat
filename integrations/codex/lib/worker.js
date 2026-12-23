@@ -3,5 +3,5 @@
 import { HARNESS } from "./config.js"
 import { workerFor } from "./worker-core.js"
 
-export { cancelsReceipts, describeFailure } from "./worker-core.js"
+export { cancelsReceipts, claimBudget, describeFailure } from "./worker-core.js"
 export const startWorker = workerFor(HARNESS)
