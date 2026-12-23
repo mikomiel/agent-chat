@@ -8,7 +8,10 @@ from agent_chat import api, feed
 from agent_chat.api import create_app
 from agent_chat.metrics import Metrics
 
-DATABASE_GAUGES = {"agent_chat_instances_active", "agent_chat_delivery_pending", "agent_chat_delivery_uncertain"}
+DATABASE_GAUGES = {
+    "agent_chat_instances_active", "agent_chat_delivery_pending", "agent_chat_delivery_oldest_pending_seconds",
+    "agent_chat_delivery_uncertain",
+}
 
 
 def test_counter_preserves_integer_values_above_one_million():
@@ -59,6 +62,9 @@ def test_metrics_answer_without_a_database(monkeypatch):
         samples = scrape(client)
     assert samples["agent_chat_database_up"] == 0
     assert samples["agent_chat_pool_acquire_timeouts_total"] == 0
+    # The alerted errors have a series before their first occurrence.
+    assert samples['agent_chat_http_errors_total{code="INTERNAL_ERROR",route="/v1/events",status="500"}'] == 0
+    assert samples['agent_chat_http_errors_total{code="INSTANCE_LIMIT",route="/v1/sessions",status="429"}'] == 0
     assert samples['agent_chat_http_errors_total{code="DATABASE_UNAVAILABLE",route="/readyz",status="503"}'] == 1
 
 
@@ -98,5 +104,5 @@ def test_failure_inside_an_event_stream_is_counted_once(database, credentials, m
         samples = scrape(client)
     assert samples[f'agent_chat_sse_failures_total{{code="{code}"}}'] == 1
     # The client saw a 200, so no HTTP error is counted as well.
-    assert not [name for name in samples if name.startswith("agent_chat_http_errors_total")]
+    assert not any(value for name, value in samples.items() if name.startswith("agent_chat_http_errors_total"))
     assert samples["agent_chat_sse_connections_active"] == 0

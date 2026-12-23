@@ -239,7 +239,7 @@ export function createAgentChat({ env = process.env, loadParts = defaultLoadPart
           }
           const delivery = loaded.createDelivery(webCtx, agent)
           state.delivery = delivery
-          // Each join mints a fresh random boot id inside the lifecycle.
+          // The lifecycle owns the boot id of each join (lib/boot.js): one lifecycle, one session.
           state.lifecycle = loaded.createLifecycle(bus, delivery, config, {
             startProcess: loaded.startProcess,
             notice: text => log("info", String(text)),

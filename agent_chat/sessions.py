@@ -29,7 +29,7 @@ from .protocol import session_label
 from .rooms import visible
 
 
-def _quota(db: Connection[dict[str, Any]], principal: UUID) -> None:
+def _quota(db: Connection[dict[str, Any]], principal: UUID, live_limit: int) -> None:
     """Refuse a new instance beyond the principal's live or hourly caps; `register` holds the principal's lock."""
     live = db.execute(
         """
@@ -47,13 +47,19 @@ def _quota(db: Connection[dict[str, Any]], principal: UUID) -> None:
         (principal, QUOTA_WINDOW_SECONDS),
     ).fetchone()
     assert live is not None and recent is not None
-    if live["n"] >= MAX_LIVE_INSTANCES_PER_PRINCIPAL:
-        raise ChatError("INSTANCE_LIMIT")
+    if live["n"] >= live_limit:
+        raise ChatError("INSTANCE_LIMIT", log_fields=f"principal={principal} limit={live_limit}")
     if recent["n"] >= MAX_REGISTRATIONS_PER_PRINCIPAL_HOUR:
         raise ChatError("REGISTRATION_LIMIT")
 
 
-def register(db: Connection[dict[str, Any]], actor: Actor, request: Registration) -> dict[str, Any]:
+def register(
+    db: Connection[dict[str, Any]],
+    actor: Actor,
+    request: Registration,
+    *,
+    live_limit: int = MAX_LIVE_INSTANCES_PER_PRINCIPAL,
+) -> dict[str, Any]:
     if actor.session_id is not None or actor.instance_id is not None:
         raise ChatError("SESSION_FORBIDDEN")
     if actor.browser_session_hash is not None or actor.credential_hash is None:
@@ -145,7 +151,7 @@ def register(db: Connection[dict[str, Any]], actor: Actor, request: Registration
                     db.execute(
                         "UPDATE agent_chat.instances SET ended_at = clock_timestamp() WHERE id = %s", (current["id"],)
                     )
-                _quota(db, actor.principal_id)
+                _quota(db, actor.principal_id, live_limit)
                 instance_id = uuid4()
                 db.execute(
                     """
