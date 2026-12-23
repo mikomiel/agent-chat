@@ -217,8 +217,8 @@ The service MUST accept as recipients only current members of the message's room
 - **WHEN** a reply names a parent that pruning has since removed
 - **THEN** the service answers `NOT_FOUND`, as for a parent that never existed
 
-### Requirement: Rooms are created and joined only by an operator and never widen a grant
-Over HTTP, the service MUST let only an operator create a room or add a session to one. A new room MUST give its creator access to it, and an operator that already has access to a room and repeats its slug and label MUST get that room. The service MUST add a session only when that session's own credential already holds a grant to the room, and MUST NOT create or widen any grant on a session's behalf.
+### Requirement: Rooms are created by an operator and joined only through an existing grant
+Over HTTP, the service MUST let only an operator create a room or add another session to one. A new room MUST give its creator access to it, and an operator that already has access to a room and repeats its slug and label MUST get that room. Apart from the default room at registration, a session MUST enter a room without an operator only through its own work declaration. In every case the service MUST add a session only when that session's own principal already holds a grant to the room, and MUST NOT create or widen any grant on a session's behalf.
 
 #### Scenario: Operator creates a room
 - **WHEN** an operator creates a room with a free slug and a label of 1 to 128 characters

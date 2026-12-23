@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import secrets
+import time
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -12,6 +15,7 @@ import pytest
 from agent_chat import feed, rooms
 from agent_chat.models import LEASE_SECONDS, Publication
 from agent_chat.publication import publish
+from agent_chat.retention import prune
 
 
 def _instance(http_api: Any, credentials: Any, name: str) -> str:
@@ -201,3 +205,112 @@ def test_announced_prs_are_capped_at_twenty(http_api: Any, db: Any, credentials:
     )
     assert len(row["announced_prs"]) == 20
     assert row["announced_prs"][0]["number"] == 21
+
+
+def _room(db: Any, slug: str, *principals: Any) -> str:
+    room = str(uuid4())
+    db.execute("INSERT INTO agent_chat.rooms VALUES (%s, %s, %s)", (room, slug, slug))
+    for principal in principals:
+        db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (principal, room))
+    return room
+
+
+def _joined(db: Any) -> list[str]:
+    """The slug of every membership; a test here has one session."""
+    rows = db.execute(
+        "SELECT r.slug FROM agent_chat.memberships m JOIN agent_chat.rooms r ON r.id = m.room_id ORDER BY r.slug"
+    ).fetchall()
+    return [row["slug"] for row in rows]
+
+
+def test_a_declaration_joins_only_the_granted_rooms_of_its_repositories(
+    http_api: Any, db: Any, credentials: Any
+) -> None:
+    room = _room(db, "widgets", credentials.principal)
+    _room(db, "other", credentials.principal)
+    _room(db, "ungranted")
+    token = _instance(http_api, credentials, "worker-joins")
+    grants = db.execute("SELECT * FROM agent_chat.principal_rooms ORDER BY room_id").fetchall()
+    # Two owners on two forges name one room; a repository without a grant or a room is stored and is no error.
+    repositories = {"forgejo": ["acme/ungranted", "acme/widgets"], "github": ["acme/roomless", "mirror/Widgets"]}
+    status, body = _declare(http_api, token, repositories)
+    assert status == 200 and body["repositories"] == repositories
+    assert [item["slug"] for item in body["rooms"]] == ["homelab", "widgets"]
+    assert body["rooms"][1] == {"id": room, "slug": "widgets", "label": "widgets"}
+    assert _joined(db) == ["homelab", "widgets"]
+    assert db.execute("SELECT * FROM agent_chat.principal_rooms ORDER BY room_id").fetchall() == grants
+
+    # Neither another declaration nor a cleared one leaves the room.
+    for declared in ({"github": ["acme/ungranted"]}, {}):
+        status, body = _declare(http_api, token, declared)
+        assert status == 200 and [item["slug"] for item in body["rooms"]] == ["homelab", "widgets"]
+
+    db.execute("DELETE FROM agent_chat.principal_rooms WHERE room_id = %s", (room,))
+    status, body = http_api("GET", f"/v1/rooms/{room}/history", token=token)
+    assert (status, body["error"]["code"]) == (403, "ROOM_FORBIDDEN")
+
+
+def test_a_joined_room_survives_a_new_boot_and_work_restores_a_pruned_one(
+    http_api: Any, db: Any, credentials: Any, register: Any
+) -> None:
+    _room(db, "widgets", credentials.principal)
+    service = SimpleNamespace(request=http_api)
+    work = {"github": ["acme/widgets"]}
+    token, binding = register(service, credentials, "worker-returns")
+    assert set(binding) == {"session_id", "instance_id", "room_id", "host", "harness"}
+    assert _declare(http_api, token, work)[0] == 200
+    assert http_api("POST", "/v1/instance/end", {}, token)[0] == 200
+    token, _binding = register(service, credentials, "worker-returns")
+    assert _joined(db) == ["homelab", "widgets"]
+
+    assert http_api("POST", "/v1/instance/end", {}, token)[0] == 200
+    db.execute("UPDATE agent_chat.instances SET heartbeat_at = clock_timestamp() - interval '169 hours'")
+    prune(db)
+    assert _joined(db) == []
+    token, _binding = register(service, credentials, "worker-returns")
+    assert _joined(db) == ["homelab"]
+    assert _declare(http_api, token, work)[0] == 200
+    assert _joined(db) == ["homelab", "widgets"]
+
+
+def test_a_lease_that_expires_during_the_grant_wait_writes_nothing(
+    process_api: Any, db: Any, credentials: Any, register: Any, lock_wait: Any, expiry_margin: int
+) -> None:
+    _room(db, "widgets", credentials.principal)
+    token, _binding = register(process_api, credentials, "worker-lapses")
+    db.execute(
+        "UPDATE agent_chat.instances SET heartbeat_at = clock_timestamp() - make_interval(secs => %s)",
+        (LEASE_SECONDS - expiry_margin,),
+    )
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.transaction():
+            db.execute("SELECT 1 FROM agent_chat.principal_rooms FOR UPDATE")
+            call = pool.submit(_declare, process_api.request, token, {"github": ["acme/widgets"]})
+            lock_wait("FOR SHARE OF pr", timeout=expiry_margin)
+            time.sleep(expiry_margin)
+        status, body = call.result(timeout=8)
+    assert (status, body["error"]["code"]) == (409, "STALE_INSTANCE")
+    assert db.execute("SELECT repositories FROM agent_chat.instances").fetchone()["repositories"] in (None, {})
+    assert _joined(db) == ["homelab"]
+
+
+def test_an_operator_join_of_the_same_session_does_not_deadlock_a_declaration(
+    http_api: Any, db: Any, credentials: Any, register: Any, lock_wait: Any
+) -> None:
+    operator = db.execute("SELECT id FROM agent_chat.principals WHERE kind = 'operator'").fetchone()["id"]
+    room = _room(db, "widgets", credentials.principal, operator)
+    token, binding = register(SimpleNamespace(request=http_api), credentials, "worker-contended")
+    join = f"/v1/rooms/{room}/memberships"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with db.transaction():
+            # Lets the declaration insert its membership, then holds it open where it lists the rooms. The join
+            # shares the principal, session and grant locks and waits for that membership.
+            db.execute("SELECT 1 FROM agent_chat.rooms WHERE id = %s FOR NO KEY UPDATE", (room,))
+            declared = pool.submit(_declare, http_api, token, {"github": ["acme/widgets"]})
+            lock_wait("FOR SHARE OF r, pr")
+            joined = pool.submit(http_api, "POST", join, {"session_id": binding["session_id"]}, credentials.operator)
+            lock_wait("INSERT INTO agent_chat.memberships")
+        status, body = declared.result(timeout=8)
+        assert status == 200 and [item["slug"] for item in body["rooms"]] == ["homelab", "widgets"]
+        assert joined.result(timeout=8)[0] == 200
+    assert _joined(db) == ["homelab", "widgets"]
