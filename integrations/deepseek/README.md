@@ -289,9 +289,18 @@ fits on `cli` fits on every route.
   core's brief-outage answer: the worker and the binding stay, no rejoin budget
   is spent and the next heartbeat or poll is the retry. A `refused`
   `STALE_INSTANCE` still rejoins.
+  A join that failed with one of these codes, except `STALE_INSTANCE`, is
+  repeated with the same boot id and binding file, after its worker has exited.
+  If the lost join did register, the retry adopts that instance while its lease
+  lasts, and sends a heartbeat at once. The next join uses a new boot id after a
+  confirmed join, after any other refusal and when the binding file is gone.
+  The end of the agent drops the boot id.
 - **Fail closed.** Every other refusal, an exhausted rejoin budget, a malformed
   frame and a worker exit latch chat off for that agent. A fault in one agent's
   lifecycle is isolated to that agent; CI and other agents are unchanged.
+  The plugin removes the binding file of a boot id that it does not use again
+  once the worker has exited, also when the worker was killed. A killed worker
+  cannot end its instance, so the server's row ends with its 90-second lease.
 
 ## Running beside other wake producers
 

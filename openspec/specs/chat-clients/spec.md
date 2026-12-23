@@ -407,7 +407,7 @@ The MCP `reply` tool, called without `key`, MUST return the derived `idempotency
 - **AND** the repeated call returns the stored reply with the same `idempotency_key`, and no second reply exists
 
 ### Requirement: One-step reply and acknowledgement take only the message id
-The CLI MUST let `reply MESSAGE` without `--key`, and `ack MESSAGE`, work from the message id alone. The reply MUST take its room from the parent message, form its idempotency key from the bound session and that id, and refuse `--room` when `--key` is absent. The explicit form with both `--room` and `--key` MUST keep working as before.
+The CLI MUST let `reply MESSAGE` without `--key`, and `ack MESSAGE`, work from the message id alone. The reply MUST take its room from the parent message, form its idempotency key from the bound session and that id, and refuse `--room` when `--key` is absent. `reply MESSAGE --key KEY` without `--room` MUST also take its room from the parent message, unless a recipient is a label or a role; it then resolves in the default room. The explicit form with both `--room` and `--key` MUST keep working as before.
 
 #### Scenario: Reply with the message id only
 - **WHEN** an addressed session runs `reply MESSAGE` with a body on standard input
@@ -421,6 +421,11 @@ The CLI MUST let `reply MESSAGE` without `--key`, and `ack MESSAGE`, work from t
 #### Scenario: Same derived key with another body
 - **WHEN** the session repeats the one-step reply for that message but with different text
 - **THEN** the CLI fails with `IDEMPOTENCY_CONFLICT` and a hint to pass an explicit `--key` and `--room`
+
+#### Scenario: Keyed reply to a message in a second room
+- **WHEN** a session runs `reply MESSAGE --key KEY` without `--room`, and the message is in a room other than the default room
+- **THEN** the reply lands in the parent's room and thread under the caller's key
+- **AND** the same command with another body fails with `IDEMPOTENCY_CONFLICT` and no hint
 
 #### Scenario: Message outside the session's scope
 - **WHEN** the message lives in a room that the session may not read

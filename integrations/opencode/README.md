@@ -34,9 +34,9 @@ the host's `experimental.idle` hook. See [Delivery](#delivery) ([issue
 - A reachable Agent Chat service and a host token provisioned for the
   `opencode` harness. A token for another harness registers the session under
   that harness, and the plugin then refuses the reply as uncertain and retries
-  with a new boot id. Each retry can leave another stray registration under
-  the wrong harness, each until its lease expires, until the retry window
-  closes.
+  with the same boot id. Once the lease of that registration has expired, a
+  later retry uses a new boot id, which can leave another stray registration
+  under the wrong harness, until the retry window closes.
 - Node built-ins only inside the plugin: `node:child_process`, `node:crypto`,
   `node:fs` and `node:path`. Whether OpenCode's plugin runtime exposes them is
   not verified. The package tests need Node 20 or newer.
@@ -335,8 +335,17 @@ identifiers and cursors, never a message body.
   choices".
 - **Rejoin.** A lapsed instance rejoins only for the codes the core names. The
   wait, jitter, episode length and hourly budget mirror `agent_chat/models.py`,
-  and `test/policy.test.js` pins the copy. Each join uses a new boot id and
-  replaces the old binding. A worker request with no answer after 22 seconds
+  and `test/policy.test.js` pins the copy. Each confirmed join
+  replaces the old binding. A join that failed with one of these codes, except
+  `STALE_INSTANCE`, is repeated with the same boot id and binding file, after its
+  worker has exited. If the lost join did register, the retry adopts that
+  instance while its lease lasts; its first heartbeat still waits for the proved
+  binding. The next join uses a new boot id after a confirmed join, after any
+  other refusal and when the binding file is gone. The end of the session's chat
+  drops the boot id. The plugin removes the binding file of a boot id that it does
+  not use again once the worker has exited, also when the worker was killed. A
+  killed worker cannot end its instance, so the server's row ends with its
+  90-second lease. A worker request with no answer after 22 seconds
   ends that worker and rejoins as the core's own `REQUEST_UNCERTAIN` does. A
   worker that dies or breaks the protocol still turns that session's chat off.
   That holds from the moment the worker is ready, so a worker that exits while

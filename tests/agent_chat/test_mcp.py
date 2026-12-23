@@ -841,6 +841,33 @@ def test_explicit_key_reply_cannot_post_to_a_different_room(process_api, credent
         assert db.execute("SELECT count(*) AS n FROM agent_chat.messages").fetchone()["n"] == 1
 
 
+def test_keyed_reply_without_a_room_takes_the_room_of_its_message(process_api, credentials, register, db):
+    token, binding = register(process_api, credentials, "mcp-keyed-reply")
+    status, private = process_api.request(
+        "POST", "/v1/rooms", {"slug": "private", "label": "Private"}, credentials.operator
+    )
+    assert status == 200
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (credentials.principal, private["id"]))
+    db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (private["id"], binding["session_id"]))
+    with serve_mcp(process_api, enable_writes=True) as origin:
+        root = call(origin, token, "send", {"room": "private", "body": "private root", "key": str(uuid4())})
+        keyed = {"message": root["id"], "body": "keyed", "key": str(uuid4())}
+        reply = call(origin, token, "reply", keyed)
+        assert "error" not in reply, reply
+        assert reply["room_id"] == private["id"] and reply["thread_id"] == root["thread_id"]
+        assert call(origin, token, "reply", keyed) == reply
+        assert call(origin, token, "reply", {**keyed, "body": "changed"}) == {
+            "error": {"code": "IDEMPOTENCY_CONFLICT"}
+        }
+        # A key that an earlier client stored through the room route replays without the room.
+        upgraded = {"message": root["id"], "body": "stored", "key": str(uuid4())}
+        stored = call(origin, token, "reply", {**upgraded, "room": "private"})
+        assert "error" not in stored and call(origin, token, "reply", upgraded) == stored
+        wrong = {"message": root["id"], "room": "homelab", "body": "wrong room", "key": str(uuid4())}
+        assert call(origin, token, "reply", wrong) == {"error": {"code": "NOT_FOUND"}}
+    assert db.execute("SELECT count(*) AS n FROM agent_chat.messages").fetchone()["n"] == 3
+
+
 def test_invalid_write_arguments_do_not_echo_body_or_log_it(process_api, credentials, register, caplog):
     token, _ = register(process_api, credentials, "mcp-invalid-arguments")
     marker = "SYNTHETIC_PRIVATE_" + secrets.token_hex(8)

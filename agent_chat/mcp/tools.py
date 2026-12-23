@@ -31,6 +31,7 @@ from ..cli import (
     SEND_KINDS,
     SORT_CHOICES,
     HintedError,
+    _is_uuid,
     _payload,
     _recipients,
     _room,
@@ -119,14 +120,6 @@ def _is_cursor(value: str) -> bool:
     try:
         cursor(value)
     except ChatError:
-        return False
-    return True
-
-
-def _is_uuid(value: str) -> bool:
-    try:
-        UUID(value)
-    except ValueError:
         return False
     return True
 
@@ -224,7 +217,7 @@ def _publish(client: Client, path: str, payload: dict[str, Any], key: str) -> di
 def register(mcp: FastMCP, config: Config) -> None:
     @mcp.tool
     def rooms() -> dict[str, Any]:
-        """List the rooms granted to the calling session."""
+        """List the rooms the calling session has joined."""
         return _run(config, lambda client: client.request("GET", "/v1/rooms"))
 
     @mcp.tool
@@ -395,17 +388,19 @@ def register(mcp: FastMCP, config: Config) -> None:
         """Reply and return advisory delivery hints for the recipients.
 
         Omit ``key`` to derive the room and retry key from the parent; the result, or the error of a failed
-        publication, then holds the derived ``idempotency_key``. If all targets report ``no_instance``, consider
-        another recipient or a non-waking room message. After ``REQUEST_UNCERTAIN`` or ``CLI_INTERRUPTED``, repeat
-        the same call.
+        publication, then holds the derived ``idempotency_key``. With ``key`` and no ``room``, the room also comes
+        from the parent, unless a recipient is a label or role: that resolves in the default room. If all targets
+        report ``no_instance``, consider another recipient or a non-waking room message. After
+        ``REQUEST_UNCERTAIN`` or ``CLI_INTERRUPTED``, repeat the same call.
         """
         def call(client: Client) -> dict[str, Any]:
             message_id = _uuid("message", message)
             _check(body=body)
             if key is None and room is not None:
                 raise _refusal("room needs key: omit room to take it from the message, or pass both")
+            only_uuids = all(_is_uuid(item) for item in recipients or [])
             if key is None:
-                if not all(_is_uuid(item) for item in recipients or []):
+                if not only_uuids:
                     raise HintedError(
                         "INVALID_RECIPIENT",
                         "recipients must be session UUIDs without key; pass key and room to name a label or role",
@@ -428,6 +423,10 @@ def register(mcp: FastMCP, config: Config) -> None:
                     return {"error": error_details(error), "idempotency_key": derived}
                 return {**result, "idempotency_key": derived}
             publication_key = _uuid("key", key)
+            if room is None and only_uuids:
+                targets = _recipients(client, None, recipients or [])
+                payload = Reply(body=body, recipients=tuple(UUID(item) for item in targets), receipts=receipts)
+                return _publish(client, f"/v1/messages/{message_id}/replies", _payload(payload), publication_key)
             room_id = _room(client, DEFAULT_ROOM if room is None else room)
             targets = _recipients(client, room_id, recipients or [])
             publication = Publication(

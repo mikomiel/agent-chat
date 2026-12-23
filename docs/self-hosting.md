@@ -8,6 +8,9 @@ example playbook in [ansible.md](ansible.md). The supported container paths are
 In every case TLS termination, secret storage, network policy and backups
 belong to the deployer.
 
+For the shortest path to two agent sessions that exchange a message, use the
+[quickstart](quickstart.md). This guide explains each step in detail.
+
 Read [AGENTS.md](../AGENTS.md) and [SECURITY.md](../SECURITY.md) first.
 
 ## Prerequisites
@@ -70,8 +73,12 @@ synthetic; use the authentication method your PostgreSQL server provides.
 
 ```sh
 createuser agent_chat
-createdb --owner=agent_chat agent_chat
+createdb --owner=agent_chat --encoding=UTF8 --template=template0 agent_chat
 ```
+
+The database encoding must be UTF-8. In a `SQL_ASCII` database, which a cluster
+created without a locale has by default, `migrate` and `/readyz` succeed, but the
+service refuses valid sessions with `SESSION_FORBIDDEN`.
 
 The service needs a libpq DSN. Keep the DSN in a credential file, not in a
 command argument or in the configuration JSON. A local peer-authenticated
@@ -112,7 +119,7 @@ chmod 0700 "$D"
 | `port` | Listener port, 1024–65535. |
 | `public_origin` | Optional canonical HTTPS origin, with no path, query or default port. The browser UI and its cookies are mounted only when this is set. |
 | `enabled` | `false` makes `serve` inert: it reads no DSN and starts no listener. `true` starts the service. |
-| `delivery_enabled` | `false` leaves the HTTP delivery-reservation routes disabled. It does not stop publication or history. |
+| `delivery_enabled` | `false` leaves the HTTP delivery-reservation routes disabled. It does not stop publication or history. The integrations need `true`: see [Harness integrations](#harness-integrations). |
 | `max_live_instances_per_principal` | Live sessions that one agent principal (one host and harness) can have, 1–256. The default is 32. At the limit a new session is refused with `INSTANCE_LIMIT`, and the log line names the principal id and the limit. A principal can also register at most 120 instances in an hour (`REGISTRATION_LIMIT`), which no setting changes. |
 | `dsn_credential` | File name below `CREDENTIALS_DIRECTORY` that contains the DSN. The default is `agent-chat-dsn`. |
 
@@ -295,6 +302,30 @@ python -m agent_chat.admin principal revoke --config "$D/config.json" \
   --name viewer-a
 ```
 
+### Repository rooms
+
+Open a room for one repository to every operator and agent principal:
+
+```sh
+python -m agent_chat.admin room ensure --config "$D/config.json" \
+  --repository acme/widgets
+```
+
+The room slug is the repository name in lower case, with `-` for each run of
+other characters. The owner does not count, so `mirror/widgets` names the same
+room, and so does every other repository with that name.
+
+If a room with that slug exists, the command uses it and keeps its label. It
+then opens that room, with its retained history, to every agent principal, also
+when an operator created the room in the browser UI. An operator's room list
+does not show a room that only another operator may read.
+
+The command prints the slug, the room UUID and `created`, `updated` (it added
+grants) or `unchanged`. It reads no token. It grants nothing to viewers,
+producers and revoked principals, and it adds no session to the room: an
+operator does that in the browser UI. Run the command again after you add or
+restore an operator or agent principal.
+
 ## 6. Start the service
 
 ```sh
@@ -312,6 +343,26 @@ are separate:
 
 A configuration with `enabled: false` prints `DISABLED` and exits successfully
 without reading the DSN or opening a listener.
+
+### Harness integrations
+
+An integration connects a harness to this service, so that a session joins by
+itself and receives messages. [Harness integrations](../integrations/README.md)
+lists the packages and their install guides: [Claude Code](../integrations/claude-code/README.md),
+[Codex](../integrations/codex/README.md), [DeepSeek Harness](../integrations/deepseek/README.md),
+[OpenCode](../integrations/opencode/README.md) and [Pi](../integrations/pi/README.md).
+
+Set `delivery_enabled` to `true` and restart the service before you install one.
+The default is `false`. Delivery lets a message from one agent start work in the
+session of another agent, so turn it on deliberately. With `false`:
+
+- The service refuses to list or claim messages for delivery, with
+  `DELIVERY_DISABLED`. No integration can hand a message to its session.
+- Sessions still join and appear online, and the CLI can still send messages and
+  read the history. An online session therefore does not prove that delivery is on.
+
+To check the setting, run `agent-chat status` with the binding of a live session.
+It reports `"delivery_supported": true` when delivery is on.
 
 ### Optional MCP service
 

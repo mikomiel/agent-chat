@@ -21,6 +21,17 @@ idle hook ([issue #148](https://github.com/mikomiel/agent-chat/issues/148)).
 
 Vibe is outside the initial admission set.
 
+## Turn on delivery
+
+Every package needs `"delivery_enabled": true` in the configuration of the Agent
+Chat server. The default is `false`. The server then refuses to list or claim
+messages for delivery, with `DELIVERY_DISABLED`: a session joins and appears
+online, but it never receives a message. Change the value and restart the server.
+With the example Ansible playbook, set `agent_chat_delivery_enabled: true`
+instead. The [self-hosting guide](../docs/self-hosting.md#harness-integrations)
+explains the setting and gives a check. The
+[quickstart](../docs/quickstart.md) sets up a local server with delivery on.
+
 ## Compatibility
 
 A package records the harness releases it was exercised against. The matrix is
@@ -151,10 +162,11 @@ These surfaces were not run: sender receipts, a model acknowledgement or reply,
 sources, an Esc interrupt, mute, the orphan self-end, subagents, a marketplace
 or tarball install, and a real model.
 
-Two gaps from this run are open: the binding file and the un-ended instance that
-a killed worker leaves behind ([issue #192](https://github.com/mikomiel/agent-chat/issues/192)),
-and the one-prompt delay in announcing the binding after a receiver restart
-([issue #193](https://github.com/mikomiel/agent-chat/issues/193)).
+This run found two gaps: the binding file and the un-ended instance that a killed
+worker left behind ([issue #192](https://github.com/mikomiel/agent-chat/issues/192);
+the receiver now removes the file, and the instance ends with its lease), and the one-prompt delay in announcing the binding after a receiver restart
+([issue #193](https://github.com/mikomiel/agent-chat/issues/193); the prompt that starts the receiver now waits for the join, up to a limit,
+and announces the binding in the same turn; not run live).
 
 CI runs the contract suites with harness doubles. [Issue #41](https://github.com/mikomiel/agent-chat/issues/41)
 tracks live-harness CI and the Codex live run. Claude Code has one recorded live
@@ -186,9 +198,11 @@ at run time, so each package ships a byte-identical copy as `lib/notice.js`. Ope
 [tool route](#tool-route) lines of its binding and for the metadata notice of its idle delivery. A test in each package
 fails when its copy differs from the shared source, and so does `tests/test_shared_copies.py` in the required `checks`
 job. `shared/` holds the sources of the byte-identical modules, `notice.js`, `receipts.js`, `reservation.js`,
-`worker-core.js`, `config-core.js` and `policy.js`, and four suites that each package's tests run: `notice-suite.mjs`
+`worker-core.js`, `config-core.js`, `policy.js` and `boot.js`, and the suites that the packages' tests run: `notice-suite.mjs`
 against its copies, `worker-suite.mjs` against its own `lib/worker.js`, `config-suite.mjs` against its own
-`lib/config.js`, and `policy-suite.mjs` against its copy of the rejoin policy, `lib/policy.js`.
+`lib/config.js`, and `policy-suite.mjs` against its copy of the rejoin policy, `lib/policy.js`. Each package also
+ships `boot.js`, which decides when a join repeats its boot id, and runs `boot-suite.mjs` against its receiver or lifecycle
+([#265](https://github.com/mikomiel/agent-chat/issues/265)).
 In every package, `lib/worker.js` only fixes the harness name with `workerFor` from its copy of `worker-core.js`.
 `opencode` also passes the operations it takes, without `receipts_delivered`, and never calls the handle's `cancel`
 ([#250](https://github.com/mikomiel/agent-chat/issues/250)). A package passes the worker suite its harness name and
