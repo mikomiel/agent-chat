@@ -988,8 +988,10 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
   started before the watched one (a session resumed in a long-running
   app-server) gets the watch from its start hook only, while the watched one
   runs. Where `/proc` cannot be read, an end and an interrupt from the old
-  process name no owner and still count. The running state is one for the session, so a turn or a `Stop` in the
-  old process still sets it.
+  process name no owner and still count. The running state is one for the session, so a
+  turn or a `Stop` in the old process still sets it. A turn hook of the old process that
+  arrives after the new process's start can still take a batch or a receipts notice; the
+  messages then go to the old context only.
 - **A config change needs a new session.** A receiver is found by state
   directory and session id only. A session resumed with a different config that
   uses the same state directory reuses the running receiver and its binding
