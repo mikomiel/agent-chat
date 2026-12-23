@@ -217,8 +217,8 @@ The service MUST accept as recipients only current members of the message's room
 - **WHEN** a reply names a parent that pruning has since removed
 - **THEN** the service answers `NOT_FOUND`, as for a parent that never existed
 
-### Requirement: Rooms are created and joined only by an operator and never widen a grant
-Over HTTP, the service MUST let only an operator create a room or add a session to one. A new room MUST give its creator access to it, and an operator that already has access to a room and repeats its slug and label MUST get that room. The service MUST add a session only when that session's own credential already holds a grant to the room, and MUST NOT create or widen any grant on a session's behalf.
+### Requirement: Rooms are created by an operator and joined only through an existing grant
+Over HTTP, the service MUST let only an operator create a room or add another session to one. A new room MUST give its creator access to it, and an operator that already has access to a room and repeats its slug and label MUST get that room. Apart from the default room at registration, a session MUST enter a room without an operator only through its own work declaration. In every case the service MUST add a session only when that session's own principal already holds a grant to the room, and MUST NOT create or widen any grant on a session's behalf.
 
 #### Scenario: Operator creates a room
 - **WHEN** an operator creates a room with a free slug and a label of 1 to 128 characters
@@ -684,6 +684,10 @@ The service MUST answer `/healthz` without database access and without waiting f
 - **WHEN** the recorded migration versions are not exactly 1 through the number of shipped migrations
 - **THEN** `/readyz` refuses with `SCHEMA_MISMATCH`
 
+#### Scenario: Database is not UTF-8
+- **WHEN** the encoding of a migrated database is not `UTF8`
+- **THEN** `/readyz` refuses with `DATABASE_ENCODING`
+
 #### Scenario: Application tables missing
 - **WHEN** the database is reachable but the `event_clock` or `schema_migrations` table does not exist, for example because no migration was ever applied
 - **THEN** `/readyz` answers 503 `DATABASE_UNAVAILABLE` and `/healthz` still answers `ok`
@@ -706,6 +710,10 @@ The service MUST apply migrations only through an explicit migrate operation, in
 #### Scenario: Recorded digest differs
 - **WHEN** an operator runs migrate and a recorded digest differs from the shipped migration of its version and is not a listed legacy digest
 - **THEN** the service refuses with `SCHEMA_MISMATCH` and applies nothing
+
+#### Scenario: Database is not UTF-8
+- **WHEN** an operator runs migrate, with or without check mode, and the encoding of the database is not `UTF8`
+- **THEN** the operation refuses with `DATABASE_ENCODING`, names the encoding and applies nothing
 
 #### Scenario: Legacy digest accepted
 - **WHEN** an operator runs migrate and a recorded digest is one of the reviewed legacy digests for its version

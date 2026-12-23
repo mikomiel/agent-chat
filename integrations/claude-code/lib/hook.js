@@ -11,7 +11,7 @@
 import { spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { CLAUDE_CHAT_CONFIG_ENV, loadConfig } from "./config.js"
-import { assertPrivateDirectory, connect, connectOrStart, paths } from "./ipc.js"
+import { assertPrivateDirectory, connect, connectOrStart, paths, sinceReader } from "./ipc.js"
 import { MAX_OUTPUT_BYTES } from "./channel.js"
 
 // hooks/hooks.json sets the matching `timeout` values in seconds. Claude Code
@@ -48,6 +48,11 @@ const RECEIVER = fileURLToPath(new URL("../scripts/receiver.js", import.meta.url
 // The cap is on characters; a UTF-8 byte count is never smaller, so one bound serves.
 const fits = text => text.length <= MAX_OUTPUT_BYTES && Buffer.byteLength(text, "utf8") <= MAX_OUTPUT_BYTES
 
+// A delivery names the last moment for its write (`write_by`). After it the receiver has settled the attempt `uncertain`, so a hook
+// that was paused, or slept with the host, writes nothing and answers `refused`. An older receiver names none.
+const sinceOf = io => io.since ?? sinceReader(process.platform)
+const lapsed = (reply, io) => Number.isFinite(reply.write_by) && sinceOf(io)() >= reply.write_by
+
 async function readPayload(stream) {
   const chunks = []
   let size = 0
@@ -70,7 +75,7 @@ async function converse(link, event, request, waitMs, io) {
     if (typeof reply.message === "string" && reply.message) output.systemMessage = reply.message.slice(0, 500)
     let outcome = "written"
     if (typeof reply.context === "string" && reply.context) {
-      if (fits(reply.context)) output.hookSpecificOutput = { hookEventName: event, additionalContext: reply.context }
+      if (fits(reply.context) && !lapsed(reply, io)) output.hookSpecificOutput = { hookEventName: event, additionalContext: reply.context }
       else outcome = "refused"
     }
     if (Object.keys(output).length && !(await io.write("stdout", `${JSON.stringify(output)}\n`))) outcome = "failed"
@@ -93,20 +98,21 @@ async function waitForWake(link, io, config) {
   const origin = io.ppid()
   // The receiver cannot see this hook's timer, so the wait frame names the hold it is about to take.
   const hold = io.holdMs ?? effectiveHoldMs(config.idleWakeHoldSeconds)
-  // The hold starts before the frame is sent. The receiver starts its view of the hold when it handles the frame,
-  // which is never earlier, so it never stops waking this hook more than its 1-second safety before the hook leaves.
+  // The hold starts before the frame is sent, and `started_at` says when, on the clock the receiver reads too: a frame that it
+  // handles late does not extend its view of the hold. An older receiver counts the hold from when it handles the frame.
+  const startedAt = sinceOf(io)()
   const mono = io.mono ?? (() => performance.now())
   const started = mono()
   let watch
   try {
-    if (!(await link.send({ op: "wait", hold_ms: hold }))) return 0
+    if (!(await link.send({ op: "wait", hold_ms: hold, started_at: startedAt }))) return 0
     const orphan = new Promise(resolve => {
       watch = setInterval(() => { if (io.ppid() !== origin) resolve(null) }, io.orphanMs ?? ORPHAN_MS)
     })
     const reply = await Promise.race([link.next(Math.max(0, hold - Math.floor(mono() - started))), orphan])
     const context = reply?.context
     if (typeof context !== "string" || !context) return 0
-    const ok = fits(context)
+    const ok = fits(context) && !lapsed(reply, io)
     const written = ok && (await io.write("stderr", context))
     await link.send({ op: "done", outcome: !ok ? "refused" : written ? "written" : "failed" })
     return written ? 2 : 0

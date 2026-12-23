@@ -142,6 +142,13 @@ def connect(dsn: str) -> BoundedConnection:
     return db
 
 
+def wrong_encoding(db: psycopg.Connection[Any]) -> str | None:
+    """The encoding of a database that the service cannot use, else None. The server reports it at connect, so no
+    statement runs. psycopg returns `text` as bytes under SQL_ASCII, and then every session is refused."""
+    encoding = db.info.parameter_status("server_encoding")
+    return None if encoding == "UTF8" else encoding or "unknown"
+
+
 #: Bounds for the process-local PostgreSQL connection pool used by the HTTP API.
 DEFAULT_POOL_MAX_SIZE = 16
 DEFAULT_POOL_MAX_IDLE_SECONDS = 60.0

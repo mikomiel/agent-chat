@@ -2503,14 +2503,15 @@ def test_a_fatal_signal_held_through_the_start_still_ends_the_worker_when_a_canc
 
 
 class _SecondHeldServer(_ReceiptsServer):
-    """The receipts server, holding only the second request to a path: the first and the third are answered at once."""
+    """The receipts server, holding only the second request to a path, and none once `holding` is false."""
 
     hits: dict[str, int] = {}
+    holding = True
     reached = threading.Event()
 
     def _answer(self) -> None:
         hit = type(self).hits[self.path] = type(self).hits.get(self.path, 0) + 1
-        if hit == 2:
+        if hit == 2 and type(self).holding:
             self.stalled = frozenset({self.path})  # this request only; its answer drips for 8 s
             type(self).reached.set()
         super()._answer()
@@ -2538,6 +2539,7 @@ def test_a_cancel_sent_before_the_worker_reads_a_mark_retry_ends_it_when_the_par
     _SecondHeldServer.identity = {"instance_id": str(instance.instance_id), "session_id": str(instance.session_id)}
     _SecondHeldServer.stalled = frozenset()  # an earlier test may have stalled a path on the base class
     _SecondHeldServer.hits = {}
+    _SecondHeldServer.holding = True
     _SecondHeldServer.reached = threading.Event()
     server = ThreadingHTTPServer(("127.0.0.1", 0), _SecondHeldServer)
     server.daemon_threads = True
@@ -2590,6 +2592,9 @@ def test_a_cancel_sent_before_the_worker_reads_a_mark_retry_ends_it_when_the_par
                 # repeat that was already on its way lands now, after that answer and before this read.
                 signaller.join(10)
                 os.kill(os.getpid(), CANCEL)
+                # A repeat can end the retry before it reaches the server; then the mark after it is the second
+                # request to the path.
+                _SecondHeldServer.holding = False
             return b"" if number >= len(frames) else (json.dumps(frames[number]) + "\n").encode()
 
         class Stdout:
