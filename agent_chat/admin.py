@@ -30,7 +30,15 @@ from . import retention
 from .api import create_app
 from .models import MAX_LIVE_INSTANCES_PER_PRINCIPAL, REPOSITORY_PATTERN, ChatError, repository_slug
 from .protocol import token_digest, validate_origin
-from .storage import LOCK_TIMEOUT_MS, BoundedConnection, connect, migrate, review_digest, review_lines
+from .storage import (
+    LOCK_TIMEOUT_MS,
+    BoundedConnection,
+    connect,
+    migrate,
+    review_digest,
+    review_lines,
+    wrong_encoding,
+)
 
 PROGRAM = "agent-chat-admin"
 USAGE_EXIT = 2
@@ -369,6 +377,10 @@ def _migrate(
     # An apply waits for a database that is not up yet. `--check` is an inspection and fails at once.
     connection = connect(dsn) if check else _connect_when_reachable(dsn, environ, stderr)
     with connection as db:
+        if (encoding := wrong_encoding(db)) is not None:
+            raise AdminError(
+                "DATABASE_ENCODING", OPERATIONAL_EXIT, f"server_encoding is {encoding}; create the database with UTF8"
+            )
         if not check:
             db.set_limits(LOCK_TIMEOUT_MS, MIGRATE_STATEMENT_TIMEOUT_MS)
         before = _applied_versions(db)

@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { CHAT_PREFIX, MAX_BINDING_BYTES, MAX_OUTPUT_BYTES } from "../lib/channel.js"
-import { row, uid, validRow, ADMITTED, bytes, settle, hookDouble, rig, turn } from "./receiver-doubles.js"
+import { row, uid, validRow, ADMITTED, bytes, settle, hookDouble, rig, turn, deliverable } from "./receiver-doubles.js"
 
 test("a prompt event reports busy and delivers a claimed batch before it settles handed", async () => {
   const r = await rig({ handlers: { pending: () => ({ messages: ["m1"] }) } })
@@ -69,6 +69,30 @@ test("a batch that cannot fit even as metadata is deferred and never handed", as
   const hook = await r.op(turn())
   assert.deepEqual(hook.sent, [{ context: null }], "nothing is written to the model")
   assert.deepEqual(r.worker.ops("settle")[0].result, { outcome: "deferred", reason: "offline" })
+})
+
+// Issue #156: a hook of the old process waits on one request while a new process resumes the session and prompts. The state is
+// busy again, so only the start generation says that the text would reach the context that is ending.
+test("a batch is not written to a hook that arrived before a resume, and the new process is offered it", async () => {
+  const requests = ["pending", "claim", "status"]
+  for (const held of requests) {
+    let release
+    const calls = { ...deliverable(), status: () => ({ muted: false }) }
+    const first = calls[held]
+    const r = await rig({ handlers: { ...calls, [held]: fields => (release ? first(fields) : new Promise(resolve => { release = () => resolve(first(fields)) })) } })
+    await r.begin()
+    const old = r.op(turn({ event: "tool", owner_pid: 4242 }))
+    await settle()
+    assert.equal(typeof release, "function", held)
+    await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, permission_mode: "default" })
+    await r.op(turn({ owner_pid: 5151 })) // finds the worker busy with the old hook's request
+    release()
+    assert.deepEqual((await old).sent, [{ context: null }], `${held}: nothing reaches the old process`)
+    const settled = held === "pending" ? [] : [{ outcome: "failed", reason: "native_unavailable" }] // before the claim no attempt is spent
+    assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), settled, held)
+    const next = await r.op(turn({ event: "tool", owner_pid: 5151 }))
+    assert.ok(next.sent[0].context.includes(uid(1)), `${held}: the new process receives it`)
+  }
 })
 
 test("a write the hook refused settles failed, never handed", async () => {

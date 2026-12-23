@@ -71,6 +71,7 @@ from .storage import (
     ConnectionPool,
     PoolSlot,
     connect,
+    wrong_encoding,
 )
 
 # A free-text roster filter: bounded, and free of control characters, so a NUL never reaches the database.
@@ -319,6 +320,8 @@ def create_app(
             ).fetchone()
         if found is None:
             raise ChatError("SCHEMA_MISMATCH")
+        if wrong_encoding(db) is not None:
+            raise ChatError("DATABASE_ENCODING")
         return {"status": "ready"}
 
     @app.post("/v1/sessions")
