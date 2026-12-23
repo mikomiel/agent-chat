@@ -772,7 +772,7 @@ export function runNoticeSuite(label, notice, copy, { noticeBound } = {}) {
  * @param {URL} copy the package's lib/receipts.js, to compare with the shared source
  */
 export function runReceiptsSuite(label, receipts, copy) {
-  const { createReceipts, due, polled, offer, muteSeen, showable, issued, confirmed, released, toMark, marked, accepted, POLL_MS, MAX_OFFER, MAX_MARK, SEEN_LIMIT } = receipts
+  const { createReceipts, due, polled, offer, muteSeen, answered, showable, issued, confirmed, released, toMark, marked, accepted, POLL_MS, MAX_AGE_MS, MAX_OFFER, MAX_MARK, SEEN_LIMIT } = receipts
   const fresh = (number, extra = {}) => ({ id: uuid(number), message_id: uuid(5000 + number), ...extra })
   const answer = (rows, muted = false) => ({ receipts: rows, muted })
   const ids = rows => rows.map(item => item.id)
@@ -965,19 +965,29 @@ export function runReceiptsSuite(label, receipts, copy) {
     // A heartbeat, a pending read, a mark, an empty feed and a refusal carry no flag, and a value that is no object is no answer.
     for (const other of [{ receipts: [] }, { delivered: [] }, { messages: [] }, { refused: "SERVICE_UNAVAILABLE" }, { instance_id: uuid(1), native_state: "busy", stopped: false }, {}, null, undefined, "muted", 5, true, []]) {
       assert.equal(muteSeen(state, other), state, JSON.stringify(other) ?? "undefined")
+      assert.equal(answered(other), false, "and it replaces no staged notice")
     }
   })
 
-  test(`${label}: a notice is showable only while the latest flag is false and it is at most one poll old`, () => {
+  test(`${label}: a notice is showable only while the latest flag is false and it is at most two polls old`, () => {
     const open = muteSeen(createReceipts(), { receipts: [], muted: false })
-    for (const age of [0, 1, 2000, POLL_MS - 1, POLL_MS]) assert.equal(showable(open, 7000, 7000 + age), true, `${age} ms old`)
-    assert.equal(showable(open, 7000, 7000 + POLL_MS + 1), false, "one millisecond past a poll")
+    assert.equal(MAX_AGE_MS, 2 * POLL_MS)
+    for (const age of [0, 1, POLL_MS + 1, MAX_AGE_MS - 1, MAX_AGE_MS]) assert.equal(showable(open, 7000, 7000 + age), true, `${age} ms old`)
+    assert.equal(showable(open, 7000, 7000 + MAX_AGE_MS + 1), false, "one millisecond past two polls")
     assert.equal(showable(open, 7000, 7000 + 60_000), false)
     for (const now of [6999, 0, -1, NaN, undefined, Infinity]) assert.equal(showable(open, 7000, now), false, `now ${now}: a clock that went back or cannot be read`)
     for (const stagedAt of [NaN, undefined]) assert.equal(showable(open, stagedAt, 7000), false, `staged at ${stagedAt}`)
     for (const muted of [true, null, undefined, 0, 1, "false", [], {}]) {
       assert.equal(showable(muteSeen(open, { muted }), 7000, 7000), false, `a flag of ${JSON.stringify(muted) ?? "undefined"}`)
     }
+  })
+
+  test(`${label}: a feed answer, muted or empty too, replaces a staged notice, whose released ids it may offer again`, () => {
+    for (const muted of [false, true, null]) assert.equal(answered({ receipts: [], muted }), true, `muted ${muted}`)
+    const staged = issued(createReceipts(), [uuid(1), uuid(2)])
+    assert.deepEqual(ids(offer(released(staged, [uuid(1), uuid(2)]), answer([fresh(1), fresh(3)]))), [uuid(1), uuid(3)])
+    const shown = confirmed(staged, [uuid(1), uuid(2)])
+    assert.deepEqual(ids(offer(released(shown, [uuid(1), uuid(2)]), answer([fresh(1), fresh(3)]))), [uuid(3)], "a shown id never comes back")
   })
 
   test(`${label}: the latest flag survives a poll, an issue, a confirmation, a release, a mark and a trim, and an offer does not read it`, () => {

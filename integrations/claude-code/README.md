@@ -240,12 +240,14 @@ or a stop. Only the idle-wake waiter exits 2.
   way or the turn ended, does not delay the next one. When the
   worker's answer says the session is not muted, up to 10 of the oldest rows are
   staged as one notice, and the next prompt or tool event carries it as
-  `additionalContext`. Only a reply that would otherwise carry nothing does, so
-  a notice never shares an output or its cap with the binding or a delivery. It
+  `additionalContext`. While the notice waits, for example during a long tool
+  call, a timer polls again at the same cadence, and the answer replaces the
+  notice, or drops it when the session is muted or no row waits. Only a reply
+  that would otherwise carry nothing carries a notice, so a notice never shares an output or its cap with the binding or a delivery. It
   is never in a `Stop` reply, in the idle-wake waiter or in an exit 2, so it
   cannot wake the session. The notice is checked again when a hook would carry
   it, with no request: the latest mute flag any worker answer carried must be
-  `false` and the notice at most 5 seconds old, otherwise it is dropped, the
+  `false` and the notice at most 10 seconds old, otherwise it is dropped, the
   hook is answered as for any reply with nothing to carry, and its rows are
   offered again. When the hook's receipt says it wrote the text, the
   receiver marks exactly those ids delivered at once; a refused or failed mark

@@ -268,7 +268,7 @@ fits on `cli` fits on every route.
   run's abort signal, and Pi sets none during a compaction), and shows rows only
   when the worker's answer says the session is not muted: an idle, stopped, Plan
   Mode, unknown or muted session, or one that compacts, leaves them on the
-  server. An answer that is read more than 5 seconds
+  server. An answer that is read more than 10 seconds
   after its request was written, as after a suspend, is dropped before Pi gets
   it, and a later poll offers its rows again. Pi 1.7.0 emits no `message_start` for a
   `triggerTurn: false` message, so the confirmation is the session tree: a

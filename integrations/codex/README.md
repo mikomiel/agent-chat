@@ -510,14 +510,16 @@ sends its request: it does not wait for the worker to end its instance.
   ended, does not delay the next one. When the worker's answer says the
   session is not muted, up to 10 of the oldest rows are staged as one notice,
   and the next prompt or tool hook of a running turn carries it as
-  `additionalContext`. Only a reply that would otherwise carry nothing does, so a
-  notice never shares an output or its 6,000-byte cap with the binding or a
+  `additionalContext`. While the notice waits, for example during a long tool
+  call, a timer polls again at the same cadence, and the answer replaces the
+  notice, or drops it when the session is muted or no row waits. Only a reply
+  that would otherwise carry nothing carries a notice, so a notice never shares an output or its 6,000-byte cap with the binding or a
   delivery. A hook that is out of patience, or whose connection has closed, gets
   no notice, and the notice stays staged. A wake carries none, and nothing polls
   while the session is idle, so a receipt cannot wake the thread. The notice is
   checked again when a hook would carry it, with no request to the worker (the
   mode read of Busy delivery goes to the app-server): the latest mute
-  flag any worker answer carried must be `false` and the notice at most 5
+  flag any worker answer carried must be `false` and the notice at most 10
   seconds old on the wall clock, so a suspend ages it, otherwise it is dropped
   (an age that is negative or not a number counts as too old), the hook is
   answered as for any reply with nothing to carry, and its rows are offered

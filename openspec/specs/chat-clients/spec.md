@@ -1168,15 +1168,19 @@ A package that shows sender receipts MUST offer them only while the session is j
 - **AND** the rows stay pending, and the run that follows is offered them
 
 ### Requirement: A staged sender receipts notice is checked again when it is output
-A package that stages a receipts notice and outputs it at a later boundary MUST check it again at that boundary and MUST NOT ask the worker or the server to do so. It MUST drop the notice unless the latest worker answer's `muted` flag is `false` (a `status` answer without a boolean one makes it unknown) and the request that asked for the notice was written at most 5 seconds before. A dropped notice MUST NOT be marked, and its rows MUST be offered again.
+A package that stages a receipts notice and outputs it at a later boundary MUST check it again at that boundary and MUST NOT ask the worker or the server to do so. It MUST drop the notice unless the latest worker answer's `muted` flag is `false` (a `status` answer without a boolean one makes it unknown) and the request that asked for the notice was written at most 10 seconds before. A dropped notice MUST NOT be marked, and its rows MUST be offered again. While the turn runs and the notice is not yet taken for output, the package MUST ask for the receipts again at its cadence, and an answer that carries the `muted` key MUST replace the notice: it releases the ids of the old one and stages the rows of the answer, which is none when the session is muted or no row waits. A refused request MUST leave the notice and its age unchanged. A refresh MUST NOT change a notice that is already taken for output.
+
+#### Scenario: Boundaries far apart
+- **WHEN** a notice is staged and the next boundary of the running turn comes 9 or 60 seconds later
+- **THEN** the package has asked again at its cadence, and the notice is output at that boundary, once
 
 #### Scenario: A mute after the notice was staged
-- **WHEN** a `status` answer says the session is muted, or more than 5 seconds pass after the request that staged a notice was written, and before its output
+- **WHEN** a `status` or a `receipts` answer says the session is muted, or more than 10 seconds pass after the request that staged a notice was written, and before its output
 - **THEN** no notice is output, and `claude-code` and `codex` answer the hook as for a reply with nothing to carry
 - **AND** the ids are not marked, and a later poll offers the rows again
 
 #### Scenario: An answer read late
-- **WHEN** a package reads a `receipts` answer more than 5 seconds after it wrote the request, for example after the host was suspended
+- **WHEN** a package reads a `receipts` answer more than 10 seconds after it wrote the request, for example after the host was suspended
 - **THEN** the notice that answer staged is dropped at its output, because it is as old as its request
 - **AND** the ids are not marked, and a later poll offers the rows again
 
@@ -1184,7 +1188,7 @@ A package that stages a receipts notice and outputs it at a later boundary MUST 
 `pi` hands a receipts notice to Pi in the pass that got the answer, so it has no later boundary. It MUST make the check of a staged notice right before it hands the notice over, and MUST NOT hand over a notice that fails it. A notice it drops MUST NOT be marked, and its rows MUST be offered again.
 
 #### Scenario: A `pi` answer read after a suspend
-- **WHEN** `pi` reads a `receipts` answer more than 5 seconds after it wrote the request
+- **WHEN** `pi` reads a `receipts` answer more than 10 seconds after it wrote the request
 - **THEN** `pi` hands no notice to Pi and marks no id
 - **AND** a later poll offers the rows again
 
