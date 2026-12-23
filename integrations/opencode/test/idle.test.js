@@ -364,6 +364,20 @@ test("an eligible session: busy, pending, claim, one admission, then not-eligibl
   assert.equal(h.workers[0].ops().includes("settle"), false)
 })
 
+// The budget is what is left of the hook's 1.5 s when it claims (integrations/README.md, "Claim budget").
+test("a claim carries what is left of the hook's budget, and only to a worker that names claim-budget", async t => {
+  for (const [capabilities, expected] of [[["claim-budget"], BUDGET_MS - 400], [["receipts-cancel"], undefined]]) {
+    const clock = fakeClock()
+    const worker = strictWorker({ pending: () => { clock.jump(400); return { messages: [MESSAGE.id] } } })
+    worker.ready = Promise.resolve({ ...JOINED, capabilities })
+    const h = build({ clock, worker })
+    t.after(() => h.detach())
+    await join(h)
+    await idle(h)
+    assert.equal(worker.requests.find(item => item.op === "claim").fields.budget_ms, expected)
+  }
+})
+
 test("the hook admits one steer input with resume false and a msg_ id, and never prompts or waits", async t => {
   const h = build()
   t.after(() => h.detach())

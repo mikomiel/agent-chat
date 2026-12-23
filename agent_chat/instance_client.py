@@ -33,13 +33,13 @@ class JoinedInstance:
     addresses: tuple[Address, ...] = field(default=(), repr=False)
 
 
-def _client(instance: JoinedInstance, deadline: float | None) -> Client:
+def _client(instance: JoinedInstance, deadline: float | None, submit_seconds: float = 0.0) -> Client:
     """A binding's client: fixed to its join-time addresses, or resolving per request when it has none."""
     origin, token = instance.binding.server_origin, instance.binding.token
     addresses = getattr(instance, "addresses", ())  # a stand-in instance without the field has none
     if addresses:
-        return Client(origin, token, deadline=deadline, addresses=addresses)
-    return Client(origin, token, deadline=deadline)
+        return Client(origin, token, deadline=deadline, submit_seconds=submit_seconds, addresses=addresses)
+    return Client(origin, token, deadline=deadline, submit_seconds=submit_seconds)
 
 
 def _uuid(value: Any) -> UUID:
@@ -271,10 +271,10 @@ def _body_fields(row: dict[str, Any], wire_bytes: int) -> dict[str, Any]:
 
 def claim(
     instance: JoinedInstance, key: UUID, request: DeliveryClaim, bodies: bool = False, *,
-    deadline: float | None = None,
+    deadline: float | None = None, submit_seconds: float = 0.0,
 ) -> dict[str, Any]:
     """Validate a grant and return metadata only; bodies stay in explicit history unless `bodies` asks."""
-    result = _client(instance, deadline).request(
+    result = _client(instance, deadline, submit_seconds).request(
         "POST",
         "/v1/instance/deliveries/claim",
         request.model_dump(mode="json"),

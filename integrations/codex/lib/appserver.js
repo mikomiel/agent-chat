@@ -59,7 +59,7 @@ const failure = (code, extra = {}) => Object.assign(new Error(code), { code, ...
 
 // The default clock of the receiver and of its thread. A claim's reservation, the deadlines of a wake and the rejoin
 // policy's waits are durations, so an adjustable wall clock must not move them: a step back would let a wake start after
-// its reservation ran out. What is compared with a file's mtime (lib/ipc.js) stays on `Date.now`. On Linux this clock does
+// its reservation ran out. What is compared with a file's mtime (lib/ipc-core.js) stays on `Date.now`. On Linux this clock does
 // not count time spent suspended, so the wake also takes the wall clock as a second check before its add (`wallUntil`).
 export const monotonic = () => performance.now()
 

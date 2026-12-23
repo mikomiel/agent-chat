@@ -175,7 +175,9 @@ identifiers and cursors, never a message body.
   leaves without owning is a gap for the owner too: its stream may have carried
   events no other stream did, so the owner treats it as a lost event stream.
 - **One lifecycle per root session, one fault boundary each.** A session
-  joins at the first event the owner sees for it. `session.get` must show no
+  joins at the first event the owner sees for it. The first model request after a
+  server start does not wait for that join (see "Heuristics and choices").
+  `session.get` must show no
   `parentID` and no `fork`. The lookup has the same 10-second limit as an
   instruction-entry call. A lookup that runs out of time counts as failed: the
   session is refused for 60 seconds, or until the bounded lookup cache below
@@ -495,10 +497,12 @@ that a later change in this package removes.
   count then starts again, as described above.
 - **A claim the server ended unsettled stays `uncertain`.** This is a ledger
   rule in the core and applies to every integration. If the claim reply is
-  lost, or the hook settles `deferred` only after the reservation expired (a
-  host pause longer than `reservation_ms`), the server records `uncertain` and
-  does not offer the batch again. This holds even though nothing was written.
-  The message stays readable through `history`. #174 tracks it.
+  lost (the hook's 1.5 seconds leave no time to repeat the claim), or the hook
+  settles `deferred` only after the reservation expired (a host pause longer
+  than `reservation_ms`), the server records `uncertain` and does not offer the
+  batch again. This holds even though nothing was written.
+  The message stays readable through `history`. See
+  [the ledger limit](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#claim-budget).
 - **The config is read once.** The plugin reads `delivery` when OpenCode loads
   it. Change the key, then restart OpenCode.
 
@@ -534,8 +538,8 @@ Limits:
 
 ## Known limits
 
-Nothing here has run on a live OpenCode server. Each item is named as
-unverified, inferred, or a deliberate choice.
+Unless an item names a live run, nothing here has run on a live OpenCode
+server. Each item is named as unverified, inferred, or a deliberate choice.
 
 ### Not shipped
 
@@ -611,9 +615,9 @@ unverified, inferred, or a deliberate choice.
   starts inside that window reads its instructions without the binding. Whether
   a compaction drops the entry at all is unknown.
 - **Instruction entries.** The entries surface is typed experimental. Whether
-  an entry survives a restart or a compaction is unknown; the plugin checks
-  after each put, each compaction signal and each gap. After a crash an entry
-  can remain with a stale binding. The next join replaces it. An owner change
+  an entry survives a compaction is unknown; the plugin checks after each put,
+  each compaction signal and each gap. After a crash an entry can remain with a
+  stale binding (see "Heuristics and choices"). An owner change
   waits for the old owner's `entry.remove`, and for any context operation
   queued before it, to settle. A call that never returns ends at the 10-second
   limit, so the failover and the cleanup wait a bounded time. The call may
@@ -701,6 +705,18 @@ unverified, inferred, or a deliberate choice.
   nothing for a session whose `agent` is `plan` (see "Limits of delivery").
 - **Persisted idle sessions** join at their first event after the server
   starts, not at start-up.
+- **The first model request after a server start has no current binding.**
+  OpenCode loads the plugin at the first prompt, and the request does not wait
+  for the join. After a clean stop it carries no binding, so the agent cannot use
+  chat yet. After a crash it can carry the binding of the dead instance. A chat
+  command with that binding is refused with `BINDING_FILE_MISSING` when the old
+  worker removed its instance file, or with `STALE_INSTANCE` when the file is
+  left and the lease is over. Do not retry it with the old binding: the next
+  model request carries the new one. In a live run of package 0.9.1 on OpenCode
+  2.4.2 the second request was right each time. If the old worker was killed too,
+  its instance holds the session until its 90-second lease ends. Until then the
+  old binding still works, and the new join is refused and retried. Background:
+  [#217](https://github.com/mikomiel/agent-chat/issues/217).
 - **No logger.** The plugin context offers none, so the plugin is silent.
 
 ## Security boundaries

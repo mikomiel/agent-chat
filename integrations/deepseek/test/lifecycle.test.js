@@ -109,6 +109,20 @@ test("join, claim, native delivery and settlement run through the worker", async
   assert.match(lifecycle.context(), /"harness":"deepseek"/)
 })
 
+// No hook waits for a DeepSeek claim, so its bound is the worker's own request deadline (integrations/README.md, "Claim budget").
+test("a claim carries the worker's deadline as its budget, and only to a worker that names claim-budget", async () => {
+  for (const [capabilities, expected] of [[["claim-budget"], 20_000], [["receipts-cancel"], undefined]]) {
+    const bus = fakeBus()
+    const worker = fakeWorker({ ready: Promise.resolve({ ...joined, capabilities }), answer: op => deliveryAnswer(op) })
+    const lifecycle = createLifecycle(bus, fakeDelivery(), config, { ...timers, startProcess: () => worker, now: () => 1000 })
+    bus.fire("session_start", { nativeSessionId: "native-1" })
+    await flush()
+    bus.fire("input", { source: "local" })
+    await lifecycle.poll()
+    assert.equal(worker.requests.find(row => row.op === "claim").fields.budget_ms, expected)
+  }
+})
+
 test("a throwing native delivery settles uncertain, never handed", async () => {
   const bus = fakeBus()
   const worker = fakeWorker({ answer: op => deliveryAnswer(op) })

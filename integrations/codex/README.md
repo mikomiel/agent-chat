@@ -98,7 +98,7 @@ Create a private state directory and a `0600` JSON file outside the repository:
 | `hostToken` | A host token accepted by that service. Keep it in this file, never in a command line. |
 | `python` | Absolute interpreter that can import `agent_chat`. It must be the interpreter itself, not a wrapper or a launcher: the cancel signal (`SIGUSR1`) goes to the process that the package starts, and only the worker handles it. |
 | `noticeBodies` | Optional. `true` includes message bodies in a notice delivered by a hook, framed and neutralized by the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract); default metadata only. |
-| `appServer` | Optional. `unix://` followed by the absolute path of the Codex app-server control socket. Without it the package is hook-only: no thread check and no thread read. Any other form is a refused config. The socket must also pass the [trust check](#app-server-control-socket) before every connection: a socket that does not is refused with `CHAT_APPSERVER_UNTRUSTED`. |
+| `appServer` | Optional. `unix://` followed by the absolute path of the Codex app-server control socket. Without it the package is hook-only: no thread check and no thread read. Set it if you use Plan Mode: without it, a question can be delivered in Plan Mode. With it, a session stays joined after its TUI ends. See [Known limits](#known-limits) for both. Any other form is a refused config. The socket must also pass the [trust check](#app-server-control-socket) before every connection: a socket that does not is refused with `CHAT_APPSERVER_UNTRUSTED`. |
 | `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding, the notice and the idle wake tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
 
 Name the file in the environment of the Codex process:
@@ -118,7 +118,8 @@ root and is not writable by group or other unless it is sticky, so no entry on
 the way can be replaced to point the lookup at another private file. A link
 further up is followed only once the directory that holds it has passed, and
 only when the link is the current user's or root's; the directories it leads to
-are judged too. The loader then
+are judged too. The rule does not read access control lists (see [Known
+limits](#known-limits)). The loader then
 opens the checked file and refuses it when what it opened is not that file
 (device and inode), so a file swapped in between is not read. A hook also refuses a state
 directory that is not private. Chat stays off silently on every refusal; the
@@ -876,8 +877,8 @@ Limits:
 
 Each item is a surface or behaviour that this package relies on and has not
 confirmed against a running Codex, or a limit of the design. Apart from the
-app-server probe under [Tested releases](#tested-releases), nothing below was
-exercised live.
+app-server probe under [Tested releases](#tested-releases) and the runs that an
+item names, nothing below was exercised live.
 
 - **No recorded release.** The hook, plugin and app-server surfaces were read
   from the public Codex documentation, the app-server source and the protocol
@@ -896,11 +897,24 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
   mode, and `turn/settings/update` cannot change it. So a switch to Plan Mode
   during a turn holds output from the next read on, whether or not the running
   turn changed mode, and a client that keeps the switch to itself until its
-  next `turn/start` is not seen until then. Whether `permission_mode` `plan` in
-  a hook payload follows the Plan collaboration mode is not confirmed either;
-  it can only refuse. Without `appServer`, or while the thread is unbound,
-  delivery and receipts follow the hint alone, and a stale hint can let one
-  output into a turn in Plan Mode.
+  next `turn/start` is not seen until then.
+- **Plan Mode without `appServer`.** Without `appServer`, or while the thread is
+  unbound, delivery and receipts follow the hook's `permission_mode` hint alone.
+  In a live run of package 0.9.1 on codex-cli 0.172.0 the hint never said `plan`
+  in Plan Mode. The session is then reported as not in Plan Mode, and a question
+  can be delivered in Plan Mode at the next prompt or tool event. Set
+  `appServer` for every session that uses Plan Mode. The package keeps the hint,
+  which can only refuse an output. Background:
+  [#218](https://github.com/mikomiel/agent-chat/issues/218).
+- **With `appServer`, a session outlives its TUI.** The process that runs the
+  hooks, and so the owner that the receiver watches, is the app-server and not
+  the TUI. When the TUI ends, by `/quit` or a kill, the thread stays loaded and
+  joined. A question to the idle session can still wake it, and the app-server
+  then runs a model turn with nobody attached. To end this, stop the app-server,
+  which ends chat for all its threads. To stop only the deliveries and wakes of
+  one session, mute it: run the CLI command `mute` with that session's binding,
+  or use the mute button in the web UI. A muted session stays joined.
+  Background: [#219](https://github.com/mikomiel/agent-chat/issues/219).
 - **A mode read while a turn runs.** The read resumes a running thread, which
   subscribes its connection and sends it the thread's pending server requests.
   The connection answers none of them and is closed after the answer, which
@@ -1004,10 +1018,12 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
   until that receiver exits, and that receiver wakes through the control socket
   of the first config. End the session before you change the config. Tracked in
   [#246](https://github.com/mikomiel/agent-chat/issues/246).
-- **Codex as PID 1.** A pid of 1 is never taken as a live owner. A Codex that
-  runs as a container's entrypoint therefore loses its receiver after the quiet
-  window, though Codex still runs. Run the container with an init process
-  (`docker run --init`). This is tracked in #158.
+- **Codex as PID 1.** A pid of 1 is never taken as a live owner. When Codex, or
+  the app-server that runs the hooks, is a container's entrypoint, the receiver
+  ends after three minutes without a hook, though Codex still runs. An idle
+  session or a long tool call then leaves chat until the next prompt or session
+  start. Run the container with an init process (`docker run --init`).
+  Background: [#158](https://github.com/mikomiel/agent-chat/issues/158).
 - **A delegate's hooks.** Codex gives a subagent's hooks the parent session
   id. Whether `UserPromptSubmit` and `PostToolUse` inside a subagent carry
   `agent_id` is not confirmed. Without `appServer` only `agent_id` and
@@ -1039,14 +1055,17 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
   sticky bit is accepted only while the socket is the current user's. The check
   and the connect are two steps; between them only an owner of a trusted
   directory could replace the socket. A live run on a real release is still
-  needed. The check reads owners and mode bits only, for sockets and for the
-  config file alike. An access control list that lets another user change a
-  directory without a group or other write bit is not seen; macOS ACLs are such
-  a case. Keep the config and the sockets under directories that carry no such
-  grant. A wake queues a user turn through a socket that the mode-bit check
-  cannot vouch for under such a grant; a peer that answers on a trusted path
-  could also answer `handed` falsely (the text it would receive carries
-  identifiers only). This is tracked in #157.
+  needed.
+- **Access control lists are not read.** The path check reads owners and mode
+  bits only, for sockets and for the config file alike. An access control list
+  that lets another user change a directory without a group or other write bit is
+  not seen; macOS ACLs are such a case. That user can then move or replace the
+  config or a socket there. Keep the config and the sockets under directories
+  that carry no such grant. A wake queues a user turn through a socket that the
+  mode-bit check cannot vouch for under such a grant; a peer that answers on a
+  trusted path could also answer `handed` falsely (the text it would receive
+  carries identifiers only). Background:
+  [#157](https://github.com/mikomiel/agent-chat/issues/157).
 - **Sandboxing.** Whether a hook command and the detached receiver may use the
   state directory's socket, the control socket and the network under every
   sandbox profile is not confirmed. A profile that blocks them leaves chat off.

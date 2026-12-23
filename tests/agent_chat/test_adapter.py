@@ -574,7 +574,7 @@ def test_instance_client_forwards_the_deadline(monkeypatch):
     seen: list[float | None] = []
 
     class Client:
-        def __init__(self, _origin, _token, *, deadline=None):
+        def __init__(self, _origin, _token, *, deadline=None, **_options):
             seen.append(deadline)
 
         def request(self, *_args, **_kwargs):
