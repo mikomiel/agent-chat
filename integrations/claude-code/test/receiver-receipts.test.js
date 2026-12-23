@@ -178,7 +178,7 @@ async function rig({ config = {}, rows = [], tweak = () => {} } = {}) {
   worker.server.rows = rows
   tweak(worker.server)
   const receiver = createReceiver({ ...baseConfig, ...config }, { sessionId: "session-1", ownerPid: 4242 }, {
-    startProcess: worker.startProcess, now: clock.now, random: () => 0.5,
+    startProcess: worker.startProcess, now: clock.now, since: clock.now, random: () => 0.5,
     setTimeoutImpl: clock.setTimeoutImpl, clearTimeoutImpl: clock.clearTimeoutImpl,
     setIntervalImpl: clock.setIntervalImpl, clearIntervalImpl: clock.clearIntervalImpl,
     alive: () => true, startTime: () => null, release: () => {}, exit: () => {},
