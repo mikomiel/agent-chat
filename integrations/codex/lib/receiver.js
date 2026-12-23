@@ -11,7 +11,7 @@
 // message never grants authority.
 //
 // Sender receipts are a second, passive output (integrations/README.md, "Sender receipts"). A pass runs in the
-// background after a prompt or tool event was answered, so it never delays a hook, and only a worker whose join reply names
+// background after a prompt or tool event was answered, or on a timer while a notice waits, so it never delays a hook, and only a worker whose join reply names
 // `receipts-cancel` is asked at all. It is not counted in `inflight` and never runs between a claim and its settle. It gives
 // way, client-side, to every other request: a counted sequence that queues behind a receipts read ends it with the worker's cancel signal
 // (`exclusive`), and a pass that finds a counted sequence queued sends nothing (`receiptsAsk`). Its notice is shown only in
@@ -142,6 +142,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let staged = null // { ids, text, at }: a notice waiting for a prompt or tool event that has nothing else to carry; `at` is when its request was sent, on the wall clock
   let handing = false // a notice is out on a hook's connection, not yet confirmed
   let receiptsBusy = false // a pass is queued or running
+  let markAfter = false // a notice was confirmed during that pass: its mark follows the pass
   let receiptsReading = false // a receipts request is out on the worker: a counted sequence that queues ends it
   let receiptsEnded = false // a counted sequence has queued behind that request: it goes first after it, and one that queues later does not
   let firstAttempt
@@ -840,7 +841,8 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     return true
   }
 
-  // Stage a notice for the next event, from the feed, while a turn runs. An answer for a turn that is over is dropped.
+  // Stage a notice for the next event, from the feed, while a turn runs. An answer for a turn that is over is dropped. An
+  // answer replaces a notice that still waits, and stages nothing while a hook writes one.
   async function pollReceipts() {
     // The notice is as old as the request that asked for it: its age is counted from here, before the request is written, and
     // on the wall clock, because a suspend stops the monotonic clock, not the time that passes. An answer read late, after a
@@ -849,7 +851,8 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     const answer = await receiptsAsk("receipts", undefined, true)
     // The flag of this answer is the latest known, whether or not the turn it was asked for is still running.
     receiptState = receipts.muteSeen(receiptState, answer)
-    if (chatState() !== "busy") return
+    if (!receipts.answered(answer) || handing || chatState() !== "busy") return
+    releaseReceipts()
     const rows = receipts.offer(receiptState, answer)
     const notice = rows.length ? renderReceiptNotice(rows, MAX_OUTPUT_BYTES) : null
     if (notice === null) return // nothing to show, or not whole within the budget: held, and still pending server-side
@@ -869,40 +872,50 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // that gives way, or finds the turn over, sends nothing and records nothing. Until then `receiptsBusy` is what keeps a second
   // pass from queuing behind the first.
   function receiptsPass({ force = false } = {}) {
-    if (receiptsBusy || !live || !joined || closed || failure || !cancelsReceipts(joined)) return
+    if (receiptsBusy) { markAfter ||= force; return }
+    if (!live || !joined || closed || failure || !cancelsReceipts(joined)) return
     if (!force && !receipts.due(receiptState, now())) return
     const marks = receipts.toMark(receiptState).length > 0
-    const poll = !force && !staged && !handing && chatState() === "busy"
+    const poll = !force && !handing && chatState() === "busy"
     if (!marks && !poll) return
     receiptsBusy = true
     lane(async () => {
       if (!live || !joined) return
       if (await markReceipts(!force)) return
-      if (poll && live && joined && chatState() === "busy") await pollReceipts()
+      if (poll && live && joined && !handing && chatState() === "busy") await pollReceipts()
     }).catch(error => {
       // The worker module gives every transport failure a code; an error without one is a fault of this pass.
       if (error?.receipts === true && typeof error.code === "string" && error.code !== "CHAT_REQUEST_INVALID") handleFailure(error)
-    }).finally(() => { receiptsBusy = false })
+    }).finally(() => {
+      receiptsBusy = false
+      if (!markAfter) return
+      markAfter = false
+      receiptsPass({ force: true })
+    })
   }
+
+  // No hook runs during a long step or tool call, so a timer polls again for a notice that waits: the next event then finds a
+  // recent one. It asks nothing while no notice waits.
+  function refreshReceipts() { if (staged) receiptsPass() }
 
   // The one place a notice reaches the model: the reply of a prompt or tool event that would otherwise carry nothing. It
   // is confirmed by the same write receipt a delivery waits for. Anything else leaves the ids unmarked, so the feed offers
   // them again: a duplicate notice is data; a lost one is not. A hook that is gone, or past its `deadline`, is sent no notice,
   // as a delivery is: it stays staged for the next event. The notice is checked again here and asks the worker nothing: the
-  // latest mute flag any answer carried must be false and the notice at most one cadence old, counted from the request that
-  // asked for it, by the wall clock; an age that is negative or not a number counts as too old. Otherwise the notice is
+  // latest mute flag any answer carried must be false and the notice at most receipts.MAX_AGE_MS old, counted from the request
+  // that asked for it, by the wall clock; an age that is negative or not a number counts as too old. Otherwise the notice is
   // dropped, and the hook is answered as for any other reply with nothing to carry. The read of the mode (modeAllows) goes
   // to the app-server.
   async function receiptsReply(link, deadline, from, message) {
     const send = reply => link.send(message ? { ...reply, message } : reply)
-    const notice = staged
-    if (!notice || !live || !joined || closed || failure || chatState() !== "busy" || link.closed || deadline <= now()) return send({ context: null })
+    if (!staged || !live || !joined || closed || failure || chatState() !== "busy" || link.closed || deadline <= now()) return send({ context: null })
     // The ordering rule of a claim holds for the notice too (modeAllows). A notice it does not allow is dropped unmarked: its
     // rows come back with a later feed. Nothing waits between this check and the write.
     const allowed = await modeAllows(live, link, deadline, { withholdOnly: true })
     if (from !== shown) return send({ context: null }) // a start overtook this hook, as in deliver: the notice stays staged
-    if (allowed === null || staged !== notice || !receipts.showable(receiptState, notice.at, wall())) {
-      if (staged === notice) releaseReceipts()
+    const notice = staged // the newest: a poll may have replaced or dropped it during that read
+    if (allowed === null || !notice || !receipts.showable(receiptState, notice.at, wall())) {
+      releaseReceipts()
       return send({ context: null })
     }
     staged = null
@@ -1139,7 +1152,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
       if (!ownerRunning() && now() - contact > QUIET_MS) void shutdown()
     }, OWNER_CHECK_MS)
     if (!bindingFits(longestBinding())) return Promise.resolve(disable("CHAT_BINDING_TOO_LONG"))
-    if (thread) wakeTimer = setIntervalImpl(() => { void wakePoll() }, WAKE_POLL_MS)
+    wakeTimer = setIntervalImpl(() => { void wakePoll(); refreshReceipts() }, WAKE_POLL_MS)
     return connect().catch(error => disable(describeFailure(error)))
   }
 

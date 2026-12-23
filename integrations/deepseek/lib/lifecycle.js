@@ -33,8 +33,8 @@
 // pulls it at a step boundary and reports the output back:
 //
 //   receiptsNotice()          { id, text } for the next step of the running turn, or null. Taken once. It is null, and the
-//                             notice is dropped, when the latest mute flag is not false, the notice is older than one poll,
-//                             or the turn is no longer running outside Plan Mode.
+//                             notice is dropped, when the latest mute flag is not false, the notice is older than
+//                             receipts.MAX_AGE_MS, or the turn is no longer running outside Plan Mode.
 //   receiptsConfirmed(id)     the native session logged the message with this id.
 //
 // Receipts are asked only of a worker whose join reply names `receipts-cancel`, and they give way: a heartbeat or a delivery
@@ -321,9 +321,10 @@ export function createLifecycle(bus, delivery, config, {
     }
   }
 
-  // Receipts are staged only for a turn that already runs, and one notice at a time. The native state is read with `peek`: a
-  // read that fails holds receipts for this pass and latches nothing.
-  function offerable() { return !pendingReceipts && !stopped && !closed && !disabled && receiptsState() === "busy" }
+  // Receipts are staged only for a turn that already runs, and one notice at a time. A notice that no step has taken yet is
+  // polled again, so a step that comes late still finds a recent one; a taken one (id set) is never touched. The native state
+  // is read with `peek`: a read that fails holds receipts for this pass and latches nothing.
+  function offerable() { return !pendingReceipts?.id && !stopped && !closed && !disabled && receiptsState() === "busy" }
 
   // `reading` is true from the write until the answer, so a heartbeat or a poll that falls due meanwhile ends the request.
   async function receiptsRequest(operation, fields) {
@@ -351,7 +352,8 @@ export function createLifecycle(bus, delivery, config, {
     if (live !== record) return
     // The flag of this answer is the latest known, whether or not the turn it was asked for is still running.
     receiptState = receipts.muteSeen(receiptState, answer)
-    if (!offerable()) return
+    if (!receipts.answered(answer) || !offerable()) return
+    dropReceipts() // the answer replaces a notice that still waits
     const rows = receipts.offer(receiptState, answer)
     const notice = rows.length ? renderReceiptNotice(rows, MAX_CONTEXT_BYTES) : null
     if (notice === null) return
@@ -362,7 +364,7 @@ export function createLifecycle(bus, delivery, config, {
   // The native half asks at the pre-step of a running turn. The notice is handed over once, with the id the native
   // message must carry, so only that message's log event confirms it. This is the moment it reaches the model, so it is
   // checked again, and asks the server nothing: the latest mute flag any answer carried must be false and the notice at most
-  // one cadence old, counted from the request that asked for it, and the native state, read again without side effect, must
+  // receipts.MAX_AGE_MS old, counted from the request that asked for it, and the native state, read again without side effect, must
   // be a running turn that is not in Plan Mode. Otherwise the notice is dropped: its ids stay unmarked, so the server keeps
   // them and a later poll offers them again.
   function receiptsNotice() {

@@ -16,6 +16,12 @@
 
 /** The shortest time between two polls of the receipts feed, in milliseconds. */
 export const POLL_MS = 5_000
+/**
+ * The oldest a notice may be at its output, in milliseconds. A staged notice is polled again each cadence, so its replacement
+ * comes at most one cadence, one 2-second timer tick and one request (2 seconds at most, the worker's deadline) after the
+ * request before it: 9 seconds, and two cadences cover that at every boundary between two polls.
+ */
+export const MAX_AGE_MS = 2 * POLL_MS
 /** The most rows one offer carries: the oldest first. */
 export const MAX_OFFER = 10
 /** The most ids one mark carries: the worker takes 1 to 50, and refuses a longer or an empty list as fatal. */
@@ -73,21 +79,28 @@ export function offer(state, answer) {
 }
 
 /**
+ * Whether a worker answer carries a `muted` key, whatever its value. A `receipts` answer that does is a new read of the feed:
+ * a package that holds a notice not yet taken releases its ids and stages what this answer offers, which is nothing when
+ * the session is muted or no row waits. Any other answer, such as a refusal, leaves that notice as it is, with its age.
+ */
+export const answered = answer => answer !== null && typeof answer === "object" && "muted" in answer
+
+/**
  * The state after a worker answer. An answer that carries a `muted` key replaces the latest mute flag, whatever its
  * value: a `receipts` answer does, with rows or without, and so does a `status` answer a package maps to one. Every
  * other answer, or a value that is no object, changes nothing. It reads and never throws, so a package may call it on
  * any answer, between a claim and its settle too.
  */
-export const muteSeen = (state, answer) => (answer !== null && typeof answer === "object" && "muted" in answer ? { ...state, muted: answer.muted } : state)
+export const muteSeen = (state, answer) => (answered(answer) ? { ...state, muted: answer.muted } : state)
 
 /**
  * Whether a notice staged at `stagedAt` may be output at `now` (both on the caller's clock). The latest flag any answer
- * carried must be `false`: a muted, a missing and a non-boolean flag are all a no. The notice may be at most POLL_MS old:
- * past that the flag is older than a poll, and a mute may have landed since. A clock that cannot be read, or that went
- * back, is a no. This asks the server nothing, so a mute that lands after the last answer and less than POLL_MS before
+ * carried must be `false`: a muted, a missing and a non-boolean flag are all a no. The notice may be at most MAX_AGE_MS
+ * old: past that no refresh has come in time, and a mute may have landed since. A clock that cannot be read, or that went
+ * back, is a no. This asks the server nothing, so a mute that lands after the last answer and before
  * the output is the one it cannot see.
  */
-export const showable = (state, stagedAt, now) => state.muted === false && now - stagedAt >= 0 && now - stagedAt <= POLL_MS
+export const showable = (state, stagedAt, now) => state.muted === false && now - stagedAt >= 0 && now - stagedAt <= MAX_AGE_MS
 
 /** The state after the native output of these ids was issued but not yet confirmed: they are not offered again. */
 export const issued = (state, ids) => advance(state, ids, "inflight")

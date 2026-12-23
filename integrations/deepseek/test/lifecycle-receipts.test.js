@@ -5,7 +5,7 @@ import { createDelivery } from "../lib/delivery.js"
 import { createLifecycle } from "../lib/lifecycle.js"
 import { MAX_CONTEXT_BYTES } from "../lib/channel.js"
 import { renderReceiptNotice } from "../lib/notice.js"
-import { POLL_MS } from "../lib/receipts.js"
+import { MAX_AGE_MS, POLL_MS } from "../lib/receipts.js"
 
 // Sender receipts in the harness-neutral DeepSeek lifecycle (#130). The shared state machine and notice have their own
 // suites, and the extension's pre-step and event wiring is in plugin-receipts.test.js. These tests hold what the
@@ -265,10 +265,10 @@ test("at most one poll every five seconds, however often the lifecycle ticks", a
   assert.equal(s.count("receipts"), 3)
 })
 
-test("one notice at a time: while one is staged or waiting to be logged, no second poll is made", async () => {
+test("one notice at a time: a staged one is polled again each cadence, and no poll is made while one waits to be logged", async () => {
   const s = await session({ rows: [row(1)] })
   await s.tick(0)
-  for (let index = 0; index < 4; index += 1) await s.tick(1.25) // one cadence in all: a notice is taken at most one cadence after it was staged
+  for (let index = 0; index < 4; index += 1) await s.tick(1) // under one cadence in all
   assert.equal(s.count("receipts"), 1)
   const taken = s.take()
   for (let index = 0; index < 3; index += 1) await s.tick()
@@ -595,9 +595,9 @@ test("the binding does not depend on receipts: same bytes before, while a notice
 // Review of #130: a notice is checked again when it is output, a pass sends one request, and the pass reads the native state
 // without side effect.
 
-test("a notice taken at most one cadence after the poll that staged it is output; an older one is dropped and offered again", async () => {
+test("a notice taken at most two cadences after the poll that staged it is output; an older one is dropped and offered again", async () => {
   const feed = [row(1)]
-  for (const [age, output] of [[POLL_MS - 1, true], [POLL_MS, true], [POLL_MS + 1, false], [60_000, false]]) {
+  for (const [age, output] of [[POLL_MS + 1, true], [MAX_AGE_MS, true], [MAX_AGE_MS + 1, false], [60_000, false]]) {
     const s = await session({ rows: feed })
     await s.tick(0)
     s.clock.t += age
@@ -618,6 +618,92 @@ test("a notice taken at most one cadence after the poll that staged it is output
   }
 })
 
+// Issue #339: a staged notice is polled again at the cadence while it waits, so steps far apart still show it. The lifecycle's
+// own timer ticks every 2 seconds.
+for (const seconds of [9, 60]) {
+  test(`steps ${seconds} s apart: the next step shows the receipt, once`, async () => {
+    const s = await session({ rows: [row(1)] })
+    const between = async () => { for (let left = seconds; left > 0; left -= 2) await s.tick(Math.min(2, left)) }
+    assert.equal(s.take(), null)
+    await s.tick(0)
+    await between()
+    const taken = s.take()
+    assert.ok(taken?.text.includes(row(1).message_id), "shown at the next step")
+    s.lifecycle.receiptsConfirmed(taken.id)
+    for (let step = 0; step < 3; step += 1) {
+      await between()
+      assert.equal(s.take(), null, "and at no later one")
+    }
+    assert.deepEqual(s.marks(), [{ receipts: [row(1).id] }])
+  })
+}
+
+test("a refresh replaces the staged notice: a mute or an empty feed drops it, a refused answer leaves it with its age", async () => {
+  for (const [name, change] of [["muted", s => { s.server.muted = true }], ["empty", s => { s.server.rows = [] }]]) {
+    const s = await session({ rows: [row(1)] })
+    await s.tick(0)
+    change(s)
+    await s.tick()
+    assert.equal(s.take(), null, `${name}: dropped`)
+    s.server.muted = false
+    s.server.rows = [row(1), row(2)]
+    await s.tick()
+    s.server.receiptsReply = { refused: "SERVICE_UNAVAILABLE" }
+    await s.tick()
+    assert.equal(s.count("receipts"), 4)
+    const taken = s.take()
+    assert.ok(taken.text.includes(row(1).message_id) && taken.text.includes(row(2).message_id), "the rows are offered again, and the refusal kept them")
+  }
+  const s = await session({ rows: [row(1)] })
+  await s.tick(0)
+  s.server.receiptsReply = { refused: "SERVICE_UNAVAILABLE" }
+  await s.tick()
+  await s.tick()
+  s.clock.t += 1
+  assert.equal(s.take(), null, "two refused refreshes: older than two cadences")
+})
+
+test("a refresh in flight gives way to a heartbeat and a delivery poll, and the notice it would replace stays", async () => {
+  const s = await session({ rows: [row(1)] })
+  await s.tick(0)
+  for (const due of [() => s.lifecycle.heartbeat(), () => s.lifecycle.poll()]) {
+    s.server.gates.receipts = new Promise(() => {})
+    s.clock.t += POLL_MS
+    void s.lifecycle.poll()
+    await flush()
+    const from = s.log.length
+    await due()
+    await flush()
+    assert.equal(s.cancels.at(-1)?.held, "receipts")
+    assert.ok(["heartbeat", "pending"].includes(s.log[from]?.op), "what fell due goes next")
+  }
+  assert.ok(s.take(), "the staged notice is still there, two cadences old")
+})
+
+test("a refresh answered after a step took the notice changes nothing: shown once, marked once", async () => {
+  for (const confirmFirst of [true, false]) {
+    const s = await session({ rows: [row(1)] })
+    await s.tick(0)
+    let open
+    s.server.gates.receipts = new Promise(resolve => { open = resolve })
+    s.clock.t += POLL_MS
+    void s.lifecycle.poll()
+    await flush()
+    assert.equal(s.count("receipts"), 2, "the refresh is in flight")
+    const taken = s.take()
+    if (confirmFirst) s.lifecycle.receiptsConfirmed(taken.id)
+    delete s.server.gates.receipts
+    open()
+    await flush()
+    assert.equal(s.take(), null, "nothing is staged beside the taken notice")
+    s.lifecycle.receiptsConfirmed(taken.id)
+    await s.tick()
+    await s.tick()
+    assert.equal(s.take(), null)
+    assert.deepEqual(s.marks(), [{ receipts: [row(1).id] }])
+  }
+})
+
 // Review 6065344121 (P2): the age of a staged notice is counted from the request that asked for it, not from the read of its answer.
 // A worker that wrote `muted: false` just before the host suspended, read after the resume, would otherwise give the notice an age
 // counted from the resume, and a mute set during the suspend would go unseen. Here the worker answers, the clock jumps, and the
@@ -634,7 +720,7 @@ test("a notice is as old as the request that asked for it: an answer read after 
   s.clock.t += 60_000 // ... and the host suspended before the lifecycle read it
   await tick
   const requests = s.log.length
-  assert.equal(s.take(), null, "the notice is older than one cadence, counted from its request: dropped")
+  assert.equal(s.take(), null, "the notice is older than two cadences, counted from its request: dropped")
   assert.equal(s.log.length, requests, "and the output asked the server nothing")
   assert.equal(s.count("receipts_delivered"), 0, "a dropped notice is not marked")
   // Its id was released, so the next poll offers the same row; it is then output, confirmed and marked.

@@ -504,12 +504,20 @@ The rules below bind every package that shows receipts.
   write of a request, so a pass that sends nothing does not delay the next one. A notice holds at most 10 rows, oldest
   first, shown whole or not at all. A package tracks at most 200 ids, offers nothing while 200 wait for output or a
   mark, and, once an id's output was confirmed, never shows it again; above 200 it forgets the oldest marked ids.
+- **A staged notice is refreshed while it waits.** While the turn runs and no boundary has taken the notice, the package
+  polls again at the same cadence, so a boundary after a long model step or tool call still finds a recent notice. The
+  answer replaces the notice: its ids are released, and the rows of the answer are staged. A muted or an empty answer
+  drops it. A refused or cancelled refresh leaves it, with its age. A refresh gives way like any receipts request, and it
+  never touches a notice that a boundary has taken. `deepseek` refreshes in its drive loop. `claude-code` and `codex`
+  have no hook during a long tool call, so a 2-second timer of the receiver starts the pass, only while a notice waits.
+  The age limit is two cadences because a replacement can arrive 9 seconds after the request before it: one cadence, one
+  2-second timer tick and the worker's 2-second deadline for the request.
 - **A staged notice is checked again when it is output.** `deepseek`, `claude-code` and `codex` stage a notice and output it
   at a later boundary, and the session may be muted by then. At the boundary the package asks the server nothing and
   uses the latest `muted` flag that a worker answer carried: a `receipts` answer, with rows or without, and the `status`
   answer of a claim. A `status` answer without a boolean `muted` makes the flag unknown. A heartbeat answer carries none. It drops the notice unless that flag is `false` and the request that
-  staged the notice was sent at most 5 seconds before, so an answer read late, after a suspend, is never fresher than
-  its request. The four packages count those seconds on the wall clock, so a
+  staged the notice was sent at most 10 seconds before (`MAX_AGE_MS`, two cadences), so an answer read late,
+  after a suspend, is never fresher than its request. The four packages count those seconds on the wall clock, so a
   suspend ages a notice, and an age that is negative or not a number drops it. `deepseek` also drops it unless its
   native state, read again without side effect, is a running turn outside Plan Mode. `codex`, with `appServer` and a
   bound thread, also drops it unless a read of the thread's collaboration mode, taken by that hook after its event
@@ -547,7 +555,8 @@ The rules below bind every package that shows receipts.
 
 `pi` and `deepseek` run receipts in a pass of their drive loop: after the delivery poll, at most every 5 seconds, the pass
 sends one request, the mark that waits or, when none waits, the poll. It is sent only when no heartbeat and no delivery
-poll is due, and it stays due until then. `claude-code` and `codex` do the same in the pass that follows a hook's reply.
+poll is due, and it stays due until then. `claude-code` and `codex` do the same in the pass that follows a hook's reply
+and, while a notice waits, in the pass that their timer starts.
 A mark that keeps failing therefore holds the poll, and once it lands the poll waits for the next cadence. A notice
 that is staged or out, and not confirmed when the turn ends, is released and its rows are offered again. `pi` and
 `deepseek` release it at `agent_settled`, `claude-code` at `Stop`, and `codex` at `Stop` and at `Interrupt`. `deepseek`,
@@ -567,7 +576,9 @@ a rejoin, has the sentence again, unless its notice needs the room.
 
 Limits that remain:
 
-- No live run has shown a receipt reach a model. The [compatibility table](#compatibility) records no run of receipts: the
+- No run with a real model has shown a receipt. The `deepseek` package 0.12.0 ran in the agent loop of DSH `0.3.0-rc.4` with
+  a stub model and showed and confirmed a receipt after a 3.5-second step; the refresh of a staged notice is newer than
+  that run and has not run there. The [compatibility table](#compatibility) records no other run of receipts: the
   live runs it lists did not exercise them, and its `NOT RUN` rows stay `NOT RUN`. A live run on Pi 1.7.0 showed that the
   first `pi` confirmation, a `message_start` with the message's own `details` object, never came: Pi emits no extension
   event for a `triggerTurn: false` message, so `pi` showed the same receipts again in each later turn and never marked
@@ -639,18 +650,19 @@ Limits that remain:
   mode, the one the next turn takes; no request reads the mode of the turn that runs, so a switch during a turn holds
   output from the next read on. Without `appServer`, or while the thread is unbound, `codex` follows the hook's
   `permission_mode` hint, as `claude-code` does, and a stale hint can let one notice into a turn in Plan Mode.
-- The output-time check cannot see a mute that lands after the last answer that carried the flag and less than 5 seconds
+- The output-time check cannot see a mute that lands after the last answer that carried the flag and at most 10 seconds
   before the output. The notice is then shown and its ids are marked, and the next poll sees the mute. A notice is data,
   not an instruction, so the cost is one notice shown to a session that was just muted.
 - `pi` hands its notice to Pi in the pass that got the answer, but Pi holds a `triggerTurn: false` message while a run is
   active and appends it at the end of the running turn, after the assistant message and every tool result, or when the
   run ends if that comes first (the Pi 1.5.0, 1.5.2 and 1.7.0 source). The mute window on `pi` therefore extends to the end of
   that turn, tool calls that have not started included, and the package cannot withdraw the message.
-- A notice is output only at a boundary within 5 seconds of the request that staged it: a second prompt or tool event in
-  `claude-code` and `codex`, a pre-step in `deepseek`. A staged notice holds the next poll until a boundary shows it or
-  drops it, so a session whose boundaries are always more than 5 seconds apart drops each notice, and its receipts
-  arrive late or not at all. A late notice deletes no row: the feed offers a receipt while its message is retained and
-  the session can still read its room.
+- A notice is output only at a boundary within 10 seconds of the request that staged it: a second prompt or tool event in
+  `claude-code` and `codex`, a pre-step in `deepseek`. When refreshes are refused or cancelled for that long, the next
+  boundary drops the notice and a later one shows its rows. A dropped notice deletes no row: the feed offers a receipt
+  while its message is retained and the session can still read its room.
+- `claude-code` gets no hook event when the user interrupts a turn, so a notice that waits then is refreshed until the next
+  hook event, or until the feed offers no row.
 
 ## Connection key
 

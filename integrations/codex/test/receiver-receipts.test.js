@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream"
 import { createReceiver } from "../lib/receiver.js"
 import { MAX_OUTPUT_BYTES, WAKE_PREFIX } from "../lib/channel.js"
 import { DELIVERY_OFF_NOTICE, renderReceiptNotice } from "../lib/notice.js"
-import { POLL_MS } from "../lib/receipts.js"
+import { MAX_AGE_MS, POLL_MS } from "../lib/receipts.js"
 import { startWorker } from "../lib/worker.js"
 
 // Sender receipts in the Codex receiver (#130). The shared state machine and notice have their own suites (notice.test.js,
@@ -633,20 +633,20 @@ test("no poll is made while a notice is out and unconfirmed, and polling resumes
   assert.equal(r.count("receipts"), 2, "and polling resumes")
 })
 
-test("no poll is made while a notice waits, so a waiting notice is never overwritten and no row is lost", async () => {
+test("a poll while a notice waits replaces it with what the feed offers now: no row is lost and none is shown twice", async () => {
   const r = await staged({ rows: [rcpt(1)] })
-  await r.clock.advance(POLL_MS)
   r.server.rows = [rcpt(1), rcpt(2)]
+  await r.clock.advance(POLL_MS)
   r.server.pending = [uid(1)]
-  const delivery = await r.op(turn()) // a delivery: the notice waits, and a poll is due
+  const delivery = await r.op(turn()) // a delivery: the notice waits
   assert.ok(isDeliveryText(delivery.sent[0].context))
-  assert.equal(r.count("receipts"), 1, "nothing was asked: a notice is waiting")
+  assert.equal(r.count("receipts"), 2, "asked again: a notice is waiting")
   const shown = (await r.op(turn())).sent[0].context
-  assert.ok(shown.includes(rcpt(1).message_id), "the waiting notice is the one that was shown")
-  assert.deepEqual(r.marks(), [{ receipts: [rcpt(1).id] }])
+  assert.ok(shown.includes(rcpt(1).message_id) && shown.includes(rcpt(2).message_id), "the waiting row and the new one, together")
+  assert.deepEqual(r.marks(), [{ receipts: ids([rcpt(1), rcpt(2)]) }])
+  await r.clock.advance(POLL_MS)
   await r.op(turn())
-  const next = (await r.op(turn())).sent[0].context
-  assert.ok(next.includes(rcpt(2).message_id) && !next.includes(rcpt(1).message_id), "and the new row follows alone")
+  assert.deepEqual((await r.op(turn())).sent, [{ context: null }], "and neither again")
 })
 
 test("a staged notice is not handed while chat is down, and is shown and marked through the new instance after the rejoin", async () => {
@@ -666,8 +666,34 @@ test("a staged notice is not handed while chat is down, and is shown and marked 
   // that carried the binding asks the new instance, and the next event shows what it answered.
   const shown = (await r.op(turn())).sent[0]
   assert.ok(isNoticeText(shown.context), "and the notice follows")
-  assert.deepEqual(r.worker.ops("receipts").map(entry => entry.boot), [1, 2], "read again through the new instance")
+  const reads = r.worker.ops("receipts").map(entry => entry.boot)
+  assert.equal(reads.indexOf(2), reads.length - 1, "read again, once, through the new instance")
   assert.deepEqual(r.worker.ops("receipts_delivered").map(entry => [entry.boot, entry.receipts]), [[2, [rcpt(1).id]]])
+})
+
+// Issue #339: the refresh answers while the hook waits for its mode read, and the hook shows the notice that replaced the first.
+test("a notice refreshed during a hook's mode read is shown by that hook, and one that a mute dropped then is not", async () => {
+  for (const muted of [false, true]) {
+    let release = null
+    let hold = false
+    const thread = threadDouble({ mode: () => (hold ? new Promise(resolve => { release = () => resolve({ plan: false }) }) : { plan: false }) })
+    const r = await staged({ rows: [rcpt(1)], thread })
+    await r.clock.advance(POLL_MS - 1000)
+    hold = true
+    const hook = hookDouble({ events: r.events })
+    const turning = r.receiver.handle(turn({ patience_ms: 6000 }), hook)
+    await settle()
+    r.server.rows = [rcpt(1), rcpt(2)]
+    r.server.muted = muted
+    await r.clock.advance(2000)
+    assert.equal(r.count("receipts"), 2, "refreshed during the read")
+    release()
+    await turning
+    await settle()
+    if (muted) assert.deepEqual(hook.sent, [{ context: null }])
+    else assert.ok(hook.sent[0].context.includes(rcpt(2).message_id), "the newest notice")
+    assert.deepEqual(r.marks(), muted ? [] : [{ receipts: ids([rcpt(1), rcpt(2)]) }])
+  }
 })
 
 // Issue #156: both hooks wait for their mode read, the old one's comes first, and the resume has made its context the ending one.
@@ -1058,16 +1084,21 @@ test("a notice is dropped at output when a later status answer carries no muted 
   assert.deepEqual(r.marks(), [{ receipts: [feed[0].id] }])
 })
 
-test("a notice is shown only by an event at most one cadence after the poll that staged it; an older one is dropped and offered again", async () => {
+test("a notice whose refreshes are refused is shown only at most two cadences after the poll that staged it; an older one is dropped and offered again", async () => {
   const feed = [rcpt(1)]
+  const refuse = r => { r.server.receipts = { refused: "SERVICE_UNAVAILABLE" } }
   const inside = await staged({ rows: feed })
-  await inside.clock.advance(POLL_MS)
+  refuse(inside)
+  await inside.clock.advance(MAX_AGE_MS)
   const shown = (await inside.op(turn())).sent
   assert.equal(shown.length, 1)
-  assert.ok(isNoticeText(shown[0].context), "at exactly one cadence it is still shown")
+  assert.ok(isNoticeText(shown[0].context), "at exactly two cadences it is still shown")
 
   const late = await staged({ rows: feed })
-  await late.clock.advance(POLL_MS + 1)
+  refuse(late)
+  await late.clock.advance(MAX_AGE_MS + 1)
+  late.server.receipts = null
+  const asked = late.count("receipts")
   const hook = hookDouble({ events: late.events })
   const send = hook.send
   hook.send = value => { late.events.push("reply"); return send(value) }
@@ -1075,27 +1106,88 @@ test("a notice is shown only by an event at most one cadence after the poll that
   assert.deepEqual((await late.op(turn(), hook)).sent, [{ context: null }], "one millisecond more and it is dropped, and the hook is still answered")
   assert.deepEqual(late.events, ["pending", "reply", "receipts"], "the drop asks the server nothing before the reply; the pass that follows it asks for the row again")
   assert.equal(late.count("receipts_delivered"), 0, "nothing was shown, so nothing is marked")
-  assert.equal(late.count("receipts"), 2, "the pass after it asks again: the row was never marked")
+  assert.equal(late.count("receipts"), asked + 1, "the pass after it asks again: the row was never marked")
   const again = (await late.op(turn())).sent[0]
   assert.ok(isNoticeText(again.context) && again.context.includes(feed[0].message_id), "and the same row is shown by the next event")
   assert.deepEqual(late.marks(), [{ receipts: [feed[0].id] }])
 })
 
-test("events more than one cadence apart show no notice, and an event inside one cadence of the poll does", async () => {
-  const slow = await ready({ rows: [rcpt(1)] })
-  const hooks = []
-  for (let index = 0; index < 5; index += 1) {
-    hooks.push(await slow.op(turn()))
-    await slow.clock.advance(6_000)
-  }
-  assert.ok(hooks.every(hook => hook.sent.length === 1 && hook.sent[0].context === null), "every notice was out of date at the next event")
-  assert.equal(slow.count("receipts_delivered"), 0)
-  assert.equal(slow.count("receipts"), 5, "and each event's pass asked again")
+// Issue #339: no hook runs during a long tool call, so the receiver's own 2-second timer polls again for a notice that waits.
+for (const seconds of [9, 60]) {
+  test(`events ${seconds} s apart: the next event shows the receipt, once, and nothing is asked while no notice waits`, async () => {
+    const r = await staged({ rows: [rcpt(1)] })
+    await r.clock.advance(seconds * 1000)
+    const shown = (await r.op(turn())).sent
+    assert.ok(isNoticeText(shown[0].context) && shown[0].context.includes(rcpt(1).message_id), "shown at the next event")
+    const asked = r.count("receipts")
+    await r.clock.advance(seconds * 1000)
+    assert.equal(r.count("receipts"), asked, "no notice waits: the timer asks nothing")
+    for (let index = 0; index < 3; index += 1) {
+      assert.deepEqual((await r.op(turn())).sent, [{ context: null }], "and at no later event")
+      await r.clock.advance(seconds * 1000)
+    }
+    assert.deepEqual(r.marks(), [{ receipts: [rcpt(1).id] }])
+  })
+}
 
-  const quick = await ready({ rows: [rcpt(1)] })
-  await quick.op(turn())
-  await quick.clock.advance(4_000)
-  assert.ok(isNoticeText((await quick.op(turn())).sent[0].context), "an event 4 s after the poll shows it")
+test("a refresh that finds the session muted, or no row, drops the staged notice; the rows are shown once a later poll offers them", async () => {
+  for (const [name, change] of [["muted", r => { r.server.muted = true }], ["empty", r => { r.server.rows = [] }]]) {
+    const r = await staged({ rows: [rcpt(1)] })
+    change(r)
+    await r.clock.advance(POLL_MS)
+    assert.equal(r.count("receipts"), 2, `${name}: polled again`)
+    assert.deepEqual((await r.op(turn())).sent, [{ context: null }], `${name}: dropped`)
+    r.server.muted = false
+    r.server.rows = [rcpt(1)]
+    await r.clock.advance(POLL_MS)
+    await r.op(turn())
+    assert.ok(isNoticeText((await r.op(turn())).sent[0].context), `${name}: offered again`)
+  }
+})
+
+test("a refresh in flight gives way to a heartbeat and to a hook's delivery, and the notice it would replace stays", async () => {
+  const r = await staged({ rows: [rcpt(1)] })
+  r.server.gates.receipts = new Promise(() => {})
+  await r.clock.advance(POLL_MS)
+  assert.equal(r.count("receipts"), 2, "a refresh is in flight, and nothing answers it")
+  r.events.length = 0
+  await r.clock.advance(HEARTBEAT_MS - r.elapsed())
+  assert.deepEqual(r.events, ["heartbeat:busy"], "the heartbeat is not held by it")
+  assert.deepEqual(r.worker.cancels, [{ boot: 1, held: "receipts" }])
+
+  delete r.server.gates.receipts
+  await r.clock.advance(4_000) // the next refresh is answered
+  r.server.gates.receipts = new Promise(() => {})
+  await r.clock.advance(POLL_MS) // and the one after it is held
+  r.server.pending = [uid(1)]
+  assert.ok(isDeliveryText((await r.op(turn())).sent[0].context), "the hook claims and delivers")
+  assert.equal(r.worker.cancels.length, 2, "it ended the refresh")
+  assert.ok(isNoticeText((await r.op(turn())).sent[0].context), "and the next event shows the notice that stayed")
+})
+
+test("a refresh answered while a hook writes the notice, or after its receipt, changes nothing: shown once, marked once", async () => {
+  for (const answerFirst of [true, false]) {
+    const r = await staged({ rows: [rcpt(1)] })
+    let openFeed, written
+    r.server.gates.receipts = new Promise(resolve => { openFeed = resolve })
+    await r.clock.advance(POLL_MS)
+    assert.equal(r.count("receipts"), 2, "the refresh is in flight")
+    const hook = hookDouble({ events: r.events })
+    hook.next = () => new Promise(resolve => { written = () => resolve({ op: "done", outcome: "written" }) })
+    const turning = r.receiver.handle(turn({ patience_ms: 2000 }), hook) // too little time to claim, so it does not end the refresh
+    await settle()
+    assert.ok(isNoticeText(hook.sent[0]?.context), "the hook is writing the notice")
+    assert.equal(r.worker.cancels.length, 0)
+    delete r.server.gates.receipts
+    for (const step of answerFirst ? [openFeed, written] : [written, openFeed]) { step(); await settle() }
+    await turning
+    await settle()
+    assert.deepEqual(r.marks(), [{ receipts: [rcpt(1).id] }], "marked with no wait for a later event")
+    for (let index = 0; index < 2; index += 1) {
+      assert.deepEqual((await r.op(turn())).sent, [{ context: null }])
+      await r.clock.advance(POLL_MS)
+    }
+  }
 })
 
 test("a pass with a mark waiting sends no feed request: the mark takes it, and the feed waits for the next cadence", async () => {
@@ -1203,11 +1295,12 @@ test("a staged notice is dropped when the wall clock stepped back or reads no nu
   }
 })
 
-test("a staged notice is aged on the wall clock alone: 6 s of monotonic time with a steady wall clock still shows it", async () => {
+test("a staged notice is aged on the wall clock alone: 11 s of monotonic time with a steady wall clock still shows it", async () => {
   const feed = [rcpt(1)]
   const r = await staged({ rows: feed })
-  await r.clock.advance(POLL_MS + 1000)
-  r.wallJump(-(POLL_MS + 1000)) // the wall clock did not move over those 6 s
+  r.server.receipts = { refused: "SERVICE_UNAVAILABLE" } // no refresh replaces it
+  await r.clock.advance(MAX_AGE_MS + 1000)
+  r.wallJump(-(MAX_AGE_MS + 1000)) // the wall clock did not move over those 11 s
   const shown = (await r.op(turn())).sent[0]
   assert.ok(isNoticeText(shown.context) && shown.context.includes(feed[0].message_id), "the notice is shown")
   assert.deepEqual(r.marks(), [{ receipts: [feed[0].id] }])

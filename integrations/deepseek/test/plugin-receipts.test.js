@@ -8,7 +8,7 @@ import { createLifecycle } from "../lib/lifecycle.js"
 import { createDelivery } from "../lib/delivery.js"
 import { MAX_CONTEXT_BYTES } from "../lib/channel.js"
 import { renderReceiptNotice } from "../lib/notice.js"
-import { POLL_MS } from "../lib/receipts.js"
+import { MAX_AGE_MS, POLL_MS } from "../lib/receipts.js"
 
 // Sender receipts in the DeepSeek Harness plugin (#130): the `agent/pre-step` append and the `session/event` confirmation.
 // The lifecycle's own rules are in lifecycle-receipts.test.js. Part one drives the plugin with a scripted lifecycle, so it
@@ -487,7 +487,7 @@ test("end to end: the binding the pre-step appends is the same with receipts pen
 test("end to end: a notice that went stale or met Plan Mode before its step is not appended, and the row is offered again", async () => {
   const feed = [row(1)]
   for (const [name, spoil] of [
-    ["stale", s => { s.clock.t += POLL_MS + 1 }],
+    ["stale", s => { s.clock.t += MAX_AGE_MS + 1 }],
     ["Plan Mode", s => { s.native.state = "plan" }],
   ]) {
     const s = await integrated({ rows: feed })

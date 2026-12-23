@@ -256,9 +256,12 @@ fits on `cli` fits on every route.
   receipt. It asks only while a turn runs, that is while the agent's status is
   `running`: an idle agent whose Web prompt is parked behind a maintenance task
   is busy for a delivery, which starts no turn, but is asked for no receipts.
-  It stages rows only when the worker's answer says the session is not muted. At that step the notice is
+  It stages rows only when the worker's answer says the session is not muted.
+  While the notice waits for a step, the plugin polls again at the same cadence,
+  and the answer replaces the notice, or drops it when the session is muted or no
+  row waits. At that step the notice is
   checked again, with no request: the latest mute flag any worker answer
-  carried must be `false`, the notice must be at most 5 seconds old, and the
+  carried must be `false`, the notice must be at most 10 seconds old, and the
   agent must still run a turn outside Plan Mode, read without side effect;
   otherwise the notice is dropped and its rows are offered again. The pass
   reads the agent the same way, so a state it cannot read holds receipts for
@@ -350,11 +353,14 @@ Limits:
 
 ## Limitations (0.1)
 
-- **Receipts are untested live.** Sender receipts have run only against
-  doubles. The confirmation, a `session/event` `user/message` that carries the
-  appended message's id, follows the DSH `0.2.2-rc.1` and `0.2.2-rc.5` sources;
-  no live DSH run has shown it. Without that event the plugin would show the
-  same receipts again in each later turn and never mark them.
+- **Receipts have run live only with a stub model.** The released 0.12.0 package
+  ran in the agent loop of DSH `0.3.0-rc.4` with a stub model. A step of 3.5
+  seconds showed the receipt and confirmed it, and a step of 9 seconds showed
+  none ([issue #339](https://github.com/mikomiel/agent-chat/issues/339)). The
+  refresh that fixes the 9-second case has run only against doubles. The
+  confirmation is a `session/event` `user/message` that carries the appended
+  message's id. Without that event the plugin would show the same receipts again
+  in each later turn and never mark them.
 - **The Plan Mode notice rule is untested live.** A live run on DSH
   `0.2.2-rc.5` showed the wait that the rule targets: after `/plan off`, a
   question stayed unclaimed for 73.5 and 36.9 seconds in two runs, until a Web
