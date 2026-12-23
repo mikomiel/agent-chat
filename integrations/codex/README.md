@@ -1017,8 +1017,10 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
   arrives after the new process's start can still take a batch or a receipts notice; the
   messages then go to the old context only.
 - **A receiver of an older package keeps its config.** The next start, prompt or
-  tool hook replaces a receiver that runs with another config, after a delivery
-  that still runs. A receiver of an older package does not do that: it keeps its
+  tool hook replaces a receiver that runs with another config. While a delivery
+  still runs, or after an `Interrupt` until the next prompt, it stays, shows such
+  a hook nothing and claims nothing more; a later hook replaces it. Messages wait
+  until then. A receiver of an older package does not do that: it keeps its
   config, and the control socket in it, until it ends. End the session before
   you change `directory` or turn `chatEnabled` off: no hook reaches the running
   receiver after such a change.

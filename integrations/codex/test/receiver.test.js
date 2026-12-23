@@ -884,3 +884,31 @@ test("another setup during a delivery leaves the receiver to settle it, and the 
   assert.deepEqual((await r.op(changed)).sent, [{ retired: true }])
   assert.equal(r.exitCode, 0)
 })
+
+for (const op of ["start", "turn"]) {
+  test(`a ${op} with another setup during a poll gets nothing of the old one, and the poll claims nothing`, async () => {
+    const gate = { release: null }
+    const r = await rig({ handlers: { pending: () => new Promise(resolve => { gate.release = () => resolve({ messages: [uid(1)] }) }) } })
+    await r.begin()
+    const polling = r.op(turn({ owner_pid: 4242 }))
+    await settle()
+    const changed = { ...turn({ owner_pid: 5151, setup_hash: "b".repeat(64) }), op }
+    if (op === "turn") changed.owner_pid = 4242
+    assert.deepEqual((await r.op(changed)).sent, [{ context: null }], "no binding and no message")
+    gate.release()
+    await polling
+    assert.equal(r.worker.ops("claim").length, 0)
+    assert.deepEqual((await r.op({ ...changed, op: "turn" })).sent, [{ retired: true }])
+  })
+}
+
+test("an interrupt outlives a setup change: only a prompt replaces the receiver, and until then it serves nothing", async () => {
+  const r = await rig()
+  await r.begin()
+  await r.op({ op: "interrupt" })
+  const changed = { owner_pid: 4242, setup_hash: "b".repeat(64) }
+  assert.deepEqual((await r.op({ op: "start", wait_ms: 0, ...changed })).sent, [{ context: null }])
+  assert.deepEqual((await r.op(turn({ event: "tool", ...changed }))).sent, [{ context: null }])
+  assert.deepEqual([r.receiver.state(), r.exitCode], ["stopped", undefined])
+  assert.deepEqual((await r.op(turn({ event: "prompt", ...changed }))).sent, [{ retired: true }])
+})

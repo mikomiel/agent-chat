@@ -359,8 +359,9 @@ Limits:
 ## Limitations
 
 - **A config change needs a start or a turn.** The next start, prompt or tool
-  hook replaces a receiver that runs with another config, after a delivery that
-  still runs. A receiver of an older package keeps its config until it ends.
+  hook replaces a receiver that runs with another config. While a delivery still
+  runs, it stays, shows such a hook nothing and claims nothing more; a later hook
+  replaces it. Messages wait until then. A receiver of an older package keeps its config until it ends.
   End the session before you change `directory` or turn `chatEnabled` off: no
   hook reaches the running receiver after such a change.
 - **A resume while the old process still runs.** If the start hook of the new

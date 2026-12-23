@@ -668,7 +668,8 @@ static header of its MCP client ([API, "Connection key"](../docs/api.md#connecti
   config file. Each start and turn hook sends one digest, `setup_hash`, of its effective config and its key digest. When the
   hook is of the watched process, or moves the watch to its own, and the receiver runs with another setup, the receiver ends
   its instance, and the hook starts a new one that joins with the new config and key. A receiver that is delivering stays, and
-  a later hook ends it. The digest covers the host token, so it goes over the private socket only and into no file, log or
+  a later hook ends it. So does a `codex` receiver after an `Interrupt`, until the next prompt. Meanwhile it gives the hooks
+  neither its binding nor a message, and claims nothing more. The digest covers the host token, so it goes over the private socket only and into no file, log or
   message. A hook of an older package sends none, and nothing is compared. While the old process still runs, only the start
   hook of the new one replaces its receiver. If that hook is lost, the old key stays registered until the old process ends or
   the new one has another start.

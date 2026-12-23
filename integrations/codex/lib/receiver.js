@@ -122,6 +122,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let closed = false
   let reported = null // the heartbeat state the server confirmed last; null while one is out or after one it did not confirm
   let delivering = false
+  let outdated = false // the last hook that was compared runs with another setup: nothing new is claimed until a hook ends this receiver
   let inflight = 0
   let contact = now()
   let owner = ownerPid // the Codex process the owner check follows; a resume replaces it
@@ -620,7 +621,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // was live when the sequence started (`record`): a claim can take the whole reservation, and an attempt is never settled
   // through a replacement. `from` is the start generation the hook began under (see announcement).
   function deliver({ link = null, wake = false, from, deadline = Infinity }) {
-    if (!live || !joined || closed || failure || delivering || inflight || !eligible(wake)) return Promise.resolve(false)
+    if (!live || !joined || closed || failure || outdated || delivering || inflight || !eligible(wake)) return Promise.resolve(false)
     if (deadline - now() < CLAIM_MARGIN_MS) return Promise.resolve(false)
     return exclusive(async () => {
       const record = live
@@ -638,7 +639,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
         deliveryOff = refusal === "DELIVERY_DISABLED"
         if (refusal) return false
         const ids = Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : []
-        if (!ids.length || link?.closed || !eligible(wake) || deadline - now() < CLAIM_MARGIN_MS) return false
+        if (!ids.length || link?.closed || outdated || !eligible(wake) || deadline - now() < CLAIM_MARGIN_MS) return false
         const modeSeq = wake ? 0 : await modeAllows(record, link, deadline)
         if (modeSeq === null) return false
         if (wake && (!(await clearToWake(record)) || live !== record)) return false
@@ -677,7 +678,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
         // gone: such a hook claims nothing, and a batch that it had claimed by then is not written.
         const overtaken = () => !wake && from !== shown
         // The margin is checked again after the mode read and the packing, with no await before the claim is sent.
-        if (overtaken() || deadline - now() < CLAIM_MARGIN_MS) return false
+        if (overtaken() || outdated || deadline - now() < CLAIM_MARGIN_MS) return false
         const started = now()
         const startedWall = wake ? wall() : null // the claim on the wall clock too, for the wake's check before its add
         if (wake && waking) waking.claimed = true // a hook no longer waits for this wake: it claims now
@@ -778,7 +779,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // the next poll sends it again, whether or not it reads. Polls never overlap: an overlap would start a newer read each
   // time, and with an app-server slower than the period no read, the tick's included, would ever be current.
   async function wakePoll() {
-    if (waking || !thread || thread.route !== true || !threadBound || !live || !joined || closed || failure || inflight || delivering || now() < wakeAfter) return
+    if (waking || !thread || thread.route !== true || !threadBound || !live || !joined || closed || failure || outdated || inflight || delivering || now() < wakeAfter) return
     let finish
     waking = { queued: false, claimed: false, done: new Promise(resolve => { finish = resolve }) }
     try {
@@ -1086,22 +1087,39 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // life: the server takes no other key digest for the same boot id, and an old key must not stay mapped to a session that
   // another process now runs. So it ends its instance, as at a session end, and answers once the worker has closed: the hook
   // then starts the next receiver. An older hook sends no digest, and nothing is compared. Neither is a turn of a process that
-  // is not the watched one and does not become it (`moves`): its config says nothing about the session now. While a delivery
-  // runs the receiver stays and a later hook ends it: the server settles a claim of an ended instance as uncertain, and never
-  // offers that batch again.
+  // is not the watched one and does not become it (`moves`): its config says nothing about the session now.
   const setup = setupHash(config, connectionKeyHash)
   const setupDiffers = request => (
     ["start", "turn"].includes(request.op) && typeof request.setup_hash === "string" && request.setup_hash !== setup
   )
-  const otherSetup = (request, moves) => setupDiffers(request) && (moves || request.owner_pid === owner) && !delivering
+
+  // The receiver cannot end yet: a delivery runs, and the server settles a claim of an ended instance as uncertain and never
+  // offers that batch again; or an interrupt is latched, which only a prompt may clear and the next receiver would not know.
+  const mustStay = request => delivering || (stopped && request.event !== "prompt")
+
+  // A hook with another setup while the receiver must stay. The state follows the hook, but it gets neither the binding nor a
+  // message of the old setup, and the receiver claims nothing more. A later start or turn hook ends it.
+  function onOtherSetup(request, link) {
+    const start = request.op === "start"
+    if (start) {
+      announced = null
+      shown += 1
+    }
+    setNative(request, start ? "unknown" : "busy", request.event)
+    void report()
+    return link.send({ context: null })
+  }
 
   function handle(first, link) {
     if (late(first)) return link.send({ ok: true })
     contact = now()
     if (closed) return link.send({ disabled: true })
     const moves = movesWatch(first)
-    if (otherSetup(first, moves)) return shutdown(() => link.send({ retired: true }))
+    const compared = ["start", "turn"].includes(first.op) && (moves || first.owner_pid === owner)
+    if (compared) outdated = setupDiffers(first)
+    if (compared && outdated && !mustStay(first)) return shutdown(() => link.send({ retired: true }))
     if (moves) adoptOwner(first.owner_pid)
+    if (compared && outdated) return onOtherSetup(first, link)
     switch (first.op) {
       case "start": return onStart(first, link)
       case "turn": return onTurn(first, link).finally(receiptsPass)

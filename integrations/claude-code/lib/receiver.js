@@ -120,6 +120,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let reported = null
   let waiter = null
   let delivering = false
+  let outdated = false // the last hook that was compared runs with another setup: nothing new is claimed until a hook ends this receiver
   let inflight = 0
   let contact = now()
   let owner = ownerPid // the Claude Code process the owner check follows; a resume replaces it
@@ -380,7 +381,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     // How long a grant is still of use: a waiter needs the status call and the write inside its hold, while a turn hook waits
     // for its reply longer than its deadline says. An older waiter that names no hold has no known end, so no budget is sent.
     const usable = () => (holder?.ends != null ? holder.ends - mono() - WAKE_WRITE_MS : deadline - now())
-    if (!live || !joined || closed || failure || delivering || inflight || !eligible(wake)) return Promise.resolve(false)
+    if (!live || !joined || closed || failure || outdated || delivering || inflight || !eligible(wake)) return Promise.resolve(false)
     if (deadline - now() < CLAIM_MARGIN_MS) return Promise.resolve(false)
     return exclusive(async () => {
       if (!live || closed) return false
@@ -394,7 +395,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
         deliveryOff = refusal === "DELIVERY_DISABLED"
         if (refusal) return false
         const ids = Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : []
-        if (!ids.length || link.closed || !eligible(wake)) return false
+        if (!ids.length || link.closed || outdated || !eligible(wake)) return false
         // The announcement that is due now, with no await from here to the claim: another hook can confirm the binding while
         // this one waits for the candidates. An idle-wake waiter shows none.
         const announce = wake ? null : announcement({ from })
@@ -466,7 +467,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
 
   async function wakePoll() {
     const current = waiter
-    if (!current || current.delivering || inflight || chatState() !== null) return
+    if (!current || current.delivering || outdated || inflight || chatState() !== null) return
     // Not worth a claim that the hook may leave before it settles; the batch waits for the next consumer.
     if (current.ends !== null && current.ends - mono() < WAKE_FLOOR_MS) return
     const replied = await guard(deliver({ link: current.link, wake: true, holder: current }))
@@ -717,14 +718,24 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // life: the server takes no other key digest for the same boot id, and an old key must not stay mapped to a session that
   // another process now runs. So it ends its instance, as at a session end, and answers once the worker has closed: the hook
   // then starts the next receiver. An older hook sends no digest, and nothing is compared. Neither is a turn of a process that
-  // is not the watched one and does not become it (`moves`): its config says nothing about the session now. While a delivery
-  // runs the receiver stays and a later hook ends it: the server settles a claim of an ended instance as uncertain, and never
-  // offers that batch again.
+  // is not the watched one and does not become it (`moves`): its config says nothing about the session now.
   const setup = setupHash(config, connectionKeyHash)
-  const otherSetup = (request, moves) => (
-    ["start", "turn"].includes(request.op) && typeof request.setup_hash === "string" && request.setup_hash !== setup &&
-    (moves || request.owner_pid === owner) && !delivering
-  )
+  const setupDiffers = request => typeof request.setup_hash === "string" && request.setup_hash !== setup
+
+  // A hook with another setup while a delivery runs. The receiver cannot end yet: the server settles a claim of an ended
+  // instance as uncertain, and never offers that batch again. The state follows the hook, but it gets neither the binding nor a
+  // message of the old setup, and the receiver claims nothing more. A later start or turn hook ends it.
+  function onOtherSetup(request, link) {
+    if (request.op === "start") {
+      announced = null
+      shown += 1
+    } else {
+      cancelWaiter({ cancelled: true })
+      setNative(request, "busy")
+      void report()
+    }
+    return link.send({ context: null })
+  }
 
   function handle(first, link) {
     if (lateEnd(first)) return link.send({ ok: true })
@@ -733,8 +744,11 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     // A start moves the owner watch: a session resumed in a new process names it. Any other hook only recovers a receiver whose
     // owner is gone (a start that was missed), so a replaced process that still runs never takes it back. An end never does.
     const moves = first.op === "start" || (first.op !== "end" && !ownerRunning())
-    if (otherSetup(first, moves)) return shutdown(() => link.send({ retired: true }))
+    const compared = ["start", "turn"].includes(first.op) && (moves || first.owner_pid === owner)
+    if (compared) outdated = setupDiffers(first)
+    if (compared && outdated && !delivering) return shutdown(() => link.send({ retired: true }))
     if (moves) adoptOwner(first.owner_pid)
+    if (compared && outdated) return onOtherSetup(first, link)
     switch (first.op) {
       case "start": return onStart(first, link)
       case "turn": return onTurn(first, link).finally(receiptsPass)

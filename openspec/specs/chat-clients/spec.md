@@ -519,6 +519,11 @@ Each start and turn hook of `claude-code` and `codex` MUST send one digest of it
 #### Scenario: Config changed during a delivery
 - **WHEN** the digests differ while the receiver claims, hands over or settles a batch
 - **THEN** the receiver stays and settles the batch, and a later start or turn hook replaces it
+- **AND** the hook with the other digest gets neither the binding nor a message, and the receiver starts no new claim
+
+#### Scenario: Config changed after an interrupt
+- **WHEN** a start or a tool hook of `codex` brings another digest while an `Interrupt` is latched
+- **THEN** the receiver stays stopped and shows that hook nothing, and the next prompt hook replaces it
 
 ### Requirement: The adapter rejoins after a jittered back-off
 When a request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, when it runs past the adapter's own 20-second request deadline, or when a join meets `BINDING_CONFLICT`, the adapter MUST rejoin after a back-off. A rejoin after the loss of a joined instance MUST use a new boot identifier. A rejoin after a failed join MUST repeat the pending boot identifier with its saved binding file, and MUST use a new one only when that file is gone or the join ended with `STALE_INSTANCE`. A join MUST refuse with `STALE_INSTANCE`, before it sends a request, an existing binding file that was not touched for more than 30 minutes, because the sweep of another session removes a file that was not touched for 1 hour. The nominal wait MUST start at 5 seconds and double to at most 120 seconds, and each wait MUST be multiplied by a random factor from 0.5 to 1, so the first wait lasts 2.5 to 5 seconds.

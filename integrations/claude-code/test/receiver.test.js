@@ -2020,3 +2020,19 @@ test("another setup during a delivery leaves the receiver to settle it, and the 
   assert.deepEqual((await r.op(changed)).sent, [{ retired: true }])
   assert.equal(r.exitCode, 0)
 })
+
+for (const op of ["start", "turn"]) {
+  test(`a ${op} with another setup during a poll gets nothing of the old one, and the poll claims nothing`, async () => {
+    const gate = { release: null }
+    const r = await rig({ handlers: { pending: () => new Promise(resolve => { gate.release = () => resolve({ messages: ["msg-1"] }) }) } })
+    await r.begin()
+    const polling = r.op(turn({ owner_pid: 4242 }))
+    await settle()
+    const changed = { ...turn({ owner_pid: 4242, setup_hash: "b".repeat(64) }), op }
+    assert.deepEqual((await r.op(changed)).sent, [{ context: null }], "no binding and no message")
+    gate.release()
+    await polling
+    assert.equal(r.worker.ops("claim").length, 0)
+    assert.deepEqual((await r.op({ ...changed, op: "turn" })).sent, [{ retired: true }])
+  })
+}
