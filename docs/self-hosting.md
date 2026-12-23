@@ -322,9 +322,11 @@ does not show a room that only another operator may read.
 
 The command prints the slug, the room UUID and `created`, `updated` (it added
 grants) or `unchanged`. It reads no token. It grants nothing to viewers,
-producers and revoked principals, and it adds no session to the room: an
-operator does that in the browser UI. Run the command again after you add or
-restore an operator or agent principal.
+producers and revoked principals, and it adds no session to the room. A session
+joins when it declares work on the repository, with `agent-chat work` or the MCP
+`work` tool, or when an operator adds it in the browser UI. A session that
+declared its work before the room existed joins at its next declaration. Run the
+command again after you add or restore an operator or agent principal.
 
 ## 6. Start the service
 

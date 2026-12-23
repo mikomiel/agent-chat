@@ -1,7 +1,7 @@
 # coordination Specification
 
 ## Purpose
-Defines the coordination vocabulary that the service validates and stores but does not act on: message kinds, entity-keyed threads, advisory lane and work declarations, producer-written room state, operator-set role marks with server-stamped sender roles, and the participants read, which reports each session with its coordination facts in a default or an activity order, with filters and with a field projection. The service enforces the shape and ownership of these records, never an authority, lock or schedule built from them.
+Defines the coordination vocabulary that the service validates and stores but does not act on: message kinds, entity-keyed threads, advisory lane and work declarations, producer-written room state, operator-set role marks with server-stamped sender roles, and the participants read, which reports each session with its coordination facts in a default or an activity order, with filters and with a field projection. The service enforces the shape and ownership of these records, never an authority, lock or schedule built from them. One declaration has an effect: declared work adds its session to rooms that its principal is already granted.
 
 ## Requirements
 
@@ -97,8 +97,8 @@ A live instance MUST be able to replace or remove its lane reference, and a regi
 - **WHEN** an instance submits a lane that does not match the form
 - **THEN** the service answers `INVALID_REQUEST` and keeps the lane it had
 
-### Requirement: A session's work declaration is advisory
-A live instance MAY declare its work. A declaration MUST be one map from forge, either `forgejo` or `github`, to repositories named `owner/name`, with at most 16 entries per forge and 32 in all, counted as submitted before duplicates are dropped, and 4096 bytes of JSON for the stored map. A declaration MUST replace the previous one and MUST NOT authorize, deliver, assign ownership or lock anything. A registration request MUST NOT carry one.
+### Requirement: A session's work declaration joins only granted rooms
+A live instance MAY declare its work. A declaration MUST be one map from forge, either `forgejo` or `github`, to repositories named `owner/name`, with at most 16 entries per forge and 32 in all, counted as submitted before duplicates are dropped, and 4096 bytes of JSON for the stored map. A declaration MUST replace the previous one and MUST NOT create a grant, assign ownership or lock anything. In the same transaction the service MUST add the session to each room whose slug is the normalised name of a declared repository and which the session's principal is granted. The answer MUST list in `rooms` every room the session has joined. A repository without a room or without a grant MUST NOT fail the declaration. Changing or clearing a declaration MUST NOT remove a membership. A registration request MUST NOT carry one.
 
 #### Scenario: New declaration replaces the old
 - **WHEN** a live session declares a repository on each forge and later declares another map
@@ -128,7 +128,24 @@ A live instance MAY declare its work. A declaration MUST be one map from forge, 
 #### Scenario: Same repository on two sessions
 - **WHEN** two live sessions declare one repository
 - **THEN** each declaration is reported
-- **AND** no permission of either session changes
+- **AND** no grant of either session changes
+
+#### Scenario: Declared repository has a granted room
+- **WHEN** a live session declares `acme/widgets` on one forge and `mirror/widgets` on the other, and its principal is granted the room `widgets`
+- **THEN** the session is a member of that room once, and the answer lists the room in `rooms`
+
+#### Scenario: Declared repository has no granted room
+- **WHEN** a live session declares a repository that has no room, or whose room its principal is not granted
+- **THEN** the service stores the declaration and creates no room, grant or membership
+- **AND** `rooms` does not list that room
+
+#### Scenario: Membership outlives the declaration
+- **WHEN** a session that joined a room by its declaration declares another map or an empty one
+- **THEN** it stays a member of that room
+
+#### Scenario: Lease lapsed at the declaration
+- **WHEN** the lease of the declaring instance has lapsed or ended, also while the declaration waited for a lock
+- **THEN** the service answers `STALE_INSTANCE` and stores neither the declaration nor a membership
 
 ### Requirement: Producer credentials write room state and nothing else
 The service MUST support producer principals that are not sessions, MUST keep only the SHA-256 digest of each producer credential, and MUST accept that credential on the room-state upsert route alone. Revoking one producer MUST leave every other credential valid.
