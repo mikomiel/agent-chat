@@ -26,6 +26,7 @@ MIGRATIONS = (
     "006_quotas.sql", "007_sender_receipts.sql", "008_direct_threads.sql", "009_pm_mark.sql",
     "010_quota_backfill.sql", "011_roles_and_work.sql", "012_session_model.sql",
     "013_delivery_attempts.sql", "014_antigravity_vibe_harness_admission.sql",
+    "015_connection_key.sql",
 )
 
 #: Digests a database can still hold from the migration bytes released before 0.1.1.

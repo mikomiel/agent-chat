@@ -82,7 +82,13 @@ def test_get_with_a_body_is_refused_before_the_application():
     refused(cross(method="HEAD", body=b"x"), 422, "INVALID_REQUEST")
 
 
-@pytest.mark.parametrize("name", ["cookie", "authorization", "last-event-id"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "cookie", "authorization", "last-event-id",
+        "agent-chat-native-session", "agent-chat-connection-key-digest",
+    ],
+)
 def test_a_duplicated_credential_or_cursor_header_is_refused(name):
     refused(cross(headers=[(name, "a"), (name, "b")]), 401, "UNAUTHENTICATED")
     assert cross(headers=[(name, "a")])[2] is True

@@ -4,18 +4,65 @@ from __future__ import annotations
 
 import hmac
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import UUID
 
 from psycopg import Connection
 
 from .models import LEASE_SECONDS, Actor, ChatError, ProducerActor
-from .protocol import token_digest
+from .protocol import connection_key_digest, token_digest
 
 Access = Literal["operator", "instance", "viewer"]
 
 
-def authenticate(db: Connection[dict[str, Any]], token: str, *, registration: bool = False) -> Actor:
+@dataclass(frozen=True)
+class ConnectionSelector:
+    """A route that accepts a connection key gives this to `authenticate`; without it a key is refused."""
+
+    native_session_id: str | None = field(repr=False)
+
+
+def live_under_key(db: Connection[dict[str, Any]], digest: str) -> list[dict[str, Any]]:
+    """Every live instance that registered the connection key with this digest."""
+    return db.execute(
+        """
+        SELECT p.id AS principal_id, s.id AS session_id, i.id AS instance_id, s.native_session_id
+        FROM agent_chat.instances i JOIN agent_chat.sessions s ON s.id = i.session_id
+        JOIN agent_chat.principals p ON p.id = s.principal_id
+        WHERE i.connection_key_hash = %s AND NOT p.revoked AND i.ended_at IS NULL
+          AND i.heartbeat_at > clock_timestamp() - make_interval(secs => %s)
+    """,
+        (digest, LEASE_SECONDS),
+    ).fetchall()
+
+
+def _resolve_connection(db: Connection[dict[str, Any]], digest: str, selector: ConnectionSelector) -> Actor:
+    """The one live instance that the key and the selector name; never a guess such as the latest one. The rows are
+    not locked here: `lock_actor` later refuses a lease that ended in between, as for an instance token."""
+    named = live_under_key(db, digest)
+    if not named:
+        raise ChatError("NOT_JOINED")
+    # Registration keeps a key with one principal, but a restored principal brings its live instances back.
+    if len({row["principal_id"] for row in named}) != 1:
+        raise ChatError("AMBIGUOUS_CONNECTION")
+    if selector.native_session_id is not None:
+        # A selector that matches nothing is refused also when one instance is live: it names another session.
+        named = [row for row in named if row["native_session_id"] == selector.native_session_id]
+    if len(named) != 1:
+        raise ChatError("AMBIGUOUS_CONNECTION")
+    return Actor(named[0]["principal_id"], named[0]["session_id"], named[0]["instance_id"])
+
+
+def authenticate(
+    db: Connection[dict[str, Any]],
+    token: str,
+    *,
+    registration: bool = False,
+    connection: ConnectionSelector | None = None,
+) -> Actor:
+    if connection is not None and (key := connection_key_digest(token)) is not None:
+        return _resolve_connection(db, key, connection)
     digest = token_digest(token)
     principal = db.execute(
         """

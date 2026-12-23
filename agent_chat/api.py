@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from http import HTTPStatus
 from importlib.resources import files
 from typing import Annotated, Any, Literal
+from urllib.parse import unquote
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, Query, Request, Response
@@ -27,7 +28,7 @@ from starlette.routing import Route
 from . import browser, deliveries, feed, receipts, roles, sessions, state, threads
 from . import events as event_store
 from . import rooms as room_store
-from .auth import authenticate, authenticate_producer, lock_actor
+from .auth import ConnectionSelector, authenticate, authenticate_producer, lock_actor
 from .http_boundary import LOG, UNMATCHED, RequestBoundary, error_response, log_error
 from .metrics import Metrics
 from .models import (
@@ -60,7 +61,7 @@ from .models import (
     TitleDeclaration,
     WorkDeclaration,
 )
-from .protocol import cursor, validate_origin
+from .protocol import CONNECTION_KEY_DIGEST_HEADER, NATIVE_SESSION_HEADER, cursor, validate_origin
 from .publication import publish
 from .storage import (
     CONNECT_TIMEOUT_SECONDS,
@@ -217,10 +218,29 @@ def create_app(
             raise ChatError("UNAUTHENTICATED")
         return token
 
-    def current_actor(request: Request, db: Connection[dict[str, Any]]) -> Actor:
+    async def connection_selector(
+        native: Annotated[
+            str | None,
+            Header(
+                alias=NATIVE_SESSION_HEADER,
+                description="With a connection key as the bearer: the percent-encoded native session ID of one of its "
+                "live instances. Only the operations with this parameter accept a connection key.",
+            ),
+        ] = None,
+    ) -> ConnectionSelector:
+        # Bytes that are not UTF-8 become surrogates, which no stored ID holds: they match nothing.
+        return ConnectionSelector(None if native is None else unquote(native, errors="surrogateescape"))
+
+    # The opt-in of a route to connection keys. Only the routes that the MCP tools call have it; a route without it
+    # refuses a key as UNAUTHENTICATED.
+    ByConnectionKey = Annotated[ConnectionSelector, Depends(connection_selector)]
+
+    def current_actor(
+        request: Request, db: Connection[dict[str, Any]], selector: ConnectionSelector | None = None
+    ) -> Actor:
         cookie = request.cookies.get(browser.SESSION_COOKIE)
         if cookie is None:
-            return authenticate(db, bearer(request))
+            return authenticate(db, bearer(request), connection=selector)
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             browser.check_csrf(cookie, request.headers.get("x-csrf-token", ""))
         return browser.authenticate_cookie(db, cookie)
@@ -329,9 +349,22 @@ def create_app(
         payload: Registration,
         token: Annotated[str, Depends(bearer)],
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
+        connection_key_hash: Annotated[
+            str | None,
+            Header(
+                alias=CONNECTION_KEY_DIGEST_HEADER,
+                pattern=r"^[0-9a-f]{64}$",
+                description="Lowercase hexadecimal SHA-256 digest of the connection key of the harness process. "
+                "Never send the key itself.",
+            ),
+        ] = None,
     ):
         return sessions.register(
-            db, authenticate(db, token, registration=True), payload, live_limit=max_live_instances_per_principal
+            db,
+            authenticate(db, token, registration=True),
+            payload,
+            connection_key_hash=connection_key_hash,
+            live_limit=max_live_instances_per_principal,
         )
 
     @app.post("/v1/instance/heartbeat")
@@ -346,25 +379,28 @@ def create_app(
     def declare_lane(
         payload: LaneDeclaration,
         token: Annotated[str, Depends(bearer)],
+        selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
     ):
-        return sessions.declare_lane(db, authenticate(db, token), payload)
+        return sessions.declare_lane(db, authenticate(db, token, connection=selector), payload)
 
     @app.post("/v1/instance/title")
     def declare_title(
         payload: TitleDeclaration,
         token: Annotated[str, Depends(bearer)],
+        selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
     ):
-        return sessions.declare_title(db, authenticate(db, token), payload)
+        return sessions.declare_title(db, authenticate(db, token, connection=selector), payload)
 
     @app.post("/v1/instance/work")
     def declare_work(
         payload: WorkDeclaration,
         token: Annotated[str, Depends(bearer)],
+        selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
     ):
-        return sessions.declare_work(db, authenticate(db, token), payload)
+        return sessions.declare_work(db, authenticate(db, token, connection=selector), payload)
 
     @app.post("/v1/instance/end")
     def end(
@@ -376,9 +412,11 @@ def create_app(
 
     @app.get("/v1/instance/status")
     def instance_status(
-        token: Annotated[str, Depends(bearer)], db: Annotated[Connection[dict[str, Any]], Depends(connection)]
+        token: Annotated[str, Depends(bearer)],
+        selector: ByConnectionKey,
+        db: Annotated[Connection[dict[str, Any]], Depends(connection)],
     ):
-        return sessions.status(db, authenticate(db, token), delivery_enabled=delivery_enabled)
+        return sessions.status(db, authenticate(db, token, connection=selector), delivery_enabled=delivery_enabled)
 
     @app.get("/v1/instance/deliveries/pending")
     def pending_deliveries(
@@ -454,37 +492,44 @@ def create_app(
 
     @app.post("/v1/sessions/{session}/mute")
     def mute(
-        session: UUID, payload: Mute, request: Request, db: Annotated[Connection[dict[str, Any]], Depends(connection)]
+        session: UUID,
+        payload: Mute,
+        request: Request,
+        selector: ByConnectionKey,
+        db: Annotated[Connection[dict[str, Any]], Depends(connection)],
     ):
-        return sessions.mute(db, current_actor(request, db), session, payload.muted)
+        return sessions.mute(db, current_actor(request, db, selector), session, payload.muted)
 
     @app.post("/v1/threads/{thread}/resolution")
     def resolve_thread(
         thread: UUID,
         payload: Resolution,
         request: Request,
+        selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
     ):
-        return threads.resolve(db, current_actor(request, db), thread, payload.resolved)
+        return threads.resolve(db, current_actor(request, db, selector), thread, payload.resolved)
 
     @app.post("/v1/messages/{message}/ack")
     def acknowledge(
         message: UUID,
         token: Annotated[str, Depends(bearer)],
+        selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
         payload: EmptyRequest = EmptyRequest(),
     ):
-        return receipts.acknowledge(db, authenticate(db, token), message)
+        return receipts.acknowledge(db, authenticate(db, token, connection=selector), message)
 
     @app.post("/v1/messages/{message}/replies")
     def reply(
         message: UUID,
         payload: Reply,
         request: Request,
+        selector: ByConnectionKey,
         key: Annotated[UUID, Header(alias="Idempotency-Key")],
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
     ):
-        actor = current_actor(request, db)
+        actor = current_actor(request, db, selector)
         with db.transaction():
             event_store.lock(db)
             # `publish` answers a repeated key before it reads the parent, so a replay survives the parent's expiry.
@@ -501,9 +546,10 @@ def create_app(
     @app.get("/v1/rooms")
     def rooms(
         request: Request,
+        selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
     ):
-        return {"rooms": room_store.visible(db, current_actor(request, db), read=True)}
+        return {"rooms": room_store.visible(db, current_actor(request, db, selector), read=True)}
 
     @app.post("/v1/rooms")
     def create_room(
@@ -552,6 +598,7 @@ def create_app(
     def participants(
         room: UUID,
         request: Request,
+        selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
         after_session: UUID | None = None,
         limit: Annotated[int, Query(ge=1, le=100)] = 100,
@@ -565,7 +612,7 @@ def create_app(
         fields: str | None = None,
     ):
         return room_store.participants(
-            db, current_actor(request, db), room, after_session, limit, online,
+            db, current_actor(request, db, selector), room, after_session, limit, online,
             sort=sort, harness=harness, host=host, repository=repository, ref=ref, q=q, fields=fields,
         )
 
@@ -573,6 +620,7 @@ def create_app(
     def history(
         room: UUID,
         request: Request,
+        selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
         after: str | None = None,
         limit: Annotated[int, Query(ge=1, le=100)] = 100,
@@ -586,7 +634,7 @@ def create_app(
     ):
         return feed.history(
             db,
-            current_actor(request, db),
+            current_actor(request, db, selector),
             room,
             cursor(after) if after is not None else None,
             limit,
@@ -600,13 +648,14 @@ def create_app(
     def attention(
         room: UUID,
         request: Request,
+        selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
         after: str | None = None,
         limit: Annotated[int, Query(ge=1, le=100)] = 100,
         waiting_for: Literal["me", "others"] | None = None,
     ):
         position = cursor(after) if after is not None else None
-        return feed.attention(db, current_actor(request, db), room, position, limit, waiting_for)
+        return feed.attention(db, current_actor(request, db, selector), room, position, limit, waiting_for)
 
     @app.post("/v1/rooms/{room}/state")
     def upsert_state(
@@ -622,12 +671,13 @@ def create_app(
     def read_state(
         room: UUID,
         request: Request,
+        selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
         ref_key: Annotated[str | None, Query(pattern=REF_KEY_PATTERN)] = None,
         after_key: Annotated[str | None, Query(pattern=STATE_KEY_PATTERN)] = None,
         limit: Annotated[int, Query(ge=1, le=100)] = 100,
     ):
-        return state.read(db, current_actor(request, db), room, ref_key, after_key, limit)
+        return state.read(db, current_actor(request, db, selector), room, ref_key, after_key, limit)
 
     @app.get("/v1/events")
     async def events(request: Request, after: str = "0"):
@@ -694,9 +744,10 @@ def create_app(
         payload: Publication,
         key: Annotated[UUID, Header(alias="Idempotency-Key")],
         request: Request,
+        selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
     ):
-        stored = publish(db, current_actor(request, db), room, key, payload)
+        stored = publish(db, current_actor(request, db, selector), room, key, payload)
         return feed.message_view(stored)
 
     def database_counts(db: Connection[dict[str, Any]]) -> dict[str, Any] | None:

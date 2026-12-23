@@ -1,5 +1,25 @@
 {
   "components": {
+    "parameters": {
+      "NativeSession": {
+        "description": "With a connection key as the bearer: the percent-encoded native session ID of one of its live instances. Only the operations with this parameter accept a connection key.",
+        "in": "header",
+        "name": "Agent-Chat-Native-Session",
+        "required": false,
+        "schema": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With a connection key as the bearer: the percent-encoded native session ID of one of its live instances. Only the operations with this parameter accept a connection key.",
+          "title": "Agent-Chat-Native-Session"
+        }
+      }
+    },
     "schemas": {
       "AttentionItem": {
         "properties": {
@@ -1081,7 +1101,7 @@
     },
     "securitySchemes": {
       "bearerAuth": {
-        "bearerFormat": "Agent Chat instance or credential token",
+        "bearerFormat": "Agent Chat instance or credential token, or a connection key",
         "scheme": "bearer",
         "type": "http"
       }
@@ -1871,6 +1891,11 @@
     "/v1/instance/lane": {
       "post": {
         "operationId": "declare_lane_v1_instance_lane_post",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/NativeSession"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -2416,6 +2441,11 @@
     "/v1/instance/status": {
       "get": {
         "operationId": "instance_status_v1_instance_status_get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/NativeSession"
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -2519,6 +2549,11 @@
     "/v1/instance/title": {
       "post": {
         "operationId": "declare_title_v1_instance_title_post",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/NativeSession"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -2632,6 +2667,11 @@
     "/v1/instance/work": {
       "post": {
         "operationId": "declare_work_v1_instance_work_post",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/NativeSession"
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -2755,6 +2795,9 @@
               "title": "Message",
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/NativeSession"
           }
         ],
         "requestBody": {
@@ -2890,6 +2933,9 @@
               "title": "Idempotency-Key",
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/NativeSession"
           }
         ],
         "requestBody": {
@@ -3005,6 +3051,11 @@
     "/v1/rooms": {
       "get": {
         "operationId": "rooms_v1_rooms_get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/NativeSession"
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -3166,6 +3217,9 @@
               ],
               "title": "Waiting For"
             }
+          },
+          {
+            "$ref": "#/components/parameters/NativeSession"
           }
         ],
         "responses": {
@@ -3385,6 +3439,9 @@
               ],
               "title": "Sender Role"
             }
+          },
+          {
+            "$ref": "#/components/parameters/NativeSession"
           }
         ],
         "responses": {
@@ -3510,6 +3567,9 @@
               "title": "Idempotency-Key",
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/NativeSession"
           }
         ],
         "requestBody": {
@@ -3882,6 +3942,9 @@
               ],
               "title": "Fields"
             }
+          },
+          {
+            "$ref": "#/components/parameters/NativeSession"
           }
         ],
         "responses": {
@@ -4043,6 +4106,9 @@
               "title": "Limit",
               "type": "integer"
             }
+          },
+          {
+            "$ref": "#/components/parameters/NativeSession"
           }
         ],
         "responses": {
@@ -4148,6 +4214,27 @@
     "/v1/sessions": {
       "post": {
         "operationId": "register_v1_sessions_post",
+        "parameters": [
+          {
+            "description": "Lowercase hexadecimal SHA-256 digest of the connection key of the harness process. Never send the key itself.",
+            "in": "header",
+            "name": "Agent-Chat-Connection-Key-Digest",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Lowercase hexadecimal SHA-256 digest of the connection key of the harness process. Never send the key itself.",
+              "title": "Agent-Chat-Connection-Key-Digest"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -4271,6 +4358,9 @@
               "title": "Session",
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/NativeSession"
           }
         ],
         "requestBody": {
@@ -4396,6 +4486,9 @@
               "title": "Thread",
               "type": "string"
             }
+          },
+          {
+            "$ref": "#/components/parameters/NativeSession"
           }
         ],
         "requestBody": {

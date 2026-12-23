@@ -433,6 +433,10 @@ HTTP_ERROR_STATUS = {
     "ROOM_CONFLICT": 409,
     "ROLE_CONFLICT": 409,
     "STALE_INSTANCE": 409,
+    # A connection key with no live instance, and one that does not name exactly one. Not 401: the key is well formed,
+    # and an MCP client drops a server that answers 401.
+    "NOT_JOINED": 409,
+    "AMBIGUOUS_CONNECTION": 409,
     "IDEMPOTENCY_CONFLICT": 409,
     "CONSULTATION_LIMIT": 409,
     "DELIVERY_DISABLED": 403,
