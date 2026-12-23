@@ -401,7 +401,7 @@ def test_read_tools_are_scoped_to_the_calling_instance(process_api, credentials,
     token_a, binding_a = register(process_api, credentials, "mcp-a")
     token_b, binding_b = register(process_api, credentials, "mcp-b")
     with serve_mcp(process_api) as origin:
-        assert sorted(tool_names(origin, token_a)) == ["history", "rooms", "state", "status", "who"]
+        assert sorted(tool_names(origin, token_a)) == ["attention", "history", "rooms", "state", "status", "who"]
         status_a = call(origin, token_a, "status")
         status_b = call(origin, token_b, "status")
         assert status_a["session_id"] == binding_a["session_id"]
@@ -745,7 +745,7 @@ def test_invalid_origin_is_rejected(process_api):
 
 
 WRITE_TOOLS = [
-    "ack", "history", "lane", "mute", "reply", "resolve", "rooms",
+    "ack", "attention", "history", "lane", "mute", "reply", "resolve", "rooms",
     "send", "state", "status", "title", "unmute", "unresolve", "who", "work",
 ]
 
@@ -999,6 +999,8 @@ def test_history_and_who_keep_their_requests_unless_a_new_argument_is_given(
         call(origin, token, "history", {"room": "homelab", "latest": False})
         call(origin, token, "history", {"room": "homelab", "latest": True, "limit": 20})
         call(origin, token, "history", {"room": "homelab", "before": "42", "limit": 5})
+        call(origin, token, "attention", {"room": "homelab"})
+        call(origin, token, "attention", {"room": "homelab", "waiting_for": "me", "after": "0", "limit": 5})
         call(origin, token, "who", {"room": "homelab"})
         call(origin, token, "who", {"room": "homelab", "online": True, "limit": 5, "fields": "all"})
         call(
@@ -1014,6 +1016,7 @@ def test_history_and_who_keep_their_requests_unless_a_new_argument_is_given(
         "history?before=9223372036854775807&limit=20",
         "history?before=42&limit=5",
     ]
+    assert read_paths(seen, "attention") == ["attention?limit=100", "attention?waiting_for=me&after=0&limit=5"]
     assert read_paths(seen, "participants") == [
         "participants?online=false&limit=100&fields=" + "%2C".join(COMPACT_ROW),
         "participants?online=true&limit=5&fields=" + "%2C".join(ROSTER_FIELDS),
@@ -1112,6 +1115,7 @@ def test_a_refused_argument_is_named_with_its_rule_and_never_echoed(
         ("who", {"fields": f"label,{marker}"},
          f"fields must be all, or a comma-separated list, without spaces, of {', '.join(ROSTER_FIELDS)}"),
         ("who", {"sort": marker}, "sort must be one of session, activity"),
+        ("attention", {"waiting_for": marker}, "waiting_for must be one of me, others"),
         ("who", {"sort": "activity", "after_session": MESSAGE_ID},
          "after_session cannot be combined with sort activity, which returns one page"),
         ("who", {"after_session": marker}, "after_session must be a UUID"),

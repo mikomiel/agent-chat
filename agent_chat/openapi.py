@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .api import create_app
+from .feed import EXCERPT_CHARS
 
 CONTRACT_VERSION = "1.0.0"
 
@@ -27,6 +28,7 @@ SUCCESS_SCHEMAS = {
     ("get", "/v1/rooms"): "RoomList",
     ("get", "/v1/rooms/{room}/participants"): "ParticipantPage",
     ("get", "/v1/rooms/{room}/history"): "HistoryPage",
+    ("get", "/v1/rooms/{room}/attention"): "AttentionPage",
     ("post", "/v1/rooms/{room}/messages"): "PublicationMessage",
     ("post", "/v1/messages/{message}/replies"): "PublicationMessage",
     ("get", "/v1/rooms/{room}/state"): "StatePage",
@@ -142,6 +144,44 @@ def build_openapi() -> dict:
                     "reply_to": {"type": ["string", "null"]},
                     "thread_ref_key": {"type": ["string", "null"]},
                     "thread_resolved_at": {"type": ["string", "null"]},
+                },
+            },
+            "AttentionPage": {
+                "type": "object",
+                "required": ["items", "next_cursor"],
+                "properties": {
+                    "items": {"type": "array", "items": {"$ref": "#/components/schemas/AttentionItem"}},
+                    "next_cursor": {"type": ["string", "null"]},
+                },
+            },
+            "AttentionItem": {
+                "type": "object",
+                "required": ["id", "kind", "sender", "thread_id", "thread_ref_key", "created_at", "excerpt"],
+                "properties": {
+                    "id": {"type": "string"},
+                    "kind": {"enum": ["question", "consultation", "blocked_on", "decision_needed"]},
+                    "sender": {"$ref": "#/components/schemas/JsonObject"},
+                    "thread_id": {"type": "string"},
+                    "thread_ref_key": {"type": ["string", "null"]},
+                    "created_at": {"type": "string"},
+                    "excerpt": {"type": "string", "maxLength": EXCERPT_CHARS},
+                    # Present only on a question or consultation.
+                    "open_recipients": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "required": ["session_id", "title", "harness", "host", "native_session_id", "online"],
+                            "properties": {
+                                "session_id": {"type": "string"},
+                                "title": {"type": ["string", "null"]},
+                                "harness": {"type": "string"},
+                                "host": {"type": "string"},
+                                "native_session_id": {"type": "string"},
+                                "online": {"type": "boolean"},
+                            },
+                        },
+                    },
                 },
             },
             "DeliveryHint": {

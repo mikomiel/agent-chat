@@ -70,6 +70,9 @@ ROLE_SELECTORS = {
 }
 ROLE_FILTER_STAMPS = ROLE_SELECTORS
 
+# The attention filter: the questions that the calling session has not answered, or the open ones it asked.
+WAITING_FOR = ("me", "others")
+
 # Kinds that record coordination material. Delivery lists its kinds explicitly, so none of these is ever
 # pending, claimed or woken; like `status`, they never count toward the reply cap.
 COORDINATION_KINDS = ("heads_up", "blocked_on", "decision_needed", "intent")
