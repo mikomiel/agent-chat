@@ -64,6 +64,7 @@ def test_002_migrates_a_database_that_holds_only_001_and_keeps_its_rows(database
             11,
             12,
             13,
+            14,
         ]
         kept = client.execute(
             """SELECT m.body, t.ref_key, t.resolved_at FROM agent_chat.messages m
