@@ -114,15 +114,32 @@ def test_a_repeated_registration_keeps_its_key(http_api, credentials, db, key):
         assert (status, answer["error"]["code"]) == (409, "STALE_INSTANCE")
 
 
-def test_a_digest_of_another_credential_or_principal_is_refused_alike(http_api, credentials, db, key, caplog):
-    caplog.set_level(logging.INFO, logger="agent_chat.api")
-    other_agent, other = secrets.token_hex(32), uuid4()
+@pytest.fixture
+def other_agent(db, credentials) -> str:
+    """The credential of a second agent principal in the same room."""
+    token, principal = secrets.token_hex(32), uuid4()
     db.execute(
         """INSERT INTO agent_chat.principals(id, kind, credential_hash, host, harness)
         VALUES (%s, 'agent', %s, 'other-host', 'codex')""",
-        (other, digest(other_agent)),
+        (principal, digest(token)),
     )
-    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (other, credentials.room))
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (principal, credentials.room))
+    return token
+
+
+def test_a_key_that_two_principals_hold_after_a_restore_acts_as_neither(http_api, credentials, db, key, other_agent):
+    join(http_api, credentials.agent, "native-one", digest(key))
+    db.execute("UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (credentials.principal,))
+    assert join(http_api, other_agent, "native-two", digest(key))[0] == 200
+    db.execute("UPDATE agent_chat.principals SET revoked = false WHERE id = %s", (credentials.principal,))
+    for selector in (None, "native-one", "native-two"):
+        assert own_status(http_api, key, selector) == "AMBIGUOUS_CONNECTION"
+
+
+def test_a_digest_of_another_credential_or_principal_is_refused_alike(
+    http_api, credentials, db, key, caplog, other_agent
+):
+    caplog.set_level(logging.INFO, logger="agent_chat.api")
     _, bound, token, _ = join(http_api, credentials.agent, "native-one", digest(key))
     own = "f" * 64
     refusals = [
@@ -130,8 +147,10 @@ def test_a_digest_of_another_credential_or_principal_is_refused_alike(http_api, 
         join(http_api, credentials.agent, "native-two", digest(token)),
         join(http_api, credentials.agent, "native-two", own, instance_token_hash=own),
         join(http_api, other_agent, "native-two", digest(key)),
+        # The other direction: an instance token digest that is the key of a live instance.
+        join(http_api, other_agent, "native-two", instance_token_hash=digest(key)),
     ]
-    assert [(status, answer["error"]["code"]) for status, answer, _, _ in refusals] == [(409, "BINDING_CONFLICT")] * 4
+    assert [(status, answer["error"]["code"]) for status, answer, _, _ in refusals] == [(409, "BINDING_CONFLICT")] * 5
     for malformed in (digest(key).upper(), key, ""):
         status, answer, _, _ = join(http_api, credentials.agent, "native-two", malformed)
         assert (status, answer["error"]["code"]) == (422, "INVALID_REQUEST")

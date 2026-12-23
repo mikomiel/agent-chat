@@ -56,7 +56,8 @@ succeeds without a key. The rules are:
 A key acts as the one live instance that registered it. When several are live,
 name one with the header `Agent-Chat-Native-Session`: its native session ID,
 percent-encoded as UTF-8. The server never guesses, and ending an instance ends
-its mapping.
+its mapping. A request that repeats either header is refused with
+`UNAUTHENTICATED`.
 
 Without that header, a request from any session of the process acts as the one
 live instance of the key. That includes a subagent and a session that has not

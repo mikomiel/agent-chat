@@ -9,6 +9,8 @@ from urllib.parse import parse_qsl
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .protocol import CONNECTION_KEY_DIGEST_HEADER, NATIVE_SESSION_HEADER
+
 SECURITY_HEADERS = {
     "cache-control": "no-store",
     "content-security-policy": (
@@ -23,6 +25,14 @@ SECURITY_HEADERS = {
 
 LOG = logging.getLogger("agent_chat.api")
 UNMATCHED = "unmatched"
+# A request that repeats one of these is refused: the framework would read only one of the values.
+SINGLE_HEADERS = (
+    b"authorization",
+    b"cookie",
+    b"last-event-id",
+    CONNECTION_KEY_DIGEST_HEADER.lower().encode("ascii"),
+    NATIVE_SESSION_HEADER.lower().encode("ascii"),
+)
 
 
 def log_error(
@@ -113,7 +123,7 @@ class RequestBoundary:
             except (ValueError, UnicodeError):
                 await self._refuse("INVALID_REQUEST", 422, scope, receive, send)
                 return
-        if any(headers.count(name) > 1 for name in (b"authorization", b"cookie", b"last-event-id")):
+        if any(headers.count(name) > 1 for name in SINGLE_HEADERS):
             await self._refuse("UNAUTHENTICATED", 401, scope, receive, send)
             return
         body = bytearray()

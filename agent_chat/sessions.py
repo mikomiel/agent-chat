@@ -122,7 +122,9 @@ def register(
             # membership the new instance relies on. Taken after the
             # grant read, not while a room grant is waited on.
             events.lock(db)
-            if connection_key_hash is not None and _connection_key_taken(db, actor, request, connection_key_hash):
+            if live_under_key(db, request.instance_token_hash) or (
+                connection_key_hash is not None and _connection_key_taken(db, actor, request, connection_key_hash)
+            ):
                 raise ChatError("BINDING_CONFLICT")
             db.execute(
                 """

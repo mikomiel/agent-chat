@@ -84,6 +84,7 @@ A connection key is `ack_` and at least 32 random bytes in base64url. Registrati
 #### Scenario: Digest already in use
 - **WHEN** the digest equals a principal credential, an instance token digest, or the key digest of a live instance of another principal
 - **THEN** the service refuses with `BINDING_CONFLICT`, does not tell which case it was, and creates no instance
+- **AND** a registration whose instance token digest is the key digest of a live instance is refused alike
 
 #### Scenario: Malformed digest
 - **WHEN** the header is not 64 lowercase hexadecimal characters
@@ -105,6 +106,14 @@ A key MUST resolve to the one live instance that registered it, or to the one wh
 - **WHEN** several live instances share the key and the request names none
 - **THEN** the service answers `AMBIGUOUS_CONNECTION` with HTTP status 409
 - **AND** the same request with the native session identifier of one of them acts as that instance
+
+#### Scenario: Live instances of two principals
+- **WHEN** live instances of two principals share the key, because a revoked principal was restored
+- **THEN** the service answers `AMBIGUOUS_CONNECTION`, also when the request names one of them
+
+#### Scenario: Repeated header
+- **WHEN** a request repeats `Agent-Chat-Native-Session` or `Agent-Chat-Connection-Key-Digest`
+- **THEN** the service answers `UNAUTHENTICATED` with HTTP status 401
 
 #### Scenario: Wrong session named
 - **WHEN** the request names a session that is not live under the key, also when exactly one other instance is

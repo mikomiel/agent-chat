@@ -43,6 +43,9 @@ def _resolve_connection(db: Connection[dict[str, Any]], digest: str, selector: C
     named = live_under_key(db, digest)
     if not named:
         raise ChatError("NOT_JOINED")
+    # Registration keeps a key with one principal, but a restored principal brings its live instances back.
+    if len({row["principal_id"] for row in named}) != 1:
+        raise ChatError("AMBIGUOUS_CONNECTION")
     if selector.native_session_id is not None:
         # A selector that matches nothing is refused also when one instance is live: it names another session.
         named = [row for row in named if row["native_session_id"] == selector.native_session_id]
