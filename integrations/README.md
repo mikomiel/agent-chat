@@ -651,9 +651,9 @@ still use an answer ([#184](https://github.com/mikomiel/agent-chat/issues/184)).
   worker refuses the frame and ends, so a package sends the field only to a worker that names it (`claimBudget` in
   [`shared/worker-core.js`](shared/worker-core.js)).
 - **The repeat.** A claim has no answer when it got no status or a 5xx. The worker then sends the same key and messages
-  once more, if 4 seconds of the budget are left: 3 seconds for the repeat, and the last second for a settlement. The
-  server admits a claim for up to 2.25 seconds, so a shorter repeat could commit after the worker gave it up. The budget
-  never runs past 1 second before the worker's 20-second alarm. No repeat starts once the package closed the worker's
+  once more, if 4.5 seconds of the budget are left: 3.5 seconds for the repeat, and the last second for a settlement. The
+  repeat is submitted only when 3 seconds are left for it once it is connected. The server admits a claim for up to 2.25
+  seconds, so a later one could commit after the worker gave it up. The budget never runs past 1 second before the worker's 20-second alarm. No repeat starts once the package closed the worker's
   pipe, and a grant that a repeat brings after that is settled `deferred`.
 - **The outcomes.** When the first claim had not committed, the repeat is an ordinary claim. When it had, the ledger
   answers `dispatch: false`, because it gives a grant once. The worker then settles that attempt `deferred` with reason

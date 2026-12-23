@@ -71,9 +71,11 @@ SETTLE_PAUSE_SECONDS = 0.5
 # The tries end this long before the alarm that is armed, so the worker answers its parent before the alarm fires.
 SETTLE_MARGIN_SECONDS = 1.0
 # A claim is sent again only while its budget still holds both: this long for the repeat, and this long kept back for
-# the settlement that may follow it. The repeat gets the client's full 3 s step, because the server admits a claim for
-# up to 2.25 s (`storage.REQUEST_MARGIN_SECONDS`): a shorter one could be admitted after this worker gave it up.
-CLAIM_RETRY_SECONDS = 3.0
+# the settlement that may follow it. The repeat must still have `CLAIM_SUBMIT_SECONDS` once it is connected: the 3 s
+# that an ordinary claim has from its submission. The server admits a claim for up to 2.25 s of them
+# (`storage.REQUEST_MARGIN_SECONDS`), so one with less could be admitted after this worker gave it up.
+CLAIM_RETRY_SECONDS = 3.5
+CLAIM_SUBMIT_SECONDS = 3.0
 CLAIM_SETTLE_SECONDS = 1.0
 
 
@@ -315,7 +317,9 @@ def _claim(
         if stopping() or not _no_answer(error) or too_late or abandoned():
             raise
     try:
-        grant = instance_client.claim(instance, key, wanted, bodies, deadline=retry_by)
+        grant = instance_client.claim(
+            instance, key, wanted, bodies, deadline=retry_by, submit_seconds=CLAIM_SUBMIT_SECONDS
+        )
     except ChatError as error:
         if error.code == "CLI_INTERRUPTED" or _no_answer(error):
             # The first try may have committed, whatever the repeat met.

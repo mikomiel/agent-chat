@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import http.client
 import io
 import json
 import os
@@ -24,7 +25,7 @@ import pytest
 
 from agent_chat import instance_client, instance_worker
 from agent_chat.instance_file import InstanceSecret, prepare_instance
-from agent_chat.models import BACKOFF_SECONDS, ChatError, DeliveryResult, Heartbeat
+from agent_chat.models import BACKOFF_SECONDS, ChatError, DeliveryClaim, DeliveryResult, Heartbeat
 from agent_chat.storage import connect
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1037,7 +1038,9 @@ def _scripted_claim(
     clock, settled = _scripted_settle(monkeypatch, settles or [], armed=armed)
     claims: list[SimpleNamespace] = []
 
-    def claim(_instance: Any, key: UUID, wanted: Any, bodies: bool = False, *, deadline: float | None = None) -> Any:
+    def claim(
+        _instance: Any, key: UUID, wanted: Any, bodies: bool = False, *, deadline: float | None = None, **_: Any,
+    ) -> Any:
         cost, step = script[len(claims)]
         claims.append(SimpleNamespace(at=clock.now, sent=(key, wanted.messages, bodies), deadline=deadline))
         if deadline is not None and clock.now + cost >= deadline:
@@ -1100,7 +1103,7 @@ def test_a_claim_that_committed_before_its_answer_was_lost_is_deferred_and_offer
     assert instance_client.pending(instance) == offered
 
 
-@pytest.mark.parametrize(("budget", "cost"), [(0, 0.0), (3900, 0.0), (6900, 3.0)])
+@pytest.mark.parametrize(("budget", "cost"), [(0, 0.0), (4400, 0.0), (7400, 3.0)])
 def test_a_claim_is_not_sent_again_without_time_for_the_repeat_and_a_settlement(
     monkeypatch: pytest.MonkeyPatch, budget: int, cost: float,
 ) -> None:
@@ -1154,6 +1157,21 @@ def test_a_definite_refusal_after_a_claim_with_no_answer_is_the_answer(
 ) -> None:
     _scripted_claim(monkeypatch, [(0.0, _no_answer("REQUEST_UNCERTAIN")), (0.0, repeat)], settles)
     assert _deliver_claim(budget_ms=6000) == {"refused": "DELIVERY_CLOSED"}
+
+
+def test_a_claim_is_not_submitted_when_its_connection_left_too_little_time(
+    process_api, join_frame, monkeypatch,
+) -> None:
+    instance = instance_worker._join(join_frame)
+    submitted: list[Any] = []
+    connect_ = http.client.HTTPConnection.connect
+    monkeypatch.setattr(http.client.HTTPConnection, "connect", lambda self: (time.sleep(0.3), connect_(self))[1])
+    monkeypatch.setattr(http.client.HTTPConnection, "request", lambda *arguments, **_: submitted.append(arguments))
+    with pytest.raises(ChatError, match="^CLI_INTERRUPTED$"):
+        instance_client.claim(
+            instance, uuid4(), DeliveryClaim(messages=(uuid4(),)), deadline=time.monotonic() + 3.2, submit_seconds=3.0,
+        )
+    assert submitted == []
 
 
 def test_a_claim_is_not_sent_again_for_a_parent_that_left(monkeypatch: pytest.MonkeyPatch) -> None:

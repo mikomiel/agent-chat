@@ -545,7 +545,7 @@ Only a `settle` try that gets no status, because the connection fails before the
 - **AND** a pause between tries that ends after the deadline starts no try, and the worker answers with the code of the last failure
 
 ### Requirement: The instance worker repeats a claim once inside the budget of its parent
-A `claim` frame MAY carry `budget_ms`, a whole number from 0 of milliseconds, counted from the receipt of the frame, in which the parent can still use an answer. Any other value MUST be `INVALID_REQUEST`. When a claim with the field gets no status or a 5xx reply, and the worker is not stopping, the worker MUST send it once more with the same key and messages, but only when at least 4 seconds are left, 3 seconds for the repeat and the last second for a settlement, and the parent has not closed its pipe. The budget MUST end at the latest 1 second before the 20-second request deadline. The repeat MUST end 1 second before the end of the budget, and the settlement that follows a repeat MUST end with it. The worker MUST NOT return the grant of a repeat after the budget. It MUST return the answer of the first try as it is. A claim without the field MUST be sent once, and one that gets no answer MUST end the worker.
+A `claim` frame MAY carry `budget_ms`, a whole number from 0 of milliseconds, counted from the receipt of the frame, in which the parent can still use an answer. Any other value MUST be `INVALID_REQUEST`. When a claim with the field gets no status or a 5xx reply, and the worker is not stopping, the worker MUST send it once more with the same key and messages, but only when at least 4.5 seconds are left, 3.5 seconds for the repeat and the last second for a settlement, and the parent has not closed its pipe. The worker MUST NOT submit the repeat when less than 3 seconds are left for it once it is connected. The budget MUST end at the latest 1 second before the 20-second request deadline. The repeat MUST end 1 second before the end of the budget, and the settlement that follows a repeat MUST end with it. The worker MUST NOT return the grant of a repeat after the budget. It MUST return the answer of the first try as it is. A claim without the field MUST be sent once, and one that gets no answer MUST end the worker.
 
 #### Scenario: The first claim did not commit
 - **WHEN** a claim gets no answer, nothing was committed, and the repeat is answered in time
@@ -558,7 +558,7 @@ A `claim` frame MAY carry `budget_ms`, a whole number from 0 of milliseconds, co
 - **AND** when the ledger refuses that settlement, the worker answers with that refusal instead
 
 #### Scenario: The budget is spent
-- **WHEN** a claim gets no answer and less than 4 seconds of the budget are left, or the repeat or its settlement gets no answer by its deadline
+- **WHEN** a claim gets no answer and less than 4.5 seconds of the budget are left, or the connection of the repeat takes too long to submit it, or the repeat or its settlement gets no answer by its deadline
 - **THEN** the worker sends no other claim, answers its parent with an error such as `REQUEST_UNCERTAIN` and ends
 
 #### Scenario: The parent leaves during a claim
