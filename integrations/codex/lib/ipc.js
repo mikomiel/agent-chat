@@ -16,7 +16,7 @@ import { HARNESS } from "./config.js"
 import { ipcFor, refusal } from "./ipc-core.js"
 import { fittingSocketPath, trustedDirectory, trustedSocket } from "./trust.js"
 
-export { MAX_LINE } from "./ipc-core.js"
+export { MAX_LINE, setupHash } from "./ipc-core.js"
 
 const fitting = path => fittingSocketPath(path, "CHAT_SOCKET_PATH")
 

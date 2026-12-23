@@ -5,6 +5,8 @@ import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { Readable } from "node:stream"
 import { ownerOf, runHook } from "../lib/hook.js"
+import { loadConfig } from "../lib/config.js"
+import { setupHash } from "../lib/ipc.js"
 import { MAX_OUTPUT_BYTES } from "../lib/channel.js"
 import { connect, paths, serve } from "../lib/ipc.js"
 import { trustedSocket } from "../lib/trust.js"
@@ -41,7 +43,8 @@ async function run(name, payload, {
   hang = false, owner = () => 100, provenOwner = owner, sleep = never, now, connected,
 } = {}) {
   const w = world()
-  const out = { stdout: [], started: [], calls: [], waits: [], sent: [], log: [], connects: 0 }
+  const setup_hash = setupHash(loadConfig(w.env) ?? {}, null)
+  const out = { setup_hash, stdout: [], started: [], calls: [], waits: [], sent: [], log: [], connects: 0 }
   const link = {
     async call(request, waitMs) {
       out.calls.push(request)
@@ -100,7 +103,7 @@ test("session start prints the binding as additionalContext and acknowledges onl
     hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "Agent Chat is available to this session." },
   })
   assert.equal(result.stdout.length, 1, "one JSON object, written once")
-  assert.deepEqual(result.calls, [{ op: "start", wait_ms: 5000, owner_pid: 100, permission_mode: "default" }])
+  assert.deepEqual(result.calls, [{ op: "start", wait_ms: 5000, owner_pid: 100, permission_mode: "default", setup_hash: result.setup_hash }])
   assert.deepEqual(result.sent, [{ op: "done", outcome: "written" }])
   assert.deepEqual(result.log, ["call:start", "write:start", "write:end", "send:done", "close"])
 })
@@ -108,18 +111,18 @@ test("session start prints the binding as additionalContext and acknowledges onl
 test("a SessionStart without a permission mode starts with none", async () => {
   const { permission_mode: _, ...bare } = base
   const result = await run("session-start", { ...bare, hook_event_name: "SessionStart", source: "resume" }, { reply: { context: "binding", ack: true } })
-  assert.deepEqual(result.calls, [{ op: "start", wait_ms: 5000, owner_pid: 100, permission_mode: undefined }])
+  assert.deepEqual(result.calls, [{ op: "start", wait_ms: 5000, owner_pid: 100, permission_mode: undefined, setup_hash: result.setup_hash }])
 })
 
 test("a SessionStart that resumes in Plan Mode passes the mode", async () => {
   const result = await run("session-start", { ...base, hook_event_name: "SessionStart", source: "resume", permission_mode: "plan" }, { reply: { context: "binding", ack: true } })
-  assert.deepEqual(result.calls, [{ op: "start", wait_ms: 5000, owner_pid: 100, permission_mode: "plan" }])
+  assert.deepEqual(result.calls, [{ op: "start", wait_ms: 5000, owner_pid: 100, permission_mode: "plan", setup_hash: result.setup_hash }])
 })
 
 test("every SessionStart source is the same start event", async () => {
   for (const source of ["startup", "resume", "clear", "compact", "fork"]) {
     const result = await run("session-start", { ...base, hook_event_name: "SessionStart", source }, { reply: { context: "binding", ack: true } })
-    assert.deepEqual(result.calls, [{ op: "start", wait_ms: 5000, owner_pid: 100, permission_mode: "default" }], source)
+    assert.deepEqual(result.calls, [{ op: "start", wait_ms: 5000, owner_pid: 100, permission_mode: "default", setup_hash: result.setup_hash }], source)
     assert.equal(json(result.stdout).hookSpecificOutput.hookEventName, "SessionStart", source)
   }
 })
@@ -133,7 +136,7 @@ test("a prompt and a tool event deliver through their own hookEventName and name
     assert.deepEqual(json(result.stdout), {
       hookSpecificOutput: { hookEventName: event, additionalContext: "Agent Chat message(s) delivered by the native adapter.\n{}" },
     })
-    assert.deepEqual(result.calls, [{ op: "turn", event: name, permission_mode: "acceptEdits", patience_ms: 6000, owner_pid: 100 }])
+    assert.deepEqual(result.calls, [{ op: "turn", event: name, permission_mode: "acceptEdits", patience_ms: 6000, owner_pid: 100, setup_hash: result.setup_hash }])
     assert.deepEqual(result.sent, [{ op: "done", outcome: "written" }])
   }
 })
@@ -159,7 +162,7 @@ test("a prompt that starts the receiver asks it to wait for the join, inside the
     assert.deepEqual(result.started, ["session-1"])
     assert.deepEqual(result.waits, [wait])
     assert.deepEqual(result.calls, [
-      { op: "turn", event: "prompt", permission_mode: "default", patience_ms: patience, owner_pid: 100, wait_ms: patience },
+      { op: "turn", event: "prompt", permission_mode: "default", patience_ms: patience, owner_pid: 100, wait_ms: patience, setup_hash: result.setup_hash },
     ], `a start of ${spent} ms`)
   }
   assert.equal("wait_ms" in (await run("prompt", base)).calls[0], false, "a prompt that finds a running receiver waits for no join")

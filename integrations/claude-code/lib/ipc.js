@@ -12,7 +12,7 @@ import os from "node:os"
 import { join } from "node:path"
 import { ipcFor, refusal } from "./ipc-core.js"
 
-export { MAX_LINE } from "./ipc-core.js"
+export { MAX_LINE, setupHash } from "./ipc-core.js"
 
 // sun_path holds 104 bytes on macOS and 108 on Linux, including the terminator.
 const MAX_PATH_BYTES = 100

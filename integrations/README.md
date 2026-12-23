@@ -664,11 +664,17 @@ static header of its MCP client ([API, "Connection key"](../docs/api.md#connecti
 - **A malformed value.** An empty value and an unexpanded `${...}` are malformed too. The session joins without a key, and the
   package says so without the value: `pi` in a notification, `deepseek` in its log, `claude-code` and `codex` in the
   `systemMessage` of each session start. `opencode` has no place to say it.
-- **A resumed session.** The receiver of `claude-code` and `codex` can outlive its harness process. A hook that moves the
-  receiver to a new process brings the digest of that process. When it is not the digest of the join, or only one of the two
-  has a key, the receiver ends its instance, and the hook starts a new receiver that joins with the new key. While the old
-  process still runs, only the start hook of the new one does this. If that hook is lost, the old key stays registered until
-  the old process ends or the new one has another start.
+- **A resumed session or a changed config.** The receiver of `claude-code` and `codex` can outlive its harness process and its
+  config file. Each start and turn hook sends one digest, `setup_hash`, of its effective config and its key digest. When the
+  hook is of the watched process, or moves the watch to its own, and the receiver runs with another setup, the receiver ends
+  its instance, and the hook starts a new one that joins with the new config and key. A receiver that is delivering stays, and
+  a later hook ends it. The digest covers the host token, so it goes over the private socket only and into no file, log or
+  message. A hook of an older package sends none, and nothing is compared. While the old process still runs, only the start
+  hook of the new one replaces its receiver. If that hook is lost, the old key stays registered until the old process ends or
+  the new one has another start.
+- **Two changes that need the session to end first.** With a new `directory` the hooks look for the receiver in the new place,
+  and the old receiver keeps the session until its process ends. With `chatEnabled` off no hook reaches the receiver, so it
+  stays joined until its process has been gone for three minutes.
 
 ## Claim budget
 

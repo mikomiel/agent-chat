@@ -24,7 +24,7 @@ import { createThread, monotonic } from "./appserver.js"
 import { createBoot } from "./boot.js"
 import { CHAT_PREFIX, MAX_BINDING_BYTES, MAX_OUTPUT_BYTES, renderWake } from "./channel.js"
 import { appServerPath, CONNECTION_KEY_DIGEST_ENV, HARNESS, loadConfig } from "./config.js"
-import { assertPrivateDirectory, paths, serve } from "./ipc.js"
+import { assertPrivateDirectory, paths, serve, setupHash } from "./ipc.js"
 import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice, WIDEST_METADATA_ROW } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
 import { ownerAlive, processStartTime } from "./process.js"
@@ -1069,7 +1069,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // end or an interrupt never does: it names no key, so the receiver would keep the key of the old process for the new one. A
   // turn does when the watched process is gone. While it runs, a turn does too when it names a new process,
   // whose start was lost: not the one that the watch moved from last, not one that started before the watched process, and not
-  // one with another connection key. That one would replace this receiver, and the next one does not know which process the
+  // one with another config or connection key. That one would replace this receiver, and the next one does not know which process the
   // watch moved from: two processes that both run would replace each other's receiver at every turn. A start time that cannot
   // be read refuses nothing.
   function movesWatch(request) {
@@ -1077,25 +1077,31 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     if (op === "start") return true
     if (op === "end" || op === "interrupt") return false
     if (!ownerRunning()) return true
-    if (op !== "turn" || pid === owner || pid === replaced || otherKey(request)) return false
+    if (op !== "turn" || pid === owner || pid === replaced || setupDiffers(request)) return false
     const started = startTime(pid)
     return started === null || ownerStart === null || Number(started) >= Number(ownerStart)
   }
 
-  // Whether a hook that moves the owner watch comes from a process with another connection key, or none, than this instance
-  // registered. The server takes no other digest for the same boot id, and the old key must not stay mapped to a session that
-  // another process now runs. So the receiver ends its instance, as at a session end, and its answer comes once the worker
-  // has closed: the hook then starts a receiver that joins with the new key.
-  const otherKey = request => ["start", "turn"].includes(request.op) && (request.connection_key_hash ?? null) !== connectionKeyHash
+  // Whether a start or a turn hook runs with another config or connection key than this receiver. The receiver keeps both for
+  // life: the server takes no other key digest for the same boot id, and an old key must not stay mapped to a session that
+  // another process now runs. So it ends its instance, as at a session end, and answers once the worker has closed: the hook
+  // then starts the next receiver. An older hook sends no digest, and nothing is compared. Neither is a turn of a process that
+  // is not the watched one and does not become it (`moves`): its config says nothing about the session now. While a delivery
+  // runs the receiver stays and a later hook ends it: the server settles a claim of an ended instance as uncertain, and never
+  // offers that batch again.
+  const setup = setupHash(config, connectionKeyHash)
+  const setupDiffers = request => (
+    ["start", "turn"].includes(request.op) && typeof request.setup_hash === "string" && request.setup_hash !== setup
+  )
+  const otherSetup = (request, moves) => setupDiffers(request) && (moves || request.owner_pid === owner) && !delivering
 
   function handle(first, link) {
     if (late(first)) return link.send({ ok: true })
     contact = now()
     if (closed) return link.send({ disabled: true })
-    if (movesWatch(first)) {
-      if (otherKey(first)) return shutdown(() => link.send({ retired: true }))
-      adoptOwner(first.owner_pid)
-    }
+    const moves = movesWatch(first)
+    if (otherSetup(first, moves)) return shutdown(() => link.send({ retired: true }))
+    if (moves) adoptOwner(first.owner_pid)
     switch (first.op) {
       case "start": return onStart(first, link)
       case "turn": return onTurn(first, link).finally(receiptsPass)

@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events"
 import { existsSync } from "node:fs"
 import { PassThrough } from "node:stream"
 import { createReceiver, processStartTime, sinceReader } from "../lib/receiver.js"
+import { setupHash } from "../lib/ipc.js"
 import { startWorker } from "../lib/worker.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "../lib/channel.js"
 import { batchFits, DELIVERY_OFF_NOTICE, renderNotice } from "../lib/notice.js"
@@ -1983,4 +1984,39 @@ test("a server with delivery switched off is named to the user once, and a messa
   answer = { messages: ["m1"] }
   assert.match((await r.op(turn())).sent[0].context, /"id":"m1"/)
   assert.equal(r.worker.ops("settle")[0].result.outcome, "handed")
+})
+
+// Issue #246: a receiver keeps its config for life, so a hook of its session that runs with another one ends it.
+test("a start or a turn with another setup retires the receiver, and a turn of a replaced process or without a digest does not", async () => {
+  const own = setupHash(baseConfig, null)
+  const other = setupHash({ ...baseConfig, serverOrigin: "https://other.example" }, null)
+  for (const op of ["start", "turn"]) {
+    const r = await rig()
+    await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, setup_hash: own }) // a resume in a new process; 4242 still runs
+    await r.op(turn({ owner_pid: 4242, setup_hash: other }))
+    await r.op(turn({ owner_pid: 5151 }))
+    await r.op(turn({ owner_pid: 5151, setup_hash: own }))
+    assert.equal(r.exitCode, undefined)
+    const hook = await r.op({ ...turn({ owner_pid: 5151, setup_hash: other }), op })
+    assert.deepEqual([hook.sent, r.worker.state.stops, r.exitCode], [[{ retired: true }], 1, 0], op)
+  }
+})
+
+test("another setup during a delivery leaves the receiver to settle it, and the next hook retires the receiver", async () => {
+  let grant
+  const r = await rig({ handlers: {
+    pending: () => ({ messages: grant ? [] : ["msg-1"] }),
+    claim: () => new Promise(resolve => { grant = () => resolve({ dispatch: true, attempt_id: "attempt-1", reservation_ms: 30_000, messages: [row("msg-1")] }) }),
+  } })
+  await r.begin()
+  const delivery = r.op(turn({ owner_pid: 4242 }))
+  await settle()
+  const changed = turn({ owner_pid: 4242, setup_hash: setupHash({ ...baseConfig, noticeBodies: true }, null) })
+  const during = await r.op(changed)
+  assert.deepEqual([during.sent, r.exitCode], [[{ context: null }], undefined])
+  grant()
+  assert.match((await delivery).sent[0].context, /"history_after"/)
+  assert.deepEqual(r.worker.ops("settle").map(entry => entry.result.outcome), ["handed"])
+  assert.deepEqual((await r.op(changed)).sent, [{ retired: true }])
+  assert.equal(r.exitCode, 0)
 })

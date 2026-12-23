@@ -5,6 +5,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
 import { HOLD_MS, LIMITS_MS, MAX_HOLD_MS, MIN_HOLD_MS, effectiveHoldMs, runHook } from "../lib/hook.js"
+import { loadConfig } from "../lib/config.js"
+import { setupHash } from "../lib/ipc.js"
 import { MAX_OUTPUT_BYTES } from "../lib/channel.js"
 
 const absent = () => Object.assign(new Error("absent"), { code: "ENOENT" })
@@ -37,7 +39,8 @@ async function run(name, payload, {
   hang = false, holdMs = 50, orphanMs = 10, ppid = () => 100, sleep = never, sendElapsedMs = 0, startElapsedMs = 0, pauseMs = 0,
 } = {}) {
   const w = world(config)
-  const out = { stdout: [], stderr: [], started: [], calls: [], sent: [], log: [], connects: 0, holds: [], waits: [] }
+  const setup_hash = setupHash(loadConfig(w.env) ?? {}, null)
+  const out = { setup_hash, stdout: [], stderr: [], started: [], calls: [], sent: [], log: [], connects: 0, holds: [], waits: [] }
   const pending = [...frames]
   // A monotonic clock that moves only when a send or a receiver start takes time, so a test can delay either.
   let clock = 0
@@ -107,7 +110,7 @@ test("session start prints the binding as additionalContext and acknowledges onl
     hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "Agent Chat is available to this session." },
   })
   assert.equal(result.stdout.length, 1, "one JSON object, written once")
-  assert.deepEqual(result.calls, [{ op: "start", wait_ms: 5000, owner_pid: 100 }])
+  assert.deepEqual(result.calls, [{ op: "start", wait_ms: 5000, owner_pid: 100, setup_hash: result.setup_hash }])
   assert.deepEqual(result.sent, [{ op: "done", outcome: "written" }])
   assert.deepEqual(result.log, ["call:start", "write:stdout:start", "write:stdout:end", "send:done", "close"])
 })
@@ -121,7 +124,7 @@ test("a prompt and a tool event deliver through their own hookEventName", async 
     assert.deepEqual(json(result.stdout), {
       hookSpecificOutput: { hookEventName: event, additionalContext: "Agent Chat message(s) delivered by the native adapter.\n{}" },
     })
-    assert.deepEqual(result.calls, [{ op: "turn", permission_mode: "acceptEdits", patience_ms: 6000, owner_pid: 100 }])
+    assert.deepEqual(result.calls, [{ op: "turn", permission_mode: "acceptEdits", patience_ms: 6000, owner_pid: 100, setup_hash: result.setup_hash }])
     assert.deepEqual(result.sent, [{ op: "done", outcome: "written" }])
   }
 })
@@ -257,7 +260,7 @@ test("a prompt that starts the receiver asks it to wait for the join, inside the
   for (const [startElapsedMs, patience, wait] of [[0, 6000, 7500], [1000, 6000, 7500], [2500, 4500, 6000]]) {
     const result = await run("prompt", base, { up: false, startElapsedMs })
     assert.deepEqual(result.calls, [
-      { op: "turn", permission_mode: "default", patience_ms: patience, owner_pid: 100, wait_ms: patience },
+      { op: "turn", permission_mode: "default", patience_ms: patience, owner_pid: 100, wait_ms: patience, setup_hash: result.setup_hash },
     ], `a start of ${startElapsedMs} ms`)
     assert.deepEqual(result.waits, [wait])
     assert.ok(startElapsedMs + wait < LIMITS_MS.prompt)

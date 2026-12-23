@@ -155,7 +155,7 @@ or a stop. Only the idle-wake waiter exits 2.
 |---|---|---|
 | `SessionStart` (every `source`) | `session-start` | Starts the receiver if none runs for this `session_id`, waits up to 5 seconds for the join, and prints the binding as `hookSpecificOutput.additionalContext` plus a one-line `systemMessage`. A start always re-announces the binding, so a compaction or resume that dropped it restores it. |
 | `UserPromptSubmit` | `prompt` | Reports the session busy, or in Plan Mode when `permission_mode` is `plan`, then delivers a claimed batch as `additionalContext`. May start a missing receiver; the prompt that does so waits for its join and gets only the binding (see Join). |
-| `PostToolUse` | `tool` | The same as `prompt`, between tool calls. Never starts a receiver. |
+| `PostToolUse` | `tool` | The same as `prompt`, between tool calls. Starts a receiver only in place of one that it ended because the config or the connection key changed. |
 | `Stop` | `stop` | Reports the session idle. Prints nothing: `additionalContext` on `Stop` would continue the turn. |
 | `Stop` (`asyncRewake`) | `wait` | Holds a connection open. When an addressed message arrives while the session is idle, claims it, writes the notice to standard error and exits 2, which wakes the idle session. |
 | `SessionEnd` | `session-end` | Ends the instance, stops the worker and removes the socket. An end from a process that a resume replaced changes nothing (see End). |
@@ -358,11 +358,11 @@ Limits:
 
 ## Limitations
 
-- **Resuming after a config change.** Hooks find the receiver by state
-  directory and session id. If you reuse both while the old receiver is
-  running, the resumed session can still receive the previous service's
-  binding and messages. End the session or wait for the receiver to exit
-  before changing the config. See [#246](https://github.com/mikomiel/agent-chat/issues/246).
+- **A config change needs a start or a turn.** The next start, prompt or tool
+  hook replaces a receiver that runs with another config, after a delivery that
+  still runs. A receiver of an older package keeps its config until it ends.
+  End the session before you change `directory` or turn `chatEnabled` off: no
+  hook reaches the running receiver after such a change.
 - **A resume while the old process still runs.** If the start hook of the new
   process is lost, its turns cannot move the owner watch while the old process
   lives, so the old process's end closes the receiver. The next prompt then

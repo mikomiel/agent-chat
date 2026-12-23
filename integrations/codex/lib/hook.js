@@ -14,7 +14,7 @@ import { performance } from "node:perf_hooks"
 import { fileURLToPath } from "node:url"
 import { MAX_OUTPUT_BYTES } from "./channel.js"
 import { CODEX_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
-import { assertPrivateDirectory, connect, connectOrStart, paths } from "./ipc.js"
+import { assertPrivateDirectory, connect, connectOrStart, paths, setupHash } from "./ipc.js"
 import { connectionKey } from "./worker.js"
 
 // hooks/hooks.json sets the matching `timeout` values in seconds (SessionEnd and
@@ -70,9 +70,10 @@ async function converse(link, event, request, waitMs, io, notice = null) {
   } finally { link.close() }
 }
 
-// A receiver that joined with another connection key than this process's ends its instance and answers `retired` (`handle` in
-// lib/receiver.js). The request then goes once more: a start or a prompt starts the next receiver, a tool hook finds none.
-const again = async ask => (await ask()) ?? (await ask()) ?? 0
+// A receiver that runs with another config or connection key than this hook's ends its instance and answers `retired` (`handle`
+// in lib/receiver.js). The request then goes once more, and starts the next receiver: a tool hook too, because a turn that has
+// begun may have no later prompt, and a session without a receiver cannot be woken.
+const again = async ask => (await ask(false)) ?? (await ask(true)) ?? 0
 
 async function quiet(link, request, waitMs) {
   try { await link.call(request, waitMs) } finally { link.close() }
@@ -81,12 +82,12 @@ async function quiet(link, request, waitMs) {
 
 async function dispatch(name, { payload, config, where, io, deadline, now }) {
   const mode = typeof payload.permission_mode === "string" ? payload.permission_mode : undefined
-  // Only a session start and a prompt start a missing receiver; tool, stop,
+  // Only a session start, a prompt and a repeated request (`again`) start a missing receiver; tool, stop,
   // interrupt and end events just connect, so a receiver that cannot start costs
   // one refused connect per tool call and nothing more.
   let startedReceiver = false
   const key = connectionKey(io.env)
-  const keyField = key.hash === null ? {} : { connection_key_hash: key.hash }
+  const setup = { setup_hash: setupHash(config, key.hash) }
   const open = startMs => (startMs
     ? connectOrStart(where, {
       start: () => { startedReceiver = true; io.startReceiver(config, payload.session_id, key.hash) }, connectImpl: io.connect, startMs,
@@ -110,14 +111,14 @@ async function dispatch(name, { payload, config, where, io, deadline, now }) {
     const link = await open(startMs)
     const waitMs = Math.max(0, Math.min(REPLY_MS, deadline - now() - EXIT_MS))
     const patience = Math.max(0, Math.min(PATIENCE_MS, waitMs - REPLY_MARGIN_MS))
-    const request = { op: "turn", event, permission_mode: mode, patience_ms: patience, owner_pid: owner, ...keyField, ...(startedReceiver ? { wait_ms: patience } : {}) }
+    const request = { op: "turn", event, permission_mode: mode, patience_ms: patience, owner_pid: owner, ...setup, ...(startedReceiver ? { wait_ms: patience } : {}) }
     return converse(link, hookEventName, request, waitMs, io)
   }
   switch (name) {
     case "session-start":
-      return again(async () => converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: owner, permission_mode: mode, ...keyField }, 8_000, io, key.notice))
+      return again(async () => converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: owner, permission_mode: mode, ...setup }, 8_000, io, key.notice))
     case "prompt": return again(() => turn("prompt", "UserPromptSubmit", 2_500))
-    case "tool": return again(() => turn("tool", "PostToolUse", 0))
+    case "tool": return again(repeat => turn("tool", "PostToolUse", repeat ? 2_500 : 0))
     case "stop": return quiet(await open(0), { op: "stop", permission_mode: mode }, 3_500)
     case "interrupt": return report("interrupt", 1_500)
     default: return report("end", 800)
