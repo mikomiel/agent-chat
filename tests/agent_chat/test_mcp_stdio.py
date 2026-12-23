@@ -1,0 +1,344 @@
+"""The stdio mode of the MCP service: a real server process, a real worker, a real service over PostgreSQL."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+from threading import Event
+from uuid import uuid4
+
+import pytest
+
+from agent_chat import adapter
+from agent_chat.adapter import Adapter
+from agent_chat.instance_file import read_instance
+from agent_chat.mcp import stdio
+from agent_chat.mcp.tools import READ_TOOL_NAMES, WRITE_TOOL_NAMES, _run
+from agent_chat.models import ChatError, Heartbeat
+
+HOST_TOKEN = "a" * 64
+
+
+@pytest.fixture
+def record(tmp_path):
+    """A valid configuration. Its origin has no listener: a test that joins sets the origin of its service."""
+    directory = tmp_path / "bindings"
+    directory.mkdir(mode=0o700)
+    return {
+        "chatEnabled": True, "serverOrigin": "http://127.0.0.1:1", "hostToken": HOST_TOKEN, "harness": "vibe",
+        "directory": str(directory),
+    }
+
+
+def write(tmp_path, content, mode=0o600):
+    path = tmp_path / "stdio.json"
+    path.write_bytes(content if isinstance(content, bytes) else json.dumps(content).encode())
+    path.chmod(mode)
+    return path
+
+
+@pytest.fixture
+def live_record(record, process_api, credentials, db):
+    db.execute("UPDATE agent_chat.principals SET harness = 'vibe' WHERE id = %s", (credentials.principal,))
+    return {**record, "serverOrigin": process_api.origin, "hostToken": credentials.agent}
+
+
+def until(probe, seconds=20.0):
+    deadline = time.monotonic() + seconds
+    while not (value := probe()):
+        assert time.monotonic() < deadline, "the expected state did not come"
+        time.sleep(0.02)
+    return value
+
+
+class Server:
+    """`agent-chat-mcp --stdio` as an MCP client runs it. It keeps everything the process writes."""
+
+    def __init__(self, config, log):
+        self.output, self.log, self.sequence = "", log, 0
+        with log.open("wb") as errors:
+            self.process = subprocess.Popen(
+                [sys.executable, "-m", "agent_chat.mcp", "--stdio"], text=True, stderr=errors,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                env={} if config is None else {stdio.CONFIG_VARIABLE: str(config)},
+            )
+        self.ask("initialize", protocolVersion="2025-06-18", capabilities={},
+                 clientInfo={"name": "synthetic", "version": "0"})
+        self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def send(self, message):
+        self.process.stdin.write(json.dumps(message) + "\n")
+        self.process.stdin.flush()
+
+    def ask(self, method, **params):
+        self.sequence += 1
+        self.send({"jsonrpc": "2.0", "id": self.sequence, "method": method, "params": params})
+        while True:
+            line = self.process.stdout.readline()
+            assert line, self.log.read_text()
+            self.output += line
+            if (answer := json.loads(line)).get("id") == self.sequence:
+                return answer["result"]
+
+    def call(self, name, **arguments):
+        result = self.ask("tools/call", name=name, arguments=arguments)
+        return result.get("structuredContent") or result
+
+    def joined(self):
+        return until(lambda: "error" not in (status := self.call("status")) and status)
+
+
+@contextmanager
+def serve(config, tmp_path):
+    server = Server(config, tmp_path / "stderr.log")
+    with server.process:
+        try:
+            yield server
+        finally:
+            server.process.kill()
+
+
+def test_one_session_joins_pulls_answers_and_ends_when_stdin_closes(
+    live_record, tmp_path, process_api, credentials, send, db
+):
+    directory = Path(live_record["directory"])
+    with serve(write(tmp_path, {**live_record, "writes": True}), tmp_path) as server:
+        status = server.joined()
+        assert status["pending"] == 0 and status["native_state"] == "unknown"
+        assert {tool["name"] for tool in server.ask("tools/list")["tools"]} == READ_TOOL_NAMES | WRITE_TOOL_NAMES
+        (binding,) = directory.iterdir()
+        secrets = [credentials.agent, read_instance(binding).token, binding.stem, str(tmp_path)]
+
+        message = send(process_api, credentials, "a question", kind="question", recipients=[status["session_id"]])
+        assert server.call("status")["pending"] == 1
+        assert [item["id"] for item in server.call("history")["messages"]] == [message["id"]]
+        assert "error" not in server.call("reply", message=message["id"], body="an answer")
+        assert server.call("status")["pending"] == 0
+        assert server.call("history", limit="many")["isError"] is True  # the framework's own refusal is logged
+
+        server.process.stdin.close()
+        assert server.process.wait(timeout=15) == 0
+        server.output += server.process.stdout.read()
+    assert not [secret for secret in secrets if secret in server.output + server.log.read_text()]
+    assert not list(directory.iterdir())
+    row = db.execute("SELECT ended_at, native_state FROM agent_chat.instances").fetchone()
+    assert row["ended_at"] is not None and row["native_state"] == "unknown"
+    assert db.execute("SELECT count(*) AS n FROM agent_chat.delivery_attempts").fetchone()["n"] == 0
+
+
+def test_sigterm_ends_the_instance_while_stdin_is_open(live_record, tmp_path, db):
+    with serve(write(tmp_path, live_record), tmp_path) as server:
+        server.joined()
+        assert {tool["name"] for tool in server.ask("tools/list")["tools"]} == READ_TOOL_NAMES
+        server.process.send_signal(signal.SIGTERM)
+        assert server.process.wait(timeout=15) == 0
+    assert not list(Path(live_record["directory"]).iterdir())
+    assert db.execute("SELECT ended_at FROM agent_chat.instances").fetchone()["ended_at"] is not None
+
+
+def test_without_the_variable_the_server_still_serves_and_names_the_missing_binding(tmp_path):
+    with serve(None, tmp_path) as server:
+        assert server.call("status") == {"error": {"code": "BINDING_REQUIRED"}}
+
+
+def refusal(session):
+    with pytest.raises(ChatError) as refused:
+        session.client()
+    return refused.value.code
+
+
+@pytest.fixture
+def no_worker(monkeypatch):
+    def refuse(*_args, **_kwargs):
+        pytest.fail("a worker was started")
+
+    monkeypatch.setattr(stdio.subprocess, "Popen", refuse)
+
+
+@pytest.mark.parametrize("change", [
+    {"serverOrigin": None}, {"python": "/usr/bin/python3"}, {"chatEnabled": 1}, {"hostToken": ""},
+    {"serverOrigin": 7}, {"harness": "vim"}, {"directory": "bindings"}, {"directory": "/bindings\0"},
+    {"writes": "true"},
+])
+def test_a_record_with_a_missing_extra_or_invalid_key_is_refused(record, tmp_path, no_worker, change):
+    changed = {key: value for key, value in {**record, **change}.items() if value is not None}
+    assert refusal(stdio.StdioSession(str(write(tmp_path, changed)))) == "CONFIG_INVALID"
+
+
+@pytest.mark.parametrize("content", [b"[]", b"{", b'{"hostToken": "\xff"}', b" " * (16 * 1024 + 1)])
+def test_a_file_that_is_not_one_small_utf_8_json_object_is_refused(tmp_path, no_worker, content):
+    assert refusal(stdio.StdioSession(str(write(tmp_path, content)))) == "CONFIG_INVALID"
+
+
+def test_an_unsafe_file_is_refused(record, tmp_path, no_worker, monkeypatch):
+    path = write(tmp_path, {**record, "chatEnabled": False})
+    assert refusal(stdio.StdioSession(str(path))) == "INTEGRATION_DISABLED"
+    link, fifo = tmp_path / "link.json", tmp_path / "fifo.json"
+    link.symlink_to(path)
+    os.mkfifo(fifo, 0o600)
+    for unsafe in (link, fifo, tmp_path, tmp_path / "missing.json", os.path.relpath(path)):
+        assert refusal(stdio.StdioSession(str(unsafe))) == "CONFIG_INVALID"
+    path.chmod(0o640)
+    assert refusal(stdio.StdioSession(str(path))) == "CONFIG_INVALID"
+    path.chmod(0o600)
+    owner = os.geteuid()
+    monkeypatch.setattr(os, "geteuid", lambda: owner + 1)
+    assert refusal(stdio.StdioSession(str(path))) == "CONFIG_INVALID"
+
+
+def test_a_call_before_the_first_join_is_not_joined_and_a_refusal_is_final(record, tmp_path, monkeypatch):
+    answer = Event()
+
+    def join(*_args, **_kwargs):
+        answer.wait(20)
+        raise ChatError("UNAUTHENTICATED")
+
+    monkeypatch.setattr(stdio._WorkerOperations, "join_instance", join)
+    session = stdio.StdioSession(str(write(tmp_path, record)))
+    assert refusal(session) == "NOT_JOINED"
+    answer.set()
+    session._owner.join(20)
+    assert refusal(session) == "UNAUTHENTICATED"
+
+
+@pytest.mark.parametrize("mode", [None, 0o755])
+def test_a_missing_or_open_state_directory_is_a_final_refusal(record, tmp_path, mode):
+    directory = Path(record["directory"])
+    directory.rmdir() if mode is None else directory.chmod(mode)
+    session = stdio.StdioSession(str(write(tmp_path, record)))
+    session._owner.join(20)
+    assert refusal(session) == "BINDING_FILE_UNSAFE"
+
+
+def test_an_internal_http_origin_gets_no_exception(record, tmp_path):
+    session = stdio.StdioSession(str(write(tmp_path, {**record, "serverOrigin": "http://agent-chat:8443"})))
+    session._owner.join(20)
+    assert refusal(session) == "INVALID_ORIGIN"
+
+
+@pytest.fixture
+def workers(monkeypatch):
+    """Every worker process, in order. A new one may start only after the one before it has exited."""
+    started = []
+    popen = subprocess.Popen
+
+    def start(command, **options):
+        process = None
+        if "agent_chat.instance_worker" in command:  # the service of the test is a child process too
+            assert not started or started[-1].poll() is not None, "two workers overlap"
+            started.append(process := popen(command, **options))
+        return process or popen(command, **options)
+
+    monkeypatch.setattr(stdio.subprocess, "Popen", start)
+    return started
+
+
+@pytest.fixture
+def fast_session(live_record, tmp_path, monkeypatch):
+    """A joined session with short heartbeat, lease and rejoin times."""
+    load = stdio.load_config
+
+    def fast(path):
+        config, writes = load(path)
+        return replace(config, heartbeat_seconds=0.2), writes
+
+    monkeypatch.setattr(stdio, "load_config", fast)
+    monkeypatch.setattr(stdio, "LEASE_SECONDS", 1.0)
+    monkeypatch.setattr(adapter, "REJOIN_BACKOFF_BASE_S", 0.2)
+    session = stdio.StdioSession(str(write(tmp_path, live_record)))
+    try:
+        until(lambda: isinstance(session._view, Path))
+        yield session
+    finally:
+        session.close()
+
+
+def test_an_outage_ends_the_worker_and_the_session_rejoins_when_the_service_is_back(
+    workers, fast_session, process_api, db
+):
+    first = fast_session._view
+    process_api.stop()
+    until(lambda: not isinstance(fast_session._view, Path))
+    assert refusal(fast_session) in {"TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "REQUEST_UNCERTAIN"}
+    process_api.restart()
+    second = until(lambda: isinstance(fast_session._view, Path) and fast_session._view, 60)
+    assert second != first and len(workers) > 1
+    assert fast_session.client().request("GET", "/v1/instance/status")["online"] is True
+
+
+def test_no_secret_of_the_join_that_the_service_reflects_reaches_a_tool_result(live_record, fast_session):
+    binding = read_instance(fast_session._view)
+    for secret in (binding.token, live_record["hostToken"], str(binding.boot_id)):
+        reflected = {"entries": [{secret: secret.upper()}], "notice": f"a {secret} b"}
+        assert _run(fast_session.client, lambda _client, answer=reflected: answer) == {
+            "entries": [{"[REDACTED]": "[REDACTED]"}], "notice": "a [REDACTED] b",
+        }
+
+
+def test_a_call_while_a_failed_worker_ends_reports_a_stale_instance(tmp_path):
+    """The worker removes the binding file before it exits, and only then does the owner thread publish the failure."""
+    session = stdio.StdioSession(None)
+    session._view = tmp_path / f"{uuid4()}.json"
+    assert refusal(session) == "STALE_INSTANCE"
+
+
+def test_a_revoked_principal_is_not_joined_again(workers, fast_session, db):
+    db.execute("UPDATE agent_chat.principals SET revoked = true WHERE kind = 'agent'")
+    fast_session._owner.join(20)
+    assert refusal(fast_session) == "UNAUTHENTICATED"
+    assert len(workers) == 1 and workers[0].poll() is not None
+
+
+def test_a_refused_heartbeat_is_tolerated_until_the_confirmed_lease_can_have_ended(monkeypatch):
+    operations = stdio._WorkerOperations()
+    state = Heartbeat(native_state="unknown", stopped=False, plan_mode=False)
+    now, answers = [0.0], []
+    monkeypatch.setattr(stdio.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(operations, "_ask", lambda *_args, **_kwargs: answers.pop())
+
+    def beat(at, answer):
+        now[0] = at
+        answers.append(answer)
+        return operations.heartbeat(None, state, deadline=at + 20)
+
+    beat(30.0, {"heartbeat_at": "synthetic"})
+    for at in (60.0, 90.0, 119.9):
+        beat(at, {"refused": "SERVICE_UNAVAILABLE"})
+    with pytest.raises(ChatError, match="SERVICE_UNAVAILABLE"):
+        beat(120.0, {"refused": "SERVICE_UNAVAILABLE"})
+
+
+def test_a_lost_join_answer_ends_its_worker_before_the_boot_is_planned_again(
+    workers, live_record, tmp_path, monkeypatch, db
+):
+    """The worker removes the record of an instance it ends. A retry that chose its boot before that would bring a new
+    secret for a known boot, which the service refuses for as long as the boot is tried."""
+    exchange, lost = stdio._WorkerOperations._exchange, []
+
+    def lose_the_first(self, frame, deadline):
+        answer = exchange(self, frame, deadline)
+        if not lost:
+            lost.append(answer)
+            raise OSError("synthetic loss")
+        return answer
+
+    monkeypatch.setattr(stdio._WorkerOperations, "_exchange", lose_the_first)
+    config, _writes = stdio.load_config(str(write(tmp_path, live_record)))
+    operations = stdio._WorkerOperations()
+    parent = Adapter(config, stdio._PullOnly(), operations=operations)
+    try:
+        parent.start(str(uuid4()))
+        assert parent.outage == "REQUEST_UNCERTAIN" and workers[0].poll() is not None
+        parent.tick(time.monotonic() + 10)
+        assert parent.available and len(workers) == 2
+    finally:
+        parent.stop()
+        operations.close()
+    assert db.execute("SELECT count(*) AS n FROM agent_chat.instances WHERE ended_at IS NULL").fetchone()["n"] == 0

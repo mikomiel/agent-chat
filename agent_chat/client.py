@@ -6,6 +6,7 @@ import http.client
 import ipaddress
 import json
 import os
+import re
 import signal
 import socket
 import ssl
@@ -344,6 +345,7 @@ class Client:
         allow_service_http: bool = False,
         addresses: Sequence[Address] = (),
         native_session: str | None = None,
+        hidden: Sequence[str] = (),
     ):
         validate_origin(server_origin, allow_service_http=allow_service_http)
         if connection_key_digest(token) is None:
@@ -359,8 +361,16 @@ class Client:
         self._addresses = tuple(addresses)
         # The percent-encoded native session ID that names one live instance under a connection key.
         self._native_session = native_session
+        # Strings that this client never sends and that `redact` removes beside the token.
+        self._hidden = tuple(hidden)
         # Whole-command response budget, not an unbounded allowance per page.
         self._remaining = 16 * 1024 * 1024
+
+    def redact(self, result: dict[str, Any]) -> dict[str, Any]:
+        """`result` without this client's token and hidden strings. An upstream answer can reflect them in any key or
+        value."""
+        secrets = "|".join(re.escape(json.dumps(value)[1:-1]) for value in (self._token, *self._hidden))
+        return json.loads(re.sub(secrets, "[REDACTED]", json.dumps(result), flags=re.IGNORECASE))
 
     def request(
         self,

@@ -11,12 +11,12 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, get_args
 from uuid import UUID
 
 from .client import Address, Client, resolve_origin
 from .instance_file import InstanceSecret, prepare_instance
-from .models import RECEIPT_FEED_LIMIT, ChatError, DeliveryClaim, DeliveryResult, Heartbeat, ReceiptDelivery
+from .models import RECEIPT_FEED_LIMIT, ChatError, DeliveryClaim, DeliveryResult, Harness, Heartbeat, ReceiptDelivery
 from .protocol import CONNECTION_KEY_DIGEST_HEADER, cursor, token_digest
 
 
@@ -81,7 +81,7 @@ def join_instance(
     *,
     server_origin: str,
     host_token: str,
-    harness: Literal["pi", "codex", "claude", "deepseek", "opencode", "antigravity", "vibe"],
+    harness: Harness,
     enabled: bool = False,
     connection_key_hash: str | None = None,
     deadline: float | None = None,
@@ -108,7 +108,7 @@ def join_instance(
     """
     if enabled is not True:
         raise ChatError("INTEGRATION_DISABLED")
-    if harness not in ("pi", "codex", "claude", "deepseek", "opencode", "antigravity", "vibe"):
+    if harness not in get_args(Harness):
         raise ChatError("INVALID_REQUEST")
     if connection_key_hash is not None and re.fullmatch(r"[0-9a-f]{64}", connection_key_hash) is None:
         raise ChatError("INVALID_REQUEST")

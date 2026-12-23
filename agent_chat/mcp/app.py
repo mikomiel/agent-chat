@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from collections.abc import Callable
+from functools import partial
 from importlib import metadata
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -17,10 +19,11 @@ from fastmcp.skills.provider import SkillsDirectoryProvider
 from pydantic import ValidationError
 from starlette.responses import JSONResponse, Response
 
+from ..client import Client
 from ..metrics import Metrics
 from .auth import UPSTREAM_UNAVAILABLE_BODY, AgentChatTokenVerifier
 from .config import Config
-from .tools import register, registered_tool_names
+from .tools import bearer_client, register, registered_tool_names
 
 # The start of a pydantic error type -> the rule it broke. pydantic's own message can quote the refused value.
 _ARGUMENT_RULES = {
@@ -95,19 +98,26 @@ def _product_version() -> str:
         return "0.0.0+unknown"
 
 
-def create_mcp(config: Config, metrics: Metrics) -> FastMCP:
+def create_mcp(
+    connect: Callable[[], Client],
+    enable_writes: bool,
+    metrics: Metrics,
+    *,
+    auth: AgentChatTokenVerifier | None = None,
+    instructions: str = INSTRUCTIONS,
+) -> FastMCP:
     mcp = FastMCP(
         name="agent-chat",
         version=_product_version(),
-        instructions=INSTRUCTIONS,
-        auth=AgentChatTokenVerifier(config.agent_chat_origin, allow_service_http=True),
-        middleware=[SafeToolErrors(metrics, registered_tool_names(config.enable_writes))],
+        instructions=instructions,
+        auth=auth,
+        middleware=[SafeToolErrors(metrics, registered_tool_names(enable_writes))],
         mask_error_details=True,
     )
     skills = Path(__file__).resolve().parent.parent / "skills"
     if skills.is_dir():
         mcp.add_provider(SkillsDirectoryProvider(skills))
-    register(mcp, config)
+    register(mcp, connect, enable_writes)
     return mcp
 
 
@@ -222,7 +232,8 @@ def create_app(config: Config):
         allowed_hosts.add(urlsplit(config.public_origin).hostname)
     allowed_hosts = sorted(host for host in allowed_hosts if host)
     metrics = Metrics()
-    app = create_mcp(config, metrics).http_app(
+    auth = AgentChatTokenVerifier(config.agent_chat_origin, allow_service_http=True)
+    app = create_mcp(partial(bearer_client, config), config.enable_writes, metrics, auth=auth).http_app(
         path="/mcp",
         stateless_http=True,
         allowed_hosts=allowed_hosts,

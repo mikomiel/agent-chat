@@ -1390,6 +1390,21 @@ def test_an_outage_reaches_a_key_as_a_tool_error(process_api, key):
         assert call(origin, key, "status") == {"error": {"code": "TRANSPORT_UNAVAILABLE"}}
 
 
+def test_a_bearer_that_the_service_reflects_reaches_no_tool_result(process_api, key):
+    # Both modes return a tool's result through the same function, so this covers the stdio mode too.
+    class Echo(RawStatusHandler):
+        def do_GET(self):
+            bearer = self.headers["Authorization"].removeprefix("Bearer ")
+            self.server.body = json.dumps({"entries": [{bearer: bearer.upper()}], "notice": f"a {bearer} b"}).encode()
+            super().do_GET()
+
+    with http_server(Echo) as upstream:
+        upstream.status, upstream.content_type = 200, "application/json"
+        with serve_mcp(process_api, agent_chat_origin=f"http://127.0.0.1:{upstream.server_port}") as origin:
+            answer = call(origin, key, "state", {"room": str(uuid4())})
+    assert answer == {"entries": [{"[REDACTED]": "[REDACTED]"}], "notice": "a [REDACTED] b"}
+
+
 def test_the_state_tool_returns_the_notice_of_the_service(process_api, key):
     page = {"entries": [], "next_key": None, "notice": "synthetic notice"}
     with http_server(RawStatusHandler) as upstream:

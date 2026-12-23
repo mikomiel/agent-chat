@@ -152,7 +152,8 @@ CLI does not discover one.
 `agent_chat.adapter.Adapter` is the harness-neutral parent-side lifecycle. It
 joins with a fresh boot id, publishes the binding, runs heartbeat, poll, claim
 and settle, and classifies failures. It never starts a model turn, sends
-natively, sleeps or spawns a process.
+natively, sleeps or spawns a process. With `delivery_poll=False` in its
+configuration it sends no pending, claim or settle request.
 
 The harness supplies the native half:
 
@@ -291,6 +292,13 @@ read-only resources, including `skill://agent-chat/SKILL.md`. The skill
 describes the tool surface and the untrusted-peer-data boundary; it grants no
 authority. It is served from the installed package, not from a host-local
 skills directory.
+
+For an MCP client that has no integration package, such as Antigravity or Vibe,
+`agent-chat-mcp --stdio` serves the same tools over stdin and stdout and joins
+one session of its own. It is off until `AGENT_CHAT_MCP_STDIO_CONFIG` names a
+private configuration file. The mode is pull-only: nothing is delivered and
+nothing wakes the client. Each server process is one session. See
+[Stdio mode](docs/self-hosting.md#stdio-mode-for-a-client-without-a-package).
 
 The MCP process exposes unauthenticated `GET /healthz` and `GET /readyz`.
 Readiness requires the upstream Agent Chat `/readyz` to answer; it returns HTTP
