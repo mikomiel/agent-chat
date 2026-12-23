@@ -53,7 +53,7 @@ function scheduler() {
 }
 
 // The product's worker, as a double. `handlers` override one operation each.
-function workerDouble({ events, handlers = {}, gate, joinErrors = [] } = {}) {
+function workerDouble({ events, handlers = {}, gate, joinErrors = [], capabilities } = {}) {
   const log = []
   const bootIds = []
   const state = { stops: 0 }
@@ -72,6 +72,7 @@ function workerDouble({ events, handlers = {}, gate, joinErrors = [] } = {}) {
     const joined = {
       session_id: "11111111-1111-4111-8111-111111111111", instance_id: "22222222-2222-4222-8222-222222222222",
       room_id: ROOM, host: "synthetic-host", harness: "claude", instance_file: `/tmp/agent-chat-state/${identity.bootId}.json`,
+      ...(capabilities ? { capabilities } : {}),
     }
     const refusal = joinErrors[bootIds.length - 1]
     return {
@@ -118,10 +119,10 @@ function hookDouble({ events, receipt = "written", answer = true, sendOk = true 
 
 // `sessionId` is the native session id the binding names. `start` replaces the worker double's `startProcess`. `skew` returns
 // milliseconds added to the receiver's clock, so a test can let time pass inside a request.
-async function rig({ handlers, gate, joinErrors, alive = () => true, startTime = () => null, config = {}, sessionId = "session-1", start, skew = () => 0 } = {}) {
+async function rig({ handlers, gate, joinErrors, alive = () => true, startTime = () => null, config = {}, sessionId = "session-1", start, skew = () => 0, capabilities } = {}) {
   const clock = scheduler()
   const events = []
-  const worker = workerDouble({ events, handlers, gate, joinErrors })
+  const worker = workerDouble({ events, handlers, gate, joinErrors, capabilities })
   let exitCode
   const receiver = createReceiver({ ...baseConfig, ...config }, { sessionId, ownerPid: 4242 }, {
     startProcess: start ?? worker.startProcess,
@@ -820,6 +821,31 @@ async function idle(r) {
   r.worker.log.length = 0
   r.events.length = 0
 }
+
+// The budget is the time in which the consumer can still use a grant (integrations/README.md, "Claim budget").
+test("a claim carries the time its consumer has left, and only to a worker that names claim-budget", async () => {
+  for (const [capabilities, expected] of [[["claim-budget"], 5000], [["receipts-cancel"], undefined]]) {
+    let skewMs = 0
+    const r = await rig({ capabilities, skew: () => skewMs, handlers: { pending: () => { skewMs += 1000; return { messages: ["m1"] } } } })
+    await r.begin()
+    await r.op(turn())
+    assert.equal(r.worker.ops("claim")[0].budget_ms, expected, "6 s of patience, less the second the pending read took")
+  }
+  for (const [hold, least, most] of [[{ hold_ms: 60_000 }, 50_000, 57_500], [{}, undefined, undefined]]) {
+    const r = await rig({ capabilities: ["claim-budget"], handlers: { pending: () => ({ messages: ["m1"] }) } })
+    await r.begin()
+    await r.op({ op: "stop", permission_mode: "default" })
+    const wake = hookDouble({ events: r.events })
+    const waiting = r.receiver.handle({ op: "wait", ...hold }, wake)
+    await r.clock.advance(2000)
+    const claim = r.worker.ops("claim")[0]
+    assert.ok(claim, "the waiter claimed")
+    if (least === undefined) assert.equal("budget_ms" in claim, false, "a waiter that names no hold has no known end")
+    else assert.ok(claim.budget_ms > least && claim.budget_ms <= most, `${claim.budget_ms}: the hold, less its safety and the time to write`)
+    wake.close()
+    await waiting
+  }
+})
 
 test("an idle waiter wakes the session with an addressed batch, then settles handed", async () => {
   let queued = []

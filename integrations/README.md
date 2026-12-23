@@ -434,7 +434,7 @@ The rules below bind every package that shows receipts.
   a `pending` or a `heartbeat`, and the package holds a refusal as a brief outage. The hook or the delivery poll then
   delivers nothing, and the message stays on the server. "Server serialization" under "Limits that remain" has the
   measurements.
-  *Capability gate.* The core's worker names `capabilities: ["receipts-cancel"]` in its join reply, and a package sends
+  *Capability gate.* The core's worker names `receipts-cancel` in `capabilities` in its join reply, and a package sends
   no `receipts` and no `receipts_delivered` request unless the join reply of its current worker lists it. A worker that
   does not, an older core, is sent no receipts request: nothing is shown, and nothing else changes. A package sets a
   worker's capability from its join reply only, so a rejoin onto another worker follows that worker's reply.
@@ -588,9 +588,10 @@ Limits that remain:
   seconds. Historical measurement (before #176, when reads took `FOR UPDATE` on the instance row): released after 1
   second, a concurrent `pending` waited 1.04 seconds and answered normally; never released, it answered 503
   `DATABASE_UNAVAILABLE` after 3.01 seconds, which the worker reports as `SERVICE_UNAVAILABLE`. On a write (`claim` or
-  `settle`), a 5xx maps to `REQUEST_UNCERTAIN` (`agent_chat/client.py`): a `claim` exits so the package rejoins, while
-  a `settle` retries every 0.5 seconds until 1 second before the worker's 20 second request deadline (#188). A receipts
-  request takes milliseconds when the server is healthy, so this needs a stall in the server itself.
+  `settle`), a 5xx maps to `REQUEST_UNCERTAIN` (`agent_chat/client.py`): a `claim` is
+  repeated once inside its [claim budget](#claim-budget) or ends the worker, so the package rejoins, while a `settle`
+  retries every 0.5 seconds until 1 second before the worker's 20 second request deadline (#188). A receipts request
+  takes milliseconds when the server is healthy, so this needs a stall in the server itself.
 - **Cross-session read stalls (resolved in #176; historical behavior on older releases).** Previously, core reads
   (`pending`, `status`, `history`, `events`, and before #189 receipts) held `event_clock FOR SHARE` for their whole
   transaction, so a read stalled past the 3 second `lock_timeout` delayed every instance's `claim`, `settle`, and
@@ -617,8 +618,9 @@ Limits that remain:
   remains is an admission that ends before the 2.25 seconds and is followed by a commit, a response and a transit that
   together take longer than the 0.75 seconds left. The client counts its 3 seconds from its send and the server counts
   from the arrival of the request at the route, so the margin also pays for the transit of the request. That `claim`
-  runs on the server and is still reported `REQUEST_UNCERTAIN`. Nobody settles that attempt, so it closes as
-  `uncertain` with `claim_expired`, and that message is not offered again (#174). A `settle` has no such bound: a late
+  runs on the server and is still reported `REQUEST_UNCERTAIN`. The worker finds that attempt and defers it when the
+  [claim budget](#claim-budget) leaves time for a repeat. Otherwise nobody settles it, so it closes as `uncertain`, and
+  that message is not offered again (#174). A `settle` has no such bound: a late
   one commits the outcome the worker reported. Issue #177 is closed with this remainder as an accepted known limit,
   of unmeasured frequency. A change to `REQUEST_MARGIN_SECONDS`, to the lock limit or to the client's 3-second step,
   a proxy in front of the service or its database, a synchronous standby, or one confirmed late commit reopens it.
@@ -640,6 +642,42 @@ Limits that remain:
   drops it, so a session whose boundaries are always more than 5 seconds apart drops each notice, and its receipts
   arrive late or not at all. A late notice deletes no row: the feed offers a receipt while its message is retained and
   the session can still read its room.
+
+## Claim budget
+
+A claim can commit on the server while its answer is lost. The worker asks again only when it knows that its parent can
+still use an answer ([#184](https://github.com/mikomiel/agent-chat/issues/184)).
+
+- **The field.** A `claim` frame can carry `budget_ms`: a whole number, 0 or more, of milliseconds from the receipt of the
+  frame in which the parent can still use an answer. Any other value is `INVALID_REQUEST`. A frame without it is sent
+  once, and a claim with no answer ends the worker.
+- **The capability.** A worker that takes the field names `claim-budget` in `capabilities` in its join reply. An older
+  worker refuses the frame and ends, so a package sends the field only to a worker that names it (`claimBudget` in
+  [`shared/worker-core.js`](shared/worker-core.js)).
+- **The repeat.** A claim has no answer when it got no status or a 5xx. The worker then sends the same key and messages
+  once more, if 4.5 seconds of the budget are left: 3.5 seconds for the repeat, and the last second for a settlement. The
+  repeat is submitted only when 3 seconds are left for it once it is connected. The server admits a claim for up to 2.25
+  seconds, so a later one could commit after the worker gave it up. The budget never runs past 1 second before the worker's 20-second alarm. No repeat starts once the package closed the worker's
+  pipe, and a grant that a repeat brings after that is settled `deferred`.
+- **The outcomes.** When the first claim had not committed, the repeat is an ordinary claim. When it had, the ledger
+  answers `dispatch: false`, because it gives a grant once. The worker then settles that attempt `deferred` with reason
+  `unknown`, which counts as one of the three attempts, and answers `refused: DELIVERY_BACKOFF`. A definite refusal of the
+  repeat or of the settlement is the answer. With no answer in time, the worker ends and the package rejoins.
+- **A late first answer.** The worker returns the answer of the first try as it is, also after the budget. The package
+  checks its own time and settles a grant that it cannot use.
+
+| Package | `budget_ms` |
+|---|---|
+| `claude-code`, `codex`, a prompt or tool hook | What is left of the hook's patience, at most 6 seconds. |
+| `claude-code`, the idle-wake waiter | What is left of its hold, less 1.5 seconds for the status call and the write. A waiter that names no hold sends none. |
+| `codex`, a wake; `pi`; `deepseek` | 20 seconds, the worker's own request deadline. No hook waits, and the 30-second reservation lasts longer. |
+| `opencode` | What is left of the idle hook's 1.5 seconds. That is less than a repeat needs, so its claim is sent once. |
+
+**The ledger limit that remains (#174).** A reservation that ends with no settlement becomes `uncertain`, and the ledger
+does not offer that batch again, even when nothing was shown to the model. This happens when a claim's answer is lost and the
+budget leaves no time for the repeat, or when the worker or the host ends first. It also happens when a package settles
+`deferred` after the reservation expired: the ledger refuses it with `DELIVERY_CLOSED`. The ledger cannot tell such a batch
+from one that was shown, so it never risks a second delivery. The message stays in `history`, where the agent can read it.
 
 ## Reservation clock
 
