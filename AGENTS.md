@@ -52,7 +52,10 @@ Run the [local checks in CONTRIBUTING.md](CONTRIBUTING.md#local-checks).
   merge manually, does not enable a standing auto-merge order and does not
   bypass or change branch protection. When the automation cannot merge,
   report the pull request and the tested head to the maintainer.
-- `scripts/pr_policy.py` owns the merge policy. The maintainer widened its
+- `scripts/pr_policy.py` owns the merge policy. When the repository variable
+  `MERGE_GUARD_ACTIVE` is `true`, `.github/merge-guard.toml` owns it instead, and
+  an approval must end with the line `Reviewed-Head: <full head SHA>`; see
+  `CONTRIBUTING.md` "Review and merge". The maintainer widened the
   ordinary paths on 2026-12-22. They now include the test modules in
   `tests/agent_chat/`, the integration sources, the guides in `docs/` and the
   specifications. `CONTRIBUTING.md` "Review and merge" lists them.

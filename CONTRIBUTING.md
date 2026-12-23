@@ -82,9 +82,9 @@ signal that leaves out the tests with the `browser` marker. Making either a requ
 5. Correct review findings on the same branch. A new commit needs fresh CI and
    fresh review.
 
-Workflows may use GitHub-owned or verified Marketplace actions and the release
-actions of `mikomiel/merge-guard`, always pinned to a full commit SHA; any other
-action needs a maintainer decision.
+Workflows may use GitHub-owned or verified Marketplace actions, and the review
+gate and the release actions of `mikomiel/merge-guard`, always pinned to a full
+commit SHA; any other action needs a maintainer decision.
 
 An authoring agent does not merge its own pull request, does not use
 `gh pr merge`, does not enable a standing auto-merge order and does not change
@@ -98,8 +98,22 @@ status published from the default branch, and a complete policy evaluation.
 
 - The reviewer is the configured GitHub App. A comment is not an approval; an
   approval is valid only for the head it names.
-- `scripts/pr_policy.py` is the single owner of the merge policy. By the
-  maintainer decision of 2026-12-22 it admits these ordinary paths:
+- The repository variable `MERGE_GUARD_ACTIVE` selects the merge automation.
+  Exactly one of the two runs, and only the maintainer changes the variable:
+
+  | Value | Workflows | Policy |
+  |---|---|---|
+  | unset, or not `true` | `review-gate`, `automerge` | `scripts/pr_policy.py` |
+  | `true` | `merge-guard review`, `merge-guard merge` | `.github/merge-guard.toml` |
+
+- With `true`, every approval, also one from a maintainer, must end with the line
+  `Reviewed-Head: <full head SHA>` and must not be edited later. A new head needs
+  a new approval. `.github/merge-guard.toml` lists the guides in `docs/` by name
+  and one level of test modules, so a person merges a new guide or a deeper test
+  directory until the list has it. When the policy changes, change both files
+  until the previous automation is removed.
+- By the maintainer decision of 2026-12-22 the merge policy admits these ordinary
+  paths:
   - `agent_chat/**` and root `README.md` and `CHANGELOG.md`;
   - `tests/agent_chat/**/test_*.py`;
   - `docs/**/*.md` and `docs/openapi.json`;
