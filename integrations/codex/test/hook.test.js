@@ -151,6 +151,27 @@ test("a turn hook's wait and the receiver's patience come out of one deadline th
   }
 })
 
+// Issue #193: only the prompt that starts the receiver asks it to wait for the join, for no longer than its patience.
+test("a prompt that starts the receiver asks it to wait for the join, inside the hook's own limit", async () => {
+  for (const [spent, wait, patience] of [[0, 7500, 6000], [2500, 6000, 4500]]) {
+    let clock = 0
+    const result = await run("prompt", base, { up: false, now: () => clock, connected: () => { clock += spent } })
+    assert.deepEqual(result.started, ["session-1"])
+    assert.deepEqual(result.waits, [wait])
+    assert.deepEqual(result.calls, [
+      { op: "turn", event: "prompt", permission_mode: "default", patience_ms: patience, owner_pid: 100, wait_ms: patience },
+    ], `a start of ${spent} ms`)
+  }
+  assert.equal("wait_ms" in (await run("prompt", base)).calls[0], false, "a prompt that finds a running receiver waits for no join")
+})
+
+test("an interrupt names its owner only when /proc proved it, as an end does", async () => {
+  const proven = await run("interrupt", base, { reply: { ok: true }, provenOwner: () => 777 })
+  assert.deepEqual(proven.calls, [{ op: "interrupt", owner_pid: 777 }])
+  const guessed = await run("interrupt", base, { reply: { ok: true }, provenOwner: () => null })
+  assert.deepEqual(guessed.calls, [{ op: "interrupt" }])
+})
+
 test("a start, a turn and an end name the process that runs Codex, so a resumed session moves the owner watch", async () => {
   for (const name of ["session-start", "prompt", "tool", "session-end"]) {
     const result = await run(name, base, { owner: () => 777 })
@@ -307,7 +328,7 @@ test("an interrupt reports a stop and prints nothing, whatever the receiver answ
     reply: { context: "should never be printed", ack: true, message: "nor this" },
   })
   assert.equal(result.code, 0)
-  assert.deepEqual(result.calls, [{ op: "interrupt" }])
+  assert.deepEqual(result.calls, [{ op: "interrupt", owner_pid: 100 }])
   assert.deepEqual(result.stdout, [])
   assert.deepEqual(result.sent, [])
 })
