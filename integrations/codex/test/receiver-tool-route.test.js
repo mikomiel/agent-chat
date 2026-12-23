@@ -74,7 +74,7 @@ test("route: toolRoute mcp-with-cli-fallback announces the mcp lines, the CLI on
 test("route: every route's longest binding fits MAX_BINDING_BYTES, and every route's notice keeps the cli route's room", async () => {
   const ID = "00000000-0000-4000-8000-000000000000"
   const widestRow = { id: ID, kind: "consultation", room_id: ID, history_after: "9".repeat(19) }
-  const widestFrame = validRow(ID, { kind: "consultation", history_after: "9".repeat(19), body: "x".repeat(16384), body_truncated: true, sender_session_id: null, sender_principal_id: ID, created_at: "0001-01-01T00:00:00.000000+00:00" })
+  const widestFrame = validRow(ID, { kind: "consultation", history_after: "9223372036854775807", body: "x".repeat(16384), body_truncated: true, sender_session_id: null, sender_principal_id: ID, created_at: "0001-01-01T00:00:00.000000+00:00" })
   const behindWorst = MAX_OUTPUT_BYTES - MAX_BINDING_BYTES - bytes("\n\n") - bytes(CHAT_PREFIX)
   const alone = MAX_OUTPUT_BYTES - bytes(CHAT_PREFIX)
   for (const toolRoute of ROUTES) {
@@ -120,7 +120,7 @@ test("route: each route leaves the documented room for interpreter and state pat
 // `widest` makes every message as wide as a notice frame can be, so that the notice of a claim is the one the claim rule bounds.
 const WIDEST_ADMITTED = "9999-12-31T23:59:59.999999+00:00"
 const widestMessage = id => validRow(id, {
-  kind: "consultation", history_after: "9".repeat(19), body: "x".repeat(16384), body_truncated: true,
+  kind: "consultation", history_after: "9223372036854775807", body: "x".repeat(16384), body_truncated: true,
   sender_session_id: null, sender_principal_id: uid(900), created_at: "0001-01-01T00:00:00.000000+00:00",
 })
 async function retryAfterRejoin(toolRoute, { python, count, offerAgain = false, widest = false }) {

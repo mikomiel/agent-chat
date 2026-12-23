@@ -1140,7 +1140,8 @@ def test_pack_refuses_a_tarball_with_another_hard_link(repository: Path, fake_np
     dist, backup = tmp_path / "dist", tmp_path / "backup.tgz"
     dist.mkdir()
     backup.write_bytes(b"released bytes")
-    os.link(backup, dist / "agent-chat-pi-0.8.0.tgz")
+    # The name the fake npm writes: without the refusal, the pack would change the backup.
+    os.link(backup, dist / "agent-chat-alpha-1.2.3.tgz")
     with pytest.raises(SystemExit, match="has another hard link"):
         script.pack(repository, dist)
     assert backup.read_bytes() == b"released bytes"
