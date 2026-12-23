@@ -500,7 +500,7 @@ that a later change in this package removes.
   than `reservation_ms`), the server records `uncertain` and does not offer the
   batch again. This holds even though nothing was written.
   The message stays readable through `history`. See
-  [the ledger limit](../README.md#claim-budget).
+  [the ledger limit](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#claim-budget).
 - **The config is read once.** The plugin reads `delivery` when OpenCode loads
   it. Change the key, then restart OpenCode.
 
