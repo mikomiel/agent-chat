@@ -1,7 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { CHAT_PREFIX, MAX_BINDING_BYTES, MAX_OUTPUT_BYTES } from "../lib/channel.js"
-import { row, uid, validRow, ADMITTED, bytes, settle, hookDouble, rig, turn } from "./receiver-doubles.js"
+import { DELIVERY_OFF_NOTICE } from "../lib/notice.js"
+import { row, uid, validRow, ADMITTED, bytes, settle, hookDouble, rig, turn, deliverable, idleSession, wakeDouble } from "./receiver-doubles.js"
 
 test("a prompt event reports busy and delivers a claimed batch before it settles handed", async () => {
   const r = await rig({ handlers: { pending: () => ({ messages: ["m1"] }) } })
@@ -71,6 +72,30 @@ test("a batch that cannot fit even as metadata is deferred and never handed", as
   assert.deepEqual(r.worker.ops("settle")[0].result, { outcome: "deferred", reason: "offline" })
 })
 
+// Issue #156: a hook of the old process waits on one request while a new process resumes the session and prompts. The state is
+// busy again, so only the start generation says that the text would reach the context that is ending.
+test("a batch is not written to a hook that arrived before a resume, and the new process is offered it", async () => {
+  const requests = ["pending", "claim", "status"]
+  for (const held of requests) {
+    let release
+    const calls = { ...deliverable(), status: () => ({ muted: false }) }
+    const first = calls[held]
+    const r = await rig({ handlers: { ...calls, [held]: fields => (release ? first(fields) : new Promise(resolve => { release = () => resolve(first(fields)) })) } })
+    await r.begin()
+    const old = r.op(turn({ event: "tool", owner_pid: 4242 }))
+    await settle()
+    assert.equal(typeof release, "function", held)
+    await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, permission_mode: "default" })
+    await r.op(turn({ owner_pid: 5151 })) // finds the worker busy with the old hook's request
+    release()
+    assert.deepEqual((await old).sent, [{ context: null }], `${held}: nothing reaches the old process`)
+    const settled = held === "pending" ? [] : [{ outcome: "failed", reason: "native_unavailable" }] // before the claim no attempt is spent
+    assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), settled, held)
+    const next = await r.op(turn({ event: "tool", owner_pid: 5151 }))
+    assert.ok(next.sent[0].context.includes(uid(1)), `${held}: the new process receives it`)
+  }
+})
+
 test("a write the hook refused settles failed, never handed", async () => {
   const r = await rig({ handlers: { pending: () => ({ messages: ["m1"] }) } })
   await r.begin()
@@ -106,6 +131,22 @@ test("a slow heartbeat leaves no time for the hook, so no claim starts, and one 
       assert.deepEqual(r.worker.ops("settle"), [], "nothing to settle")
       assert.deepEqual(hook.sent, [{ context: null }])
     }
+  }
+})
+
+// The budget is the time in which the hook can still use a grant (integrations/README.md, "Claim budget"). A wake has no hook:
+// its bound is the worker's own request deadline.
+test("a claim carries the time that is left for its grant, and only to a worker that names claim-budget", async () => {
+  for (const [capabilities, forHook, forWake] of [[["claim-budget"], 5000, 20_000], [["receipts-cancel"], undefined, undefined]]) {
+    let skewMs = 0
+    const r = await rig({ capabilities, skew: () => skewMs, handlers: { pending: () => { skewMs += 1000; return { messages: ["m1"] } } } })
+    await r.begin()
+    await r.op(turn())
+    assert.equal(r.worker.ops("claim")[0].budget_ms, forHook, "6 s of patience, less the second the pending read took")
+    const woken = await rig({ capabilities, handlers: deliverable(), thread: wakeDouble() })
+    await idleSession(woken)
+    await woken.clock.advance(2000)
+    assert.equal(woken.worker.ops("claim")[0].budget_ms, forWake)
   }
 })
 
@@ -312,4 +353,25 @@ test("a stop event reports idle and starts no delivery", async () => {
   assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "idle", stopped: false, plan_mode: false })
   assert.deepEqual(r.worker.ops("pending"), [])
   assert.deepEqual(hook.sent, [{ ok: true }])
+})
+
+// Issue #291: the server answers every pending request DELIVERY_DISABLED until its operator turns delivery on.
+test("a server with delivery switched off is named to the user once, and a message is delivered after it is turned on", async () => {
+  let answer = { refused: "DELIVERY_DISABLED" }
+  const r = await rig({ handlers: { pending: () => answer } })
+  await r.begin()
+  const first = await r.op(turn())
+  assert.deepEqual(first.sent, [{ context: null, message: DELIVERY_OFF_NOTICE }], "for the user, not the model")
+  assert.deepEqual((await r.op(turn())).sent, [{ context: null }])
+  answer = { refused: "STALE_INSTANCE" }
+  await r.op(turn())
+  await r.clock.advance(10_000)
+  assert.equal(r.worker.bootIds.length, 2, "rejoined")
+  answer = { refused: "DELIVERY_DISABLED" }
+  const rejoined = await r.op(turn())
+  assert.match(rejoined.sent[0].context, /Agent Chat is available to this session/)
+  assert.equal(rejoined.sent[0].message, undefined, "a rejoin does not repeat it")
+  answer = { messages: ["m1"] }
+  assert.match((await r.op(turn())).sent[0].context, /"id":"m1"/)
+  assert.equal(r.worker.ops("settle")[0].result.outcome, "handed")
 })

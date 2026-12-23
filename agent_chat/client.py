@@ -340,6 +340,7 @@ class Client:
         token: str,
         *,
         deadline: float | None = None,
+        submit_seconds: float = 0.0,
         allow_service_http: bool = False,
         addresses: Sequence[Address] = (),
     ):
@@ -349,6 +350,8 @@ class Client:
         self._token = token
         # A monotonic timestamp bounding the whole operation, or None for the CLI's signal bound.
         self._deadline = deadline
+        # A request is sent only while this much of the deadline is left once the connection stands.
+        self._submit_seconds = submit_seconds
         # Addresses `resolve_origin` returned earlier. When set, a request connects only to these and resolves
         # nothing; TLS still verifies the origin's host name and the Host header still carries it.
         self._addresses = tuple(addresses)
@@ -415,9 +418,11 @@ class Client:
                 headers["Content-Type"] = "application/json"
             if key is not None:
                 headers["Idempotency-Key"] = key
+            # No publication starts after the budget has already run out, or with less left than its caller asks for.
+            left = check()
+            if left is not None and left < self._submit_seconds:
+                raise ChatError("CLI_INTERRUPTED")
             submitted = method == "POST"
-            # No publication starts after the budget has already run out.
-            check()
             connection.request(method, path, body=body, headers=headers)
             left = check()
             if left is not None and connection.sock is not None:

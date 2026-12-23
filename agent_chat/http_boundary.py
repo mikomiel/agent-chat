@@ -87,6 +87,8 @@ class RequestBoundary:
                     allowed = {"after"}
                 elif re.fullmatch(r"/v1/rooms/[^/]+/history", scope["path"]):
                     allowed = {"after", "before", "limit", "thread_id", "ref_key", "sender_role"}
+                elif re.fullmatch(r"/v1/rooms/[^/]+/attention", scope["path"]):
+                    allowed = {"after", "limit", "waiting_for"}
                 elif re.fullmatch(r"/v1/rooms/[^/]+/state", scope["path"]):
                     allowed = {"ref_key", "after_key", "limit"}
                 elif re.fullmatch(r"/v1/rooms/[^/]+/participants", scope["path"]):

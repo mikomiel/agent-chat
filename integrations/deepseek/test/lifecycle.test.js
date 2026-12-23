@@ -5,7 +5,7 @@ import { PassThrough } from "node:stream"
 import { createLifecycle, sinceReader } from "../lib/lifecycle.js"
 import { startWorker } from "../lib/worker.js"
 import { CHAT_PREFIX, MAX_CONTEXT_BYTES, NOTICE_BOUND } from "../lib/channel.js"
-import { renderNotice } from "../lib/notice.js"
+import { DELIVERY_OFF_NOTICE, renderNotice } from "../lib/notice.js"
 import { withHostClocks } from "../../shared/notice-suite.mjs"
 
 const config = {
@@ -107,6 +107,20 @@ test("join, claim, native delivery and settlement run through the worker", async
   const settle = worker.requests.find(row => row.op === "settle")
   assert.deepEqual(settle.fields.result, { outcome: "handed", reason: null })
   assert.match(lifecycle.context(), /"harness":"deepseek"/)
+})
+
+// No hook waits for a DeepSeek claim, so its bound is the worker's own request deadline (integrations/README.md, "Claim budget").
+test("a claim carries the worker's deadline as its budget, and only to a worker that names claim-budget", async () => {
+  for (const [capabilities, expected] of [[["claim-budget"], 20_000], [["receipts-cancel"], undefined]]) {
+    const bus = fakeBus()
+    const worker = fakeWorker({ ready: Promise.resolve({ ...joined, capabilities }), answer: op => deliveryAnswer(op) })
+    const lifecycle = createLifecycle(bus, fakeDelivery(), config, { ...timers, startProcess: () => worker, now: () => 1000 })
+    bus.fire("session_start", { nativeSessionId: "native-1" })
+    await flush()
+    bus.fire("input", { source: "local" })
+    await lifecycle.poll()
+    assert.equal(worker.requests.find(row => row.op === "claim").fields.budget_ms, expected)
+  }
 })
 
 test("a throwing native delivery settles uncertain, never handed", async () => {
@@ -1054,3 +1068,33 @@ for (const toolRoute of ["cli", "mcp", "mcp-with-cli-fallback"]) {
     for (const id of ids) assert.ok(delivery.calls.deliver[0].batch.content.includes(`message ${id} kind question`), id)
   })
 }
+
+// Issue #291: the server answers every pending request DELIVERY_DISABLED until its operator turns delivery on.
+test("a server with delivery switched off is named to the user once, and a message is delivered after it is turned on", async () => {
+  const bus = fakeBus()
+  const delivery = fakeDelivery()
+  const notices = []
+  let answer = { refused: "DELIVERY_DISABLED" }
+  let retry
+  let starts = 0
+  const startProcess = () => { starts += 1; return fakeWorker({ answer: op => (op === "pending" ? answer : deliveryAnswer(op)) }) }
+  const lifecycle = createLifecycle(bus, delivery, config, { ...timers, startProcess, now: () => 1000, setTimeoutImpl: fn => { retry = fn; return 1 }, notice: text => notices.push(text) })
+  const said = () => notices.filter(text => text === DELIVERY_OFF_NOTICE).length
+  bus.fire("session_start", { nativeSessionId: "native-1" })
+  await flush()
+  bus.fire("input", { source: "local" })
+  await lifecycle.poll()
+  await lifecycle.poll()
+  assert.equal(said(), 1)
+  answer = { refused: "STALE_INSTANCE" }
+  await lifecycle.poll()
+  answer = { refused: "DELIVERY_DISABLED" }
+  retry()
+  for (let index = 0; index < 5; index += 1) await flush()
+  await lifecycle.poll()
+  assert.equal(starts, 2, "rejoined")
+  assert.equal(said(), 1, "a rejoin does not repeat it")
+  answer = { messages: [message.id] }
+  await lifecycle.poll()
+  assert.equal(delivery.calls.deliver.length, 1)
+})

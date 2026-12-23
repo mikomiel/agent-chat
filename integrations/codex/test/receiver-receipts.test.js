@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs"
 import { PassThrough } from "node:stream"
 import { createReceiver } from "../lib/receiver.js"
 import { MAX_OUTPUT_BYTES, WAKE_PREFIX } from "../lib/channel.js"
-import { renderReceiptNotice } from "../lib/notice.js"
+import { DELIVERY_OFF_NOTICE, renderReceiptNotice } from "../lib/notice.js"
 import { POLL_MS } from "../lib/receipts.js"
 import { startWorker } from "../lib/worker.js"
 
@@ -98,7 +98,7 @@ function workerDouble({ events }) {
     if (failure) throw failure()
     switch (op) {
       case "heartbeat": return server.heartbeat ? server.heartbeat(fields) : {}
-      case "pending": return { messages: server.pending }
+      case "pending": return typeof server.pending === "string" ? { refused: server.pending } : { messages: server.pending }
       case "claim": return { dispatch: true, attempt_id: `attempt-${++attempts}`, reservation_ms: 30_000, messages: fields.messages.map(peerRow) }
       case "status": return server.status ? server.status() : { muted: false }
       case "settle": server.pending = []; return {}
@@ -604,6 +604,16 @@ test("only a notice the hook confirmed written is marked, at once, and with exac
   assert.equal(r.count("receipts_delivered"), 1, "marked once")
 })
 
+test("the notice that delivery is switched off goes to the user with a staged receipts notice, which is confirmed as usual", async () => {
+  const r = await staged({ rows: [rcpt(1)] })
+  r.server.pending = "DELIVERY_DISABLED"
+  const { sent } = await r.op(turn())
+  assert.equal(sent.length, 1)
+  assert.ok(isNoticeText(sent[0].context))
+  assert.deepEqual([sent[0].message, sent[0].ack], [DELIVERY_OFF_NOTICE, true])
+  assert.deepEqual(r.marks(), [{ receipts: [rcpt(1).id] }])
+})
+
 test("no poll is made while a notice is out and unconfirmed, and polling resumes once it is confirmed", async () => {
   const r = await staged({ rows: [rcpt(1)] })
   let confirm
@@ -658,6 +668,26 @@ test("a staged notice is not handed while chat is down, and is shown and marked 
   assert.ok(isNoticeText(shown.context), "and the notice follows")
   assert.deepEqual(r.worker.ops("receipts").map(entry => entry.boot), [1, 2], "read again through the new instance")
   assert.deepEqual(r.worker.ops("receipts_delivered").map(entry => [entry.boot, entry.receipts]), [[2, [rcpt(1).id]]])
+})
+
+// Issue #156: both hooks wait for their mode read, the old one's comes first, and the resume has made its context the ending one.
+test("a hook that arrived before a resume is sent no notice, and the new process gets it", async () => {
+  const reads = []
+  let hold = false
+  const thread = threadDouble({ mode: () => (hold ? new Promise(resolve => { reads.push(() => resolve({ plan: false })) }) : { plan: false }) })
+  const r = await staged({ rows: [rcpt(1)], thread })
+  hold = true
+  const hooks = [hookDouble(), hookDouble()]
+  const old = r.receiver.handle(turn({ event: "tool" }), hooks[0])
+  await settle()
+  await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, permission_mode: "default" })
+  const resumed = r.receiver.handle(turn({ owner_pid: 5151 }), hooks[1])
+  await settle()
+  assert.equal(reads.length, 2, "both wait for their read")
+  for (const release of reads) release()
+  await Promise.all([old, resumed])
+  assert.deepEqual(hooks[0].sent, [{ context: null }])
+  assert.equal(hooks[1].sent[0].ack, true, "the notice reaches the new process")
 })
 
 test("a hook that is past its patience is sent no notice, and the next event gets it", async () => {
@@ -1729,7 +1759,7 @@ function coreChild(clock) {
         room_id: ROOM, host: "synthetic-host", harness: "codex", instance_file: `/tmp/agent-chat-state/${frame.boot_id}.json`,
         capabilities: ["receipts-cancel"],
       }
-      case "pending": return { messages: server.pending }
+      case "pending": return typeof server.pending === "string" ? { refused: server.pending } : { messages: server.pending }
       case "claim": return { dispatch: true, attempt_id: `attempt-${++attempts}`, reservation_ms: 30_000, messages: frame.messages.map(peerRow) }
       case "status": return { muted: false }
       case "settle": server.pending = []; return {}

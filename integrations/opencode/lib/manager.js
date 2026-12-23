@@ -408,7 +408,7 @@ export function createManager(ctx, config, parts, {
     const info = await lookup(record.id)
     if (!open() || !isRootSession(info, record.id) || info.agent === PLAN_AGENT) return
     if (!(await record.context.held()) || !open()) return
-    await record.lifecycle.idle(admitter(record, turn, open), open)
+    await record.lifecycle.idle(admitter(record, turn, open), open, () => turn.until - monotonic())
   }
 
   // `experimental.idle`. Returns undefined, with nothing awaited, when there is nothing to do: delivery is off, the manager

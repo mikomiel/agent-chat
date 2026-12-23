@@ -16,11 +16,11 @@ import { createBoot } from "./boot.js"
 import { loadConfig, PI_CHAT_CONFIG_ENV } from "./config.js"
 import { CHAT_PREFIX, MAX_CONTEXT_BYTES, NOTICE_BOUND } from "./channel.js"
 import { createLease } from "./lease.js"
-import { bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
+import { bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
-import { CLOSE_MS, cancelsReceipts, describeFailure, startWorker } from "./worker.js"
+import { CLOSE_MS, cancelsReceipts, claimBudget, describeFailure, startWorker } from "./worker.js"
 
 const HEARTBEAT_MS = 30_000
 const POLL_MS = 2_000
@@ -97,6 +97,7 @@ export function createAgentChat(pi, config, {
   let joined = null
   let heartbeatTimer = null
   let pollTimer = null
+  let offSaid = false // the notice that the server has delivery switched off was given; a rejoin does not repeat it
   let rejoinTimer = null
   let pendingNative = null
   let busy = false
@@ -585,6 +586,7 @@ export function createAgentChat(pi, config, {
     if (refusal) {
       if (REJOIN_AFTER.has(refusal) && !BRIEF_OUTAGE.has(refusal))
         throw Object.assign(new Error(refusal), { code: refusal, operation: "pending" })
+      if (refusal === "DELIVERY_DISABLED" && !offSaid) { offSaid = true; notify(DELIVERY_OFF_NOTICE) }
       return
     }
     const ids = Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : []
@@ -601,6 +603,7 @@ export function createAgentChat(pi, config, {
       key: randomUUID(),
       messages: claimIds,
       ...(bodies ? { bodies: true } : {}),
+      ...claimBudget(joined), // no hook waits: a grant is used while its 30 s reservation lasts, which the worker's deadline is inside
     })
     if (live !== record) return
     const claimRefusal = refused(grant)

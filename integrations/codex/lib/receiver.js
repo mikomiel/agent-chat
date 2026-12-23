@@ -25,11 +25,11 @@ import { createBoot } from "./boot.js"
 import { CHAT_PREFIX, MAX_BINDING_BYTES, MAX_OUTPUT_BYTES, renderWake } from "./channel.js"
 import { appServerPath, HARNESS, loadConfig } from "./config.js"
 import { assertPrivateDirectory, paths, serve } from "./ipc.js"
-import { batchFits, bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice, WIDEST_METADATA_ROW } from "./notice.js"
+import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice, WIDEST_METADATA_ROW } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
 import { ownerAlive, processStartTime } from "./process.js"
 import * as receipts from "./receipts.js"
-import { cancelsReceipts, describeFailure, startWorker } from "./worker.js"
+import { cancelsReceipts, claimBudget, describeFailure, startWorker } from "./worker.js"
 
 export { processStartTime } // the owner check reads start times through lib/process.js; the tests reach it here
 
@@ -117,6 +117,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   let wakeAfter = 0 // no wake poll before this time: a refused or unsuccessful wake, a failed refresh or an unconfirmed heartbeat backs off
   let failure = null // the fail-closed latch: the reason
   let failureShown = false
+  let deliveryOff = false // the newest pending answer was DELIVERY_DISABLED
+  let offShown = false
   let closed = false
   let reported = null // the heartbeat state the server confirmed last; null while one is out or after one it did not confirm
   let delivering = false
@@ -124,6 +126,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   let contact = now()
   let owner = ownerPid // the Codex process the owner check follows; a resume replaces it
   let ownerStart = startTime(owner) // its start time, so a later process that reuses the pid is not it
+  let replaced = null // the process that the owner watch moved from last
   let heartbeatTimer = null
   let rejoinTimer = null
   let watchTimer = null
@@ -630,7 +633,10 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         // else: the bodies come only with a claim that asks for them, and a wake's claim never does).
         const sizing = config.noticeBodies === true
         const candidates = await ask("pending", sizing ? { bodies: true } : {})
-        if (live !== record || brief(candidates) || check(candidates, "pending")) return false
+        if (live !== record || brief(candidates)) return false
+        const refusal = check(candidates, "pending")
+        deliveryOff = refusal === "DELIVERY_DISABLED"
+        if (refusal) return false
         const ids = Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : []
         if (!ids.length || link?.closed || !eligible(wake) || deadline - now() < CLAIM_MARGIN_MS) return false
         const modeSeq = wake ? 0 : await modeAllows(record, link, deadline)
@@ -667,19 +673,25 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         const claimIds = (wake ? wakeFits(packed.length) : announce ? fits(bound) || fits(bareBound) : bodies || fits(bound)) ? packed : []
         // Only a server that offers more rows than one wake can carry gets here for a wake: the poll waits, not spins.
         if (!claimIds.length) { if (wake) wakeAfter = now() + WAKE_RETRY_MS; return false }
+        // A start since this hook arrived (a resume in a new process, say) means that its text would go to a context that may be
+        // gone: such a hook claims nothing, and a batch that it had claimed by then is not written.
+        const overtaken = () => !wake && from !== shown
         // The margin is checked again after the mode read and the packing, with no await before the claim is sent.
-        if (deadline - now() < CLAIM_MARGIN_MS) return false
+        if (overtaken() || deadline - now() < CLAIM_MARGIN_MS) return false
         const started = now()
         const startedWall = wake ? wall() : null // the claim on the wall clock too, for the wake's check before its add
         if (wake && waking) waking.claimed = true // a hook no longer waits for this wake: it claims now
-        const grant = await ask("claim", { key: randomUUID(), messages: claimIds, ...(bodies ? { bodies: true } : {}) })
+        // A hook can use a grant until its deadline. A wake has no hook: its reservation outlasts the worker's own deadline.
+        const budget = claimBudget(joined, wake ? undefined : deadline - started)
+        const grant = await ask("claim", { key: randomUUID(), messages: claimIds, ...(bodies ? { bodies: true } : {}), ...budget })
         if (live !== record || check(grant, "claim")) return false
         if (grant.dispatch !== true || typeof grant.attempt_id !== "string") return false
         const reservation = Number(grant.reservation_ms)
-        // A hook that is gone, or out of time, before anything was sent to it has written nothing: the batch is not handed and
-        // can be offered again. That is asked as soon as the grant is in, and again after the status request, before the
-        // reservation is weighed, since a short reservation says nothing about a write that cannot happen.
-        const unreachable = () => link?.closed === true || deadline <= now()
+        // A hook that is gone, overtaken by a start, or out of time, before anything was sent to it has written nothing: the batch
+        // is not handed and can be offered again. That is asked as soon as the grant is in, and again after the status request,
+        // before the reservation is weighed, since a short reservation says nothing about a write that cannot happen. Nothing is
+        // awaited between that second check and the write (`hand`).
+        const unreachable = () => overtaken() || link?.closed === true || deadline <= now()
         // A reservation too short to write inside: a hook's write settles uncertain, as #143 has it. A wake has sent nothing
         // to the app-server yet (thread.wake is not called), so the batch settles failed and can be offered again.
         const tooShort = wake ? NOT_WRITTEN : UNCERTAIN
@@ -791,8 +803,16 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     }
   }
 
-  async function announceOnly(link, announce) {
-    await link.send({ context: announce.text, ack: true })
+  // The server has delivery switched off. Said once in the life of this receiver, to the user only: the reply of a turn hook
+  // carries it as `message`, never as context.
+  function offMessage(link) {
+    if (!deliveryOff || offShown || link.closed) return undefined
+    offShown = true
+    return DELIVERY_OFF_NOTICE
+  }
+
+  async function announceOnly(link, announce, message) {
+    await link.send({ context: announce.text, ack: true, ...(message ? { message } : {}) })
     if (isDone(await link.next(2_000), "written")) confirm(announce)
   }
 
@@ -872,19 +892,22 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   // asked for it, by the wall clock; an age that is negative or not a number counts as too old. Otherwise the notice is
   // dropped, and the hook is answered as for any other reply with nothing to carry. The read of the mode (modeAllows) goes
   // to the app-server.
-  async function receiptsReply(link, deadline) {
+  async function receiptsReply(link, deadline, from, message) {
+    const send = reply => link.send(message ? { ...reply, message } : reply)
     const notice = staged
-    if (!notice || !live || !joined || closed || failure || chatState() !== "busy" || link.closed || deadline <= now()) return link.send({ context: null })
+    if (!notice || !live || !joined || closed || failure || chatState() !== "busy" || link.closed || deadline <= now()) return send({ context: null })
     // The ordering rule of a claim holds for the notice too (modeAllows). A notice it does not allow is dropped unmarked: its
     // rows come back with a later feed. Nothing waits between this check and the write.
-    if ((await modeAllows(live, link, deadline, { withholdOnly: true })) === null || staged !== notice || !receipts.showable(receiptState, notice.at, wall())) {
+    const allowed = await modeAllows(live, link, deadline, { withholdOnly: true })
+    if (from !== shown) return send({ context: null }) // a start overtook this hook, as in deliver: the notice stays staged
+    if (allowed === null || staged !== notice || !receipts.showable(receiptState, notice.at, wall())) {
       if (staged === notice) releaseReceipts()
-      return link.send({ context: null })
+      return send({ context: null })
     }
     staged = null
     handing = true
     try {
-      const sent = await link.send({ context: notice.text, ack: true })
+      const sent = await send({ context: notice.text, ack: true })
       const done = sent ? await link.next(HANDOFF_MS) : null
       if (isDone(done, "written")) {
         receiptState = receipts.confirmed(receiptState, notice.ids)
@@ -945,6 +968,9 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     const deadline = now() + clamp(request.patience_ms, 30_000)
     const from = shown // and the start generation it arrived in: a receipt for this turn's announcement counts only under it
     setNative(request, "busy", request.event)
+    // Only the prompt that started this receiver asks for it (`wait_ms`). The first heartbeat of the join already reports it busy.
+    const joinWait = Math.min(clamp(request.wait_ms, 10_000), deadline - now())
+    if (joinWait > 0) await within(attempted, joinWait)
     if (failure) return link.send(disabledReply())
     // A wake poll that holds the worker queue before its claim (its report, its pending request, its clearing read) would
     // make this hook skip delivery. The busy state set above makes that wake stop before it claims, so the hook waits for the
@@ -954,11 +980,14 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     // a read that it would not get past anyway. Only a hook that may claim waits: in Plan Mode, stopped or unknown it delivers
     // nothing, and an unknown state does not stop a wake. A queued poll always has a request in the queue, so `inflight` is
     // implied.
-    const patience = deadline - now() - CLAIM_MARGIN_MS
+    // The prompt that waited for the join waits for nothing more.
+    const patience = joinWait > 0 ? 0 : deadline - now() - CLAIM_MARGIN_MS
     const wake = eligible(false) && waking !== null && waking.queued && !waking.claimed && patience > 0 ? waking : null
     if (wake) await within(wake.done, patience)
     let replied = false
-    if (inflight || (wake && waking === wake)) void report() // a slow request never stacks up behind every tool call
+    // A slow request never stacks up behind every tool call. The prompt that waited for the join gets the binding alone and
+    // at once: a slow request could hold it past the hook's limit. The next hook or a wake asks for messages.
+    if (inflight || joinWait > 0 || (wake && waking === wake)) void report()
     else {
       // The server offers nothing while the heartbeat reports Plan Mode, and only a read that started later lifts a Plan reading: a hook
       // that may claim takes one before its state report. It authorizes nothing; the claim takes its own (modeAllows).
@@ -970,7 +999,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     // The state report and the delivery can each end the binding this turn began with,
     // so announce the binding that is current now, never one read before them.
     const current = announcement({ from })
-    return current ? announceOnly(link, current) : receiptsReply(link, deadline)
+    const message = offMessage(link)
+    return current ? announceOnly(link, current, message) : receiptsReply(link, deadline, from, message)
   }
 
   async function onStop(request, link) {
@@ -1008,11 +1038,12 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   }
 
   // A session resumed in a new Codex process reattaches here before any cleanup,
-  // and its start and turn requests name that process (see handle for when each moves the watch). Following the dead one would
+  // and its start and turn requests name that process (see movesWatch for when each moves the watch). Following the dead one would
   // end the live session's instance after the quiet window. A hint that is not a
   // running process id never displaces the owner already followed.
   function adoptOwner(pid) {
     if (!Number.isInteger(pid) || pid <= 1 || !alive(pid)) return
+    if (pid !== owner) replaced = owner
     owner = pid
     ownerStart = startTime(pid)
   }
@@ -1026,18 +1057,31 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     return current === null || current === ownerStart
   }
 
-  // An end from a process that another one has replaced (a resume adopted the new one) is late: the session goes on in the new
-  // process, so it changes nothing, not even the time of the last contact. An end that names no owner (a hook from before
-  // owner_pid, or one that could not prove its owner) ends the receiver.
-  const lateEnd = request => request.op === "end" && Number.isInteger(request.owner_pid) && request.owner_pid !== owner
+  // An end or an interrupt from another process than the watched one, while that one runs, is late: the session goes on in the
+  // watched process, so it changes nothing, not even the time of the last contact. One that names no owner (an older hook, or one
+  // that could not prove its owner) counts, and so does one that comes when the watched process is gone.
+  const late = request => (
+    (request.op === "end" || request.op === "interrupt") && Number.isInteger(request.owner_pid) && request.owner_pid !== owner && ownerRunning()
+  )
+
+  // Whether a hook moves the owner watch to the process it names. A start does: a session resumed in a new process names it. An
+  // end never does. Any hook does when the watched process is gone. While it runs, a turn does too when it names a new process,
+  // whose start was lost: not the one that the watch moved from last, and not one that started before the watched process. A
+  // start time that cannot be read refuses nothing.
+  function movesWatch({ op, owner_pid: pid }) {
+    if (op === "start") return true
+    if (op === "end") return false
+    if (!ownerRunning()) return true
+    if (op !== "turn" || pid === owner || pid === replaced) return false
+    const started = startTime(pid)
+    return started === null || ownerStart === null || Number(started) >= Number(ownerStart)
+  }
 
   function handle(first, link) {
-    if (lateEnd(first)) return link.send({ ok: true })
+    if (late(first)) return link.send({ ok: true })
     contact = now()
     if (closed) return link.send({ disabled: true })
-    // A start moves the owner watch: a session resumed in a new process names it. Any other hook only recovers a receiver whose
-    // owner is gone (a start that was missed), so a superseded process that still runs never takes it back. An end never does.
-    if (first.op === "start" || (first.op !== "end" && !ownerRunning())) adoptOwner(first.owner_pid)
+    if (movesWatch(first)) adoptOwner(first.owner_pid)
     switch (first.op) {
       case "start": return onStart(first, link)
       case "turn": return onTurn(first, link).finally(receiptsPass)

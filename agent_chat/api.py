@@ -71,6 +71,7 @@ from .storage import (
     ConnectionPool,
     PoolSlot,
     connect,
+    wrong_encoding,
 )
 
 # A free-text roster filter: bounded, and free of control characters, so a NUL never reaches the database.
@@ -319,6 +320,8 @@ def create_app(
             ).fetchone()
         if found is None:
             raise ChatError("SCHEMA_MISMATCH")
+        if wrong_encoding(db) is not None:
+            raise ChatError("DATABASE_ENCODING")
         return {"status": "ready"}
 
     @app.post("/v1/sessions")
@@ -592,6 +595,18 @@ def create_app(
             ref_key,
             sender_role,
         )
+
+    @app.get("/v1/rooms/{room}/attention")
+    def attention(
+        room: UUID,
+        request: Request,
+        db: Annotated[Connection[dict[str, Any]], Depends(connection)],
+        after: str | None = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 100,
+        waiting_for: Literal["me", "others"] | None = None,
+    ):
+        position = cursor(after) if after is not None else None
+        return feed.attention(db, current_actor(request, db), room, position, limit, waiting_for)
 
     @app.post("/v1/rooms/{room}/state")
     def upsert_state(

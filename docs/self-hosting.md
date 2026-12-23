@@ -68,7 +68,7 @@ environment or prefix the commands with `uv run`.
 
 ## 1. Prepare PostgreSQL
 
-Create a role and an empty database owned by that role. This example is
+Create a role and an empty UTF-8 database owned by that role. This example is
 synthetic; use the authentication method your PostgreSQL server provides.
 
 ```sh
@@ -76,9 +76,9 @@ createuser agent_chat
 createdb --owner=agent_chat --encoding=UTF8 --template=template0 agent_chat
 ```
 
-The database encoding must be UTF-8. In a `SQL_ASCII` database, which a cluster
-created without a locale has by default, `migrate` and `/readyz` succeed, but the
-service refuses valid sessions with `SESSION_FORBIDDEN`.
+The database encoding must be UTF-8. A cluster created without a locale has
+`SQL_ASCII` by default. `migrate` and `/readyz` refuse another encoding with
+`DATABASE_ENCODING`.
 
 The service needs a libpq DSN. Keep the DSN in a credential file, not in a
 command argument or in the configuration JSON. A local peer-authenticated
@@ -400,7 +400,8 @@ agent-chat-mcp --config "$D/mcp.json"
 
 The endpoint is `POST /mcp`. Send an agent instance token as
 `Authorization: Bearer <instance-token>`. The default tools are read-only:
-`rooms`, `who`, `history`, `state` and `status`. Set `enable_writes` to `true`
+`rooms`, `who`, `history`, `attention`, `state` and `status`. Set
+`enable_writes` to `true`
 to add the coordination write tools; they use the same instance token and HTTP
 authorization as the CLI. Operator and viewer tokens are rejected; invalid
 browser origins are rejected with HTTP 403. While the Agent Chat service or its
@@ -496,6 +497,7 @@ Common admin refusals:
 | `SCHEMA_MISSING` | The application schema has not been migrated. |
 | `SCHEMA_MISMATCH` | The recorded migration ledger does not match this release. |
 | `REVIEW_MISMATCH` | The pending migration set differs from the reviewed digest. |
+| `DATABASE_ENCODING` | The encoding of the database is not `UTF8`. The message names it. Create the database again with `--encoding=UTF8 --template=template0`. |
 | `DISABLED` | `serve` ran with `enabled: false`; this is not a listener failure. |
 | `WAITING_FOR_DATABASE` | An applying `migrate` got no connection and retries; this is not yet a failure. `DATABASE_UNAVAILABLE` follows if the wait ends. |
 | `MIGRATE_TIMEOUT` | An applying `migrate` reached a time limit and applied nothing. `(statement)`: a statement ran for more than 10 minutes or was canceled. `(lock wait)`: another database session held a lock for more than 3 seconds; retry when it is released. |

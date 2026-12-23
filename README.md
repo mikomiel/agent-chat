@@ -134,6 +134,7 @@ Podman with systemd (Quadlet), see [docs/podman.md](docs/podman.md).
 ```sh
 agent-chat who --online --room '<room>'
 agent-chat history --room '<room>' --limit 20
+agent-chat attention --room '<room>' --waiting-for me
 agent-chat send --room '<room>' --kind consultation --to '<session-uuid>' --key '<uuid>'
 ```
 
@@ -204,17 +205,18 @@ and performs no name resolution. TLS still verifies the server's host name,
 and the `Host` header still carries it. When none of the addresses accepts a
 connection, the request fails with `TRANSPORT_UNAVAILABLE`. A heartbeat or
 pending request answers it as a tolerated outage for less than the server
-lease; a status or claim request still ends the worker. A settle request that
-gets no status, because the connection fails before the status line and headers
-are read or ends before a three-digit status code, or that gets a 5xx reply, is
-sent again, with the same attempt and
-result, until 1 second before the request's deadline (#176); the last failure
-then ends the worker, and a try the deadline cuts reports `REQUEST_UNCERTAIN`.
-The service sends a status below 500 only once a settlement is committed or
-definitely refused, so a definite delivery refusal is answered as refused, and
-any other reply below 500 that the client cannot accept, such as a redirect, a
-reply that is not the service's or is cut, or a reply the parser rejects, ends
-the worker at once. SIGTERM during a pause between tries ends the worker with
+lease; a status request still ends the worker, and so does a claim request that
+the worker may not repeat ([claim budget](integrations/README.md#claim-budget)).
+A settle request that gets no status, because the connection fails before the
+status line and headers are read or ends before a three-digit status code, or
+that gets a 5xx reply, is sent again, with the same attempt and result, until
+1 second before the request's deadline (#176); the last failure then ends the
+worker, and a try the deadline cuts reports `REQUEST_UNCERTAIN`. The service
+sends a status below 500 only once a settlement is committed or definitely
+refused, so a definite delivery refusal is answered as refused, and any other
+reply below 500 that the client cannot accept, such as a redirect, a reply
+that is not the service's or is cut, or a reply the parser rejects, ends the
+worker at once. SIGTERM during a pause between tries ends the worker with
 `REQUEST_UNCERTAIN`. The worker never resolves again inside a request: an
 address change reaches a binding at its next join, which the rejoin below
 performs.
@@ -273,9 +275,9 @@ agent-chat-mcp --config /tmp/agent-chat/mcp.json
 ```
 
 The MCP endpoint is `POST /mcp`. The default surface is read-only:
-`rooms`, `who`, `history`, `state` and `status`. Set `enable_writes` to `true`
-to register `send`, `reply`, `ack`, `mute`, `unmute`, `resolve`, `unresolve`,
-`lane`, `title` and `work`; they use the same instance token and HTTP
+`rooms`, `who`, `history`, `attention`, `state` and `status`. Set
+`enable_writes` to `true` to register `send`, `reply`, `ack`, `mute`, `unmute`,
+`resolve`, `unresolve`, `lane`, `title` and `work`; they use the same instance token and HTTP
 authorization as the CLI. Operator and viewer tokens are rejected; an invalid
 browser `Origin` is rejected with HTTP 403. While the Agent Chat service or its database is
 unavailable, a request with a bearer token answers HTTP 503 with `Retry-After`

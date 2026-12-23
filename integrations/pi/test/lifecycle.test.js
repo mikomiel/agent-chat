@@ -9,7 +9,7 @@ import agentChatExtension from "../extensions/agent-chat.js"
 import { createAgentChat, nextRequest, sinceReader } from "../lib/lifecycle.js"
 import { startWorker } from "../lib/worker.js"
 import { MAX_CONTEXT_BYTES, NOTICE_BOUND } from "../lib/channel.js"
-import { renderNotice } from "../lib/notice.js"
+import { DELIVERY_OFF_NOTICE, renderNotice } from "../lib/notice.js"
 import { withHostClocks } from "../../shared/notice-suite.mjs"
 
 const config = {
@@ -136,6 +136,23 @@ test("join, delivery and settlement run through the worker", async () => {
   assert.match(sent[0].payload.content, new RegExp(`"room_id":"${joined.room_id}"`))
   assert.doesNotMatch(sent[0].payload.content, /synthetic body/)
   assert.equal(sent[0].options.triggerTurn, true)
+})
+
+// No hook waits for a Pi claim, so its bound is the worker's own request deadline (integrations/README.md, "Claim budget").
+test("a claim carries the worker's deadline as its budget, and only to a worker that names claim-budget", async () => {
+  for (const [capabilities, expected] of [[["claim-budget"], 20_000], [["receipts-cancel"], undefined]]) {
+    const { pi, emit, ctx } = fakePi()
+    const worker = fakeWorker({
+      ready: Promise.resolve({ ...joined, capabilities }),
+      answer: op => (op === "pending" ? { messages: [message.id] } : op === "claim" ? { refused: "DELIVERY_BACKOFF" } : {}),
+    })
+    const lifecycle = createAgentChat(pi, config, { ...timers, startProcess: () => worker, now: () => 1000 })
+    emit("session_start", {}, ctx)
+    await flush()
+    emit("input", { source: "interactive" }, ctx)
+    await lifecycle.poll()
+    assert.equal(worker.requests.find(row => row.op === "claim").fields.budget_ms, expected)
+  }
 })
 
 test("the binding reaches the system prompt section", async () => {
@@ -3455,4 +3472,34 @@ test("without planEntries a second extension's entry is ignored and the shipped 
   assert.equal(claims().length, 1)
   assert.equal(tree.branchReads, 0, "the branch is not read")
   emit("session_shutdown")
+})
+
+// Issue #291: the server answers every pending request DELIVERY_DISABLED until its operator turns delivery on.
+test("a server with delivery switched off is named to the user once, and a message is delivered after it is turned on", async () => {
+  const { pi, emit, ctx, sent, notices } = fakePi()
+  let answer = { refused: "DELIVERY_DISABLED" }
+  let retry
+  let starts = 0
+  const startProcess = () => { starts += 1; return fakeWorker({ answer: op => (op === "pending" ? answer : op === "claim"
+    ? { dispatch: true, attempt_id: attempt, reservation_ms: 20_000, messages: [{ ...message, room_id: joined.room_id, history_after: "1", body: "", sender_session_id: "peer-1" }] }
+    : op === "status" ? { muted: false } : {}) }) }
+  const lifecycle = createAgentChat(pi, config, { ...timers, startProcess, now: () => 1000, setTimeoutImpl: fn => { retry = fn; return 1 } })
+  const said = () => notices.filter(text => text === DELIVERY_OFF_NOTICE).length
+  emit("session_start", {}, ctx)
+  await flush()
+  emit("input", { source: "interactive" }, ctx)
+  await lifecycle.poll()
+  await lifecycle.poll()
+  assert.equal(said(), 1)
+  answer = { refused: "STALE_INSTANCE" }
+  await lifecycle.poll()
+  answer = { refused: "DELIVERY_DISABLED" }
+  retry()
+  for (let index = 0; index < 5; index += 1) await flush()
+  await lifecycle.poll()
+  assert.equal(starts, 2, "rejoined")
+  assert.equal(said(), 1, "a rejoin does not repeat it")
+  answer = { messages: [message.id] }
+  await lifecycle.poll()
+  assert.equal(sent.length, 1)
 })

@@ -76,23 +76,30 @@ async function dispatch(name, { payload, config, where, io, deadline, now }) {
   // Only a session start and a prompt start a missing receiver; tool, stop,
   // interrupt and end events just connect, so a receiver that cannot start costs
   // one refused connect per tool call and nothing more.
+  let startedReceiver = false
   const open = startMs => (startMs
     ? connectOrStart(where, {
-      start: () => io.startReceiver(config, payload.session_id), connectImpl: io.connect, startMs,
+      start: () => { startedReceiver = true; io.startReceiver(config, payload.session_id) }, connectImpl: io.connect, startMs,
     })
     : io.connect(where.socket))
   // A start and a turn name the process that runs this hook's command, Codex. A
   // session resumed in a new process reattaches to the old receiver, which must
-  // then watch the new one: a start moves the watch, a turn only when the watched
-  // process is gone. An end names it only when /proc proved it, so a late end
-  // from the old process does not end the receiver that the new one adopted, and an end
-  // whose owner is a guess falls under the receiver's rule for an end with no owner.
+  // then watch the new one (`movesWatch` in lib/receiver.js). An end and an
+  // interrupt name it only when /proc proved it, so a late one from the old process
+  // changes nothing for the new one, and one whose owner is a guess falls under the
+  // receiver's rule for a request with no owner.
   const owner = io.owner()
+  const report = async (op, waitMs) => {
+    const proven = io.provenOwner?.() ?? null // read before the connect: Codex can exit meanwhile
+    return quiet(await open(0), { op, ...(Number.isInteger(proven) ? { owner_pid: proven } : {}) }, waitMs)
+  }
   // The hook's one deadline for a turn: the time to wait for the reply is what is left of it, and the receiver is given that
-  // less the margin, so a reply that it sends in its time is one this hook is still there to write.
+  // less the margin, so a reply that it sends in its time is one this hook is still there to write. Only the prompt that started
+  // the receiver waits for its join (`wait_ms`), so that this turn already has the new binding.
   const turn = async (event, hookEventName, link) => {
     const waitMs = Math.max(0, Math.min(REPLY_MS, deadline - now() - EXIT_MS))
-    const request = { op: "turn", event, permission_mode: mode, patience_ms: Math.max(0, Math.min(PATIENCE_MS, waitMs - REPLY_MARGIN_MS)), owner_pid: owner }
+    const patience = Math.max(0, Math.min(PATIENCE_MS, waitMs - REPLY_MARGIN_MS))
+    const request = { op: "turn", event, permission_mode: mode, patience_ms: patience, owner_pid: owner, ...(startedReceiver ? { wait_ms: patience } : {}) }
     return converse(link, hookEventName, request, waitMs, io)
   }
   switch (name) {
@@ -101,11 +108,8 @@ async function dispatch(name, { payload, config, where, io, deadline, now }) {
     case "prompt": return turn("prompt", "UserPromptSubmit", await open(2_500))
     case "tool": return turn("tool", "PostToolUse", await open(0))
     case "stop": return quiet(await open(0), { op: "stop", permission_mode: mode }, 3_500)
-    case "interrupt": return quiet(await open(0), { op: "interrupt" }, 1_500)
-    default: {
-      const proven = io.provenOwner?.() ?? null
-      return quiet(await open(0), { op: "end", ...(Number.isInteger(proven) ? { owner_pid: proven } : {}) }, 800)
-    }
+    case "interrupt": return report("interrupt", 1_500)
+    default: return report("end", 800)
   }
 }
 

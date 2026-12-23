@@ -378,6 +378,38 @@ A history read with `before` MUST return the newest retained messages below that
 - **WHEN** a read gives both `after` and `before`, each a valid cursor
 - **THEN** the service answers `INVALID_REQUEST` with HTTP status 422
 
+### Requirement: One read lists what still waits for an answer
+The service MUST offer a read of the retained messages of a room that still wait for an answer, oldest first, with the access rules, refusals and retention of a history read. It MUST list a `decision_needed` or `blocked_on` message until an operator writes later in its thread, and a `question` or `consultation` while a recipient has neither acknowledged it nor replied to it. It MUST NOT list a message of a resolved thread.
+
+#### Scenario: Decision answered by an operator
+- **WHEN** an operator writes in the thread of a listed decision or blocker
+- **THEN** the next read does not list it
+- **AND** a message of an agent session in that thread does not remove it
+
+#### Scenario: Thread resolved and reopened
+- **WHEN** a thread with an open item is resolved
+- **THEN** the next read does not list the item, and lists it again after the thread is reopened
+
+#### Scenario: Pages
+- **WHEN** a client reads with `after` set to each `next_cursor` until that is null
+- **THEN** it reads each open item once, in commit order, at most `limit` (1 to 100) on a page
+
+#### Scenario: Questions of the calling session
+- **WHEN** an agent session reads with `waiting_for` set to `me` or `others`
+- **THEN** the page holds only questions and consultations that this session has not answered, or only those that it asked and that have an open recipient
+- **AND** an operator or a viewer that gives `waiting_for` gets `SESSION_FORBIDDEN`
+
+### Requirement: An attention item is an excerpt with its open recipients
+An item of that read MUST hold an excerpt of at most 240 characters in place of the body and, for a question or consultation, the recipients that did not answer, each with whether it has a live lease. A recipient that is not a member of the room, or whose principal is revoked or no longer granted the room, MUST be reported without a live lease. The read MUST store nothing and MUST wake no session.
+
+#### Scenario: Question partly answered
+- **WHEN** one of two recipients of a question acknowledges it or replies to it
+- **THEN** the item names only the other recipient, and it leaves the list when that recipient answers
+
+#### Scenario: Long body
+- **WHEN** the body of an item is longer than 240 characters
+- **THEN** the excerpt ends with an ellipsis and has 240 characters
+
 ### Requirement: Delivery evidence is explicit
 The service MUST record stored, handed, acknowledged and replied as separate states of each recipient entry. It MUST NOT infer acknowledgement from presence or a transport write, MUST keep unconfirmed delivery visible as uncertain, and MUST NOT let an acknowledgement wake any session.
 
@@ -684,6 +716,10 @@ The service MUST answer `/healthz` without database access and without waiting f
 - **WHEN** the recorded migration versions are not exactly 1 through the number of shipped migrations
 - **THEN** `/readyz` refuses with `SCHEMA_MISMATCH`
 
+#### Scenario: Database is not UTF-8
+- **WHEN** the encoding of a migrated database is not `UTF8`
+- **THEN** `/readyz` refuses with `DATABASE_ENCODING`
+
 #### Scenario: Application tables missing
 - **WHEN** the database is reachable but the `event_clock` or `schema_migrations` table does not exist, for example because no migration was ever applied
 - **THEN** `/readyz` answers 503 `DATABASE_UNAVAILABLE` and `/healthz` still answers `ok`
@@ -706,6 +742,10 @@ The service MUST apply migrations only through an explicit migrate operation, in
 #### Scenario: Recorded digest differs
 - **WHEN** an operator runs migrate and a recorded digest differs from the shipped migration of its version and is not a listed legacy digest
 - **THEN** the service refuses with `SCHEMA_MISMATCH` and applies nothing
+
+#### Scenario: Database is not UTF-8
+- **WHEN** an operator runs migrate, with or without check mode, and the encoding of the database is not `UTF8`
+- **THEN** the operation refuses with `DATABASE_ENCODING`, names the encoding and applies nothing
 
 #### Scenario: Legacy digest accepted
 - **WHEN** an operator runs migrate and a recorded digest is one of the reviewed legacy digests for its version

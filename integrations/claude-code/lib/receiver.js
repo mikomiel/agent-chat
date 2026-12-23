@@ -18,18 +18,18 @@
 // never from a Stop hook or the waiter, so it can neither wake the model nor change what a delivery carries. A pass sends one
 // request, and a notice is checked again when it is output: the latest mute flag any answer carried, and its age.
 import { randomUUID } from "node:crypto"
-import { readFileSync } from "node:fs"
 import { createBoot } from "./boot.js"
 import { loadConfig } from "./config.js"
 import { assertPrivateDirectory, paths, serve, sinceReader } from "./ipc.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "./channel.js"
-import { batchFits, bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
+import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
+import { ownerAlive, processStartTime } from "./process.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
-import { cancelsReceipts, describeFailure, startWorker } from "./worker.js"
+import { cancelsReceipts, claimBudget, describeFailure, startWorker } from "./worker.js"
 
-export { sinceReader }
+export { processStartTime, sinceReader } // for the tests
 
 const HEARTBEAT_MS = 30_000
 const POLL_MS = 2_000
@@ -45,7 +45,8 @@ const CLAIM_MARGIN_MS = 2_500 // a hook consumer needs this long left to claim a
 // measures elapsed time, so the hold's end and every comparison against it use the monotonic clock (`mono`), never a
 // wall clock that a step could move.
 const WAIT_SAFETY_MS = 1_000
-const WAKE_FLOOR_MS = CLAIM_MARGIN_MS + 1_500
+const WAKE_WRITE_MS = 1_500
+const WAKE_FLOOR_MS = CLAIM_MARGIN_MS + WAKE_WRITE_MS
 const MAX_BINDING_BYTES = 4_096
 const HARNESS = "claude" // the name lib/worker.js joins as, for the longest binding
 const OWNER_CHECK_MS = 30_000
@@ -80,25 +81,6 @@ const CANCELLED = Object.freeze({ refused: "CLI_INTERRUPTED" })
 // a notice. A flag that is not a boolean is an unknown flag: nothing is shown until a later answer carries one.
 const statusMute = answer => ({ muted: typeof answer?.muted === "boolean" ? answer.muted : null })
 
-function ownerAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 1) return false
-  try { process.kill(pid, 0); return true } catch (error) { return error?.code === "EPERM" }
-}
-
-// The start time of a process, in clock ticks since boot: field 22 of /proc/<pid>/stat.
-// A pid says only which process holds the id now; the start time tells that process from
-// an earlier one that held it. `comm`, field 2, can hold spaces and parentheses, so the
-// fields are counted from the last ")". Null where /proc cannot be read (it does not
-// exist off Linux); the owner check then goes by pid alone.
-export function processStartTime(pid, read = path => readFileSync(path, "utf8")) {
-  if (!Number.isInteger(pid) || pid <= 1) return null
-  try {
-    const stat = read(`/proc/${pid}/stat`)
-    const field = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] // index 0 is field 3, so field 22 is 19
-    return /^\d+$/.test(field) ? field : null
-  } catch { return null }
-}
-
 // The path of `name` in `directory` as the worker writes it: a pathlib path has no empty and no `.` part, and two leading
 // slashes stay two. The binding shows that spelling, not the one in the config.
 function workerPath(directory, name) {
@@ -132,6 +114,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   let stopped = true // clears on the first turn event; Claude Code reports no stop
   let failure = null // the fail-closed latch: the reason
   let failureShown = false
+  let deliveryOff = false // the newest pending answer was DELIVERY_DISABLED
+  let offShown = false
   let closed = false
   let reported = null
   let waiter = null
@@ -393,6 +377,9 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     // Too little left to claim and answer. A waiter that knows its hold needs the whole wake floor; any other consumer
     // needs the claim margin before its deadline.
     const short = () => (holder?.ends != null ? holder.ends - mono() < WAKE_FLOOR_MS : deadline - now() < CLAIM_MARGIN_MS)
+    // How long a grant is still of use: a waiter needs the status call and the write inside its hold, while a turn hook waits
+    // for its reply longer than its deadline says. An older waiter that names no hold has no known end, so no budget is sent.
+    const usable = () => (holder?.ends != null ? holder.ends - mono() - WAKE_WRITE_MS : deadline - now())
     if (!live || !joined || closed || failure || delivering || inflight || !eligible(wake)) return Promise.resolve(false)
     if (deadline - now() < CLAIM_MARGIN_MS) return Promise.resolve(false)
     return exclusive(async () => {
@@ -402,7 +389,10 @@ export function createReceiver(config, { sessionId, ownerPid }, {
       try {
         const bodies = config.noticeBodies === true
         const candidates = await ask("pending", bodies ? { bodies: true } : {})
-        if (!live || brief(candidates) || check(candidates, "pending")) return false
+        if (!live || brief(candidates)) return false
+        const refusal = check(candidates, "pending")
+        deliveryOff = refusal === "DELIVERY_DISABLED"
+        if (refusal) return false
         const ids = Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : []
         if (!ids.length || link.closed || !eligible(wake)) return false
         // The announcement that is due now, with no await from here to the claim: another hook can confirm the binding while
@@ -430,7 +420,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         if (short()) return false
         let read
         const reserve = startReservation({ since: () => (read = since()), mono }) // before the claim is sent, so that the claim's own round trip counts
-        const grant = await ask("claim", { key: randomUUID(), messages: claimIds, ...(bodies ? { bodies: true } : {}) })
+        const grant = await ask("claim", { key: randomUUID(), messages: claimIds, ...(bodies ? { bodies: true } : {}), ...claimBudget(joined, usable()) })
         if (!live || check(grant, "claim")) return false
         if (grant.dispatch !== true || typeof grant.attempt_id !== "string") return false
         // What is left of the reservation, in milliseconds, on the reservation clock (reservation.js): -Infinity when it cannot be trusted.
@@ -484,8 +474,16 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     await report()
   }
 
-  async function announceOnly(link, announce) {
-    await link.send({ context: announce.text, ack: true })
+  // The server has delivery switched off. Said once in the life of this receiver, to the user only: the reply of a turn hook
+  // carries it as `message`, never as context.
+  function offMessage(link) {
+    if (!deliveryOff || offShown || link.closed) return undefined
+    offShown = true
+    return DELIVERY_OFF_NOTICE
+  }
+
+  async function announceOnly(link, announce, message) {
+    await link.send({ context: announce.text, ack: true, ...(message ? { message } : {}) })
     if (isDone(await link.next(2_000), "written")) confirm(announce)
   }
 
@@ -560,17 +558,18 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   // them again: a duplicate notice is data; a lost one is not. It is checked again here and asks the server nothing: the
   // latest mute flag any answer carried must be false and the notice at most one cadence old, counted from the request that
   // asked for it. Otherwise the notice is dropped, and the hook is answered as for any other reply with nothing to carry.
-  async function receiptsReply(link) {
+  async function receiptsReply(link, message) {
+    const send = reply => link.send(message ? { ...reply, message } : reply)
     const notice = staged
-    if (!notice || !live || !joined || closed || failure || chatState() !== "busy") return link.send({ context: null })
+    if (!notice || !live || !joined || closed || failure || chatState() !== "busy") return send({ context: null })
     if (!receipts.showable(receiptState, notice.at, now())) {
       releaseReceipts()
-      return link.send({ context: null })
+      return send({ context: null })
     }
     staged = null
     handing = true
     try {
-      const sent = await link.send({ context: notice.text, ack: true })
+      const sent = await send({ context: notice.text, ack: true })
       const done = sent ? await link.next(HANDOFF_MS) : null
       if (isDone(done, "written")) {
         receiptState = receipts.confirmed(receiptState, notice.ids)
@@ -637,7 +636,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     // The state report and the delivery can each end the binding this turn began with,
     // so announce the binding that is current now, never one read before them.
     const current = announcement({ from })
-    return current ? announceOnly(link, current) : receiptsReply(link)
+    const message = offMessage(link)
+    return current ? announceOnly(link, current, message) : receiptsReply(link, message)
   }
 
   async function onStop(request, link) {

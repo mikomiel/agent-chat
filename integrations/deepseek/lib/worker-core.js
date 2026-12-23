@@ -9,7 +9,8 @@ import { spawn } from "node:child_process"
 import { isAbsolute } from "node:path"
 
 const MAX_FRAME = 128 * 1024
-const REQUEST_MS = 22_000 // the worker's 20s I/O deadline plus exit/IPC margin
+const WORKER_MS = 20_000 // the worker's I/O deadline for one request
+const REQUEST_MS = WORKER_MS + 2_000 // plus exit/IPC margin
 export const CLOSE_MS = 5000
 const OPERATIONS = new Set(["join", "heartbeat", "status", "end", "pending", "claim", "settle", "receipts", "receipts_delivered"])
 // A receipts request is the only one a signal may end: the worker answers it `refused` and serves on. Only a worker whose
@@ -22,7 +23,16 @@ const CANCELLABLE = new Set(["receipts", "receipts_delivered"])
 // the answer is read, and the first signal the worker takes after it read the request ends it.
 const CANCEL_REPEAT_MS = 5
 const CANCEL_CAPABILITY = "receipts-cancel"
-export const cancelsReceipts = joined => Array.isArray(joined?.capabilities) && joined.capabilities.includes(CANCEL_CAPABILITY)
+const names = (joined, capability) => Array.isArray(joined?.capabilities) && joined.capabilities.includes(capability)
+export const cancelsReceipts = joined => names(joined, CANCEL_CAPABILITY)
+
+// The claim field that says for how many milliseconds, from now, the package can still use an answer. The worker sends a
+// claim that got no answer once more inside that time. Only a worker whose join reply names the capability is sent the
+// field: an older one would refuse the frame and end. A package with no deadline of its own passes no `ms`: the worker's
+// own deadline is then the bound. One that has a deadline and does not know it passes Infinity, and no field is sent.
+const BUDGET_CAPABILITY = "claim-budget"
+export const claimBudget = (joined, ms = WORKER_MS) =>
+  names(joined, BUDGET_CAPABILITY) && Number.isFinite(ms) ? { budget_ms: Math.max(0, Math.floor(ms)) } : {}
 
 const failure = (code, operation) => Object.assign(new Error(code), operation === undefined ? { code } : { code, operation })
 
