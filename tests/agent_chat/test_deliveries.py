@@ -1542,6 +1542,27 @@ def test_multi_room_claim_refuses_not_found_without_all_grants_or_memberships_an
         auth.authorize_message_rooms(db, operator_actor, [uuid4()], agent_locked=True)
 
 
+def test_a_batch_from_the_default_room_and_a_declared_repository_room_is_handed_and_acknowledged(
+    process_api, credentials, target, send, db
+):
+    token, binding = target
+    room = uuid4()
+    db.execute("INSERT INTO agent_chat.rooms VALUES (%s, 'widgets', 'widgets')", (room,))
+    db.execute("INSERT INTO agent_chat.principal_rooms SELECT id, %s FROM agent_chat.principals", (room,))
+    work = {"repositories": {"github": ["acme/widgets"]}}
+    assert process_api.request("POST", "/v1/instance/work", work, token)[0] == 200
+    second = SimpleNamespace(operator=credentials.operator, room=room)
+    messages = [question(process_api, place, send, binding)["id"] for place in (credentials, second)]
+    assert offered(process_api, token) == messages
+    status, admitted = claim(process_api, token, messages)
+    assert status == 200, admitted
+    assert result(process_api, token, admitted["attempt"])[0] == 200
+    for message in messages:
+        assert process_api.request("POST", f"/v1/messages/{message}/ack", {}, token)[0] == 200
+    settled = db.execute("SELECT handed_at, acknowledged_at FROM agent_chat.recipients").fetchall()
+    assert len(settled) == 2 and all(row["handed_at"] and row["acknowledged_at"] for row in settled)
+
+
 def _wait_until_true(database, query, params, *, timeout):
     deadline = time.monotonic() + timeout
     with connect(database) as probe:
