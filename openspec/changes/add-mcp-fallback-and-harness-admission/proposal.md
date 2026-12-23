@@ -18,7 +18,7 @@ Two gaps block this in the product today:
   - Provide a stdio MCP mode in `agent_chat.mcp` for MCP-capable harnesses without a native adapter. It is off unless an environment variable names a private configuration file.
   - Run one instance through the product's harness-neutral parent lifecycle, `agent_chat.adapter.Adapter`, with its operations sent to an `agent_chat.instance_worker` child. The adapter owns join, 30-second heartbeats and the bounded rejoin; the worker owns the requests. Closing stdin ends the instance.
   - Give `Adapter` an option that schedules no delivery poll, and set it in the fallback: the fallback sends no `pending`, `claim` or `settle` request, creates no `handed` receipt, and never starts a model turn. It works whether or not the service enables delivery.
-  - Serve the read tools of the Streamable HTTP service (`rooms`, `who`, `history`, `state`, `status`), and its write tools (`send`, `reply`, `ack`, `mute`, `unmute`, `resolve`, `unresolve`, `lane`, `work`) under the same explicit opt-in. The model pulls with `status`, whose `pending` count covers the live addressed messages it has not acknowledged or answered, and reads them with `history`.
+  - Serve the read tools of the Streamable HTTP service (`rooms`, `who`, `history`, `attention`, `state`, `status`), and its write tools (`send`, `reply`, `ack`, `mute`, `unmute`, `resolve`, `unresolve`, `lane`, `title`, `work`) under the same explicit opt-in. The model pulls with `status`, whose `pending` count covers the live addressed messages it has not acknowledged or answered, and reads them with `history`.
 
 ## Capabilities
 
@@ -40,4 +40,4 @@ None.
 
 ## State
 
-`planned`. The Streamable HTTP `agent_chat.mcp` service, `agent_chat.adapter` and `agent_chat.instance_worker` exist on `main`; the new migration, the adapter's no-poll option and the stdio fallback mode do not.
+`source_present`. This change adds the migration, the adapter's no-poll option and the stdio fallback mode to the existing `agent_chat.mcp` service, `agent_chat.adapter` and `agent_chat.instance_worker`. It is not released, and no live client has run it.

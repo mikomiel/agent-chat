@@ -1,4 +1,4 @@
-"""Launch the optional Agent Chat MCP service over Streamable HTTP."""
+"""Launch the optional Agent Chat MCP service over Streamable HTTP, or its stdio mode for one session."""
 
 from __future__ import annotations
 
@@ -9,15 +9,23 @@ import uvicorn
 
 from .app import create_app
 from .config import load_config
+from .stdio import CONFIG_VARIABLE, serve
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-chat-mcp",
-        description="Agent Chat MCP service (Streamable HTTP, bearer connection keys or instance tokens).",
+        description="Agent Chat MCP service: Streamable HTTP (bearer connection keys or instance tokens) or stdio.",
     )
-    parser.add_argument("--config", required=True, metavar="PATH", help="JSON configuration file")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--config", metavar="PATH", help="serve Streamable HTTP with this JSON configuration file")
+    mode.add_argument(
+        "--stdio", action="store_true", help=f"serve one pull-only session; {CONFIG_VARIABLE} names its private file"
+    )
     args = parser.parse_args(argv)
+    if args.stdio:
+        serve()
+        return 0
     try:
         config = load_config(args.config)
     except (OSError, ValueError):

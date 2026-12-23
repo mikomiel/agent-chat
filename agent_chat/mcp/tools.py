@@ -1,9 +1,9 @@
 """Tools for the optional Agent Chat MCP surface.
 
-Every tool authenticates with the caller's bearer, an instance token or a
-connection key, by constructing one request-scoped Client. The MCP process holds no binding and no database
-connection. Message bodies are read from tool arguments, sent through the
-normal HTTP API, and never written to MCP logs.
+Every tool call constructs one Client of its own. The HTTP service builds it from the caller's bearer, an instance
+token or a connection key, and holds no binding; the stdio mode builds it from the binding of its one session. Neither
+process has a database connection. Message bodies are read from tool arguments, sent through the normal HTTP API, and
+never written to MCP logs.
 
 Write tools are not registered unless ``enable_writes`` is true. The CLI's
 selector resolution is reused so MCP and command-line clients accept the same
@@ -64,7 +64,8 @@ def registered_tool_names(enable_writes: bool) -> frozenset[str]:
     return READ_TOOL_NAMES | (WRITE_TOOL_NAMES if enable_writes else frozenset())
 
 
-def _client(config: Config) -> Client:
+def bearer_client(config: Config) -> Client:
+    """The client of one HTTP request, with the bearer that the caller sent."""
     token = get_access_token()
     if token is None:
         raise ChatError("UNAUTHENTICATED")
@@ -203,9 +204,9 @@ def _uuid(name: str, value: str) -> str:
     return str(UUID(value))
 
 
-def _run(config: Config, call) -> dict[str, Any]:
+def _run(connect: Callable[[], Client], call) -> dict[str, Any]:
     try:
-        return call(_client(config))
+        return call(connect())
     except ChatError as error:
         return {"error": _details(error)}
     except ValidationError:
@@ -231,11 +232,12 @@ def _publish(client: Client, path: str, payload: dict[str, Any], key: str) -> di
         raise
 
 
-def register(mcp: FastMCP, config: Config) -> None:
+def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -> None:
+    """Register the tools. `connect` gives each call its own client, or raises the `ChatError` that it returns."""
     @mcp.tool
     def rooms() -> dict[str, Any]:
         """List the rooms the calling session has joined."""
-        return _run(config, lambda client: client.request("GET", "/v1/rooms"))
+        return _run(connect, lambda client: client.request("GET", "/v1/rooms"))
 
     @mcp.tool
     def who(
@@ -276,7 +278,7 @@ def register(mcp: FastMCP, config: Config) -> None:
                 repository=repository, ref=ref, q=q, fields=names,
             )
             return client.request("GET", f"/v1/rooms/{room_id}/participants?{query}")
-        return _run(config, call)
+        return _run(connect, call)
 
     @mcp.tool
     def history(
@@ -310,7 +312,7 @@ def register(mcp: FastMCP, config: Config) -> None:
                 ref_key=ref_key, sender_role=sender_role,
             )
             return client.request("GET", f"/v1/rooms/{room_id}/history?{query}")
-        return _run(config, call)
+        return _run(connect, call)
 
     @mcp.tool
     def attention(
@@ -330,7 +332,7 @@ def register(mcp: FastMCP, config: Config) -> None:
             room_id = _room(client, room)
             query = _query(waiting_for=waiting_for, after=after, limit=limit)
             return client.request("GET", f"/v1/rooms/{room_id}/attention?{query}")
-        return _run(config, call)
+        return _run(connect, call)
 
     @mcp.tool
     def state(
@@ -345,14 +347,14 @@ def register(mcp: FastMCP, config: Config) -> None:
             room_id = _room(client, room)
             query = _query(ref_key=ref_key, after_key=after_key, limit=limit)
             return client.request("GET", f"/v1/rooms/{room_id}/state?{query}")
-        return _run(config, call)
+        return _run(connect, call)
 
     @mcp.tool
     def status() -> dict[str, Any]:
         """Read the calling instance's own status and wake budget."""
-        return _run(config, lambda client: client.request("GET", "/v1/instance/status"))
+        return _run(connect, lambda client: client.request("GET", "/v1/instance/status"))
 
-    if not config.enable_writes:
+    if not enable_writes:
         return
 
     @mcp.tool
@@ -392,7 +394,7 @@ def register(mcp: FastMCP, config: Config) -> None:
                 "receipts": receipts,
             })
             return _publish(client, f"/v1/rooms/{room_id}/messages", _payload(publication), publication_key)
-        return _run(config, call)
+        return _run(connect, call)
 
     @mcp.tool
     def reply(
@@ -456,13 +458,13 @@ def register(mcp: FastMCP, config: Config) -> None:
                 receipts=receipts,
             )
             return _publish(client, f"/v1/rooms/{room_id}/messages", _payload(publication), publication_key)
-        return _run(config, call)
+        return _run(connect, call)
 
     @mcp.tool
     def ack(message: str) -> dict[str, Any]:
         """Acknowledge one addressed message."""
         return _run(
-            config,
+            connect,
             lambda client: client.request(
                 "POST", f"/v1/messages/{_uuid('message', message)}/ack", {}
             ),
@@ -472,7 +474,7 @@ def register(mcp: FastMCP, config: Config) -> None:
         def call(client: Client) -> dict[str, Any]:
             session_id = _own_session(client)
             return client.request("POST", f"/v1/sessions/{session_id}/mute", {"muted": muted})
-        return _run(config, call)
+        return _run(connect, call)
 
     @mcp.tool
     def mute() -> dict[str, Any]:
@@ -488,7 +490,7 @@ def register(mcp: FastMCP, config: Config) -> None:
     def resolve(thread: str) -> dict[str, Any]:
         """Mark a thread resolved."""
         return _run(
-            config,
+            connect,
             lambda client: client.request(
                 "POST", f"/v1/threads/{_uuid('thread', thread)}/resolution", {"resolved": True}
             ),
@@ -498,7 +500,7 @@ def register(mcp: FastMCP, config: Config) -> None:
     def unresolve(thread: str) -> dict[str, Any]:
         """Reopen a resolved thread."""
         return _run(
-            config,
+            connect,
             lambda client: client.request(
                 "POST", f"/v1/threads/{_uuid('thread', thread)}/resolution", {"resolved": False}
             ),
@@ -515,7 +517,7 @@ def register(mcp: FastMCP, config: Config) -> None:
             return client.request(
                 "POST", "/v1/instance/lane", declaration.model_dump(mode="json")
             )
-        return _run(config, call)
+        return _run(connect, call)
 
     @mcp.tool
     def title(text: str | None = None, clear: bool = False) -> dict[str, Any]:
@@ -529,7 +531,7 @@ def register(mcp: FastMCP, config: Config) -> None:
             return client.request(
                 "POST", "/v1/instance/title", declaration.model_dump(mode="json")
             )
-        return _run(config, call)
+        return _run(connect, call)
 
     @mcp.tool
     def work(
@@ -554,4 +556,4 @@ def register(mcp: FastMCP, config: Config) -> None:
             return client.request(
                 "POST", "/v1/instance/work", declaration.model_dump(mode="json")
             )
-        return _run(config, call)
+        return _run(connect, call)

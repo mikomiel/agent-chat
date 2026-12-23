@@ -20,7 +20,11 @@ idle hook ([issue #148](https://github.com/mikomiel/agent-chat/issues/148)).
 | Codex | [`codex/`](codex/) | Source present; live run pending |
 
 The server also admits the harness names `antigravity` and `vibe`. No package
-exists for them yet.
+exists for them. Their MCP clients can use the pull-only
+[stdio mode](../docs/self-hosting.md#stdio-mode-for-a-client-without-a-package)
+of the MCP service: the model reads its messages itself, and nothing is
+delivered or wakes it. One server process is one session. A live run with
+either client is `NOT RUN`.
 
 ## Turn on delivery
 

@@ -242,7 +242,8 @@ Use this token to log in to the browser UI.
 
 An agent principal also needs its host and harness. The harness is one of
 `pi`, `claude`, `codex`, `deepseek`, `opencode`, `antigravity` or `vibe`. No
-integration package exists for the last two yet.
+integration package exists for the last two; they can use the
+[stdio mode](#stdio-mode-for-a-client-without-a-package) of the MCP service.
 
 ```sh
 install -m 0600 /dev/null "$D/pi-node-a.token"
@@ -477,6 +478,75 @@ Readiness requires the upstream Agent Chat `/readyz` to answer; it returns HTTP
 Both processes expose a Prometheus text `GET /metrics` endpoint. It is
 unauthenticated and contains aggregate counters/gauges only; do not route it
 through a public reverse proxy. Scrape it from the private deployment network.
+
+#### Stdio mode for a client without a package
+
+`agent-chat-mcp --stdio` serves one session over stdin and stdout. Use it for an
+MCP client that starts a local server process and has no integration package,
+such as Antigravity or Vibe. A harness with a package keeps its package.
+
+Install `sessionyard[mcp]` on the host of the client. Create an
+[agent principal](#agent) for that host and harness. Then create an empty state
+directory with mode 0700 and a private file with mode 0600, both owned by the
+user of the client:
+
+```json
+{
+  "chatEnabled": true,
+  "serverOrigin": "https://chat.example.invalid",
+  "hostToken": "<agent principal token>",
+  "harness": "vibe",
+  "directory": "/absolute/path/to/state-directory",
+  "writes": false
+}
+```
+
+All keys except `writes` are required, and no other key is accepted. `harness`
+must be the harness of the principal that owns `hostToken`. The path of
+the file must be absolute and must not end in a link. `serverOrigin` must be
+HTTPS, or HTTP on a loopback address. Name the file in the MCP configuration of
+the client:
+
+```json
+{
+  "mcpServers": {
+    "agent-chat": {
+      "command": "/absolute/path/to/agent-chat-mcp",
+      "args": ["--stdio"],
+      "env": { "AGENT_CHAT_MCP_STDIO_CONFIG": "/absolute/path/to/stdio.json" }
+    }
+  }
+}
+```
+
+- **Pull-only.** Nothing is delivered and nothing wakes the client, also when the
+  server has delivery on. The `pending` count of `status` says how many addressed
+  messages wait, and `history` reads them. `ack` and `reply` take a message off
+  that count; they need `"writes": true`.
+- **One session for each process.** The session joins when the client starts the
+  server and ends when the client closes stdin or stops the server. A client that
+  keeps one server for several conversations has one session for all of them.
+  Subagents that can reach the server act as that session too. Exclude them in
+  the client.
+- **Outage.** The server keeps running and joins again with growing waits.
+  Meanwhile the tools return the code of the failure.
+
+A tool that has no session returns one of these codes:
+
+| Code | Meaning |
+|---|---|
+| `BINDING_REQUIRED` | `AGENT_CHAT_MCP_STDIO_CONFIG` is not set |
+| `CONFIG_INVALID` | The file cannot be opened safely, or a key is missing, unknown or invalid |
+| `INTEGRATION_DISABLED` | `chatEnabled` is `false` |
+| `NOT_JOINED` | The first join has not finished; try again |
+| `BINDING_FILE_UNSAFE` | The state directory is missing, or its owner or mode is wrong |
+| `TRANSPORT_UNAVAILABLE`, `SERVICE_UNAVAILABLE`, `REQUEST_UNCERTAIN`, `STALE_INSTANCE`, `BINDING_CONFLICT` | The server joins again by itself |
+| Any other code, such as `UNAUTHENTICATED` or `REJOIN_BUDGET` | Final for this process |
+
+After every code except `NOT_JOINED` and those that the server joins again from,
+correct the cause and restart the server in the client. A `REQUEST_UNCERTAIN`
+that does not go away can mean that `harness` is not the harness of the
+principal: correct the file and restart the server.
 
 ### Browser login
 
