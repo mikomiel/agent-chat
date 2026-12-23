@@ -205,14 +205,18 @@ def _uuid(name: str, value: str) -> str:
 
 
 def _run(connect: Callable[[], Client], call) -> dict[str, Any]:
+    client = None
     try:
-        return call(connect())
+        client = connect()
+        result = call(client)
     except ChatError as error:
-        return {"error": _details(error)}
+        result = {"error": _details(error)}
     except ValidationError:
-        return {"error": {"code": "INVALID_REQUEST"}}
+        result = {"error": {"code": "INVALID_REQUEST"}}
     except (OSError, ValueError):
-        return {"error": {"code": "IO_FAILED"}}
+        result = {"error": {"code": "IO_FAILED"}}
+    # A result and the candidates of an error can hold any text of the upstream answer.
+    return result if client is None else client.redact(result)
 
 
 def _own_session(client: Client) -> str:

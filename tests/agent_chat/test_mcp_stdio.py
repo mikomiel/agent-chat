@@ -164,7 +164,8 @@ def no_worker(monkeypatch):
 
 @pytest.mark.parametrize("change", [
     {"serverOrigin": None}, {"python": "/usr/bin/python3"}, {"chatEnabled": 1}, {"hostToken": ""},
-    {"serverOrigin": 7}, {"harness": "vim"}, {"directory": "bindings"}, {"writes": "true"},
+    {"serverOrigin": 7}, {"harness": "vim"}, {"directory": "bindings"}, {"directory": "/bindings\0"},
+    {"writes": "true"},
 ])
 def test_a_record_with_a_missing_extra_or_invalid_key_is_refused(record, tmp_path, no_worker, change):
     changed = {key: value for key, value in {**record, **change}.items() if value is not None}

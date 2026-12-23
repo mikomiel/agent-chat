@@ -73,6 +73,8 @@ def load_config(path: str) -> tuple[AdapterConfig, bool]:
         if len(raw) > MAX_CONFIG_BYTES:
             raise ValueError("file too large")
         record = _Record.model_validate_json(raw)
+        if "\0" in str(record.directory):
+            raise ValueError("unusable directory")
         return AdapterConfig(
             directory=record.directory,
             server_origin=record.serverOrigin,

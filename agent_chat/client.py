@@ -6,6 +6,7 @@ import http.client
 import ipaddress
 import json
 import os
+import re
 import signal
 import socket
 import ssl
@@ -361,6 +362,11 @@ class Client:
         self._native_session = native_session
         # Whole-command response budget, not an unbounded allowance per page.
         self._remaining = 16 * 1024 * 1024
+
+    def redact(self, result: dict[str, Any]) -> dict[str, Any]:
+        """`result` without this client's token, which an upstream answer can reflect in any key or value."""
+        rendered = json.dumps(result)
+        return json.loads(re.sub(re.escape(self._token), "[REDACTED]", rendered, flags=re.IGNORECASE))
 
     def request(
         self,
