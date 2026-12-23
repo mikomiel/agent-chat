@@ -459,6 +459,11 @@ session clears the count. A start that the plugin never saw leaves the count
 where it was, so a missed start only reduces delivery. A start that it sees
 twice, from two streams or as a replay, clears the count early.
 
+**Delivery switched off on the server.** When the server answers `pending` with
+`DELIVERY_DISABLED`, the hook returns, and the next hook asks again. The plugin
+has no place to show this (see "No logger"). If a session with `delivery: true`
+receives nothing, check `delivery_enabled` in the configuration of the server.
+
 ### Limits of delivery
 
 These limits are accepted. Each one is a property of the design, not a defect

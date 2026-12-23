@@ -1498,6 +1498,17 @@ The README of the OpenCode package MUST state each limit named in the scenario b
 - **WHEN** the compatibility matrix is to record idle delivery as run
 - **THEN** a recorded run against one exact release shows that the hook fires, that the exact inbox id is delivered and settled `handed`, that an idle session gets no claim, that a session in Plan Mode gets no claim, that an Esc in the middle of a turn produces no hook call and no claim, that a forced error in the hook does not fail the turn, and the hook's measured latency
 
+### Requirement: A package reports once that the server has delivery switched off
+When the worker answers a pending read `refused` with `DELIVERY_DISABLED`, `claude-code`, `codex`, `pi` and `deepseek` MUST give one fixed notice that holds that code and names the server setting `delivery_enabled`. They MUST give it once in the life of the session runtime, not at each poll and not again after a rejoin. The notice MUST hold no peer or server text and MUST NOT enter the model context. `claude-code` and `codex` show it as the `systemMessage` of a prompt or tool hook, `pi` as a notification and `deepseek` as a log line. `opencode` has no place to show it, and its README MUST say so. Every package MUST stay joined and ask again at its present cadence.
+
+#### Scenario: Several polls while delivery is off
+- **WHEN** the worker answers several pending reads `refused` with `DELIVERY_DISABLED`, with a rejoin between two of them
+- **THEN** the package gives the notice once and keeps asking
+
+#### Scenario: Delivery is turned on later
+- **WHEN** a later pending read returns a message
+- **THEN** the package delivers it as usual and gives no further notice
+
 ### Requirement: A package keeps its delivery rules beside another wake producer
 Another extension, plugin or hook may wake or steer the same session. The producers are independent: they have no priority, no shared protocol and no coordination file, and a package has no configuration for wake producers. A package MUST NOT give an attempt more than one outcome, MUST report `handed` only for its own proof, and MUST deliver nothing while it reports Plan Mode. An attempt that a package can no longer settle is left to the server. An outcome that the scenarios below name is the one the package asks the ledger for; the ledger keeps `uncertain` when the reservation is over at its last check of that request. A wake MAY be deferred to a later hook, poll or wake. The README of each package MUST state the limits of running beside another producer.
 
