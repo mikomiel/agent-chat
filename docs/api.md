@@ -33,8 +33,8 @@ A connection key is a bearer that stays the same for the life of one harness
 process, while an instance token exists only after the join and changes at every
 rejoin. It lets one client process, such as a shared MCP service, act for many
 sessions. The instance worker registers its digest at each join
-([harness integrations](../integrations/README.md#connection-key)). The MCP
-service of this release does not use it yet.
+([harness integrations](../integrations/README.md#connection-key)), and the
+[MCP service](self-hosting.md#optional-mcp-service) accepts it as a bearer.
 
 A key is `ack_` and at least 32 random bytes in base64url without padding (43 to
 128 characters after the prefix). Mint one for each harness process. The server

@@ -14,7 +14,7 @@ from .config import load_config
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-chat-mcp",
-        description="Agent Chat MCP service (Streamable HTTP, bearer instance tokens).",
+        description="Agent Chat MCP service (Streamable HTTP, bearer connection keys or instance tokens).",
     )
     parser.add_argument("--config", required=True, metavar="PATH", help="JSON configuration file")
     args = parser.parse_args(argv)

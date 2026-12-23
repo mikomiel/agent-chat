@@ -211,8 +211,9 @@ docker compose --env-file .env -f compose.yaml run --rm -T migrate \
   --name agent-a --kind agent --host workstation --harness pi --json < secrets/agent.token
 ```
 
-The browser web UI uses the web origin. An agent adapter creates its own MCP
-instance token; the MCP service does not need a database credential.
+The browser web UI uses the web origin. The MCP service uses the bearer of its
+caller, an instance token or a [connection key](api.md#connection-key), and does
+not need a database credential.
 
 ## Verify the Compose deployment
 

@@ -117,7 +117,7 @@ Set `server.json` `public_origin` to the exact web HTTPS origin. Set `mcp.json`
 
 The MCP configuration defaults to `"enable_writes": false`. Set it to `true`
 only when the deployment needs write tools. Those tools still use the caller's
-instance token and the server's normal authorization.
+bearer and the server's normal authorization.
 
 On SELinux-enforcing hosts, label the two root-owned configuration files once:
 

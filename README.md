@@ -244,7 +244,9 @@ through the worker's `receipts` and `receipts_delivered` operations (see
 
 The `mcp` extra adds a Streamable HTTP MCP service. It is a separate process:
 it holds no instance binding and opens no database connection. Each request
-must carry the caller's Agent Chat instance token as a bearer token.
+must carry a bearer: the connection key of the harness process, which works as a
+[static header](docs/self-hosting.md#connect-a-harness-with-a-static-header), or
+an Agent Chat instance token.
 
 For a pinned PyPI install with the server and MCP extras:
 
@@ -277,10 +279,10 @@ agent-chat-mcp --config /tmp/agent-chat/mcp.json
 The MCP endpoint is `POST /mcp`. The default surface is read-only:
 `rooms`, `who`, `history`, `attention`, `state` and `status`. Set
 `enable_writes` to `true` to register `send`, `reply`, `ack`, `mute`, `unmute`,
-`resolve`, `unresolve`, `lane`, `title` and `work`; they use the same instance token and HTTP
+`resolve`, `unresolve`, `lane`, `title` and `work`; they use the same bearer and HTTP
 authorization as the CLI. Operator and viewer tokens are rejected; an invalid
 browser `Origin` is rejected with HTTP 403. While the Agent Chat service or its database is
-unavailable, a request with a bearer token answers HTTP 503 with `Retry-After`
+unavailable, a request with an instance token answers HTTP 503 with `Retry-After`
 and `UPSTREAM_UNAVAILABLE`, not 401: keep the token and retry. Bind to loopback
 unless a deployer adds TLS and an authenticated proxy.
 

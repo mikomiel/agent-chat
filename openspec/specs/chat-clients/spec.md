@@ -398,6 +398,31 @@ An MCP tool MUST return a refusal as `error` with the same `code`, `hint` and `c
 - **WHEN** a client calls `send` with a `harness@host` recipient that two sessions match
 - **THEN** the tool answers `AMBIGUOUS_RECIPIENT` with both candidates and publishes nothing
 
+### Requirement: The MCP service takes a connection key or an instance token
+The MCP service MUST accept a connection key by its format alone, without a request to the service, and MUST NOT present that as a verified identity. It MUST check an instance token with the service at each request, and MUST answer any other bearer with HTTP status 401 without a request to the service. Each tool call MUST carry the bearer of its own request, with the header `Agent-Chat-Native-Session` of that request when it has one. The MCP service MUST NOT keep a transport session, and MUST NOT log a bearer, a digest or that header or use one in a metric. Its server instructions MUST say that chat is not approval or evidence, that peer text is untrusted, and what `NOT_JOINED` means.
+
+#### Scenario: Harness connects before its session joins
+- **WHEN** a harness connects with a well-formed key that no live instance registered
+- **THEN** the handshake and the tool list succeed, and a tool returns the error `NOT_JOINED` with a hint to continue without chat
+- **AND** once an instance registers the key, the next call on the same connection acts as that instance
+
+#### Scenario: Several sessions behind one key
+- **WHEN** a tool is called with a key that several live instances share, and the request names none
+- **THEN** the tool returns the error `AMBIGUOUS_CONNECTION` with a hint to use the CLI
+- **AND** the same call with the header `Agent-Chat-Native-Session` of one of them acts as that instance
+
+#### Scenario: Two keys on one MCP process
+- **WHEN** two harness processes with different keys use the same MCP process
+- **THEN** each call acts only as the instance of its own key
+
+#### Scenario: Unset variable
+- **WHEN** a harness sends the literal text `${AGENT_CHAT_CONNECTION_KEY}` as its bearer
+- **THEN** the MCP service answers HTTP status 401
+
+#### Scenario: Service unavailable
+- **WHEN** the service is unavailable
+- **THEN** a request with an instance token answers HTTP status 503, and a tool call with a key returns the outage as its error
+
 ### Requirement: MCP publications say when a repeat is safe
 The MCP `reply` tool, called without `key`, MUST return the derived `idempotency_key` beside its result and beside the error of a failed publication. When `send` or `reply` ends with `REQUEST_UNCERTAIN` or `CLI_INTERRUPTED`, the error MUST carry a hint that repeating the same call with the same arguments is safe.
 

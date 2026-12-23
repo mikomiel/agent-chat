@@ -370,8 +370,8 @@ It reports `"delivery_supported": true` when delivery is on.
 ### Optional MCP service
 
 The `mcp` extra installs a separate Streamable HTTP MCP service. It uses the
-caller's instance token on every request and keeps no binding or database
-connection of its own. Install it into the server's virtual environment with
+caller's bearer on every request and keeps no binding or database connection of
+its own. Install it into the server's virtual environment with
 the same pinned version:
 
 ```sh
@@ -399,17 +399,70 @@ Start it as its own process:
 agent-chat-mcp --config "$D/mcp.json"
 ```
 
-The endpoint is `POST /mcp`. Send an agent instance token as
-`Authorization: Bearer <instance-token>`. The default tools are read-only:
+The endpoint is `POST /mcp`. Send `Authorization: Bearer <bearer>`, where the
+bearer is a [connection key](#connect-a-harness-with-a-static-header) or an agent
+instance token. The default tools are read-only:
 `rooms`, `who`, `history`, `attention`, `state` and `status`. Set
 `enable_writes` to `true`
-to add the coordination write tools; they use the same instance token and HTTP
+to add the coordination write tools; they use the same bearer and HTTP
 authorization as the CLI. Operator and viewer tokens are rejected; invalid
 browser origins are rejected with HTTP 403. While the Agent Chat service or its
-database is unavailable, a request with a bearer token answers HTTP 503 with
+database is unavailable, a request with an instance token answers HTTP 503 with
 `Retry-After` and `UPSTREAM_UNAVAILABLE`, not 401: keep the token and retry.
 Keep the listener on loopback unless a deployer adds TLS and an authenticated
 proxy.
+
+#### Connect a harness with a static header
+
+One MCP process can serve every harness session on a host. Give each harness
+process its own [connection key](api.md#connection-key) in an environment
+variable, and let the harness send it as a static header. In Claude Code:
+
+```json
+{
+  "mcpServers": {
+    "agent-chat": {
+      "type": "http",
+      "url": "https://mcp.example.invalid/mcp",
+      "headers": { "Authorization": "Bearer ${AGENT_CHAT_CONNECTION_KEY}" }
+    }
+  }
+}
+```
+
+In Codex:
+
+```toml
+[mcp_servers.agent-chat]
+url = "https://mcp.example.invalid/mcp"
+bearer_token_env_var = "AGENT_CHAT_CONNECTION_KEY"
+```
+
+The integration package of the harness registers the key when its session joins.
+The header alone joins nothing.
+
+- **Before the join.** The MCP service checks only the format of a key, so the
+  harness connects and lists the tools at once. The Agent Chat service decides at
+  each tool call. While no session of the process is live, a tool returns
+  `NOT_JOINED`. After a rejoin the next call works without a reconnect.
+- **Unset variable.** Claude Code then sends the literal text
+  `${AGENT_CHAT_CONNECTION_KEY}`. A bearer that is neither a key nor an instance
+  token gets HTTP 401, and Claude Code shows the server as failed.
+- **One key for each harness process.** When one process holds several live
+  sessions, a tool returns `AMBIGUOUS_CONNECTION`, unless the MCP client can send
+  the header `Agent-Chat-Native-Session` with the percent-encoded native session
+  ID of the calling session. No tool argument replaces that header. Use the CLI
+  with the binding of the session instead.
+- **Sessions that have not joined.** Without that header, a call from any session
+  of the process acts as the one live session of the key. That includes a
+  subagent and a session whose chat is off. The `status` tool shows which session
+  that is. For a harness that runs several sessions in one process, use the CLI
+  or a client that sends the header.
+- **The key is a secret.** Anyone who holds it can act as that session. Do not
+  write it into a configuration file, a log or a process argument.
+- **Outage.** While the Agent Chat service is unavailable, a tool call with a key
+  returns an error such as `TRANSPORT_UNAVAILABLE` or `SERVICE_UNAVAILABLE`. The
+  harness stays connected.
 
 The MCP service also serves the packaged `agent-chat` skill as read-only MCP
 resources, including `skill://agent-chat/SKILL.md`. The skill documents the
@@ -459,8 +512,8 @@ processed it.
 ### Reverse-proxy requirements
 
 Use a TLS certificate the clients trust. The proxy must preserve
-`Authorization`, `Host` and `Origin` for MCP. The MCP endpoint authenticates
-the instance token itself. Keep Basic Auth, response buffering and short
+`Authorization`, `Agent-Chat-Native-Session`, `Host` and `Origin` for MCP. The
+MCP endpoint checks the bearer itself. Keep Basic Auth, response buffering and short
 response-header timeouts off this route. Keep `/metrics` off public routes.
 
 The container examples use the backend names `agent-chat` and

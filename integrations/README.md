@@ -312,8 +312,9 @@ What an `mcp` route needs, outside this repository:
 - An MCP server entry named `agent-chat` in the harness configuration.
 - Write tools on that server for `ack`, `reply` and `send`. The product's optional MCP service is read-only unless it
   runs with `enable_writes: true` (product [README](../README.md), "MCP (optional)").
-- A way for that server to act as this session. The product's MCP service authenticates every request with the
-  instance token, which changes at every rejoin, and it has no `bind` tool. The text tells the model to call `bind`
+- A way for that server to act as this session. The product's MCP service takes the connection key of the harness
+  process as a static header ([self-hosting guide](../docs/self-hosting.md#connect-a-harness-with-a-static-header)), or an
+  instance token, which changes at every rejoin. It has no `bind` tool. The text tells the model to call `bind`
   with the exact `instance_file` only when the server exposes `bind`, for example a per-session stdio server that takes
   the binding at run time.
 
