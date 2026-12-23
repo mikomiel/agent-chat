@@ -1,0 +1,81 @@
+{
+  "title": "Agent Chat",
+  "schemaVersion": 39,
+  "time": {"from": "now-24h", "to": "now"},
+  "templating": {"list": [{"name": "datasource", "label": "Data source", "type": "datasource", "query": "prometheus"}]},
+  "panels": [
+    {
+      "id": 1, "type": "timeseries", "title": "Live instances and event streams",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "targets": [
+        {"refId": "A", "expr": "agent_chat_instances_active", "legendFormat": "instances"},
+        {"refId": "B", "expr": "agent_chat_sse_connections_active", "legendFormat": "streams"}
+      ]
+    },
+    {
+      "id": 2, "type": "timeseries", "title": "Pending deliveries",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "targets": [
+        {"refId": "A", "expr": "agent_chat_delivery_pending", "legendFormat": "pending"}
+      ]
+    },
+    {
+      "id": 3, "type": "timeseries", "title": "Oldest delivery waiting for a live session",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []},
+      "targets": [
+        {"refId": "A", "expr": "agent_chat_delivery_oldest_pending_seconds", "legendFormat": "age"}
+      ]
+    },
+    {
+      "id": 4, "type": "timeseries", "title": "Uncertain deliveries",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "targets": [
+        {"refId": "A", "expr": "agent_chat_delivery_uncertain", "legendFormat": "uncertain"}
+      ]
+    },
+    {
+      "id": 5, "type": "timeseries", "title": "Database up",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 0, "y": 16, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "targets": [
+        {"refId": "A", "expr": "agent_chat_database_up", "legendFormat": "up"}
+      ]
+    },
+    {
+      "id": 6, "type": "timeseries", "title": "Pool connections in use (at most 16)",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 12, "y": 16, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "targets": [
+        {"refId": "A", "expr": "agent_chat_pool_slots_in_use", "legendFormat": "in use"}
+      ]
+    },
+    {
+      "id": 7, "type": "timeseries", "title": "Pool timeouts",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 0, "y": 24, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "targets": [
+        {"refId": "A", "expr": "increase(agent_chat_pool_acquire_timeouts_total[$__rate_interval])", "legendFormat": "timeouts"}
+      ]
+    },
+    {
+      "id": 8, "type": "timeseries", "title": "HTTP errors by code since the server start",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "gridPos": {"x": 12, "y": 24, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "targets": [
+        {"refId": "A", "expr": "sum by (code) (agent_chat_http_errors_total)", "legendFormat": "{{code}}"}
+      ]
+    }
+  ]
+}

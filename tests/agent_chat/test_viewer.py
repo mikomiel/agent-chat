@@ -182,6 +182,19 @@ def test_granted_reads_use_shared_views_without_presence_or_receipt_effects(
     assert snapshot(db) == before
 
 
+def test_the_room_list_starts_with_the_default_room_and_keeps_the_event_scope(
+    http_api: Any, db: Connection[dict[str, Any]], actors: Any, make_viewer: Any
+) -> None:
+    room, _, _, operator = actors
+    others = [rooms.create(db, operator, RoomCreation(slug=slug, label=slug))["id"] for slug in ("widgets", "acme")]
+    headers, _ = login(http_api, make_viewer(room, *others).token)
+    listed = http_api("GET", "/v1/rooms", headers=headers)[1]["rooms"]
+    assert [item["slug"] for item in listed] == ["homelab", "acme", "widgets"]
+    # An open stream compares its scope in id order, so the list order never closes it.
+    scope = tuple(sorted((room, *others)))
+    assert feed.events(db, resolved_actor(db, headers), 0, scope)["rooms"] == scope
+
+
 def test_full_http_mutation_and_native_deny_matrix_has_no_chat_effects(
     http_api: Any,
     db: Connection[dict[str, Any]],
