@@ -431,7 +431,7 @@ test("a waiter whose connection closes mid-hold exits 0 at once, with no output 
       return { ...link, send: frame => { sent.push(frame); return link.send(frame) } }
     },
     write: async (stream, text) => { written.push([stream, text]); return true },
-    ppid: () => 100, orphanMs: 60_000, holdMs: 30_000, sleep: () => new Promise(() => {}),
+    ppid: () => 100, orphanMs: 60_000, holdMs: 30_000, sleep: () => new Promise(() => {}), since: () => 0,
   }
   const began = Date.now()
   let code
@@ -442,8 +442,8 @@ test("a waiter whose connection closes mid-hold exits 0 at once, with no output 
   const elapsed = Date.now() - began
   assert.equal(code, 0)
   assert.deepEqual(written, [], "no output")
-  assert.deepEqual(received, [{ op: "wait", hold_ms: 30_000 }], "the waiter registered with the receiver, naming its hold")
-  assert.deepEqual(sent, [{ op: "wait", hold_ms: 30_000 }], "and sent nothing after it: no done frame")
+  assert.deepEqual(received, [{ op: "wait", hold_ms: 30_000, started_at: 0 }], "the waiter registered with the receiver, naming its hold")
+  assert.deepEqual(sent, [{ op: "wait", hold_ms: 30_000, started_at: 0 }], "and sent nothing after it: no done frame")
   assert.ok(elapsed >= 90, `it was held until the connection closed (${elapsed} ms)`)
   assert.ok(elapsed < 5000, `the close, not the 30-second hold, ended the wait (${elapsed} ms)`)
 })
@@ -642,6 +642,16 @@ test("a reservation clock that stands while the monotonic clock runs on is stuck
   assert.deepEqual(run.settled, EXPIRED)
 })
 
+// Issue #228: the hook reads the same clock. After `write_by` the receiver no longer waits for the receipt.
+test("a delivery names the end of the wait for its receipt, on the reservation clock", async () => {
+  for (const [reservation, waits] of [[30_000, 5_000], [3_000, 2_990]]) {
+    let at
+    const run = await reservedWait({ reservation, onStatus: clock => { at = clock.mono() + 0.5 } })
+    assert.deepEqual(run.wake.sent.map(frame => frame.write_by), [at + waits])
+    assert.deepEqual(run.wake.waits, [waits])
+  }
+})
+
 // The waiter's hold. The receiver learns it from the wait frame (`hold_ms`) and, before any write, treats a waiter whose
 // hold has ended like one whose socket closed: the hook has left, so nothing can have been shown and the batch settles
 // `deferred`. The close event can arrive after the receiver has already decided to write (a status reply and the
@@ -710,6 +720,17 @@ test("a write that was attempted to a waiter with hold left and never confirmed 
   await r.clock.advance(2000)
   assert.equal(wake.sent.length, 1, "the notice was written")
   assert.deepEqual(settled(r), [{ outcome: "uncertain", reason: "transport_ambiguous" }])
+  wake.close()
+  await waiting
+})
+
+// Issue #182: the hook began its 10,000 ms hold 5,000 ms before the receiver handled its frame. The poll at +2,000 ms finds 2,000 ms left.
+test("a wait frame that is handled late does not extend the hold: no claim for a hook that is about to leave", async () => {
+  const { r, wake } = await holdRig()
+  const waiting = r.receiver.handle({ op: "wait", hold_ms: 10_000, started_at: r.clock.since() - 5_000 }, wake)
+  await r.clock.advance(2000)
+  assert.equal(r.worker.ops("claim").length, 0)
+  assert.deepEqual(wake.sent, [])
   wake.close()
   await waiting
 })
