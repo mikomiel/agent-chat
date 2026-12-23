@@ -842,6 +842,10 @@ li[data-harness="pi"] .message-avatar, li[data-harness="deepseek"] .message-avat
 }
 .app-tabs .tab:hover { color: var(--foreground); }
 .app-tabs .tab[aria-selected="true"] { color: var(--foreground); border-bottom-color: var(--primary); }
+/* Rows keep their nodes across a refresh. chat.js owns the reading position of the conversation and the table keeps its
+   offset, so the browser's own scroll anchoring must not move either of them a second time. */
+.message-list, .sessions-view { overflow-anchor: none; }
+
 .sessions-view {
   flex: 1;
   min-height: 0;
