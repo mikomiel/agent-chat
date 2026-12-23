@@ -978,6 +978,84 @@ def test_live_refresh_keeps_open_evidence_focus_and_scroll(ui, db, credentials):
     expect(evidence).to_have_attribute("open", "")
 
 
+def _mark_rows(page, selector):
+    page.locator(selector).evaluate_all("rows => rows.forEach(row => { row.keptNode = true; })")
+
+
+def _kept_rows(page, selector):
+    """The ids of the rows that still have the DOM node that `_mark_rows` marked, in display order."""
+    return page.locator(selector).evaluate_all(
+        "rows => rows.filter(row => row.keptNode).map(row => row.dataset.messageId ?? row.dataset.sessionId)")
+
+
+def _select_text(locator):
+    locator.evaluate("node => getSelection().selectAllChildren(node)")
+
+
+def _selected_text(page):
+    return page.evaluate("getSelection().toString()")
+
+
+def test_live_refresh_keeps_a_text_selection_and_the_roster_focus(ui, db, credentials, actors):
+    _room, first, _second, _operator = actors
+    for index in range(30):
+        stored(db, credentials, f"selectable message {index:02}")
+    ui.login()
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+    messages = ui.page.locator("#messages")
+    messages.evaluate("el => el.scrollTop = 120")
+    position = messages.evaluate("el => el.scrollTop")
+    _select_text(ui.page.locator(".body").nth(3))
+    control = _roster_row(ui.page, first.session_id).locator(".pm-session")
+    control.evaluate("node => node.focus({ preventScroll: true })")
+    expect(control).to_be_focused()
+    assert _selected_text(ui.page) == "selectable message 03"
+    stored(db, credentials, "arrives during the selection")
+    expect(ui.page.locator(".body")).to_have_count(31)
+    expect(ui.page.locator(".body").last).to_have_text("arrives during the selection")
+    ui.page.wait_for_timeout(300)  # the roster read of the same refresh can settle after the history read
+    assert _selected_text(ui.page) == "selectable message 03"
+    expect(control).to_be_focused()
+    expect(control).to_be_enabled()
+    assert messages.evaluate("el => el.scrollTop") == position
+
+
+def test_live_refresh_replaces_only_the_rows_that_changed(ui, db, credentials, actors):
+    room, first, second, _operator = actors
+    before = stored(db, credentials, "row before")
+    question = publish(
+        db, authenticate(db, credentials.operator), room, uuid4(),
+        Publication(kind="question", body="row that changes", recipients=(first.session_id,)),
+    )
+    after = stored(db, credentials, "row after")
+    ui.login()
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+    changed = _roster_row(ui.page, first.session_id)
+    changed.locator("summary").click()
+    choose(ui.page, second.session_id)
+    changed.locator(".pm-session").focus()
+    for rows in ("#messages > li", "#participants > li"):
+        _mark_rows(ui.page, rows)
+    order = _kept_rows(ui.page, "#participants > li")
+    db.execute("UPDATE agent_chat.sessions SET title = 'renamed <b>row</b>' WHERE id = %s", (first.session_id,))
+    acknowledge(db, first, question["id"])
+    row = ui.page.locator(f'#messages > li[data-message-id="{question["id"]}"]')
+    expect(row.locator(".receipt-summary")).to_contain_text("ACK: tak")
+    expect(row.locator(".receipt-summary")).to_contain_text("renamed <b>row</b>")
+    expect(changed.locator(".session-title")).to_have_text("renamed <b>row</b>")
+    expect(ui.page.locator(".body")).to_have_text(["row before", "row that changes", "row after"])
+    assert _kept_rows(ui.page, "#messages > li") == [str(before["id"]), str(after["id"])]
+    assert _kept_rows(ui.page, "#participants > li") == [key for key in order if key != str(first.session_id)]
+    _mark_rows(ui.page, "#participants > li")
+    assert _kept_rows(ui.page, "#participants > li") == order
+    # The replaced row takes over the focus and the open disclosure; a kept row keeps its recipient mark.
+    expect(changed.locator(".pm-session")).to_be_focused()
+    expect(changed.locator(".participant-id")).to_be_visible()
+    expect(_roster_row(ui.page, second.session_id)).to_contain_class("is-target")
+
+
 def test_live_refresh_anchors_the_visible_message_after_page_eviction(ui, db, credentials):
     messages = [stored(db, credentials, f"anchored message {index:02}") for index in range(50)]
     target = messages[25]
@@ -3309,6 +3387,25 @@ def test_a_sessions_refresh_keeps_the_loaded_pages_filter_scroll_and_focus(ui, d
     expect(ui.page.locator("#sessions-filter")).to_have_value("synthetic-host")
     expect(row.locator('button[data-role="github_pm"]')).to_be_focused()
     assert ui.page.locator("#sessions-view").evaluate("(node) => node.scrollTop") == position
+
+
+def test_a_sessions_refresh_replaces_only_the_rows_that_changed(ui, db, actors, actor_factory):
+    room, first, second, _operator = actors
+    _open_live_sessions(ui)
+    table = "#sessions-table tbody tr"
+    _mark_rows(ui.page, table)
+    others = [key for key in _kept_rows(ui.page, table) if key != str(first.session_id)]
+    _select_text(_sessions_row(ui.page, second.session_id).locator(".session-id"))
+    control = _sessions_row(ui.page, second.session_id).locator("details.role-controls summary")
+    control.focus()
+    db.execute("UPDATE agent_chat.sessions SET title = 'renamed session' WHERE id = %s", (first.session_id,))
+    joined = actor_factory(room)
+    _pass_refresh_interval(ui.page)
+    expect(_sessions_row(ui.page, joined.session_id)).to_be_visible()
+    expect(_sessions_row(ui.page, first.session_id)).to_contain_text("renamed session")
+    assert _kept_rows(ui.page, table) == others
+    assert _selected_text(ui.page) == str(second.session_id)
+    expect(control).to_be_focused()
 
 
 def test_the_next_sessions_page_asked_for_during_a_refresh_follows_it(ui, actors, actor_factory):
