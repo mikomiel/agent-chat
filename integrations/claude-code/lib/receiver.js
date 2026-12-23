@@ -18,18 +18,18 @@
 // never from a Stop hook or the waiter, so it can neither wake the model nor change what a delivery carries. A pass sends one
 // request, and a notice is checked again when it is output: the latest mute flag any answer carried, and its age.
 import { randomUUID } from "node:crypto"
-import { readFileSync } from "node:fs"
 import { createBoot } from "./boot.js"
 import { loadConfig } from "./config.js"
 import { assertPrivateDirectory, paths, serve, sinceReader } from "./ipc.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "./channel.js"
 import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
+import { ownerAlive, processStartTime } from "./process.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
 import { cancelsReceipts, claimBudget, describeFailure, startWorker } from "./worker.js"
 
-export { sinceReader }
+export { processStartTime, sinceReader } // for the tests
 
 const HEARTBEAT_MS = 30_000
 const POLL_MS = 2_000
@@ -80,25 +80,6 @@ const CANCELLED = Object.freeze({ refused: "CLI_INTERRUPTED" })
 // `muteSeen` keeps the older flag for an answer with no `muted` key, so that flag would stand for this one and could still authorize
 // a notice. A flag that is not a boolean is an unknown flag: nothing is shown until a later answer carries one.
 const statusMute = answer => ({ muted: typeof answer?.muted === "boolean" ? answer.muted : null })
-
-function ownerAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 1) return false
-  try { process.kill(pid, 0); return true } catch (error) { return error?.code === "EPERM" }
-}
-
-// The start time of a process, in clock ticks since boot: field 22 of /proc/<pid>/stat.
-// A pid says only which process holds the id now; the start time tells that process from
-// an earlier one that held it. `comm`, field 2, can hold spaces and parentheses, so the
-// fields are counted from the last ")". Null where /proc cannot be read (it does not
-// exist off Linux); the owner check then goes by pid alone.
-export function processStartTime(pid, read = path => readFileSync(path, "utf8")) {
-  if (!Number.isInteger(pid) || pid <= 1) return null
-  try {
-    const stat = read(`/proc/${pid}/stat`)
-    const field = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] // index 0 is field 3, so field 22 is 19
-    return /^\d+$/.test(field) ? field : null
-  } catch { return null }
-}
 
 // The path of `name` in `directory` as the worker writes it: a pathlib path has no empty and no `.` part, and two leading
 // slashes stay two. The binding shows that spelling, not the one in the config.

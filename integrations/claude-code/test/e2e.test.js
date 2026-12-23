@@ -12,6 +12,7 @@ import { CHAT_PREFIX } from "../lib/channel.js"
 // the product's Python worker is replaced: a small program that answers the
 // worker protocol and logs every request, so the test can see what was settled.
 const HOOK = fileURLToPath(new URL("../scripts/hook.js", import.meta.url))
+const RECEIVER = fileURLToPath(new URL("../scripts/receiver.js", import.meta.url))
 const ROOM = "33333333-3333-4333-8333-333333333333"
 const SESSION = "e2e-session-1"
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -285,6 +286,47 @@ test("the prompt that replaces a killed receiver announces the new binding in th
   } finally {
     await hook(f.env, "session-end", { ...common, hook_event_name: "SessionEnd", reason: "other" })
     for (const pid of f.ops("join").flatMap(entry => [entry.pid, entry.ppid])) {
+      if (Number.isInteger(pid) && pid > 1 && alive(pid)) reap(pid)
+    }
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+// Issue #323: the hooks release their start lock after a wait, so two receivers can start for one session. The dead socket
+// file of a killed receiver is what let the second one take the path from the first.
+test("of two receivers that start at once, one joins and answers the hooks, and the other exits without a join or output", { timeout: 90_000 }, async t => {
+  if (/\s/.test(process.execPath)) return t.skip("the fake worker needs an interpreter path without whitespace")
+  const f = fixture()
+  const common = { session_id: "e2e-two-starts", permission_mode: "default" }
+  const receivers = []
+  const start = () => {
+    const child = spawn(process.execPath, [RECEIVER, common.session_id, String(process.pid)], { env: f.env, stdio: ["ignore", "pipe", "pipe"] })
+    const receiver = { child, seen: "", code: null }
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => { receiver.seen += chunk })
+    child.on("close", code => { receiver.code = code })
+    receivers.push(receiver)
+  }
+  try {
+    await hook(f.env, "session-start", { ...common, hook_event_name: "SessionStart", source: "startup" })
+    const [first] = f.ops("join")
+    reap(first.ppid)
+    await f.until(() => !alive(first.ppid) && f.ops("stdin-closed").length === 1, "the killed receiver and its worker to go")
+    assert.ok(existsSync(paths(join(f.root, "s"), common.session_id).socket), "the killed receiver left its socket file")
+    start()
+    start()
+    await f.until(() => receivers.some(({ code }) => code !== null) && f.ops("join").length > 1, "one receiver to join and one to exit")
+    const [loser] = receivers.filter(({ code }) => code !== null)
+    const [winner] = receivers.filter(({ code }) => code === null)
+    assert.equal(loser.code, 1)
+    assert.equal(loser.seen, "", "it stops without output")
+    assert.ok(winner, "only one of them exits")
+    const prompt = await hook(f.env, "prompt", { ...common, hook_event_name: "UserPromptSubmit", prompt: "go" })
+    assert.equal(prompt.code, 0)
+    assert.match(prompt.stdout, /Agent Chat is available to this session/, "the hook reaches the winner")
+    assert.deepEqual(f.ops("join").slice(1).map(entry => entry.ppid), [winner.child.pid], "and only the winner ever joined")
+  } finally {
+    await hook(f.env, "session-end", { ...common, hook_event_name: "SessionEnd", reason: "other" })
+    for (const pid of [...receivers.map(({ child }) => child.pid), ...f.ops("join").flatMap(entry => [entry.pid, entry.ppid])]) {
       if (Number.isInteger(pid) && pid > 1 && alive(pid)) reap(pid)
     }
     rmSync(f.root, { recursive: true, force: true })
