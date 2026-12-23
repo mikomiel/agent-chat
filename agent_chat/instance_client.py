@@ -17,7 +17,7 @@ from uuid import UUID
 from .client import Address, Client, resolve_origin
 from .instance_file import InstanceSecret, prepare_instance
 from .models import RECEIPT_FEED_LIMIT, ChatError, DeliveryClaim, DeliveryResult, Heartbeat, ReceiptDelivery
-from .protocol import cursor, token_digest
+from .protocol import CONNECTION_KEY_DIGEST_HEADER, cursor, token_digest
 
 
 @dataclass(frozen=True)
@@ -83,6 +83,7 @@ def join_instance(
     host_token: str,
     harness: Literal["pi", "codex", "claude", "deepseek", "opencode", "antigravity", "vibe"],
     enabled: bool = False,
+    connection_key_hash: str | None = None,
     deadline: float | None = None,
     resolve_by: float | None = None,
 ) -> JoinedInstance:
@@ -93,6 +94,9 @@ def join_instance(
     A malformed response remains uncertain even if registration committed.
     `STALE_INSTANCE` ends the repeats: the boot is over, or its record is one that a sibling's sweep may be removing.
     The owner mints a new boot.
+
+    `connection_key_hash` is the digest of the harness process's connection key, never the key. It goes to the server
+    only, not into the record, so a retry of the same boot must pass the same one: the server refuses another.
 
     With `resolve_by`, a monotonic time, the server host is resolved once before that time, after the record's own
     checks. The registration and every later request of the binding connect only to those addresses.
@@ -105,6 +109,8 @@ def join_instance(
     if enabled is not True:
         raise ChatError("INTEGRATION_DISABLED")
     if harness not in ("pi", "codex", "claude", "deepseek", "opencode", "antigravity", "vibe"):
+        raise ChatError("INVALID_REQUEST")
+    if connection_key_hash is not None and re.fullmatch(r"[0-9a-f]{64}", connection_key_hash) is None:
         raise ChatError("INVALID_REQUEST")
     registration_client = Client(server_origin, host_token, deadline=deadline)
     secret = prepare_instance(directory, native_session_id, boot_id, server_origin=server_origin)
@@ -121,6 +127,7 @@ def join_instance(
             "boot_id": str(secret.boot_id),
             "instance_token_hash": token_digest(secret.token),
         },
+        headers=None if connection_key_hash is None else {CONNECTION_KEY_DIGEST_HEADER: connection_key_hash},
     )
     try:
         if (

@@ -367,6 +367,7 @@ class Client:
         *,
         invalid: str | None = None,
         refused: str | None = None,
+        headers: dict[str, str] | None = None,
     ) -> Any:
         origin = urlsplit(self._origin)
         assert origin.hostname is not None
@@ -411,7 +412,7 @@ class Client:
             transport = connection.sock
             if self._deadline is not None and transport is not None:
                 watchdog = _DeadlineWatchdog(self._deadline, transport)
-            headers = {"Authorization": "Bearer " + self._token, "Accept": "application/json"}
+            headers = {**(headers or {}), "Authorization": "Bearer " + self._token, "Accept": "application/json"}
             body = None
             if payload is not None:
                 body = json.dumps(payload, ensure_ascii=True).encode("utf-8")

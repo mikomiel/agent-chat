@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events"
 import { PassThrough } from "node:stream"
 import { createLifecycle } from "../lib/lifecycle.js"
 import { createContext } from "../lib/context.js"
-import { startWorker } from "../lib/worker.js"
+import { connectionKey, startWorker } from "../lib/worker.js"
 import { BINDING_KEY } from "../lib/channel.js"
 
 const config = {
@@ -1513,3 +1513,18 @@ for (const toolRoute of ["mcp", "mcp-with-cli-fallback"]) {
     assert.doesNotMatch(text, /boot-1\.json/)
   })
 }
+
+test("a join carries the digest of the process's connection key, and a malformed key none", async () => {
+  for (const [value, valid] of [[`ack_${"k".repeat(43)}`, true], ["${AGENT_CHAT_CONNECTION_KEY}", false]]) {
+    const env = { AGENT_CHAT_CONNECTION_KEY: value }
+    const key = connectionKey(env)
+    const joins = []
+    const startProcess = (_config, identity) => { joins.push(identity.connectionKeyHash); return fakeWorker() }
+    const bus = fakeBus()
+    createLifecycle(bus, fakeNative(), config, { ...timers, env, startProcess, now: () => 1000 })
+    bus.fire("session_start", { nativeSessionId: "native-1" })
+    await flush()
+    assert.equal(key.hash !== null, valid)
+    assert.deepEqual(joins, [key.hash])
+  }
+})

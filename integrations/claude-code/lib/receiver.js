@@ -19,7 +19,7 @@
 // request, and a notice is checked again when it is output: the latest mute flag any answer carried, and its age.
 import { randomUUID } from "node:crypto"
 import { createBoot } from "./boot.js"
-import { loadConfig } from "./config.js"
+import { CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
 import { assertPrivateDirectory, paths, serve, sinceReader } from "./ipc.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "./channel.js"
 import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
@@ -88,7 +88,7 @@ function workerPath(directory, name) {
   return root + [...directory.split("/").filter(part => part && part !== "."), name].join("/")
 }
 
-export function createReceiver(config, { sessionId, ownerPid }, {
+export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash = null }, {
   startProcess = startWorker,
   now = Date.now,
   since = sinceReader(process.platform), // the reservation's clock: it counts a suspend, and the wall clock counts nothing of it
@@ -318,7 +318,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     rejoinTimer = null
     let id, worker
     try {
-      ({ id, worker } = boot.start(bootId => startProcess(config, { nativeSessionId: sessionId, bootId })))
+      ({ id, worker } = boot.start(bootId => startProcess(config, { nativeSessionId: sessionId, bootId, connectionKeyHash })))
     } catch (error) { return disable(describeFailure(Object.assign(error ?? new Error(), { operation: "join" }))) }
     const record = { worker }
     live = record
@@ -673,7 +673,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
 
   // The listener goes first so a resumed session can bind a fresh socket while
   // this worker finishes ending its instance.
-  async function shutdown() {
+  async function shutdown(answer) {
     if (closed) return
     closed = true
     release()
@@ -682,6 +682,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     clearTimeoutImpl(rejoinTimer)
     stopLive()
     await within(boot.drop(), STOP_GRACE_MS) // the worker's exit, then the removal of a binding file that it left
+    await answer?.()
     exit(0)
   }
 
@@ -712,13 +713,22 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     request.op === "end" && Number.isInteger(request.owner_pid) && request.owner_pid !== owner && ownerRunning()
   )
 
+  // Whether a hook that moves the owner watch comes from a process with another connection key, or none, than this instance
+  // registered. The server takes no other digest for the same boot id, and the old key must not stay mapped to a session that
+  // another process now runs. So the receiver ends its instance, as at a session end, and its answer comes once the worker
+  // has closed: the hook then starts a receiver that joins with the new key.
+  const otherKey = request => ["start", "turn"].includes(request.op) && (request.connection_key_hash ?? null) !== connectionKeyHash
+
   function handle(first, link) {
     if (lateEnd(first)) return link.send({ ok: true })
     contact = now()
     if (closed) return link.send({ disabled: true })
     // A start moves the owner watch: a session resumed in a new process names it. Any other hook only recovers a receiver whose
     // owner is gone (a start that was missed), so a replaced process that still runs never takes it back. An end never does.
-    if (first.op === "start" || (first.op !== "end" && !ownerRunning())) adoptOwner(first.owner_pid)
+    if (first.op === "start" || (first.op !== "end" && !ownerRunning())) {
+      if (otherKey(first)) return shutdown(() => link.send({ retired: true }))
+      adoptOwner(first.owner_pid)
+    }
     switch (first.op) {
       case "start": return onStart(first, link)
       case "turn": return onTurn(first, link).finally(receiptsPass)
@@ -750,7 +760,7 @@ export async function runReceiver(argv, env) {
   const where = paths(config.directory, sessionId)
   assertPrivateDirectory(config.directory)
   let listener = null
-  const receiver = createReceiver(config, { sessionId, ownerPid: Number(owner) }, {
+  const receiver = createReceiver(config, { sessionId, ownerPid: Number(owner), connectionKeyHash: env[CONNECTION_KEY_DIGEST_ENV] ?? null }, {
     release: () => listener?.close(),
     exit: code => process.exit(code),
   })

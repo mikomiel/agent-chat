@@ -124,6 +124,11 @@ current user, a file with any group or world permission bit, a file larger than
 Chat stays off silently on every refusal. The plugin has no logger, and the
 host token is never written anywhere.
 
+`AGENT_CHAT_CONNECTION_KEY` in the same environment is optional: it registers the
+[connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key) of the process at each join. The plugin
+has no place to show a notice, so a malformed value joins without a key and says
+nothing.
+
 The service and its host-token provisioning are documented in the product
 [README](https://github.com/mikomiel/agent-chat/blob/main/README.md) and [self-hosting guide](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md).
 
@@ -634,8 +639,8 @@ server. Each item is named as unverified, inferred, or a deliberate choice.
   either is kept for the next owner as an event is.
 - **Plain JavaScript plugin.** See "Install".
 - **Node built-ins.** Whether the plugin runtime allows `node:child_process`.
-- **Connection key.** How the connection-key work in issues #126 to #128
-  changes the config of an OpenCode plugin is not settled.
+- **Connection key.** One server process has one key, so its live root sessions
+  share it. The key alone does not tell them apart.
 
 ### Heuristics and choices
 

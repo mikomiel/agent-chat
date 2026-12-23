@@ -3,5 +3,5 @@
 // environment is empty too: a Claude Code session carries provider and tool credentials that belong in neither.
 import { workerFor } from "./worker-core.js"
 
-export { cancelsReceipts, claimBudget, describeFailure } from "./worker-core.js"
+export { cancelsReceipts, claimBudget, connectionKey, describeFailure } from "./worker-core.js"
 export const startWorker = workerFor("claude")

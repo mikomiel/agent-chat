@@ -579,11 +579,12 @@ class _AlarmBoundClient(Client):
         *,
         invalid: str | None = None,
         refused: str | None = None,
+        headers: dict[str, str] | None = None,
     ) -> Any:
         if not self._addresses:
             # The alarm was armed earlier, so it always ends the lookup before this deadline does.
             self._addresses = resolve_origin(self._origin, deadline=time.monotonic() + CLI_REQUEST_SECONDS)
-        return super().request(method, path, payload, key, invalid=invalid, refused=refused)
+        return super().request(method, path, payload, key, invalid=invalid, refused=refused, headers=headers)
 
 
 def main() -> int:

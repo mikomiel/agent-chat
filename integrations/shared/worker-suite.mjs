@@ -81,7 +81,7 @@ function ticker({ clearKeeps = false } = {}) {
 
 /**
  * @param {string} label the package name; it prefixes every test name
- * @param {{startWorker: Function, describeFailure: Function, cancelsReceipts?: Function}} worker the package's lib/worker.js
+ * @param {{startWorker: Function, describeFailure: Function, connectionKey: Function, cancelsReceipts?: Function}} worker the package's lib/worker.js
  * @param {{harness: string, receipts: boolean}} options `harness` is the name the worker sends and the only one it
  *   accepts; `receipts` says that the worker serves `receipts_delivered` and ends a receipts request on a signal
  */
@@ -89,7 +89,7 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
   if (!HARNESSES.includes(harness) || typeof receipts !== "boolean") {
     throw new TypeError("runWorkerSuite needs the package's harness name and an explicit receipts flag")
   }
-  const { startWorker, describeFailure, cancelsReceipts } = worker
+  const { startWorker, describeFailure, cancelsReceipts, connectionKey } = worker
   const joinedRecord = { session_id: "s", instance_id: "i", room_id: "r", host: "h", harness, instance_file: "/tmp/s.json" }
   const it = (name, fn) => test(`${label}: ${name}`, fn)
 
@@ -116,6 +116,29 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
     assert.equal(captured.args.includes(config.hostToken), false)
     child.stdout.write(reply(0, joinedRecord))
     assert.deepEqual(await started.ready, joinedRecord)
+  })
+
+  // The digest is the one that `connection_key_digest` in agent_chat/protocol.py gives; tests/agent_chat/test_instance_worker.py
+  // has the same pair.
+  it("a connection key reaches the join frame as its digest only, and a malformed one is named without its value", async () => {
+    const key = `ack_${"Ab0-_".repeat(9)}`
+    const hash = "69cee7ece3c44f9c429143b3413bd9b20caa7edb57d66aaaa5ae7d7153672120"
+    assert.deepEqual(connectionKey({ AGENT_CHAT_CONNECTION_KEY: key }), { hash, notice: null })
+    assert.deepEqual(connectionKey({}), { hash: null, notice: null })
+    for (const value of ["", "${AGENT_CHAT_CONNECTION_KEY}", key.slice(4), key.slice(0, 46), `${key}\n`, `ack_${"a".repeat(129)}`]) {
+      const { hash: none, notice } = connectionKey({ AGENT_CHAT_CONNECTION_KEY: value })
+      assert.equal(none, null, JSON.stringify(value))
+      assert.match(notice, /AGENT_CHAT_CONNECTION_KEY is malformed/)
+      assert.ok(value === "" || !notice.includes(value))
+    }
+    for (const [given, sent] of [[{ connectionKeyHash: hash }, hash], [{ connectionKeyHash: null }, undefined], [{}, undefined]]) {
+      const { child, frames } = fakeChild()
+      const started = startWorker(config, { ...identity, ...given }, { spawnImpl: () => child })
+      child.stdout.write(reply(0, joinedRecord))
+      await started.ready
+      assert.equal(frames[0].connection_key_hash, sent)
+      assert.equal("connection_key_hash" in frames[0], sent !== undefined)
+    }
   })
 
   it("a config with enabled false joins with enabled false", async () => {

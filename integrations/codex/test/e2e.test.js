@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { CHAT_PREFIX, WAKE_PREFIX } from "../lib/channel.js"
 import { paths } from "../lib/ipc.js"
+import { connectionKey } from "../lib/worker.js"
 import { fakeAppServer } from "./fake-app-server.js"
 
 // The real hook command and the real detached receiver, over a real socket. Only
@@ -34,7 +35,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
   const frame = JSON.parse(line)
   if (frame.op === "join") {
     dir = frame.directory
-    log({ op: "join", pid: process.pid, ppid: process.ppid, harness: frame.harness, native: frame.native_session_id, directory: frame.directory, env: Object.keys(process.env) })
+    log({ op: "join", pid: process.pid, ppid: process.ppid, harness: frame.harness, native: frame.native_session_id, key: frame.connection_key_hash, directory: frame.directory, env: Object.keys(process.env) })
     return reply(frame.id, {
       session_id: "11111111-1111-4111-8111-111111111111", instance_id: "22222222-2222-4222-8222-222222222222",
       room_id: "${ROOM}", host: "synthetic-host", harness: "codex", instance_file: dir + "/instance.json",
@@ -383,5 +384,39 @@ test("a receiver refuses a state directory that no longer resolves to the one it
     if (child && child.exitCode === null && child.signalCode === null) reap(child.pid)
     for (const pid of workers) if (Number.isInteger(pid) && pid > 1 && alive(pid)) reap(pid)
     await f.cleanup()
+  }
+})
+
+// Issue #127. A resume in a new harness process brings another key: the receiver of the old one must not keep its mapping.
+test("a start with another connection key replaces the receiver, and only digests leave the hook", { timeout: 90_000 }, async t => {
+  if (/\s/.test(process.execPath)) return t.skip("the fake worker needs an interpreter path without whitespace")
+  const f = fixture(SESSION, false)
+  const start = async key => {
+    const result = await hook({ ...f.env, AGENT_CHAT_CONNECTION_KEY: key }, "session-start", { session_id: SESSION, permission_mode: "default", hook_event_name: "SessionStart", source: "resume" })
+    const output = JSON.parse(result.stdout)
+    assert.match(output.hookSpecificOutput.additionalContext, /Agent Chat is available to this session/)
+    assert.equal(`${result.stdout}${result.stderr}`.includes(key), false)
+    return output.systemMessage
+  }
+  const keys = ["a", "b"].map(letter => `ack_${letter.repeat(43)}`)
+  const hashes = keys.map(key => connectionKey({ AGENT_CHAT_CONNECTION_KEY: key }).hash)
+  try {
+    await start(keys[0])
+    const [first] = f.ops("join")
+    if (existsSync(`/proc/${first.ppid}/environ`)) {
+      const received = readFileSync(`/proc/${first.ppid}/environ`, "utf8").split("\0").filter(Boolean)
+      assert.deepEqual(received, [`AGENT_CHAT_CODEX_CONFIG=${f.env.AGENT_CHAT_CODEX_CONFIG}`, `AGENT_CHAT_CONNECTION_KEY_DIGEST=${hashes[0]}`])
+    }
+    await start(keys[0])
+    assert.equal(f.ops("join").length, 1, "the same key keeps the receiver")
+    await start(keys[1])
+    assert.equal(f.ops("stdin-closed").length, 1, "the old instance ended before the new join")
+    assert.match(await start("${AGENT_CHAT_CONNECTION_KEY}"), /AGENT_CHAT_CONNECTION_KEY is malformed/)
+    assert.deepEqual(f.ops("join").map(entry => entry.key), [...hashes, undefined])
+    await f.until(() => f.ops("join").slice(0, 2).every(entry => !alive(entry.ppid)), "the replaced receivers to exit")
+  } finally {
+    await hook(f.env, "session-end", { session_id: SESSION, hook_event_name: "SessionEnd", reason: "other" })
+    for (const { pid, ppid } of f.ops("join")) for (const id of [pid, ppid]) if (alive(id)) reap(id)
+    rmSync(f.root, { recursive: true, force: true })
   }
 })

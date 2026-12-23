@@ -26,6 +26,7 @@ import pytest
 from agent_chat import instance_client, instance_worker
 from agent_chat.instance_file import InstanceSecret, prepare_instance
 from agent_chat.models import BACKOFF_SECONDS, ChatError, DeliveryClaim, DeliveryResult, Heartbeat
+from agent_chat.protocol import connection_key_digest
 from agent_chat.storage import connect
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -2849,3 +2850,38 @@ def test_a_cancel_sent_before_the_worker_reads_a_mark_retry_ends_it_when_the_par
         assert took >= deadline - 0.05  # and the one signal was dropped, so only the deadline ended it
     # The mark after it was asked and answered: no signal, the late repeat included, reached it.
     assert {key: replies[3]["result"][key] for key in answered} == answered
+
+
+# integrations/shared/worker-suite.mjs has the same pair, so the packages and the server agree on the digest.
+CONNECTION_KEY = "ack_" + "Ab0-_" * 9
+JOIN_DIGEST = "69cee7ece3c44f9c429143b3413bd9b20caa7edb57d66aaaa5ae7d7153672120"
+
+
+def test_a_join_registers_the_connection_key_digest_and_a_rejoin_moves_the_key(join_frame, process_api, db):
+    assert connection_key_digest(CONNECTION_KEY) == JOIN_DIGEST
+    instances = []
+    for boot in (str(uuid4()), str(uuid4())):
+        with subprocess.Popen(
+            [sys.executable, "-m", "agent_chat.instance_worker"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
+        ) as process:
+            joined = _frame(process, join_frame | {"boot_id": boot, "connection_key_hash": JOIN_DIGEST})
+            instances.append(joined["result"]["instance_id"])
+            assert JOIN_DIGEST not in Path(joined["result"]["instance_file"]).read_text()
+            status, own = process_api.request("GET", "/v1/instance/status", token=CONNECTION_KEY)
+            assert status == 200 and own["instance_id"] == instances[-1]
+            output, errors = process.communicate(timeout=30)
+            assert process.returncode == 0 and errors == ""
+            assert JOIN_DIGEST not in json.dumps(joined) + output
+    assert instances[0] != instances[1]
+    rows = db.execute("SELECT connection_key_hash FROM agent_chat.instances").fetchall()
+    assert [row["connection_key_hash"] for row in rows] == [JOIN_DIGEST] * 2
+
+
+@pytest.mark.parametrize("value", [CONNECTION_KEY, "${AGENT_CHAT_CONNECTION_KEY}", "A" * 64, "", None, 1])
+def test_a_join_with_a_malformed_connection_key_digest_is_refused_before_any_request(join_frame, db, value):
+    result = worker(join_frame | {"connection_key_hash": value})
+    assert result.returncode == 1 and result.stderr == ""
+    assert json.loads(result.stdout) == {"id": 0, "error": {"code": "INVALID_REQUEST"}}
+    assert not list(Path(join_frame["directory"]).iterdir())
+    assert db.execute("SELECT count(*) AS n FROM agent_chat.instances").fetchone()["n"] == 0

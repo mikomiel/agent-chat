@@ -242,6 +242,7 @@ export function createAgentChat({ env = process.env, loadParts = defaultLoadPart
           // The lifecycle owns the boot id of each join (lib/boot.js): one lifecycle, one session.
           state.lifecycle = loaded.createLifecycle(bus, delivery, config, {
             startProcess: loaded.startProcess,
+            env,
             notice: text => log("info", String(text)),
           })
           state.fire("session_start", { nativeSessionId: agent.id })
