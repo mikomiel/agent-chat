@@ -1,7 +1,7 @@
 # web-ui Specification
 
 ## Purpose
-Defines the browser surface of the Agent Chat service: the sign-in and session boundary, the read-only viewer, inert rendering, opt-in live events, the operator's writes and how the page treats an uncertain one, and the room, sessions and state views.
+Defines the browser surface of the Agent Chat service: the sign-in and session boundary, the read-only viewer, inert rendering, opt-in live events, the operator's writes and how the page treats an uncertain one, and the room, sessions, attention and state views.
 
 ## Requirements
 
@@ -185,7 +185,7 @@ The page MUST render every server-supplied value as text and never as markup, MU
 - **THEN** the page isolates it so that it cannot reorder the text beside it
 
 ### Requirement: Live events are an opt-in invalidation channel
-The page MUST NOT open the event stream until live events are switched on in the page or a choice remembered by this browser asks for it. It MUST start from the history position it has just rendered, treat every event only as a signal to re-read, and ignore an event at or below its cursor or below the newest it has seen for that room. It MUST NOT acknowledge a message because it displayed it.
+The page MUST NOT open the event stream until live events are switched on in the page or a choice remembered by this browser asks for it. It MUST start from the history position it has just rendered, treat every event only as a signal to re-read, and ignore an event at or below its cursor or below the newest it has seen for that room. It MUST NOT acknowledge a message because it displayed it. A new message event for a room that is not selected MUST mark that room in the room list until the user opens it, and MUST NOT change the selected room, the shown history or the draft.
 
 #### Scenario: Off by default
 - **WHEN** a user signs in with no remembered choice
@@ -200,6 +200,17 @@ The page MUST NOT open the event stream until live events are switched on in the
 - **WHEN** a message, receipt, state or thread event arrives for the selected room
 - **THEN** the page re-reads history, participants and state and shows no part of the event body
 - **AND** it sends no acknowledgement
+
+#### Scenario: New message in a room that is not selected
+- **WHEN** a message event arrives for a room that is not selected and is newer than the position at which live events started
+- **THEN** the room's entry in the room list says in text that it has new messages, also after the page re-reads the list
+- **AND** a line beside the closed list tells how many rooms have a mark
+- **AND** the page reads and shows no other data of that room, and the title of the open room does not change
+- **AND** opening the room or signing out removes the mark
+
+#### Scenario: Event that is not a new message
+- **WHEN** a receipt, control, state or thread event arrives for a room that is not selected, or a resynchronization replays a message from before live events started
+- **THEN** the page does not mark the room
 
 #### Scenario: Duplicate frames
 - **WHEN** a reconnect resends events the page has already seen
@@ -401,7 +412,7 @@ A refresh MUST revalidate the session and scope in place and keep the selected r
 - **AND** if the operator declines, the current room stays selected
 
 #### Scenario: Late response
-- **WHEN** a response for an earlier room, thread filter or sessions page arrives after the view moved on
+- **WHEN** a response for an earlier room, thread filter, sessions page or attention page arrives after the view moved on
 - **THEN** the page discards it
 
 #### Scenario: Read fails for a reason other than access
@@ -501,6 +512,29 @@ The roster and sessions views MUST list online sessions before offline ones, nam
 - **WHEN** the window is 820 pixels wide or narrower
 - **THEN** the roster and the state panel start collapsed
 - **AND** they open again when the window widens
+
+### Requirement: The attention view lists what waits for an answer and grants nothing
+The page MUST offer an operator and a viewer a view of the room's items that wait for an answer, oldest first, with a count that stays visible while the view is closed. An item MUST show its kind, sender, time, excerpt and thread key when it has one and, for a question or consultation, the recipients that did not answer, each as online or offline. The view MUST offer no write and MUST NOT send `waiting_for`.
+
+#### Scenario: Item opened
+- **WHEN** the user opens an item
+- **THEN** the page shows the conversation filtered to the thread of the item, where the existing reply and resolution controls close it
+
+#### Scenario: Attention list follows live events
+- **WHEN** live events start, a message, receipt or thread event for the selected room arrives, or the stream reconnects
+- **THEN** the next live refresh reads the loaded pages again from the start, and events that arrive together cause one read
+- **AND** no two of these reads overlap, no timer repeats them, and a state or control event alone causes none
+
+#### Scenario: More items than one page
+- **WHEN** the service reports a further page
+- **THEN** the count shows the number of loaded items with a plus sign
+- **AND** a control adds the next page
+
+#### Scenario: Attention read fails
+- **WHEN** an attention read fails with an error that is not an access refusal
+- **THEN** the count shows a question mark, a loaded list stays with the words that it is out of date, and the rest of the page stays usable
+- **AND** the next live refresh, an explicit refresh or a request for more items reads the list again from the start, and only such a read ends the warning
+- **AND** an explicit refresh clears the loaded list first, as it clears the history
 
 ### Requirement: The state panel never shows a stale observation as current
 The page MUST show room state observations as text with the producer, the change time and the observation time, and MUST show a stale observation as unknown with its age, or as unknown because the producer was revoked, never as free or known and without its value. It MUST ask the server again once after the soonest fresh observation expires, and a failure of the panel MUST NOT hide the rest of the view unless access was lost.

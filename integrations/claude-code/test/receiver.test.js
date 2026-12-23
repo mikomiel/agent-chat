@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream"
 import { createReceiver, processStartTime, sinceReader } from "../lib/receiver.js"
 import { startWorker } from "../lib/worker.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "../lib/channel.js"
-import { batchFits, renderNotice } from "../lib/notice.js"
+import { batchFits, DELIVERY_OFF_NOTICE, renderNotice } from "../lib/notice.js"
 import { withHostClocks } from "../../shared/notice-suite.mjs"
 
 const ROOM = "33333333-3333-4333-8333-333333333333"
@@ -1937,3 +1937,24 @@ for (const toolRoute of ["mcp", "mcp-with-cli-fallback"]) {
     assert.equal(r.worker.ops("settle")[0].result.outcome, "handed")
   })
 }
+
+// Issue #291: the server answers every pending request DELIVERY_DISABLED until its operator turns delivery on.
+test("a server with delivery switched off is named to the user once, and a message is delivered after it is turned on", async () => {
+  let answer = { refused: "DELIVERY_DISABLED" }
+  const r = await rig({ handlers: { pending: () => answer } })
+  await r.begin()
+  const first = await r.op(turn())
+  assert.deepEqual(first.sent, [{ context: null, message: DELIVERY_OFF_NOTICE }], "for the user, not the model")
+  assert.deepEqual((await r.op(turn())).sent, [{ context: null }])
+  answer = { refused: "STALE_INSTANCE" }
+  await r.op(turn())
+  await r.clock.advance(10_000)
+  assert.equal(r.worker.bootIds.length, 2, "rejoined")
+  answer = { refused: "DELIVERY_DISABLED" }
+  const rejoined = await r.op(turn())
+  assert.match(rejoined.sent[0].context, /Agent Chat is available to this session/)
+  assert.equal(rejoined.sent[0].message, undefined, "a rejoin does not repeat it")
+  answer = { messages: ["m1"] }
+  assert.match((await r.op(turn())).sent[0].context, /"id":"m1"/)
+  assert.equal(r.worker.ops("settle")[0].result.outcome, "handed")
+})

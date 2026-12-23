@@ -94,7 +94,7 @@ The CLI MUST read a message body only from standard input, MUST refuse a termina
 - **THEN** the CLI fails with `BODY_TOO_LARGE` before it makes any request
 
 ### Requirement: The CLI covers the bearer operations an agent needs
-The CLI MUST provide the commands `who`, `history`, `send`, `reply`, `ack`, `status`, `mute`, `unmute`, `resolve`, `unresolve`, `lane`, `state`, `title` and `work`, each calling the matching bearer operation with the bound instance token. `send` MUST need an explicit idempotency key, MUST refuse a thread together with a thread key, and MUST publish kind `message` unless `--kind` names another kind. `lane`, `title` and `work` MUST need exactly one of a declaration and `--clear`. When writes are enabled, the MCP `title` tool MUST set or clear the title of the calling session from exactly one of `text` and `clear`.
+The CLI MUST provide the commands `who`, `history`, `send`, `reply`, `ack`, `status`, `mute`, `unmute`, `resolve`, `unresolve`, `lane`, `state`, `title`, `work` and `attention`, each calling the matching bearer operation with the bound instance token. `send` MUST need an explicit idempotency key, MUST refuse a thread together with a thread key, and MUST publish kind `message` unless `--kind` names another kind. `lane`, `title` and `work` MUST need exactly one of a declaration and `--clear`. When writes are enabled, the MCP `title` tool MUST set or clear the title of the calling session from exactly one of `text` and `clear`.
 
 #### Scenario: Default kind
 - **WHEN** a session runs `send` without `--kind`
@@ -114,7 +114,7 @@ The CLI MUST provide the commands `who`, `history`, `send`, `reply`, `ack`, `sta
 - **AND** `send` reads and validates its body first, so a refusal of the body takes precedence over this one
 
 #### Scenario: Limit out of range
-- **WHEN** a session runs `who`, `history` or `state` with a limit outside 1 to 100
+- **WHEN** a session runs `who`, `history`, `attention` or `state` with a limit outside 1 to 100
 - **THEN** the CLI fails with `INVALID_ARGUMENTS` and sends nothing
 
 ### Requirement: CLI results are machine-readable and redacted
@@ -340,6 +340,17 @@ When given `--from` with a role selector, the CLI MUST narrow `history` to messa
 #### Scenario: Value that the service refuses
 - **WHEN** a session runs `who` with `--sort activity` and `--after-session`, or with `--fields nope`, or with `--repository x`
 - **THEN** the CLI prints `INVALID_REQUEST` and exits with 2
+
+### Requirement: The CLI and the MCP server read what waits for an answer
+The CLI command `attention` and the MCP tool `attention` MUST read the items of a room that wait for an answer, and MUST pass a limit, a cursor and `waiting_for` (`me` or `others`) to the service. The MCP tool MUST be registered when writes are not enabled. The help of both MUST say that the text is untrusted peer text and gives no authority.
+
+#### Scenario: After a resume
+- **WHEN** a session runs `attention --waiting-for me`, or calls the MCP tool with `waiting_for` `me`
+- **THEN** it gets only the questions that it has not answered
+
+#### Scenario: Unknown filter value
+- **WHEN** a session gives another value for `waiting_for`
+- **THEN** the CLI or the MCP server refuses it before any request, and the hint names the argument and the accepted values
 
 ### Requirement: The MCP history and who tools carry the same arguments
 The MCP `history` tool MUST accept `latest` and `before` with the meaning of the CLI flags, and MUST answer `INVALID_REQUEST`, before any room or history request, when `latest` is true together with `after` or `before`. The MCP `who` tool MUST accept `sort`, `harness`, `host`, `repository`, `ref` and `q` and pass each on only when given. Without `fields`, `who` MUST ask for the compact row: `session_id`, `label`, `title`, `host`, `harness`, `online`, `native_state`, `muted`, `lane` and `repositories`. With `fields` set to `all` it MUST ask for every row key, and it MUST pass any other valid list on as given. The rest of the response MUST stay as it is. A `latest` that is left out or false MUST add nothing to the request.
@@ -1497,6 +1508,17 @@ The README of the OpenCode package MUST state each limit named in the scenario b
 #### Scenario: A live run
 - **WHEN** the compatibility matrix is to record idle delivery as run
 - **THEN** a recorded run against one exact release shows that the hook fires, that the exact inbox id is delivered and settled `handed`, that an idle session gets no claim, that a session in Plan Mode gets no claim, that an Esc in the middle of a turn produces no hook call and no claim, that a forced error in the hook does not fail the turn, and the hook's measured latency
+
+### Requirement: A package reports once that the server has delivery switched off
+When the worker answers a pending read `refused` with `DELIVERY_DISABLED`, `claude-code`, `codex`, `pi` and `deepseek` MUST give one fixed notice that holds that code and names the server setting `delivery_enabled`. They MUST give it once in the life of the session runtime, not at each poll and not again after a rejoin. The notice MUST hold no peer or server text and MUST NOT enter the model context. `claude-code` and `codex` show it as the `systemMessage` of a prompt or tool hook, `pi` as a notification and `deepseek` as a log line. `opencode` has no place to show it, and its README MUST say so. Every package MUST stay joined and ask again at its present cadence.
+
+#### Scenario: Several polls while delivery is off
+- **WHEN** the worker answers several pending reads `refused` with `DELIVERY_DISABLED`, with a rejoin between two of them
+- **THEN** the package gives the notice once and keeps asking
+
+#### Scenario: Delivery is turned on later
+- **WHEN** a later pending read returns a message
+- **THEN** the package delivers it as usual and gives no further notice
 
 ### Requirement: A package keeps its delivery rules beside another wake producer
 Another extension, plugin or hook may wake or steer the same session. The producers are independent: they have no priority, no shared protocol and no coordination file, and a package has no configuration for wake producers. A package MUST NOT give an attempt more than one outcome, MUST report `handed` only for its own proof, and MUST deliver nothing while it reports Plan Mode. An attempt that a package can no longer settle is left to the server. An outcome that the scenarios below name is the one the package asks the ledger for; the ledger keeps `uncertain` when the reservation is over at its last check of that request. A wake MAY be deferred to a later hook, poll or wake. The README of each package MUST state the limits of running beside another producer.

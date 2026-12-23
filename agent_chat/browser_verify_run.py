@@ -94,10 +94,10 @@ class Fence:
         name = PUBLIC.get(path)
         if path == "/v1/rooms":
             name = "rooms"
-        match = re.fullmatch(r"/v1/rooms/([0-9a-f-]{36})/(participants|history|state)", path)
+        match = re.fullmatch(r"/v1/rooms/([0-9a-f-]{36})/(participants|history|state|attention)", path)
         if match and match[1] in self.binding.room_ids:
             name = match[2]
-        if name is None or (not self.viewer and name in ("rooms", "participants", "history", "state")):
+        if name is None or (not self.viewer and name in ("rooms", "participants", "history", "state", "attention")):
             raise Stop("ROUTE_BLOCKED")
         if method != "GET" and not (api and method == "POST" and name in ("login", "logout")):
             raise Stop("METHOD_BLOCKED")
@@ -106,7 +106,7 @@ class Fence:
         pairs = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True)
         query = dict(pairs)
         allowed = {"participants": {"limit", "after_session"}, "history": {"limit", "before", "after"},
-                   "state": {"limit"}}.get(name, set())
+                   "state": {"limit"}, "attention": {"limit", "after"}}.get(name, set())
         if len(query) != len(pairs) or not set(query) <= allowed:
             raise Stop("QUERY_BLOCKED")
         for key, value in pairs:
