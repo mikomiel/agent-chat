@@ -28,22 +28,37 @@ MANIFEST = {
     "config-core.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
     "policy.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
     "boot.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
+    "ipc-core.js": ["claude-code", "codex"],
+    "process.js": ["claude-code", "codex"],
 }
 # A package that ships no copy of a shared source, and why.
 NO_COPY = {
     ("receipts.js", "opencode"): "shows no sender receipts; its worker only lists receipts as a keepalive",
     ("reservation.js", "codex"): "a hook counts the monotonic clock; a wake, the larger of it and the wall clock",
     ("reservation.js", "opencode"): "counts the reservation on the monotonic clock",
+    ("ipc-core.js", "deepseek"): "runs in the harness process, with no receiver socket",
+    ("ipc-core.js", "opencode"): "runs in the harness process, with no receiver socket",
+    ("ipc-core.js", "pi"): "runs in the harness process, with no receiver socket",
+    ("process.js", "deepseek"): "runs in the harness process, with no owner process to watch",
+    ("process.js", "opencode"): "runs in the harness process, with no owner process to watch",
+    ("process.js", "pi"): "runs in the harness process, with no owner process to watch",
 }
 # The other files in integrations/shared/: the suites that each package's tests run. They are never copied.
-SUPPORT = {"boot-suite.mjs", "config-suite.mjs", "notice-suite.mjs", "policy-suite.mjs", "worker-suite.mjs"}
+SUPPORT = {
+    "boot-suite.mjs",
+    "config-suite.mjs",
+    "ipc-suite.mjs",
+    "notice-suite.mjs",
+    "policy-suite.mjs",
+    "worker-suite.mjs",
+}
 # A lib/ file name that two or more packages ship and that is not shared, and why.
 EXEMPT = {
     "channel.js": "per-package constants (harness limits; Codex also holds its wake text)",
     "config.js": "names the variable and keeps the delegated-child opt-out over lib/config-core.js",
     "delivery.js": "package-specific host integration",
     "hook.js": "package-specific host integration",
-    "ipc.js": "security-relevant differences between the copies, needs its own fix first",
+    "ipc.js": "names the paths and keeps the directory check, path limit and trust rule over lib/ipc-core.js",
     "lifecycle.js": "package-specific host integration",
     "receiver.js": "package-specific host integration",
     "worker.js": "fixes the package's harness name over lib/worker-core.js; opencode's also narrows its operations",

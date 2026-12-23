@@ -1,5 +1,6 @@
 // Process identity for the owner and lock checks: whether a pid is alive, and when it started. A pid says only which
-// process holds the id now; the start time tells that process from an earlier one that held it.
+// process holds the id now; the start time tells that process from an earlier one that held it. Each package that runs a
+// receiver ships a byte-identical copy as lib/process.js.
 import { readFileSync } from "node:fs"
 
 export function ownerAlive(pid) {

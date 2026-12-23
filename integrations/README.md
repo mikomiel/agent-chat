@@ -200,11 +200,15 @@ at run time, so each package ships a byte-identical copy as `lib/notice.js`. Ope
 [tool route](#tool-route) lines of its binding and for the metadata notice of its idle delivery. A test in each package
 fails when its copy differs from the shared source, and so does `tests/test_shared_copies.py` in the required `checks`
 job. `shared/` holds the sources of the byte-identical modules, `notice.js`, `receipts.js`, `reservation.js`,
-`worker-core.js`, `config-core.js`, `policy.js` and `boot.js`, and the suites that the packages' tests run: `notice-suite.mjs`
-against its copies, `worker-suite.mjs` against its own `lib/worker.js`, `config-suite.mjs` against its own
+`worker-core.js`, `config-core.js`, `policy.js`, `boot.js`, `ipc-core.js` and `process.js`, and the suites that the
+packages' tests run: `notice-suite.mjs` against its copies, `worker-suite.mjs` against its own `lib/worker.js`, `config-suite.mjs` against its own
 `lib/config.js`, and `policy-suite.mjs` against its copy of the rejoin policy, `lib/policy.js`. Each package also
 ships `boot.js`, which decides when a join repeats its boot id, and runs `boot-suite.mjs` against its receiver or lifecycle
 ([#265](https://github.com/mikomiel/agent-chat/issues/265)).
+`claude-code` and `codex` run a receiver process, so only they ship `ipc-core.js`, the local transport between a hook and
+the receiver, and `process.js`, the check of which process a pid names. Their `lib/ipc.js` names the paths, checks the
+state directory and passes `ipcFor` its path limit; `codex` also passes its trust rule for the socket (`lib/trust.js`).
+Both run `ipc-suite.mjs` against that file ([#323](https://github.com/mikomiel/agent-chat/issues/323)).
 In every package, `lib/worker.js` only fixes the harness name with `workerFor` from its copy of `worker-core.js`.
 `opencode` also passes the operations it takes, without `receipts_delivered`, and never calls the handle's `cancel`
 ([#250](https://github.com/mikomiel/agent-chat/issues/250)). A package passes the worker suite its harness name and
@@ -772,7 +776,7 @@ keeps a harness process that a session starts on purpose from joining chat.
 `tests/test_release_artifacts.py` pins this rule for every directory under
 `integrations/` except `shared/`, which holds the sources of the modules that
 packages copy into their own `lib/` (`notice.js`, `receipts.js`, `reservation.js`, `worker-core.js`,
-`config-core.js`, `policy.js`) and the suites that the packages' tests run, and is never packed alone.
+`config-core.js`, `policy.js`, `boot.js`, `ipc-core.js`, `process.js`) and the suites that the packages' tests run, and is never packed alone.
 `scripts/check_release_artifacts.py` packs the directories and checks the built artifacts. The pack step refuses a link or special file in a
 package directory, and the output directory must hold no link. The checks:
 
