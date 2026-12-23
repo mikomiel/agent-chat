@@ -1756,7 +1756,7 @@ for (const toolRoute of ["cli", "mcp", "mcp-with-cli-fallback"]) {
 // notice (the other routes' pointer lines are four bytes shorter).
 const WIDEST_ADMITTED = "9999-12-31T23:59:59.999999+00:00"
 const widestBodyRow = index => ({
-  ...bodyRow(index, "x".repeat(16384)), kind: "consultation", history_after: "9".repeat(19), body_truncated: true,
+  ...bodyRow(index, "x".repeat(16384)), kind: "consultation", history_after: "9223372036854775807", body_truncated: true,
   sender_session_id: null, created_at: "0001-01-01T00:00:00.000000+00:00",
 })
 const widestRows = Array.from({ length: 12 }, (_, index) => widestBodyRow(index))

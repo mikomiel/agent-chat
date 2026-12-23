@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from agent_chat import instance_client, notice
+from agent_chat import instance_client, notice, protocol
 
 VECTORS: dict[str, Any] = json.loads(
     (Path(__file__).resolve().parents[1] / "integrations" / "notice-vectors.json").read_text(encoding="utf-8")
@@ -278,13 +278,13 @@ WIDEST_ADMITTED = "9999-12-31T23:59:59.999999+00:00"
 
 
 def _widest_rows(count: int) -> list[dict[str, Any]]:
-    """Messages with every header field at its widest: the longest kind, a sending principal, a 19-digit cursor, a
+    """Messages with every header field at its widest: the longest kind, a sending principal, the largest cursor, a
     32-character time, and the 12-digit age that year 1 to year 9999 gives. Each body is cut, so each has a pointer."""
     return [
         {
             **_row(number, "x" * 16384, truncated=True),
             "kind": "consultation",
-            "history_after": "9" * 19,
+            "history_after": str(protocol.MAX_CURSOR),
             "sender_session_id": None,
             "created_at": "0001-01-01T00:00:00.000000+00:00",
         }
@@ -317,6 +317,10 @@ def _package_notice_bound(package: str) -> int:
     return int(limit[1]) * int(limit[2]) - len(json.loads(prefix[1]).encode("utf-8"))
 
 
+def test_the_largest_cursor_is_the_one_history_takes() -> None:
+    assert notice._MAX_CURSOR == protocol.MAX_CURSOR
+
+
 def test_the_worst_frame_is_the_widest_frame_the_renderer_writes() -> None:
     _, size, fixed = _widest_notice()
     assert size == fixed + 16 * notice._worst_frame_bytes()
@@ -330,6 +334,24 @@ def test_sixteen_frames_at_their_widest_fit_the_package_bound(package: str) -> N
     total = fixed + 16 * notice._worst_frame_bytes()
     assert total <= bound, f"sixteen widest frames and the fixed lines take {total} bytes, over the bound of {bound}"
     assert _render(rows, bound=bound, admitted_at=WIDEST_ADMITTED) is not None
+
+
+def test_the_readme_states_the_path_budget_of_sixteen_widest_frames() -> None:
+    budget = 404
+    readme = " ".join((INTEGRATIONS / "README.md").read_text(encoding="utf-8").split())
+    assert f"the interpreter path and the state directory may take {budget} bytes together" in readme
+
+    def renders(package: str, route: str, paths: int) -> bool:
+        directory = "/" + "d" * (paths - len(PYTHON) - 1)
+        instance_file = f"{directory}/{JOINED['instance_id']}.json"
+        joined = {**JOINED, "instance_file": instance_file, "host": "h" * 63, "harness": package}
+        options: dict[str, Any] = {"bodies": True, "bound": _package_notice_bound(package), "route": route}
+        text = notice.render_notice(joined, PYTHON, _widest_rows(16), admitted_at=WIDEST_ADMITTED, **options)
+        return text is not None
+
+    cases = [(package, route) for package in ("pi", "deepseek") for route in notice.TOOL_ROUTES]
+    assert all(renders(*case, budget) for case in cases)
+    assert not all(renders(*case, budget + 1) for case in cases)
 
 
 def _text_body(rng: random.Random, size: int) -> str:

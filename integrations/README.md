@@ -284,6 +284,8 @@ Limits that remain:
   fixed bound, because its announcement comes out of the same 10,000 bytes: [its README](claude-code/README.md) gives
   the room that is left. `codex` has no fixed bound either, and 16 frames at their widest exceed its 6,000-byte cap:
   [its README](codex/README.md) gives the numbers.
+- That fit assumes short paths, and nothing enforces it. With a 63-character host and plain ASCII paths, the interpreter
+  path and the state directory may take 404 bytes together before 16 widest frames can pass the Pi and DeepSeek bound.
 - The table of escaped code points is fixed. A code point that a later Unicode version makes invisible stays
   unescaped until the table and the vectors change.
 
