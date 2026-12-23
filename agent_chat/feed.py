@@ -108,8 +108,13 @@ _ATTENTION = (
         WHERE entry.kind IN ('decision_needed', 'blocked_on')
           AND (entry.answered IS NULL OR entry.answered <= entry.position)
     )
+    -- Presence has the scope of the roster: a recipient that is no longer in the room is never online here.
     SELECT item.*, ARRAY(
         SELECT i.session_id FROM agent_chat.instances i
+        JOIN agent_chat.sessions s ON s.id = i.session_id
+        JOIN agent_chat.principals p ON p.id = s.principal_id AND NOT p.revoked
+        JOIN agent_chat.principal_rooms pr ON pr.principal_id = p.id AND pr.room_id = %(room)s
+        JOIN agent_chat.memberships member ON member.session_id = s.id AND member.room_id = %(room)s
         WHERE i.session_id = ANY(item.recipients) AND i.ended_at IS NULL
           AND i.heartbeat_at > clock_timestamp() - make_interval(secs => %(lease)s)
     ) AS online
