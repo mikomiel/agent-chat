@@ -1,7 +1,7 @@
 // The transport suite (#323). Each package with a receiver runs it from test/ipc.test.js against its own lib/ipc.js, so one
 // set of pins covers the framing, the ownership of the socket path, the bind lock and the connect-or-start handshake in both.
-// A package passes its harness name, the longest state directory that its README documents, in bytes, and the URL of its
-// lib/ipc.js. Tests of a rule that only one package has (Codex's trust in the path) stay in that package.
+// A package passes its harness name, the longest state directory that its README documents, in bytes, the URL of its
+// lib/ipc.js and `processStartTime` of its lib/process.js. Tests of a rule that only one package has (Codex's trust in the path) stay in that package.
 import test from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
@@ -11,7 +11,6 @@ import net from "node:net"
 import { createInterface } from "node:readline"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { processStartTime } from "./process.js"
 
 export function privateDirectory() {
   const dir = mkdtempSync(join(tmpdir(), "acc-"))
@@ -87,7 +86,7 @@ function contender(script, waitMs = 10_000) {
   return { child, next }
 }
 
-export function runIpcSuite(harness, ipc, { longestDirectory, moduleUrl }) {
+export function runIpcSuite(harness, ipc, { longestDirectory, moduleUrl, processStartTime }) {
   const { assertPrivateDirectory, connect, connectOrStart, MAX_LINE, paths, serve } = ipc
   const limit = longestDirectory + Buffer.byteLength(`/${harness}-0123456789abcdef.sock`)
 

@@ -7,12 +7,13 @@ import net from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as ipc from "../lib/ipc.js"
+import { processStartTime } from "../lib/process.js"
 import { trustedSocket } from "../lib/trust.js"
 import { baseDirectory, cleanup, directoryFor, fastClock, privateDirectory, runIpcSuite } from "../../shared/ipc-suite.mjs"
 
 const { assertPrivateDirectory, connect, connectOrStart, paths, serve } = ipc
 
-runIpcSuite("codex", ipc, { longestDirectory: 75, moduleUrl: new URL("../lib/ipc.js", import.meta.url) })
+runIpcSuite("codex", ipc, { longestDirectory: 75, moduleUrl: new URL("../lib/ipc.js", import.meta.url), processStartTime })
 
 // `lstat` looks through a link when the name ends in a separator or in a `.` name, so a symlinked state directory is refused on
 // the name without those endings: the config's `directory` spelled `link/` is the same link as `link`.
