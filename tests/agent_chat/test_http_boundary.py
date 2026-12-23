@@ -111,6 +111,8 @@ def test_query_string_is_bounded_in_bytes_and_in_fields():
         (ROOM + "/participants", b"limit=1&limit=2", False),
         (ROOM + "/participants", b"thread_id=1", False),
         (ROOM + "/history", b"after_session=1", False),
+        (ROOM + "/attention", b"after=1&limit=5&waiting_for=me", True),
+        (ROOM + "/attention", b"before=1", False),
     ],
 )
 def test_each_route_accepts_only_its_own_query_names(path, query, allowed):

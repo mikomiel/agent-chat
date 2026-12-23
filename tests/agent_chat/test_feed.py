@@ -296,7 +296,8 @@ def test_dead_instance_token_is_refused_by_every_room_read(process_api, credenti
     token, binding = register(process_api, credentials, "dead")
     _beat(process_api, token)
     room = f"/v1/rooms/{credentials.room}"
-    reads = ["/v1/rooms", room + "/participants", room + "/history", room + "/state", "/v1/instance/status"]
+    reads = ["/v1/rooms", room + "/participants", room + "/history", room + "/attention", room + "/state",
+             "/v1/instance/status"]
     assert all(process_api.request("GET", path, token=token)[0] == 200 for path in reads)
     if how == "ended":
         assert process_api.request("POST", "/v1/instance/end", {}, token)[0] == 200
