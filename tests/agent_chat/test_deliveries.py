@@ -14,7 +14,7 @@ from psycopg.pq import TransactionStatus
 
 from agent_chat import auth, deliveries, events, models, sessions, storage
 from agent_chat.deliveries import expire_undelivered
-from agent_chat.models import DELIVERY_MAX_AGE_SECONDS, LEASE_SECONDS
+from agent_chat.models import DELIVERY_MAX_AGE_SECONDS, DIRECT_REPLY_LIMIT, LEASE_SECONDS
 from agent_chat.retention import prune
 from agent_chat.storage import connect
 from tests.agent_chat.conftest import seed_actor
@@ -102,13 +102,13 @@ def offered(service, token):
     return body["messages"]
 
 
-def gauge(service):
-    """The pending gauge, which counts messages."""
+def gauge(service, name="agent_chat_delivery_pending"):
+    """One gauge as an integer; the default counts pending messages."""
     with closing(HTTPConnection("127.0.0.1", int(service.origin.rsplit(":", 1)[1]), timeout=8)) as connection:
         connection.request("GET", "/metrics")
         body = connection.getresponse().read().decode()
     return int(float(next(
-        line.split()[1] for line in body.splitlines() if line.startswith("agent_chat_delivery_pending ")
+        line.split()[1] for line in body.splitlines() if line.startswith(name + " ")
     )))
 
 
@@ -116,6 +116,40 @@ def question(service, credentials, send, binding, **changes):
     return send(
         service, credentials, "synthetic coordination", kind="question", recipients=[binding["session_id"]], **changes
     )
+
+
+def test_oldest_pending_age_covers_a_retry_delay_but_not_an_absent_or_muted_session(
+    process_api, credentials, target, send, db
+):
+    token, binding = target
+
+    def age():
+        return gauge(process_api, "agent_chat_delivery_oldest_pending_seconds")
+
+    assert age() == 0
+    old = question(process_api, credentials, send, binding)
+    question(process_api, credentials, send, binding)
+    db.execute(
+        "UPDATE agent_chat.recipients SET stored_at = stored_at - interval '2 hours' WHERE message_id = %s",
+        (old["id"],),
+    )
+    assert 7200 <= age() < 7260
+    admitted = claim(process_api, token, [old["id"]])[1]
+    assert result(process_api, token, admitted["attempt"], "deferred", "busy")[0] == 200
+    with backoff_held_open(db, admitted["attempt"]["id"]):
+        assert gauge(process_api) == 1
+        assert 7200 <= age() < 7260
+        db.execute("UPDATE agent_chat.sessions SET muted = true")
+        assert age() == 0
+        db.execute("UPDATE agent_chat.sessions SET muted = false")
+        # A claim refuses a message in a closed thread, so neither gauge counts it.
+        db.execute("UPDATE agent_chat.threads SET agent_replies = %s", (DIRECT_REPLY_LIMIT,))
+        assert (gauge(process_api), age()) == (0, 0)
+        db.execute("UPDATE agent_chat.threads SET agent_replies = 0")
+        assert 7200 <= age() < 7260
+        db.execute("UPDATE agent_chat.instances SET heartbeat_at = clock_timestamp() - interval '91 seconds'")
+        assert age() == 0
+        assert gauge(process_api) == 1
 
 
 def refusal(response, status, code):

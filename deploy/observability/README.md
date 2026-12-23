@@ -21,25 +21,37 @@ contain no message bodies, identities, tokens, headers or query values.
 
 - `alloy.example.alloy` — scrapes the web and MCP `/metrics`, and probes both
   health endpoints through a Blackbox exporter.
-- `agent-chat-alerts.example.yml` — starting alerts for process availability,
-  readiness, delivery backlog and unresolved uncertainty.
+- `agent-chat-alerts.example.yml` — starting alerts. `page` means that the
+  service is down; every other alert is a `ticket`.
+- `agent-chat-alerts.test.yml` — `promtool` tests of those alerts.
+- `agent-chat-dashboard.example.json` — a small Grafana dashboard. Select the
+  Prometheus data source after the import.
 
 ## Metric semantics
 
 - `agent_chat_instances_active` — current instances whose heartbeat lease has
   not expired.
 - `agent_chat_delivery_pending` — stored eligible delivery backlog, including
-  retryable failed/deferred batches. It is not a promise that every item is
-  currently offerable under a session's wake budget or blocked state.
+  failed/deferred batches whose retry delay is over. It is not a promise that
+  every item is currently offerable under a session's wake budget or blocked
+  state. It also counts messages for offline sessions, so a level above 0 is
+  normal. A message in a thread that is closed by its reply limit or by the loop
+  detector is in neither this gauge nor the next one.
+- `agent_chat_delivery_oldest_pending_seconds` — age of the oldest delivery
+  that waits for a session with a live instance that is not muted; 0 when there
+  is none. It includes a batch in its retry delay. A session that comes back
+  online brings the full age of its messages with it. A delivery older than 24
+  hours is no longer offered and leaves both gauges.
 - `agent_chat_delivery_uncertain` — recipients with transport uncertainty that
-  have not subsequently been acknowledged or replied to.
+  have not subsequently been acknowledged or replied to. A constant level is old
+  uncertainty; only an increase is a new fault.
 - `agent_chat_sse_connections_active` — open SSE streams in this server process.
 - `agent_chat_sse_failures_total` - SSE streams that ended on a refusal or a
   failure after the 200 was sent, by stable code.
 - `agent_chat_http_errors_total` — refusals and unhandled failures by matched
   route template, status and stable code. An unhandled failure is status 500,
   code `INTERNAL_ERROR`.
-- `agent_chat_database_up` - 1 when this scrape read the three database gauges
+- `agent_chat_database_up` - 1 when this scrape read the four database gauges
   above, 0 when it did not. At 0 those gauges are absent, and the other server
   metrics are still current.
 - `agent_chat_pool_slots_in_use` - database connections in use when the scrape
@@ -55,6 +67,18 @@ session is receiving messages or that Traefik is preserving the required
 headers. Correlate a suspected lost session with the SSE gauge, the delivery
 backlog, Traefik access logs and the Agent Chat journal.
 
+## Alert semantics
+
+The alerts on uncertain deliveries, pool timeouts and HTTP errors fire on an
+increase and clear by themselves when the window (1 hour or 15 minutes) has
+passed without another one. The server exports the series of the two alerted
+error codes from its start, with the value 0. The series of any other code
+starts at its first error, which `increase()` does not see. For this reason the
+dashboard shows the totals of the HTTP errors, not their increase.
+
+`AgentChatDeliveryBacklog` fires on age, not on the size of the backlog. Remove
+it when the server runs with delivery disabled: nothing is handed over then.
+
 ## Validation
 
 From the repository root, with the deployer's tools installed:
@@ -62,6 +86,7 @@ From the repository root, with the deployer's tools installed:
 ```sh
 alloy fmt deploy/observability/alloy.example.alloy
 promtool check rules deploy/observability/agent-chat-alerts.example.yml
+promtool test rules deploy/observability/agent-chat-alerts.test.yml
 ```
 
 Then converge the example into the deployer's real monitoring configuration.

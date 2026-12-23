@@ -19,7 +19,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from time import monotonic, sleep
 from typing import Any, TextIO
-from uuid import UUID, uuid5
+from uuid import UUID, uuid4, uuid5
 
 import psycopg
 import psycopg.errors
@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from . import retention
 from .api import create_app
-from .models import MAX_LIVE_INSTANCES_PER_PRINCIPAL, ChatError
+from .models import MAX_LIVE_INSTANCES_PER_PRINCIPAL, REPOSITORY_PATTERN, ChatError, repository_slug
 from .protocol import token_digest, validate_origin
 from .storage import LOCK_TIMEOUT_MS, BoundedConnection, connect, migrate, review_digest, review_lines
 
@@ -67,7 +67,8 @@ MIGRATE_STATEMENT_TIMEOUT_MS = 600_000
 # The primary key then backs the name's uniqueness. NEVER change this constant: every provisioned id would move
 # and `revoke --name` would stop finding the principals this tool created.
 PRINCIPAL_NAMESPACE = UUID("6b5a50e4-028b-4409-874a-46b9e4a3b372")
-# Serializes principal provisioning across processes. Distinct from storage.migrate's key (617204831095).
+# Serializes principal provisioning and `room ensure` across processes. Distinct from storage.migrate's key
+# (617204831095).
 PRINCIPAL_LOCK = 617204831096
 NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 HOST_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
@@ -239,6 +240,16 @@ def _parser() -> argparse.ArgumentParser:
     revoke = actions.add_parser("revoke", help="Revoke a principal created by `principal ensure`.")
     revoke.add_argument("--config", required=True, metavar="PATH", help="JSON configuration file")
     revoke.add_argument("--name", required=True)
+    room = commands.add_parser("room", help="Open a repository's room.")
+    room_ensure = room.add_subparsers(dest="action", required=True).add_parser(
+        "ensure",
+        help="Open the room of a repository to every operator and agent principal.",
+        description="Create the room whose slug is the repository name, or use the existing room of that slug with "
+        "its retained history, and grant it to every operator and agent principal that is not revoked. Repeat it "
+        "after adding a principal.",
+    )
+    room_ensure.add_argument("--config", required=True, metavar="PATH", help="JSON configuration file")
+    room_ensure.add_argument("--repository", required=True, metavar="OWNER/NAME", help="the slug ignores the owner")
     return parser
 
 
@@ -567,6 +578,30 @@ def _revoke_principal(config: Config, environ: Mapping[str, str], name: str, std
     return 0
 
 
+def _ensure_room(config: Config, environ: Mapping[str, str], repository: str, stdout: TextIO) -> int:
+    slug = repository_slug(repository)
+    # 63 is the longest slug that the rooms table accepts; a repository name can be longer.
+    if re.fullmatch(REPOSITORY_PATTERN, repository) is None or not 1 <= len(slug) <= 63:
+        raise _usage()
+    with connect(read_dsn(config, environ)) as db, db.transaction():
+        # The lock of `principal ensure` and `principal revoke`: no principal changes while the grants are chosen.
+        db.execute("SELECT pg_advisory_xact_lock(%s)", (PRINCIPAL_LOCK,))
+        created = db.execute(
+            "INSERT INTO agent_chat.rooms(id, slug, label) VALUES (%s, %s, %s) ON CONFLICT (slug) DO NOTHING",
+            (uuid4(), slug, slug),
+        ).rowcount
+        room = db.execute("SELECT id FROM agent_chat.rooms WHERE slug = %s", (slug,)).fetchone()
+        assert room is not None  # inserted above or already there; no code deletes a room
+        granted = db.execute(
+            """INSERT INTO agent_chat.principal_rooms(principal_id, room_id)
+            SELECT id, %s FROM agent_chat.principals WHERE kind IN ('operator', 'agent') AND NOT revoked
+            ON CONFLICT DO NOTHING""",
+            (room["id"],),
+        ).rowcount
+    print(f"{slug} {room['id']} {'created' if created else 'updated' if granted else 'unchanged'}", file=stdout)
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -591,6 +626,8 @@ def main(
             return _migrate(config, environ, stdout, stderr, check=args.check, reviewed=args.reviewed)
         if args.command == "prune":
             return _prune(config, environ, args.limit, args.max_batches, stdout)
+        if args.command == "room":
+            return _ensure_room(config, environ, args.repository, stdout)
         if args.action == "ensure":
             return _ensure_principal(config, environ, args, stdin, stdout)
         return _revoke_principal(config, environ, args.name, stdout)
