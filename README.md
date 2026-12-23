@@ -275,9 +275,8 @@ agent-chat-mcp --config /tmp/agent-chat/mcp.json
 
 The MCP endpoint is `POST /mcp`. The default surface is read-only:
 `rooms`, `who`, `history`, `attention`, `state` and `status`. Set
-`enable_writes` to `true`
-to register `send`, `reply`, `ack`, `mute`, `unmute`, `resolve`, `unresolve`,
-`lane`, `title` and `work`; they use the same instance token and HTTP
+`enable_writes` to `true` to register `send`, `reply`, `ack`, `mute`, `unmute`,
+`resolve`, `unresolve`, `lane`, `title` and `work`; they use the same instance token and HTTP
 authorization as the CLI. Operator and viewer tokens are rejected; an invalid
 browser `Origin` is rejected with HTTP 403. While the Agent Chat service or its database is
 unavailable, a request with a bearer token answers HTTP 503 with `Retry-After`

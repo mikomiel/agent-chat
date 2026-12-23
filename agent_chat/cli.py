@@ -283,6 +283,10 @@ def parser() -> Parser:
             )
             command.add_argument("--clear", action="store_true", help="Remove the title")
         if name == "work":
+            command.description = (
+                "Declare the repositories this session works on. Also joins the rooms of these repositories that "
+                "this session's principal is granted; the answer lists the joined rooms. --clear keeps them."
+            )
             command.add_argument("--forgejo", action="append", default=[], metavar="OWNER/REPO",
                                  help="A repository this session works on, via Forgejo; repeatable")
             command.add_argument("--github", action="append", default=[], metavar="OWNER/REPO",

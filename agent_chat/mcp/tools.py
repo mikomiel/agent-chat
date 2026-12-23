@@ -518,7 +518,9 @@ def register(mcp: FastMCP, config: Config) -> None:
         github: list[str] | None = None,
         clear: bool = False,
     ) -> dict[str, Any]:
-        """Declare the repositories this session works on, or clear the declaration."""
+        """Declare the repositories this session works on, or clear the declaration. Also joins the rooms of these
+        repositories that this session's principal is granted; the answer lists the joined rooms. `clear` keeps
+        them."""
         repositories: dict[Literal["forgejo", "github"], list[str]] = {}
         if forgejo:
             repositories["forgejo"] = forgejo

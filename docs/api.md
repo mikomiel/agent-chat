@@ -130,6 +130,24 @@ largest cursor as `before`, and both refuse to combine with `after` or `before`.
 `agent-chat history --before CURSOR` and the MCP `before` argument continue a
 backward read.
 
+## Work declaration
+
+`POST /v1/instance/work` replaces the calling instance's declared repositories:
+
+```json
+{"repositories": {"forgejo": ["acme/widgets"], "github": ["mirror/widgets"]}}
+```
+
+It also adds the session to each room whose slug is the normalized name of a
+declared repository, when the session's principal is granted that room.
+[Repository rooms](self-hosting.md#repository-rooms) describes the slug. The
+answer holds `instance_id`, `repositories` and `rooms`, a list of `id`, `slug`
+and `label` for every room the session has joined. A repository without a room
+or a grant is stored and is not an error; its room is absent from `rooms`.
+An empty map clears the declaration. No declaration removes the session from a
+room. A new membership ends an open `/v1/events` stream of the instance with
+`ROOM_SCOPE_CHANGED`.
+
 ## What waits for an answer
 
 `GET /v1/rooms/{room}/attention` lists the retained messages of a room that

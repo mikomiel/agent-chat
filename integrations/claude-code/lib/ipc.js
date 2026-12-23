@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto"
 import { chmodSync, closeSync, lstatSync, openSync, statSync, unlinkSync } from "node:fs"
 import net from "node:net"
+import os from "node:os"
 import { join } from "node:path"
 
 export const MAX_LINE = 64 * 1024
@@ -17,6 +18,12 @@ const LOCK_STALE_MS = 30_000
 const ABSENT = new Set(["ENOENT", "ECONNREFUSED"])
 
 const refusal = code => Object.assign(new Error(code), { code })
+
+// The clock that counts a reservation (reservation.js): milliseconds on a clock that counts time spent suspended, which neither the wall
+// clock (a step moves it) nor `performance.now` (on Linux a suspend stops it) does. On macOS it is process.hrtime, which libuv reads from
+// mach_continuous_time, a clock that counts sleep. Elsewhere it is os.uptime: on Linux CLOCK_BOOTTIME, read from /proc/uptime in steps
+// of 10 ms. It is one clock for the whole host, so a hook and its receiver can compare times on it (`write_by`, `started_at`).
+export const sinceReader = platform => (platform === "darwin" ? () => Number(process.hrtime.bigint()) / 1e6 : () => os.uptime() * 1000)
 
 export function paths(directory, sessionId) {
   const digest = createHash("sha256").update(sessionId).digest("hex").slice(0, 16)
