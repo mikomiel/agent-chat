@@ -25,13 +25,15 @@ LOG = logging.getLogger("agent_chat.api")
 UNMATCHED = "unmatched"
 
 
-def log_error(level: int, code: str, route: str, status: int, exc: str, *, mid_stream: bool = False) -> None:
+def log_error(
+    level: int, code: str, route: str, status: int, exc: str, *, mid_stream: bool = False, fields: str = ""
+) -> None:
     # The one format for every logged error: a fixed vocabulary of four fields. The route is the matched template
     # or UNMATCHED, so a path value, query, body, header and exception message never reach the journal.
     # A failure after the event stream started has no handler to log it: its status is the 200 already sent,
-    # and the extra `phase=stream` marks it.
-    suffix = " phase=stream" if mid_stream else ""
-    LOG.log(level, "code=%s route=%s status=%d exc=%s" + suffix, code, route, status, exc)
+    # and the extra `phase=stream` marks it. `fields` is `ChatError.log_fields`.
+    suffix = (" phase=stream" if mid_stream else "") + (f" {fields}" if fields else "")
+    LOG.log(level, "code=%s route=%s status=%d exc=%s%s", code, route, status, exc, suffix)
 
 
 def error_response(code: str, status: int, headers: Mapping[str, str] | None = None) -> JSONResponse:

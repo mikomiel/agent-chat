@@ -24,9 +24,9 @@ import pytest
 import uvicorn
 from psycopg import Connection
 
-from agent_chat import admin, browser, retention, storage
+from agent_chat import admin, browser, retention, rooms, sessions, storage
 from agent_chat.auth import authenticate
-from agent_chat.models import ChatError, Publication
+from agent_chat.models import ChatError, Publication, repository_slug
 from agent_chat.publication import publish
 from agent_chat.storage import connect
 
@@ -75,6 +75,8 @@ def no_listener(monkeypatch):
         {"port": "8443"},
         {"port": True},
         {"enabled": "yes"},
+        {"max_live_instances_per_principal": 0},
+        {"max_live_instances_per_principal": 257},
         {"bind_host": ""},
         {"public_origin": "http://chat.example.test"},
         {"public_origin": "https://chat.example.test/path"},
@@ -174,7 +176,7 @@ def test_serve_enabled_starts_one_uvicorn_listener_with_the_pinned_options(workd
     environ = write_dsn(workdir, SECRET_DSN)
     config = write_config(
         workdir, enabled=True, delivery_enabled=True, bind_host="127.0.0.2", port=9443,
-        public_origin="https://chat.example.test",
+        public_origin="https://chat.example.test", max_live_instances_per_principal=256,
     )
     code, out, err = run(["serve", "--config", config], environ=environ)
     assert (code, out, err) == (0, "", "")
@@ -182,7 +184,10 @@ def test_serve_enabled_starts_one_uvicorn_listener_with_the_pinned_options(workd
     assert created == [
         (
             SECRET_DSN,
-            {"enabled": True, "public_origin": "https://chat.example.test", "delivery_enabled": True},
+            {
+                "enabled": True, "public_origin": "https://chat.example.test", "delivery_enabled": True,
+                "max_live_instances_per_principal": 256,
+            },
         )
     ]
     assert len(no_listener) == 1
@@ -1212,6 +1217,99 @@ def test_viewer_ensure_reconciles_only_explicit_existing_room_grants(
     assert browser.authenticate_cookie(db, session.token).principal_id == expected_id("alpha")
     assert db.execute("SELECT * FROM agent_chat.rooms ORDER BY id").fetchall() == before_rooms
     assert db.execute("SELECT * FROM agent_chat.sessions").fetchall() == []
+
+
+class UnreadableInput(io.StringIO):
+    def read(self, size: int | None = -1, /) -> str:
+        raise AssertionError("room ensure read stdin")
+
+
+def ensure_room(workdir: Path, database: str, repository: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    code = admin.main(
+        ["room", "ensure", "--config", write_config(workdir), "--repository", repository],
+        stdin=UnreadableInput(), stdout=out, stderr=err, environ=write_dsn(workdir, database),
+    )
+    return code, out.getvalue(), err.getvalue()
+
+
+def granted(db: Connection[dict[str, Any]], slug: str) -> set[UUID]:
+    rows = db.execute(
+        """SELECT pr.principal_id FROM agent_chat.principal_rooms pr JOIN agent_chat.rooms r ON r.id = pr.room_id
+        WHERE r.slug = %s""", (slug,),
+    ).fetchall()
+    return {item["principal_id"] for item in rows}
+
+
+@pytest.mark.parametrize(("repository", "slug"), [
+    ("acme/widgets", "widgets"), ("mirror/Widgets", "widgets"), ("acme/widgets.example", "widgets-example"),
+    ("acme/_big__Widget.-kit.", "big-widget-kit"), ("acme/...", ""),
+])
+def test_repository_slug_is_the_normalised_name_without_the_owner(repository: str, slug: str) -> None:
+    assert repository_slug(repository) == slug
+
+
+def test_room_ensure_grants_every_operator_and_agent_and_nobody_else(
+    workdir: Path, db: Connection[dict[str, Any]], database: str, credentials: Any, make_viewer: Any,
+    make_producer: Any,
+) -> None:
+    make_viewer(credentials.room)
+    make_producer()
+    ensure(workdir, database, secrets.token_hex(32), *AGENT, name="gone")
+    assert revoke(workdir, database, "gone")[0] == 0
+    cookie = browser.login(db, credentials.operator).token
+    principals = db.execute("SELECT * FROM agent_chat.principals ORDER BY id").fetchall()
+    present = {item["id"] for item in principals if item["kind"] in ("operator", "agent") and not item["revoked"]}
+
+    code, out, err = ensure_room(workdir, database, "acme/widgets")
+    room = db.execute("SELECT * FROM agent_chat.rooms WHERE slug = 'widgets'").fetchone()
+    assert room is not None and room["label"] == "widgets"
+    assert (code, out, err) == (0, f"widgets {room['id']} created\n", "")
+    assert len(present) >= 2 and granted(db, "widgets") == present
+    # The other owner names the same room.
+    assert ensure_room(workdir, database, "mirror/widgets") == (0, f"widgets {room['id']} unchanged\n", "")
+
+    assert db.execute("SELECT * FROM agent_chat.principals ORDER BY id").fetchall() == principals
+    assert browser.authenticate_cookie(db, cookie)
+    assert db.execute("SELECT 1 FROM agent_chat.memberships").fetchone() is None
+
+    # `principal ensure` shares the action name and must still reach its own handler.
+    assert ensure(workdir, database, secrets.token_hex(32), *AGENT)[1].endswith(" created\n")
+    assert ensure_room(workdir, database, "acme/widgets") == (0, f"widgets {room['id']} updated\n", "")
+    assert granted(db, "widgets") == present | {expected_id("alpha")}
+
+
+def test_room_ensure_opens_an_existing_room_and_keeps_its_label(
+    workdir: Path, db: Connection[dict[str, Any]], database: str, actors: Any,
+) -> None:
+    room, operator = uuid4(), actors[3]
+    db.execute("INSERT INTO agent_chat.rooms VALUES (%s, 'widgets', 'Widget talk')", (room,))
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (operator.principal_id, room))
+    assert ensure_room(workdir, database, "acme/widgets") == (0, f"widgets {room} updated\n", "")
+    stored = db.execute("SELECT label FROM agent_chat.rooms WHERE id = %s", (room,)).fetchone()
+    assert stored == {"label": "Widget talk"}
+    assert granted(db, "widgets") == {actor.principal_id for actor in actors[1:]}
+
+
+@pytest.mark.parametrize(
+    "repository", ["widgets", "acme/widgets/extra", "acme/wid gets", "acme/...", "acme/" + "w" * 64]
+)
+def test_room_ensure_refuses_a_name_without_a_valid_slug(
+    workdir: Path, db: Connection[dict[str, Any]], database: str, repository: str,
+) -> None:
+    assert ensure_room(workdir, database, repository) == (2, "", "agent-chat-admin: USAGE (see --help)\n")
+    assert db.execute("SELECT slug FROM agent_chat.rooms").fetchall() == [{"slug": "homelab"}]
+
+
+def test_a_second_operator_can_mute_a_session_that_is_in_a_repository_room(
+    workdir: Path, db: Connection[dict[str, Any]], database: str, actors: Any,
+) -> None:
+    _, agent, _, first = actors
+    token = secrets.token_hex(32)
+    ensure(workdir, database, token, "--kind", "operator", name="second")
+    room = UUID(ensure_room(workdir, database, "acme/widgets")[1].split()[1])
+    rooms.join(db, first, room, agent.session_id)
+    assert sessions.mute(db, authenticate(db, token), agent.session_id, True)["muted"] is True
 
 
 @pytest.mark.parametrize("flags", [
