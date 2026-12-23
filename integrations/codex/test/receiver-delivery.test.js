@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { CHAT_PREFIX, MAX_BINDING_BYTES, MAX_OUTPUT_BYTES } from "../lib/channel.js"
+import { DELIVERY_OFF_NOTICE } from "../lib/notice.js"
 import { row, uid, validRow, ADMITTED, bytes, settle, hookDouble, rig, turn, deliverable } from "./receiver-doubles.js"
 
 test("a prompt event reports busy and delivers a claimed batch before it settles handed", async () => {
@@ -336,4 +337,25 @@ test("a stop event reports idle and starts no delivery", async () => {
   assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "idle", stopped: false, plan_mode: false })
   assert.deepEqual(r.worker.ops("pending"), [])
   assert.deepEqual(hook.sent, [{ ok: true }])
+})
+
+// Issue #291: the server answers every pending request DELIVERY_DISABLED until its operator turns delivery on.
+test("a server with delivery switched off is named to the user once, and a message is delivered after it is turned on", async () => {
+  let answer = { refused: "DELIVERY_DISABLED" }
+  const r = await rig({ handlers: { pending: () => answer } })
+  await r.begin()
+  const first = await r.op(turn())
+  assert.deepEqual(first.sent, [{ context: null, message: DELIVERY_OFF_NOTICE }], "for the user, not the model")
+  assert.deepEqual((await r.op(turn())).sent, [{ context: null }])
+  answer = { refused: "STALE_INSTANCE" }
+  await r.op(turn())
+  await r.clock.advance(10_000)
+  assert.equal(r.worker.bootIds.length, 2, "rejoined")
+  answer = { refused: "DELIVERY_DISABLED" }
+  const rejoined = await r.op(turn())
+  assert.match(rejoined.sent[0].context, /Agent Chat is available to this session/)
+  assert.equal(rejoined.sent[0].message, undefined, "a rejoin does not repeat it")
+  answer = { messages: ["m1"] }
+  assert.match((await r.op(turn())).sent[0].context, /"id":"m1"/)
+  assert.equal(r.worker.ops("settle")[0].result.outcome, "handed")
 })

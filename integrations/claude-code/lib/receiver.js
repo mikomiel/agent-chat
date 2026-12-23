@@ -23,7 +23,7 @@ import { createBoot } from "./boot.js"
 import { loadConfig } from "./config.js"
 import { assertPrivateDirectory, paths, serve, sinceReader } from "./ipc.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "./channel.js"
-import { batchFits, bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
+import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
@@ -132,6 +132,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   let stopped = true // clears on the first turn event; Claude Code reports no stop
   let failure = null // the fail-closed latch: the reason
   let failureShown = false
+  let deliveryOff = false // the newest pending answer was DELIVERY_DISABLED
+  let offShown = false
   let closed = false
   let reported = null
   let waiter = null
@@ -402,7 +404,10 @@ export function createReceiver(config, { sessionId, ownerPid }, {
       try {
         const bodies = config.noticeBodies === true
         const candidates = await ask("pending", bodies ? { bodies: true } : {})
-        if (!live || brief(candidates) || check(candidates, "pending")) return false
+        if (!live || brief(candidates)) return false
+        const refusal = check(candidates, "pending")
+        deliveryOff = refusal === "DELIVERY_DISABLED"
+        if (refusal) return false
         const ids = Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : []
         if (!ids.length || link.closed || !eligible(wake)) return false
         // The announcement that is due now, with no await from here to the claim: another hook can confirm the binding while
@@ -484,8 +489,16 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     await report()
   }
 
-  async function announceOnly(link, announce) {
-    await link.send({ context: announce.text, ack: true })
+  // The server has delivery switched off. Said once in the life of this receiver, to the user only: the reply of a turn hook
+  // carries it as `message`, never as context.
+  function offMessage(link) {
+    if (!deliveryOff || offShown || link.closed) return undefined
+    offShown = true
+    return DELIVERY_OFF_NOTICE
+  }
+
+  async function announceOnly(link, announce, message) {
+    await link.send({ context: announce.text, ack: true, ...(message ? { message } : {}) })
     if (isDone(await link.next(2_000), "written")) confirm(announce)
   }
 
@@ -560,17 +573,18 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   // them again: a duplicate notice is data; a lost one is not. It is checked again here and asks the server nothing: the
   // latest mute flag any answer carried must be false and the notice at most one cadence old, counted from the request that
   // asked for it. Otherwise the notice is dropped, and the hook is answered as for any other reply with nothing to carry.
-  async function receiptsReply(link) {
+  async function receiptsReply(link, message) {
+    const send = reply => link.send(message ? { ...reply, message } : reply)
     const notice = staged
-    if (!notice || !live || !joined || closed || failure || chatState() !== "busy") return link.send({ context: null })
+    if (!notice || !live || !joined || closed || failure || chatState() !== "busy") return send({ context: null })
     if (!receipts.showable(receiptState, notice.at, now())) {
       releaseReceipts()
-      return link.send({ context: null })
+      return send({ context: null })
     }
     staged = null
     handing = true
     try {
-      const sent = await link.send({ context: notice.text, ack: true })
+      const sent = await send({ context: notice.text, ack: true })
       const done = sent ? await link.next(HANDOFF_MS) : null
       if (isDone(done, "written")) {
         receiptState = receipts.confirmed(receiptState, notice.ids)
@@ -637,7 +651,8 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     // The state report and the delivery can each end the binding this turn began with,
     // so announce the binding that is current now, never one read before them.
     const current = announcement({ from })
-    return current ? announceOnly(link, current) : receiptsReply(link)
+    const message = offMessage(link)
+    return current ? announceOnly(link, current, message) : receiptsReply(link, message)
   }
 
   async function onStop(request, link) {

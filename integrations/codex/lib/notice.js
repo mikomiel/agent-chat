@@ -22,6 +22,9 @@
 /** The most UTF-8 bytes of one body a notice shows: the core's NOTICE_BODY_BYTES, pinned by a package test. */
 export const NOTICE_BODY_BYTES = 4096
 
+/** What a package tells the user, once and never the model, when the server answers `pending` with DELIVERY_DISABLED. */
+export const DELIVERY_OFF_NOTICE = "Agent Chat: the server has delivery switched off (DELIVERY_DISABLED), so this session receives no messages. The operator must set delivery_enabled to true in the server configuration and restart the server."
+
 /**
  * Code points a body never carries as themselves, as inclusive [first, last] pairs in ascending order. The table is
  * numeric on purpose: a Unicode database differs between runtimes, this list does not. notice-vectors.json holds

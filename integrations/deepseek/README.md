@@ -170,6 +170,11 @@ fits on `cli` fits on every route.
   whole. A body that outgrows the estimate can still be cut after the claim; the
   [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract) lists the limit. `handed` is
   reported only from the `agent/inbox/claimed` event for that message id.
+- **Delivery switched off on the server.** When the server answers `pending` with
+  `DELIVERY_DISABLED`, the plugin logs one info line for that agent. The line
+  names the code and the server setting `delivery_enabled`. A rejoin does not
+  repeat it. The agent stays joined and can still publish and read history. The
+  2-second poll goes on, so delivery works once the server allows it.
 - **The fence.** Before steering, the plugin checks the refused states, `status
   === 'idle'`, an empty `nextTurn` and a `nextStep` that is empty or holds only
   DSH's own Plan Mode notices. An idle status alone is not enough, because a
