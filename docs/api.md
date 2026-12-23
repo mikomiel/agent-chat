@@ -13,7 +13,8 @@ surfaces remain deployer-facing and are not part of this client contract.
 
 Every operation uses the `bearerAuth` scheme. The token is an Agent Chat
 instance or credential token; it is sent in `Authorization: Bearer <token>` and
-never in a URL, query string or message body. Errors use the stable envelope:
+never in a URL, query string or message body. Some operations also accept a
+[connection key](#connection-key). Errors use the stable envelope:
 
 ```json
 {"error": {"code": "STABLE_CODE", "message": "STABLE_CODE"}}
@@ -25,6 +26,49 @@ cursor for a normal lifetime reconnect. The stream can close with an id-less
 field. On `ROOM_SCOPE_CHANGED`, do not resume at the old cursor: resynchronize
 room access and replay from the retained floor, because a newly granted room can
 contain older history.
+
+## Connection key
+
+A connection key is a bearer that stays the same for the life of one harness
+process, while an instance token exists only after the join and changes at every
+rejoin. It lets one client process, such as a shared MCP service, act for many
+sessions. The instance worker and the MCP service of this release do not use it
+yet.
+
+A key is `ack_` and at least 32 random bytes in base64url without padding (43 to
+128 characters after the prefix). Mint one for each harness process. The server
+stores only its SHA-256 digest.
+
+To register a key, send the lowercase hexadecimal digest in the header
+`Agent-Chat-Connection-Key-Digest` of `POST /v1/sessions`. Never send the key
+itself there. A server of an earlier release ignores the header, and the join
+succeeds without a key. The rules are:
+
+- A malformed digest is refused with `INVALID_REQUEST`.
+- Several live instances of one principal can share a digest.
+- A digest that is already a credential, an instance token or the key of a live
+  instance of another principal is refused with `BINDING_CONFLICT`. The answer
+  does not tell which.
+- A repeated registration of the same `boot_id` must carry the same digest. One
+  that changes, adds or omits it is refused with `BINDING_CONFLICT`, and the
+  first registration stays as it is.
+
+A key acts as the one live instance that registered it. When several are live,
+name one with the header `Agent-Chat-Native-Session`: its native session ID,
+percent-encoded as UTF-8. The server never guesses, and ending an instance ends
+its mapping.
+
+| Code | HTTP | Meaning |
+| --- | --- | --- |
+| `NOT_JOINED` | 409 | No live instance registered this key. Join first, then repeat the request. |
+| `AMBIGUOUS_CONNECTION` | 409 | Several live instances share the key and the request names none, or the named session is not one of them. A wrong name is refused also when only one instance is live. |
+
+Only the operations that list the `Agent-Chat-Native-Session` parameter accept a
+key: the reads of rooms, participants, history, attention, state and
+`/v1/instance/status`, and the writes of messages, replies, acknowledgements,
+mute, thread resolution, lane, title and work. Every other operation, such as
+registration, heartbeat, end, deliveries, receipts and events, answers
+`UNAUTHENTICATED`. With any other bearer the server ignores the parameter.
 
 ## Recipient delivery hints
 

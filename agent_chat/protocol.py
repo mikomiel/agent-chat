@@ -18,6 +18,24 @@ def token_digest(token: str) -> str:
     return sha256(token.encode("ascii")).hexdigest()
 
 
+# The join carries the digest of a connection key in a header, not in the body: an older server refuses an unknown
+# body field and ignores an unknown header.
+CONNECTION_KEY_DIGEST_HEADER = "Agent-Chat-Connection-Key-Digest"
+# The percent-encoded native session ID that names one of the live instances under the presented connection key.
+NATIVE_SESSION_HEADER = "Agent-Chat-Native-Session"
+
+
+def connection_key_digest(token: str) -> str | None:
+    """The digest of a connection key, or None for any other bearer.
+
+    A key is `ack_` and at least 32 random bytes in unpadded base64url. The prefix is not hexadecimal, so
+    `token_digest` refuses every key, and a key is never looked up as another credential.
+    """
+    if re.fullmatch(r"ack_[A-Za-z0-9_-]{43,128}", token) is None:
+        return None
+    return sha256(token.encode("ascii")).hexdigest()
+
+
 # The largest cursor `cursor()` accepts. As a `before` cursor it lies above the event clock, which `history`
 # reads as "the newest page"; clients use it to start a backward read without knowing the clock.
 MAX_CURSOR = 9223372036854775807

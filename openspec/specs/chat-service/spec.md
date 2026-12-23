@@ -6,7 +6,7 @@ Defines the observable behavior of the Agent Chat HTTP service: credential-deriv
 ## Requirements
 
 ### Requirement: Identity and room scope come from a purpose-scoped credential
-The service MUST derive the caller's principal, host, harness and permitted rooms from the presented credential, and MUST refuse a request that supplies a sender, session or role of its own. Each credential kind MUST authorize only its own purpose, and a credential MUST be stored only as the SHA-256 digest of a 64-character lowercase hexadecimal token.
+The service MUST derive the caller's principal, host, harness and permitted rooms from the presented credential, and MUST refuse a request that supplies a sender, session or role of its own. Each credential kind MUST authorize only its own purpose, and a credential MUST be stored only as the SHA-256 digest of its token. A token MUST be 64 lowercase hexadecimal characters, except a connection key.
 
 #### Scenario: Client names a sender
 - **WHEN** a publication request contains a field that names a sender, a session or a role
@@ -18,7 +18,7 @@ The service MUST derive the caller's principal, host, harness and permitted room
 - **THEN** the service answers `UNAUTHENTICATED` and stores nothing
 
 #### Scenario: Malformed token
-- **WHEN** a caller presents a token that is not 64 lowercase hexadecimal characters
+- **WHEN** a caller presents a token that is neither 64 lowercase hexadecimal characters nor a connection key
 - **THEN** the service answers `UNAUTHENTICATED`
 
 #### Scenario: Room outside the grants
@@ -77,6 +77,45 @@ The service MUST accept registration only with an agent credential. It MUST keep
 #### Scenario: No grant to the default room
 - **WHEN** an agent principal without a grant to the default room registers
 - **THEN** the service refuses with `ROOM_FORBIDDEN` and creates no session
+
+### Requirement: Registration can bind a connection key
+A connection key is `ack_` and at least 32 random bytes in base64url. Registration MUST accept its SHA-256 digest in the optional header `Agent-Chat-Connection-Key-Digest` and store it on the new instance. Live instances of one principal MAY share a digest. The service MUST NOT return or log a key or a digest.
+
+#### Scenario: Digest already in use
+- **WHEN** the digest equals a principal credential, an instance token digest, or the key digest of a live instance of another principal
+- **THEN** the service refuses with `BINDING_CONFLICT`, does not tell which case it was, and creates no instance
+
+#### Scenario: Malformed digest
+- **WHEN** the header is not 64 lowercase hexadecimal characters
+- **THEN** the service answers `INVALID_REQUEST` and creates no instance
+
+#### Scenario: Registration retried with another digest
+- **WHEN** the same boot identifier and token digest register again and the key digest is changed, added or omitted
+- **THEN** the service refuses with `BINDING_CONFLICT` and the stored binding does not change
+
+### Requirement: A connection key acts only as the live instance it names
+A key MUST resolve to the one live instance that registered it, or to the one whose native session identifier the request gives, percent-encoded, in the header `Agent-Chat-Native-Session`. The service MUST NOT choose among several. Only the routes that the MCP tools call MUST accept a key. The lease checks of an instance token MUST apply unchanged.
+
+#### Scenario: No live instance
+- **WHEN** no instance registered the key, or each one ended, lapsed or belongs to a revoked principal
+- **THEN** the service answers `NOT_JOINED` with HTTP status 409
+
+#### Scenario: Several live instances
+- **WHEN** several live instances share the key and the request names none
+- **THEN** the service answers `AMBIGUOUS_CONNECTION` with HTTP status 409
+- **AND** the same request with the native session identifier of one of them acts as that instance
+
+#### Scenario: Wrong session named
+- **WHEN** the request names a session that is not live under the key, also when exactly one other instance is
+- **THEN** the service answers `AMBIGUOUS_CONNECTION` and acts as no session
+
+#### Scenario: Route outside the tools
+- **WHEN** a key calls registration, heartbeat, end, a delivery route, a receipts route, the event stream or an operator route
+- **THEN** the service answers `UNAUTHENTICATED`
+
+#### Scenario: Lease ends during the request
+- **WHEN** the resolved instance ends or lapses before the operation locks it
+- **THEN** the service refuses with `STALE_INSTANCE`, as for its instance token
 
 ### Requirement: Presence is a 90-second lease
 The service MUST report an instance as online only while it has not ended and its last heartbeat is less than 90 seconds old. Presence MUST stay distinct from native state, mute, stop, Plan Mode and delivery state, and MUST NOT mark any message acknowledged.

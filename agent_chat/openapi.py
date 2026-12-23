@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .api import create_app
 from .feed import EXCERPT_CHARS
+from .protocol import NATIVE_SESSION_HEADER
 
 CONTRACT_VERSION = "1.0.0"
 
@@ -233,6 +234,10 @@ def build_openapi() -> dict:
             if not isinstance(operation, dict):
                 continue
             operation["security"] = [{"bearerAuth": []}]
+            for index, parameter in enumerate(operation.get("parameters", [])):
+                if parameter["name"] == NATIVE_SESSION_HEADER:
+                    components.setdefault("parameters", {})["NativeSession"] = parameter
+                    operation["parameters"][index] = {"$ref": "#/components/parameters/NativeSession"}
             responses = operation.setdefault("responses", {})
             responses["422"] = error_response
             for status in ("401", "403", "409", "410", "429", "503"):
@@ -374,7 +379,7 @@ def build_openapi() -> dict:
     components.setdefault("securitySchemes", {})["bearerAuth"] = {
         "type": "http",
         "scheme": "bearer",
-        "bearerFormat": "Agent Chat instance or credential token",
+        "bearerFormat": "Agent Chat instance or credential token, or a connection key",
     }
     schemas["Error"] = {
         "type": "object",

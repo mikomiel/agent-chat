@@ -10,7 +10,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
 from . import deliveries, events
-from .auth import lock_actor, lock_agent, require_current, require_live
+from .auth import live_under_key, lock_actor, lock_agent, require_current, require_live
 from .models import (
     LEASE_SECONDS,
     MAX_LIVE_INSTANCES_PER_PRINCIPAL,
@@ -53,11 +53,29 @@ def _quota(db: Connection[dict[str, Any]], principal: UUID, live_limit: int) -> 
         raise ChatError("REGISTRATION_LIMIT")
 
 
+def _connection_key_taken(db: Connection[dict[str, Any]], actor: Actor, request: Registration, digest: str) -> bool:
+    """Whether the digest is a principal credential, an instance token, or the key of another principal's live
+    instance. The caller holds the event clock, so no other registration commits between this read and its insert."""
+    credential = db.execute(
+        """
+        SELECT 1 FROM agent_chat.principals WHERE credential_hash = %s
+        UNION ALL SELECT 1 FROM agent_chat.instances WHERE token_hash = %s
+    """,
+        (digest, digest),
+    ).fetchone()
+    return (
+        credential is not None
+        or digest == request.instance_token_hash
+        or any(row["principal_id"] != actor.principal_id for row in live_under_key(db, digest))
+    )
+
+
 def register(
     db: Connection[dict[str, Any]],
     actor: Actor,
     request: Registration,
     *,
+    connection_key_hash: str | None = None,
     live_limit: int = MAX_LIVE_INSTANCES_PER_PRINCIPAL,
 ) -> dict[str, Any]:
     if actor.session_id is not None or actor.instance_id is not None:
@@ -104,6 +122,8 @@ def register(
             # membership the new instance relies on. Taken after the
             # grant read, not while a room grant is waited on.
             events.lock(db)
+            if connection_key_hash is not None and _connection_key_taken(db, actor, request, connection_key_hash):
+                raise ChatError("BINDING_CONFLICT")
             db.execute(
                 """
                 INSERT INTO agent_chat.sessions(id, principal_id, native_session_id, label)
@@ -125,14 +145,19 @@ def register(
             assert session is not None
             previous = db.execute(
                 """
-                SELECT id, token_hash, ended_at IS NULL AND
+                SELECT id, token_hash, connection_key_hash, ended_at IS NULL AND
                     heartbeat_at > clock_timestamp() - make_interval(secs => %s) AS live
                 FROM agent_chat.instances WHERE session_id = %s AND boot_id = %s FOR UPDATE
             """,
                 (LEASE_SECONDS, session["id"], request.boot_id),
             ).fetchone()
             if previous is not None:
-                if previous["token_hash"] != request.instance_token_hash:
+                # A binding keeps the credentials of its first registration: a repeat that changes, adds or omits the
+                # key digest is refused and changes nothing.
+                if (previous["token_hash"], previous["connection_key_hash"]) != (
+                    request.instance_token_hash,
+                    connection_key_hash,
+                ):
                     raise ChatError("BINDING_CONFLICT")
                 if not previous["live"]:
                     raise ChatError("STALE_INSTANCE")
@@ -155,14 +180,17 @@ def register(
                 instance_id = uuid4()
                 db.execute(
                     """
-                    INSERT INTO agent_chat.instances(id, session_id, boot_id, token_hash, lane, lane_since)
-                    VALUES (%s, %s, %s, %s, %s::text, CASE WHEN %s::text IS NULL THEN NULL ELSE clock_timestamp() END)
+                    INSERT INTO agent_chat.instances(
+                        id, session_id, boot_id, token_hash, connection_key_hash, lane, lane_since)
+                    VALUES (%s, %s, %s, %s, %s, %s::text,
+                            CASE WHEN %s::text IS NULL THEN NULL ELSE clock_timestamp() END)
                 """,
                     (
                         instance_id,
                         session["id"],
                         request.boot_id,
                         request.instance_token_hash,
+                        connection_key_hash,
                         request.lane,
                         request.lane,
                     ),
