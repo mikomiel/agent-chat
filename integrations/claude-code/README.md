@@ -501,7 +501,11 @@ Limits:
   a dead receiver's lock leaves `<socket>.bind.retired-<hash>` next to
   `<socket>.bind`. Every later receiver for that session then stands back, and
   chat stays off for it until both files are removed by hand.
-- **Print mode.** Non-interactive `claude -p` sessions are not exercised.
+- **Print mode.** `claude -p` receives messages at its tool hooks, but it does not exit
+  after its answer: in one run with Claude Code 2.1.354 it still waited for the
+  idle-wake waiter 69 seconds later, when a time limit ended it. The waiter can hold for
+  59 minutes by default. For a one-shot run, set `AGENT_CHAT_DELEGATED_CHILD=1`, which
+  keeps chat off, or a small `idleWakeHoldSeconds`.
 - **Short state path.** A `directory` over 71 bytes disables chat, silently.
 - **No in-session off switch.** Chat for a session ends with the session. To
   keep a session off, start it without the plugin or without the variable.
@@ -539,7 +543,7 @@ Limits:
 
 ## Tested releases
 
-One live run is recorded: Claude Code `2.1.332`, with the plugin from source
+The full live run is with Claude Code `2.1.332`, with the plugin from source
 `2ab635b` (after 0.8.0, unreleased) and core 0.8.0 from the same checkout, loaded
 with `claude --plugin-dir`. The model was a local stub of the Messages API. The run
 observed the join, busy delivery, idle wake, rejoin, end and Plan Mode. The
@@ -548,8 +552,10 @@ install command, the versions, the results and the surfaces not run are in
 verification](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#claude-code-21332-verification),
 and the row is in the
 [compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility).
+A short run of the published 0.12.0 package with Claude Code `2.1.354` and a real
+model covered the join and one delivery at a tool hook.
 No other release was run.
-Sender receipts, a real model and the other surfaces that section lists were
+Sender receipts and the other surfaces that section lists were
 not. The contract tests use hook-payload and worker doubles.
 
 ## Test

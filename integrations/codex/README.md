@@ -1233,6 +1233,10 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
 
 ## Tested releases
 
+The hook commands of the published 0.12.0 package ran against the published 0.12.0 server
+with simulated Codex payloads: join, one delivery at the tool hook (`handed`), stop and end.
+Codex itself did not run them.
+
 One app-server probe ran against codex-cli 0.171.0, with a TUI attached
 through `--remote` to `codex app-server --listen unix://PATH`. It checked the
 shapes this package validates, with the package's own client: the upgrade
