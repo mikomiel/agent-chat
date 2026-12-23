@@ -90,8 +90,9 @@ A connection key is `ack_` and at least 32 random bytes in base64url. Registrati
 - **THEN** the service answers `INVALID_REQUEST` and creates no instance
 
 #### Scenario: Registration retried with another digest
-- **WHEN** the same boot identifier and token digest register again and the key digest is changed, added or omitted
+- **WHEN** the same boot identifier and token digest register again while the instance lease is live, and the key digest is changed, added or omitted
 - **THEN** the service refuses with `BINDING_CONFLICT` and the stored binding does not change
+- **AND** after the lease the same request is refused with `STALE_INSTANCE`, so that the client starts a new boot identifier
 
 ### Requirement: A connection key acts only as the live instance it names
 A key MUST resolve to the one live instance that registered it, or to the one whose native session identifier the request gives, percent-encoded, in the header `Agent-Chat-Native-Session`. The service MUST NOT choose among several. Only the routes that the MCP tools call MUST accept a key. The lease checks of an instance token MUST apply unchanged.

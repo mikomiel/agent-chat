@@ -152,15 +152,15 @@ def register(
                 (LEASE_SECONDS, session["id"], request.boot_id),
             ).fetchone()
             if previous is not None:
-                # A binding keeps the credentials of its first registration: a repeat that changes, adds or omits the
-                # key digest is refused and changes nothing.
-                if (previous["token_hash"], previous["connection_key_hash"]) != (
-                    request.instance_token_hash,
-                    connection_key_hash,
-                ):
+                if previous["token_hash"] != request.instance_token_hash:
                     raise ChatError("BINDING_CONFLICT")
                 if not previous["live"]:
                     raise ChatError("STALE_INSTANCE")
+                # A live binding keeps the key digest of its first registration: a repeat that changes, adds or omits
+                # it is refused and changes nothing. After the lease the client gets the answer that makes it start a
+                # new boot ID.
+                if previous["connection_key_hash"] != connection_key_hash:
+                    raise ChatError("BINDING_CONFLICT")
                 instance_id = previous["id"]
             else:
                 current = db.execute(

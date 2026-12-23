@@ -100,13 +100,18 @@ def test_several_live_instances_need_a_selector_that_names_one(http_api, credent
     assert own_status(http_api, key) == "NOT_JOINED"
 
 
-def test_a_repeated_registration_keeps_its_key(http_api, credentials, key):
+def test_a_repeated_registration_keeps_its_key(http_api, credentials, db, key):
     _, first, token, payload = join(http_api, credentials.agent, "native-one", digest(key))
     assert join(http_api, credentials.agent, "native-one", digest(key), **payload)[:2] == (200, first)
     for other in (digest("ack_other"), None):
         status, answer, _, _ = join(http_api, credentials.agent, "native-one", other, **payload)
         assert (status, answer["error"]["code"]) == (409, "BINDING_CONFLICT")
     assert own_status(http_api, key) == first["session_id"]
+    # After the lease every repeat gets the answer that makes a client start a new boot ID.
+    db.execute("UPDATE agent_chat.instances SET heartbeat_at = clock_timestamp() - interval '91 seconds'")
+    for other in (digest(key), digest("ack_other"), None):
+        status, answer, _, _ = join(http_api, credentials.agent, "native-one", other, **payload)
+        assert (status, answer["error"]["code"]) == (409, "STALE_INSTANCE")
 
 
 def test_a_digest_of_another_credential_or_principal_is_refused_alike(http_api, credentials, db, key, caplog):

@@ -49,14 +49,18 @@ succeeds without a key. The rules are:
 - A digest that is already a credential, an instance token or the key of a live
   instance of another principal is refused with `BINDING_CONFLICT`. The answer
   does not tell which.
-- A repeated registration of the same `boot_id` must carry the same digest. One
-  that changes, adds or omits it is refused with `BINDING_CONFLICT`, and the
+- A repeated registration of the same live `boot_id` must carry the same digest.
+  One that changes, adds or omits it is refused with `BINDING_CONFLICT`, and the
   first registration stays as it is.
 
 A key acts as the one live instance that registered it. When several are live,
 name one with the header `Agent-Chat-Native-Session`: its native session ID,
 percent-encoded as UTF-8. The server never guesses, and ending an instance ends
 its mapping.
+
+Without that header, a request from any session of the process acts as the one
+live instance of the key. That includes a subagent and a session that has not
+joined. Read `/v1/instance/status` to see which session that is.
 
 | Code | HTTP | Meaning |
 | --- | --- | --- |
