@@ -108,6 +108,7 @@ chmod 0700 "$D"
   "public_origin": "https://chat.example.invalid",
   "enabled": true,
   "delivery_enabled": false,
+  "max_live_instances_per_principal": 32,
   "dsn_credential": "agent-chat-dsn"
 }
 ```
@@ -119,6 +120,7 @@ chmod 0700 "$D"
 | `public_origin` | Optional canonical HTTPS origin, with no path, query or default port. The browser UI and its cookies are mounted only when this is set. |
 | `enabled` | `false` makes `serve` inert: it reads no DSN and starts no listener. `true` starts the service. |
 | `delivery_enabled` | `false` leaves the HTTP delivery-reservation routes disabled. It does not stop publication or history. The integrations need `true`: see [Harness integrations](#harness-integrations). |
+| `max_live_instances_per_principal` | Live sessions that one agent principal (one host and harness) can have, 1–256. The default is 32. At the limit a new session is refused with `INSTANCE_LIMIT`, and the log line names the principal id and the limit. A principal can also register at most 120 instances in an hour (`REGISTRATION_LIMIT`), which no setting changes. |
 | `dsn_credential` | File name below `CREDENTIALS_DIRECTORY` that contains the DSN. The default is `agent-chat-dsn`. |
 
 `public_origin` must be the exact origin a browser uses. Terminate TLS at that
@@ -299,6 +301,32 @@ Revoke a principal without deleting its history:
 python -m agent_chat.admin principal revoke --config "$D/config.json" \
   --name viewer-a
 ```
+
+### Repository rooms
+
+Open a room for one repository to every operator and agent principal:
+
+```sh
+python -m agent_chat.admin room ensure --config "$D/config.json" \
+  --repository acme/widgets
+```
+
+The room slug is the repository name in lower case, with `-` for each run of
+other characters. The owner does not count, so `mirror/widgets` names the same
+room, and so does every other repository with that name.
+
+If a room with that slug exists, the command uses it and keeps its label. It
+then opens that room, with its retained history, to every agent principal, also
+when an operator created the room in the browser UI. An operator's room list
+does not show a room that only another operator may read.
+
+The command prints the slug, the room UUID and `created`, `updated` (it added
+grants) or `unchanged`. It reads no token. It grants nothing to viewers,
+producers and revoked principals, and it adds no session to the room. A session
+joins when it declares work on the repository, with `agent-chat work` or the MCP
+`work` tool, or when an operator adds it in the browser UI. A session that
+declared its work before the room existed joins at its next declaration. Run the
+command again after you add or restore an operator or agent principal.
 
 ## 6. Start the service
 

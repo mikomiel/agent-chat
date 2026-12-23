@@ -1,0 +1,89 @@
+# promtool test rules deploy/observability/agent-chat-alerts.test.yml
+rule_files:
+  - agent-chat-alerts.example.yml
+evaluation_interval: 1m
+
+tests:
+  - name: a constant level does not fire
+    interval: 1m
+    input_series:
+      - series: agent_chat_database_up
+        values: 1x180
+      - series: agent_chat_delivery_pending
+        values: 7x180
+      - series: agent_chat_delivery_oldest_pending_seconds
+        values: 0x180
+      - series: agent_chat_delivery_uncertain
+        values: 3x180
+      - series: agent_chat_pool_acquire_timeouts_total
+        values: 5x180
+      - series: agent_chat_http_errors_total{code="INTERNAL_ERROR",route="/v1/events",status="500"}
+        values: 2x180
+      - series: agent_chat_http_errors_total{code="INSTANCE_LIMIT",route="/v1/sessions",status="429"}
+        values: 2x180
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 170m
+
+  - name: an increase fires and clears
+    interval: 1m
+    input_series:
+      - series: agent_chat_delivery_uncertain
+        values: 3x99 4x100
+      - series: agent_chat_pool_acquire_timeouts_total
+        values: 0x99 1x100
+      - series: agent_chat_http_errors_total{code="INTERNAL_ERROR",route="/v1/events",status="500"}
+        values: 0x100 1x49 2x50
+      - series: agent_chat_http_errors_total{code="INSTANCE_LIMIT",route="/v1/sessions",status="429"}
+        values: 0x100 1x49 2x50
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 99m
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 105m
+        exp_samples:
+          - {labels: '{alertname="AgentChatUncertainDelivery"}', value: 1}
+          - {labels: '{alertname="AgentChatPoolTimeouts"}', value: 1}
+          - {labels: '{alertname="AgentChatInternalError"}', value: 1}
+          - {labels: '{alertname="AgentChatInstanceLimit"}', value: 1}
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 120m
+        exp_samples:
+          - {labels: '{alertname="AgentChatUncertainDelivery"}', value: 1}
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 155m
+        exp_samples:
+          - {labels: '{alertname="AgentChatUncertainDelivery"}', value: 1}
+          - {labels: '{alertname="AgentChatInternalError"}', value: 1}
+          - {labels: '{alertname="AgentChatInstanceLimit"}', value: 1}
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 175m
+
+  - name: a scrape interruption with unchanged counters does not fire
+    interval: 1m
+    input_series:
+      - series: agent_chat_http_errors_total{code="INTERNAL_ERROR",route="/v1/events",status="500"}
+        values: 2x30 _x20 2x60
+      - series: agent_chat_http_errors_total{code="INSTANCE_LIMIT",route="/v1/sessions",status="429"}
+        values: 2x30 _x20 2x60
+    promql_expr_test:
+      - expr: count_over_time(ALERTS{alertstate="firing"}[110m:1m])
+        eval_time: 110m
+
+  - name: an old delivery and a silent database fire and clear
+    interval: 1m
+    input_series:
+      - series: agent_chat_delivery_oldest_pending_seconds
+        values: 0+60x90 0x30
+      - series: agent_chat_database_up
+        values: 1x59 0x30 1x30
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 60m
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 75m
+        exp_samples:
+          - {labels: '{alertname="AgentChatDatabaseDown"}', value: 1}
+          - {labels: '{alertname="AgentChatDeliveryBacklog"}', value: 1}
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 95m

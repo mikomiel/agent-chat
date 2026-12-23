@@ -23,12 +23,13 @@ from .models import (
     Registration,
     TitleDeclaration,
     WorkDeclaration,
+    repository_slug,
 )
 from .protocol import session_label
 from .rooms import visible
 
 
-def _quota(db: Connection[dict[str, Any]], principal: UUID) -> None:
+def _quota(db: Connection[dict[str, Any]], principal: UUID, live_limit: int) -> None:
     """Refuse a new instance beyond the principal's live or hourly caps; `register` holds the principal's lock."""
     live = db.execute(
         """
@@ -46,13 +47,19 @@ def _quota(db: Connection[dict[str, Any]], principal: UUID) -> None:
         (principal, QUOTA_WINDOW_SECONDS),
     ).fetchone()
     assert live is not None and recent is not None
-    if live["n"] >= MAX_LIVE_INSTANCES_PER_PRINCIPAL:
-        raise ChatError("INSTANCE_LIMIT")
+    if live["n"] >= live_limit:
+        raise ChatError("INSTANCE_LIMIT", log_fields=f"principal={principal} limit={live_limit}")
     if recent["n"] >= MAX_REGISTRATIONS_PER_PRINCIPAL_HOUR:
         raise ChatError("REGISTRATION_LIMIT")
 
 
-def register(db: Connection[dict[str, Any]], actor: Actor, request: Registration) -> dict[str, Any]:
+def register(
+    db: Connection[dict[str, Any]],
+    actor: Actor,
+    request: Registration,
+    *,
+    live_limit: int = MAX_LIVE_INSTANCES_PER_PRINCIPAL,
+) -> dict[str, Any]:
     if actor.session_id is not None or actor.instance_id is not None:
         raise ChatError("SESSION_FORBIDDEN")
     if actor.browser_session_hash is not None or actor.credential_hash is None:
@@ -144,7 +151,7 @@ def register(db: Connection[dict[str, Any]], actor: Actor, request: Registration
                     db.execute(
                         "UPDATE agent_chat.instances SET ended_at = clock_timestamp() WHERE id = %s", (current["id"],)
                     )
-                _quota(db, actor.principal_id)
+                _quota(db, actor.principal_id, live_limit)
                 instance_id = uuid4()
                 db.execute(
                     """
@@ -223,7 +230,8 @@ def declare_title(db: Connection[dict[str, Any]], actor: Actor, request: TitleDe
 
 
 def declare_work(db: Connection[dict[str, Any]], actor: Actor, request: WorkDeclaration) -> dict[str, Any]:
-    """Set or clear the live instance's advisory work map. Nothing reads it for authorization or delivery."""
+    """Set or clear the live instance's work map and join the granted rooms of the declared repositories. It creates
+    no room or grant, and no declaration removes a membership. `rooms` lists every joined room."""
     with db.transaction():
         lock_agent(db, actor)
         row = db.execute(
@@ -235,6 +243,23 @@ def declare_work(db: Connection[dict[str, Any]], actor: Actor, request: WorkDecl
             (Jsonb(request.repositories), actor.instance_id),
         ).fetchone()
         assert row is not None
+        wanted = {repository_slug(name) for names in request.repositories.values() for name in names}
+        # Lock every grant before the first membership, as `rooms.visible` and `auth._lock_room_grants` do.
+        granted = db.execute(
+            """
+            SELECT r.id, r.slug FROM agent_chat.rooms r JOIN agent_chat.principal_rooms pr ON pr.room_id = r.id
+            WHERE pr.principal_id = %s ORDER BY r.id FOR SHARE OF pr
+        """,
+            (actor.principal_id,),
+        ).fetchall()
+        for room in granted:
+            if room["slug"] in wanted:
+                db.execute(
+                    "INSERT INTO agent_chat.memberships VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                    (room["id"], actor.session_id),
+                )
+        # Also refuses a lease that expired during the lock waits above, which rolls the whole declaration back.
+        row["rooms"] = visible(db, actor)
         return row
 
 
