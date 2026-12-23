@@ -54,8 +54,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   let lostThread = "";
   let lastMessages = [];
   const participantNames = new Map();
-  // Which roster rows, and whether the PM line, have their details open. A reload rebuilds both from the server's
-  // answer, so the reader's choice lives here and not in the nodes.
+  // Which roster rows, and whether the PM line, have their details open. A reload clears both, so the reader's
+  // choice lives here and not in the nodes.
   const openRows = new Set();
   let pmDetailsOpen = false;
   // Bumped whenever the room view is dropped, so a late expiry timer or state read never paints another room.
@@ -165,6 +165,18 @@ const UI_LOCALE = window.AgentChatI18n.locale;
 
   function composerDraft() { return el("body").value || el("ref-key").value || targets.size || replyTarget; }
 
+  // A live read must not blur a focused row control. The handlers themselves
+  // refuse while busy(); only a write or a missing composer disables these controls.
+  function syncRowControls() {
+    const writable = access === "operator";
+    for (const button of document.querySelectorAll(".reply, .mute-session, .pm-session, .role-session, .resolve-thread, .choose-target")) {
+      button.disabled = !writable || writesBusy() || !composerReady;
+      button.hidden = !writable;
+    }
+    for (const button of document.querySelectorAll(".show-thread"))
+      button.disabled = writesBusy() || !composerReady;
+  }
+
   function syncComposer() {
     const writable = access === "operator";
     el("composer").hidden = !writable || (!composerReady && !composerDraft());
@@ -193,14 +205,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     el("latest").hidden = historyPageStart === null;
     for (const id of ["thread", "apply-thread", "all-history"])
       el(id).disabled = busy() || !composerReady;
-    // A live read must not blur a focused message action. The handlers themselves
-    // refuse while busy(); only a write or a missing composer disables these controls.
-    for (const button of document.querySelectorAll(".reply, .mute-session, .pm-session, .role-session, .resolve-thread, .choose-target")) {
-      button.disabled = !writable || writesBusy() || !composerReady;
-      button.hidden = !writable;
-    }
-    for (const button of document.querySelectorAll(".show-thread"))
-      button.disabled = writesBusy() || !composerReady;
+    syncRowControls();
     el("targets").replaceChildren(...Array.from(targets, ([id, label]) => {
       const item = document.createElement("li");
       item.append(bdi(label), ` · ${id}`);
@@ -387,6 +392,38 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     return node;
   }
 
+  // The markup that each shown row was built with.
+  const rowMarkup = new WeakMap();
+  const rowKey = (row) => row.dataset.messageId ?? row.dataset.sessionId;
+
+  // Shows the freshly built `rows` in `list`. A row that was built with the same markup before keeps its node, and with
+  // it a text selection, the focus and an open disclosure; only the other rows are inserted, replaced or removed. The
+  // builders therefore leave out view state (open, disabled, hidden, selected), which the callers set on the shown rows.
+  function reconcileRows(list, rows) {
+    const old = new Map(Array.from(list.children, (row) => [rowKey(row), row]));
+    const focused = list.contains(document.activeElement) ? document.activeElement : null;
+    let focus = focused;
+    const next = rows.map((row) => {
+      const markup = row.outerHTML;
+      const shown = old.get(rowKey(row));
+      if (shown && rowMarkup.get(shown) === markup) return shown;
+      rowMarkup.set(row, markup);
+      if (shown?.querySelector("details")?.open) row.querySelector("details").open = true;
+      if (shown?.contains(focused)) {
+        focus = Array.from(row.querySelectorAll("button, summary")).find((control) =>
+          control.className === focused.className && control.dataset.role === focused.dataset.role);
+      }
+      return row;
+    });
+    const kept = new Set(next);
+    for (const row of Array.from(list.children)) if (!kept.has(row)) row.remove();
+    next.forEach((row, index) => {
+      if (list.children[index] !== row) list.insertBefore(row, list.children[index] ?? null);
+    });
+    // After the last row: focus lays the page out, and a shorter list would cut the scroll position.
+    focus?.focus({ preventScroll: true });
+  }
+
   // Isolates a session-controlled label so bidirectional controls cannot reorder the text around it.
   function bdi(value) { return text("bdi", value); }
 
@@ -553,7 +590,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     el("roster-count").textContent = `${partial ? t("na stronie: ") : ""}${onlineCount} online · ${rows.length}`;
     if (partial) el("roster-count").title = t("Liczby dotyczą załadowanej strony uczestników, nie całego pokoju.");
     else el("roster-count").removeAttribute("title");
-    el("participants").replaceChildren(...ordered.map((p) => {
+    reconcileRows(el("participants"), ordered.map((p) => {
       const label = sessionName(p);
       if (targets.has(p.session_id)) targets.set(p.session_id, label);
       const item = document.createElement("li");
@@ -562,7 +599,6 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       item.dataset.search = `${label} ${sessionIdentity(p)} ${p.session_id} ${p.lane ?? ""}`.toLowerCase();
       const holder = pm !== null && pm.session_id === p.session_id;
       item.classList.toggle("is-pm", holder);
-      item.classList.toggle("is-target", targets.has(p.session_id));
       const dot = text("span", "", `status-dot ${p.online ? "status-online" : "status-offline"}`);
       dot.setAttribute("role", "img");
       dot.setAttribute("aria-label", p.online ? "online" : "offline");
@@ -622,7 +658,6 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       // The exact selector stays on the row, one disclosure away, and is never replaced by the title.
       const details = document.createElement("details");
       details.className = "participant-details";
-      details.open = openRows.has(p.session_id);
       details.addEventListener("toggle", () => {
         if (details.open) openRows.add(p.session_id);
         else openRows.delete(p.session_id);
@@ -642,27 +677,17 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       item.append(details);
       return item;
     }));
+    for (const row of el("participants").children)
+      row.querySelector("details").open = openRows.has(row.dataset.sessionId);
     applyRosterFilter();
     // Participant names make a sender identity readable; repaint the current page once they are known.
-    // renderMessages captures and restores open evidence, focus and the reading position.
     if (lastMessages.length) renderMessages(lastMessages, { follow: atBottom() });
     renderAttention();
     syncComposer();
   }
 
-  function captureMessageView() {
+  function captureReadingPosition() {
     const list = el("messages");
-    const open = new Set();
-    for (const evidence of list.querySelectorAll("details.message-evidence[open]")) {
-      const item = evidence.closest("li[data-message-id]");
-      if (item) open.add(item.dataset.messageId);
-    }
-    const focused = document.activeElement;
-    let focus = null;
-    if (focused && list.contains(focused)) {
-      const item = focused.closest("li[data-message-id]");
-      if (item) focus = { id: item.dataset.messageId, action: focused.dataset.messageAction || null };
-    }
     // The newest page is capped, so a live read can evict the oldest entry above
     // the reader. Anchor to the first visible message, not to a raw scroll offset.
     const listBox = list.getBoundingClientRect();
@@ -681,8 +706,6 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     });
     const anchor = inView.find((item) => item.getBoundingClientRect().top >= visibleTop - 1) ?? inView[0];
     return {
-      open,
-      focus,
       top: messageScrollTop(),
       anchor: anchor ? {
         id: anchor.dataset.messageId,
@@ -692,26 +715,13 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     };
   }
 
-  function restoreMessageView(view, follow) {
-    const items = Array.from(el("messages").children);
-    for (const item of items) {
-      if (view.open.has(item.dataset.messageId)) {
-        const evidence = item.querySelector("details.message-evidence");
-        if (evidence) evidence.open = true;
-      }
-    }
-    if (view.focus) {
-      const item = items.find((node) => node.dataset.messageId === view.focus.id);
-      const target = item && view.focus.action
-        ? item.querySelector(`[data-message-action="${view.focus.action}"]`)
-        : null;
-      target?.focus({ preventScroll: true });
-    }
+  function restoreReadingPosition(view, follow) {
     if (follow) {
       scrollMessagesToBottom();
       return;
     }
     const list = el("messages");
+    const items = Array.from(list.children);
     let anchor = null;
     let desiredOffset = 0;
     if (view.anchor) {
@@ -757,9 +767,9 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   }
 
   function renderMessages(rows, { follow = false } = {}) {
-    const view = captureMessageView();
+    const position = captureReadingPosition();
     lastMessages = rows;
-    el("messages").replaceChildren(...rows.map((m) => {
+    reconcileRows(el("messages"), rows.map((m) => {
       const receipts = Array.isArray(m.receipts) ? m.receipts : [];
       const operator = m.sender.session_id === null;
       const item = document.createElement("li");
@@ -785,7 +795,6 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       // full UUID as button text was the single loudest thing on the page.
       const button = text("button", t("Odpowiedz"), "reply");
       button.type = "button";
-      button.dataset.messageAction = "reply";
       button.addEventListener("click", () => {
         if (access !== "operator" || busy() || !composerReady || !mayDiscard()) return;
         clearDraft();
@@ -797,15 +806,12 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       actions.append(button);
       const show = text("button", t("Wątek"), "show-thread");
       show.type = "button";
-      show.dataset.messageAction = "thread";
       show.addEventListener("click", () => filterThread(m.thread_id));
       actions.append(show);
       main.append(actions);
       const evidence = document.createElement("details");
       evidence.className = "message-evidence";
-      const evidenceSummary = text("summary", t("Szczegóły techniczne"));
-      evidenceSummary.dataset.messageAction = "evidence";
-      evidence.append(evidenceSummary);
+      evidence.append(text("summary", t("Szczegóły techniczne")));
       const grid = document.createElement("dl");
       grid.className = "evidence-grid";
       grid.append(...definition(t("ID wiadomości"), m.id));
@@ -830,7 +836,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       item.append(main);
       return item;
     }));
-    restoreMessageView(view, follow);
+    restoreReadingPosition(position, follow);
     syncComposer();
   }
 
@@ -1537,7 +1543,6 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       button.type = "button";
       button.className = "role-session";
       button.dataset.role = role;
-      button.disabled = writesBusy() || !composerReady; // the same rule as syncComposer
       button.textContent = held ? t("Zdejmij") : t("Nadaj");
       button.setAttribute("aria-label", `${held ? t("Zdejmij") : t("Nadaj")} ${ROLE_LABELS[role]}`);
       button.addEventListener("click", () => setRole(person.session_id, role, !held));
@@ -1623,15 +1628,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       return sessionName(a).localeCompare(sessionName(b), "pl");
     });
     const body = el("sessions-table").querySelector("tbody");
-    // The rows are rebuilt, so the open role controls and the focus inside a row are carried over.
-    const open = new Set(Array.from(body.querySelectorAll("details[open]"),
-      (details) => details.closest("tr").dataset.sessionId));
-    const focused = body.contains(document.activeElement) ? document.activeElement : null;
-    const focusedSession = focused?.closest("tr").dataset.sessionId;
-    const focusedControl = focused?.dataset.role ? `[data-role="${focused.dataset.role}"]` : "summary";
-    body.replaceChildren();
-    let shown = 0;
-    for (const person of ordered) {
+    const visible = new Set();
+    const built = ordered.map((person) => {
       const repositories = person.repositories && typeof person.repositories === "object" ? person.repositories : {};
       const search = [
         sessionName(person), sessionIdentity(person), person.session_id, person.harness ?? "", person.host ?? "",
@@ -1639,11 +1637,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       ].join(" ").toLowerCase();
       const row = document.createElement("tr");
       row.dataset.sessionId = person.session_id;
-      if (query && !search.includes(query)) {
-        row.hidden = true;
-      } else {
-        shown += 1;
-      }
+      if (search.includes(query)) visible.add(person.session_id);
       row.append(
         sessionCell(person),
         (() => { const cell = document.createElement("td"); cell.append(text("span", person.harness ?? "—", "chip")); return cell; })(),
@@ -1655,13 +1649,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         activityCell(person),
         prsCell(person),
       );
-      body.append(row);
-      const controls = row.querySelector("details");
-      if (controls) controls.open = open.has(person.session_id);
-    }
-    // After the last row: focus lays the table out, and a shorter table would cut the scroll position.
-    if (focusedSession)
-      body.querySelector(`tr[data-session-id="${focusedSession}"] ${focusedControl}`)?.focus({ preventScroll: true });
+      return row;
+    });
     if (!ordered.length) {
       const row = document.createElement("tr");
       row.className = "empty-row";
@@ -1669,9 +1658,12 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       cell.colSpan = 9;
       cell.textContent = t("Brak sesji w tym pokoju.");
       row.append(cell);
-      body.append(row);
+      built.push(row);
     }
-    el("sessions-count").textContent = t("{shown} z {total}", { shown, total: rows.length });
+    reconcileRows(body, built);
+    for (const row of body.querySelectorAll("tr[data-session-id]")) row.hidden = !visible.has(row.dataset.sessionId);
+    syncRowControls();
+    el("sessions-count").textContent = t("{shown} z {total}", { shown: visible.size, total: rows.length });
     const note = el("sessions-note");
     const next = Boolean(sessionsPage.next_session_id);
     note.hidden = !next;
