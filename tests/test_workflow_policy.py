@@ -22,6 +22,7 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 DEFAULT_BRANCH = "${{ github.event.repository.default_branch }}"
 DEFAULT_RUNNER = "ubuntu-24.04"
 PINNED_ACTION = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+MERGE_GUARD_WORKFLOWS = {"merge-guard-review.yml": "gate", "merge-guard-merge.yml": "merge"}
 
 
 def workflow(name: str) -> dict:
@@ -137,7 +138,8 @@ def test_review_gate_observes_lifecycle_without_executing_the_head() -> None:
     assert declared["workflow_run"] == {"workflows": ["CI", "review-signal"], "types": ["completed"]}
     assert declared["schedule"][0]["cron"] == "*/5 * * * *"
     job = document["jobs"]["publish-review"]
-    assert "if" not in job, "each relayed event must lead to an evaluation"
+    # Only the switch may skip the job: each relayed event must lead to an evaluation.
+    assert job["if"] == "vars.MERGE_GUARD_ACTIVE != 'true'"
     # Only a lifecycle event names a head: a CI run of a push to main would mark a commit without a pull request.
     assert job["steps"][1]["env"]["EVENT_HEAD"] == (
         "${{ github.event.workflow_run.name == 'review-signal' && github.event.workflow_run.event == 'pull_request'"
@@ -199,6 +201,199 @@ def test_a_relayed_head_always_gets_a_verdict(open_heads: list[str]) -> None:
 
     module.run_review(Api(), apply=True, event_head="e" * 40)
     assert published == {head: "pending" for head in {"e" * 40, *open_heads}}
+
+
+def test_the_switch_lets_exactly_one_gate_and_one_merger_run() -> None:
+    """Both halves name one variable, and unset means the current automation."""
+    assert workflow("review-gate.yml")["jobs"]["publish-review"]["if"] == "vars.MERGE_GUARD_ACTIVE != 'true'"
+    assert workflow("automerge.yml")["jobs"]["merge"]["if"] == "vars.MERGE_GUARD_ACTIVE != 'true'"
+    assert workflow("merge-guard-review.yml")["jobs"]["gate"]["if"] == "vars.MERGE_GUARD_ACTIVE == 'true'"
+    assert workflow("merge-guard-merge.yml")["jobs"]["merge"]["if"] == "vars.MERGE_GUARD_ACTIVE == 'true'"
+
+
+@pytest.mark.parametrize(
+    ("name", "job_id", "mode", "sources", "cron", "permission"),
+    [
+        (
+            "merge-guard-review.yml",
+            "gate",
+            "review",
+            ["CI", "review relay"],
+            "*/5 * * * *",
+            {"contents": "read", "pull-requests": "read", "checks": "read", "statuses": "write"},
+        ),
+        (
+            "merge-guard-merge.yml",
+            "merge",
+            "merge",
+            ["merge-guard review"],
+            "17,47 * * * *",
+            {
+                "contents": "write",
+                "pull-requests": "write",
+                "issues": "write",
+                "checks": "read",
+                "actions": "read",
+                "statuses": "read",
+            },
+        ),
+    ],
+)
+def test_merge_guard_runs_only_from_the_default_branch_and_a_full_pin(
+    name: str, job_id: str, mode: str, sources: list, cron: str, permission: dict
+) -> None:
+    document = workflow(name)
+    declared = triggers(document)
+    assert sorted(declared) == ["schedule", "workflow_run"]
+    assert declared["workflow_run"] == {"workflows": sources, "types": ["completed"]}
+    assert declared["schedule"] == [{"cron": cron}]
+    assert set(document) - {True, "on"} == {"name", "permissions", "concurrency", "jobs"}
+    assert document["permissions"] == permission
+    assert document["concurrency"]["cancel-in-progress"] is False
+    assert set(document["jobs"]) == {job_id} | ({"release"} if mode == "merge" else set())
+    job = document["jobs"][job_id]
+    assert set(job) == {"if", "runs-on", "timeout-minutes", "steps"} | ({"outputs"} if mode == "merge" else set())
+    assert job["runs-on"] == DEFAULT_RUNNER
+    assert job["timeout-minutes"] <= 10
+    checkout, execute = job["steps"]
+    assert PINNED_ACTION.match(checkout["uses"])
+    assert checkout["with"] == {"ref": DEFAULT_BRANCH, "persist-credentials": False}
+    assert re.fullmatch(r"mikomiel/merge-guard@[0-9a-f]{40}", execute["uses"])
+    assert execute["with"] == {"mode": mode, "token": "${{ github.token }}"}
+
+
+def test_both_merge_guard_workflows_run_one_commit() -> None:
+    """The gate and the merger must apply the same rules. The pin itself is not written here."""
+    pins = {workflow(name)["jobs"][job]["steps"][1]["uses"] for name, job in MERGE_GUARD_WORKFLOWS.items()}
+    assert len(pins) == 1
+
+
+def test_every_workflow_that_wakes_merge_guard_exists() -> None:
+    """GitHub ignores an unknown name in `workflow_run` without an error, so a rename would go unnoticed."""
+    names = {workflow(path.name)["name"] for path in WORKFLOWS.glob("*.yml")}
+    for name in MERGE_GUARD_WORKFLOWS:
+        assert set(triggers(workflow(name))["workflow_run"]["workflows"]) <= names
+
+
+def test_the_merge_guard_release_call_needs_a_landed_merge() -> None:
+    jobs = workflow("merge-guard-merge.yml")["jobs"]
+    assert jobs["merge"]["outputs"] == {"merged": "${{ steps.gate.outputs.merged }}"}
+    assert jobs["merge"]["steps"][1]["id"] == "gate"
+    assert jobs["release"] == {
+        "needs": "merge",
+        "if": "needs.merge.outputs.merged == 'true'",
+        "uses": "./.github/workflows/release-please.yml",
+        "secrets": "inherit",
+        "permissions": {"contents": "write", "pull-requests": "write"},
+    }
+
+
+def test_the_review_relay_holds_no_permission_and_wakes_on_a_new_base() -> None:
+    document = workflow("review-relay.yml")
+    assert document["name"] == "review relay"
+    assert triggers(document) == {
+        "pull_request": {
+            "branches": ["main"],
+            "types": [
+                "opened",
+                "reopened",
+                "synchronize",
+                "ready_for_review",
+                "converted_to_draft",
+                "closed",
+                "edited",
+            ],
+        },
+        "pull_request_review": {"types": ["submitted", "edited", "dismissed"]},
+    }
+    assert document["permissions"] == {}
+    (job,) = document["jobs"].values()
+    assert set(job) == {"if", "runs-on", "timeout-minutes", "steps"}
+    assert job["if"] == (
+        "github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base"
+    )
+    assert job["steps"] == [{"run": 'echo "Pull request or review event received"'}]
+
+
+def test_the_merge_guard_policy_is_exactly_the_intended_one() -> None:
+    """The whole file, so that no value, path or new field changes without this test."""
+    with (ROOT / ".github" / "merge-guard.toml").open("rb") as source:
+        assert tomllib.load(source) == {
+            "repository": {"name": "mikomiel/agent-chat", "base_branch": "main", "forge": "github"},
+            "review": {
+                "reviewer_id": 351676210,
+                "reviewer_login": "ecomwizards-gandalf[bot]",
+                "reviewer_type": "Bot",
+                "require_app_approval": False,
+                "required_checks": ["checks", "public-content", "dependency-review", "integrations"],
+                "gate_context": "review",
+                "review_workflow": "merge-guard-review.yml",
+                "merge_workflow": "merge-guard-merge.yml",
+                "carry_unchanged_diff": False,
+                "require_reviewed_head": True,
+            },
+            "paths": {
+                "ordinary": [
+                    "README.md",
+                    "CHANGELOG.md",
+                    "agent_chat/**",
+                    "docs/openapi.json",
+                    "docs/ansible.md",
+                    "docs/api.md",
+                    "docs/containers.md",
+                    "docs/podman.md",
+                    "docs/quickstart.md",
+                    "docs/self-hosting.md",
+                    "tests/agent_chat/test_*.py",
+                    "integrations/README.md",
+                    "integrations/shared/*.js",
+                    "integrations/shared/*.mjs",
+                    "integrations/claude-code/README.md",
+                    "integrations/claude-code/lib/*.js",
+                    "integrations/claude-code/test/*.js",
+                    "integrations/codex/README.md",
+                    "integrations/codex/lib/*.js",
+                    "integrations/codex/test/*.js",
+                    "integrations/deepseek/README.md",
+                    "integrations/deepseek/extensions/*.js",
+                    "integrations/deepseek/lib/*.js",
+                    "integrations/deepseek/test/*.js",
+                    "integrations/opencode/README.md",
+                    "integrations/opencode/lib/*.js",
+                    "integrations/opencode/plugin/*.js",
+                    "integrations/opencode/test/*.js",
+                    "integrations/pi/README.md",
+                    "integrations/pi/extensions/*.js",
+                    "integrations/pi/lib/*.js",
+                    "integrations/pi/test/*.js",
+                    "openspec/specs/*/spec.md",
+                    "openspec/changes/*/proposal.md",
+                    "openspec/changes/*/design.md",
+                    "openspec/changes/*/tasks.md",
+                    "openspec/changes/*/.openspec.yaml",
+                    "openspec/changes/*/specs/*/spec.md",
+                ],
+                "dependency_update_exemption": False,
+            },
+        }
+
+
+def test_no_hidden_or_instruction_file_is_where_the_policy_has_a_wildcard() -> None:
+    """`*` in the merge-guard policy matches these names too, and `scripts/pr_policy.py` leaves them to a person.
+
+    This file is a sensitive path, so a person decides when such a file is needed.
+    """
+    with (ROOT / ".github" / "merge-guard.toml").open("rb") as source:
+        ordinary = tomllib.load(source)["paths"]["ordinary"]
+    patterns = [item for item in ordinary if "*" in item and item.startswith(("integrations/", "openspec/specs/"))]
+    found = {path.relative_to(ROOT) for pattern in patterns for path in ROOT.glob(pattern)}
+    assert found, "the patterns must match the present files"
+    assert not {
+        str(path)
+        for path in found
+        if any(part.startswith(".") for part in path.parts)
+        or path.name.casefold().split(".")[0] in {"agents", "claude", "gemini"}
+    }
 
 
 def test_automerge_wakes_only_from_trusted_completion_or_its_sweep() -> None:
