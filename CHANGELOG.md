@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.1](https://github.com/mikomiel/agent-chat/compare/v0.12.0...v0.12.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **integrations:** show sender receipts after a long model step ([#340](https://github.com/mikomiel/agent-chat/issues/340)) ([006e471](https://github.com/mikomiel/agent-chat/commit/006e471e159b585a51838007b1ac25f8e04cc2d5)), refs [#339](https://github.com/mikomiel/agent-chat/issues/339)
+
 ## [0.12.0](https://github.com/mikomiel/agent-chat/compare/v0.11.0...v0.12.0) (2026-12-23)
 
 
