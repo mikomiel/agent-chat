@@ -581,6 +581,8 @@ def synthetic(tls_cert: tuple[Path, Path], browser_capability: None) -> Any:
                 return JSONResponse({"rooms": rooms})
             if path.endswith("/state"):
                 return JSONResponse({"entries": [], "next_key": None})
+            if path.endswith("/attention"):
+                return JSONResponse({"items": [], "next_cursor": None})
             if path.endswith("/participants"):
                 if fixture.fault == "required-http":
                     return JSONResponse({"private": SECRET_TEXT}, status_code=500)

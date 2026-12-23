@@ -1848,6 +1848,10 @@ def test_language_selector_translates_static_and_dynamic_ui(ui, credentials):
     expect(page.locator("#viewer")).to_be_visible()
     expect(page.locator("#tab-chat")).to_have_text("Conversations")
     expect(page.locator("#tab-sessions")).to_have_text("Sessions")
+    page.locator("#tab-attention").click()
+    expect(page.locator("#attention-view h2")).to_have_text("Needs attention")
+    expect(page.locator("#attention-note")).to_have_text("Nothing waits for an answer.")
+    page.locator("#tab-chat").click()
     expect(page.locator("#kind option[value=message]")).to_have_text("Message")
     expect(page.locator("#body")).to_have_attribute(
         "placeholder", "Write a message: up to 16 KiB, no secrets or transcripts"
@@ -3332,3 +3336,204 @@ def test_a_thread_that_no_longer_exists_falls_back_to_the_room_with_a_notice(ui,
     expect(ui.page.locator("#notice")).to_contain_text("Wybrany wątek już nie istnieje")
     expect(ui.page.locator("#thread")).to_have_value("")
     expect(ui.page.locator("#thread-scope")).to_have_text("Cała historia pokoju")
+
+
+def _attention(ui, count):
+    """Open the attention view and return its rows once the count in the tab is `count`."""
+    expect(ui.page.locator("#attention-count")).to_have_text(count)
+    ui.page.locator("#tab-attention").click()
+    return ui.page.locator("#attention-list > li")
+
+
+def test_an_item_that_waits_appears_without_a_reload_and_leaves_with_its_answer(ui, db, actors):
+    room, first, second, operator = actors
+    payload = '<img src="/exfil" onerror="window.compromised=true">'
+    ui.login()
+    expect(ui.page.locator("#attention-count")).to_have_text("0")
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+    sessions.end(db, second)
+    question = publish(db, first, room, uuid4(), Publication(
+        kind="question", body=payload, recipients=(second.session_id,)))
+    decision = publish(db, first, room, uuid4(), Publication(
+        kind="decision_needed", body="synthetic decision", ref_key="pr:owner/repo#7"))
+    rows = _attention(ui, "2")
+    # The oldest item is first, and peer text stays text.
+    expect(rows.locator(".attention-excerpt")).to_have_text([payload, "synthetic decision"])
+    assert ui.page.locator("#attention-list img").count() == 0
+    assert ui.page.evaluate("window.compromised === undefined")
+    expect(rows.nth(0).locator(".kind-badge")).to_have_text("Pytanie")
+    expect(rows.nth(0).locator(".receipt-summary")).to_contain_text(str(second.session_id)[:8])
+    expect(rows.nth(0).locator(".receipt-state")).to_have_text("offline")
+    expect(rows.nth(1).locator(".thread-key")).to_have_text("pr:owner/repo#7")
+    expect(rows.nth(1).locator(".receipt-summary")).to_have_count(0)
+    # A live read keeps the keyboard focus on the item that stays.
+    rows.nth(1).get_by_role("button", name="Pokaż wątek").focus()
+    db.execute("UPDATE agent_chat.instances SET ended_at = NULL, heartbeat_at = clock_timestamp() WHERE id = %s",
+               (second.instance_id,))
+    acknowledge(db, second, question["id"])
+    expect(ui.page.locator("#attention-count")).to_have_text("1")
+    expect(rows).to_have_count(1)
+    expect(rows.get_by_role("button", name="Pokaż wątek")).to_be_focused()
+    threads.resolve(db, operator, decision["thread_id"], True)
+    expect(ui.page.locator("#attention-count")).to_have_text("0")
+    expect(ui.page.locator("#attention-note")).to_have_text("Nic nie czeka na odpowiedź.")
+
+
+def test_an_item_opens_its_thread_where_the_operator_closes_it(ui, db, credentials, actors):
+    room, first, _second, _operator = actors
+    for body in ("blocker to answer", "blocker to resolve"):
+        publish(db, first, room, uuid4(), Publication(kind="blocked_on", body=body))
+        stored(db, credentials, "another thread")
+    ui.login()
+    rows = _attention(ui, "2")
+    rows.nth(0).get_by_role("button", name="Pokaż wątek").press("Enter")
+    expect(ui.page.locator("#tab-chat")).to_be_focused()
+    expect(ui.page.locator(".body")).to_have_text(["blocker to answer"])
+    ui.page.get_by_role("button", name="Odpowiedz", exact=True).click()
+    send(ui.page, "operator answer")
+    rows = _attention(ui, "1")
+    rows.get_by_role("button", name="Pokaż wątek").click()
+    expect(ui.page.locator(".body")).to_have_text(["blocker to resolve"])
+    ui.page.locator(".resolve-thread").click()
+    expect(_attention(ui, "0")).to_have_count(0)
+
+
+def test_a_viewer_reads_the_attention_view_on_a_narrow_window(ui, db, actors, make_viewer):
+    room, first, second, _operator = actors
+    publish(db, first, room, uuid4(), Publication(
+        kind="question", body="x" * 400, recipients=(second.session_id,)))
+    ui.page.set_viewport_size({"width": 390, "height": 844})
+    ui.login(make_viewer(room).token)
+    expect(_attention(ui, "1")).to_be_visible()
+    assert ui.page.evaluate("document.documentElement.scrollWidth") <= 390
+
+
+def test_the_attention_count_says_that_more_items_exist_and_the_view_loads_them(ui, db, actors):
+    room, first, _second, _operator = actors
+    with db.transaction():
+        for index in range(101):
+            publish(db, first, room, uuid4(), Publication(kind="blocked_on", body=f"blocker {index:03}"))
+    ui.login()
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+    rows = _attention(ui, "100+")
+    ui.page.locator("#more-attention").click()
+    expect(ui.page.locator("#attention-count")).to_have_text("101")
+    expect(ui.page.locator("#more-attention")).to_be_hidden()
+    expect(rows.locator(".attention-excerpt")).to_have_text([f"blocker {index:03}" for index in range(101)])
+    # A later live read keeps the page that the reader loaded.
+    publish(db, first, room, uuid4(), Publication(kind="blocked_on", body="blocker 101"))
+    expect(rows).to_have_count(102)
+
+
+def test_bursts_share_one_attention_read_and_other_events_cause_none(ui, db, credentials, actors, make_producer):
+    room, first, _second, _operator = actors
+    ui.login()
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+    held = hold_response(ui.page, "**/attention?*", fetch=False)
+    seed_state(db, credentials.room, make_producer(producer="synthetic"), "synthetic:node-a:n", {"n": 1})
+    expect(ui.page.locator("#state-groups")).to_contain_text("synthetic:node-a:n")
+    assert held == []
+    publish(db, first, room, uuid4(), Publication(kind="blocked_on", body="one"))
+    wait_held(ui.page, held)
+    received = ui.page.locator("#live-count")
+    before = received.text_content()
+    for body in ("two", "three", "four"):
+        publish(db, first, room, uuid4(), Publication(kind="blocked_on", body=body))
+    expect(received).not_to_have_text(before)
+    ui.page.wait_for_timeout(1200)  # longer than the delay before a live refresh
+    assert len(held) == 1
+    release(held[0])
+    deadline = time.monotonic() + 5
+    while len(held) < 2:
+        assert time.monotonic() < deadline, "the events of the burst were never read"
+        ui.page.wait_for_timeout(10)
+    release(held[1])
+    expect(ui.page.locator("#attention-count")).to_have_text("4")
+    ui.page.wait_for_timeout(1200)
+    assert len(held) == 2
+
+
+def test_a_late_attention_reply_of_another_room_is_dropped(ui, db, credentials, actors):
+    room, first, _second, _operator = actors
+    publish(db, first, room, uuid4(), Publication(kind="blocked_on", body="old-room-private-text"))
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="other", label="Other"))
+    publish(db, operator, other["id"], uuid4(), Publication(kind="blocked_on", body="new-room item"))
+    ui.login()
+    old_data = ui.context.request.get(ui.origin + f"/v1/rooms/{room}/attention").json()
+    assert len(old_data["items"]) == 1
+    # As in the history test above: a transport that cannot be cancelled proves the fence, not the cancellation.
+    ui.page.evaluate("""(prefix) => {
+        const original = window.fetch;
+        window.fetch = async (url, options) => {
+            if (!url.startsWith(prefix)) return original(url, options);
+            const response = await original(url, {...options, signal: undefined});
+            const json = response.json.bind(response);
+            response.json = async () => {
+                const data = await json(); window.oldResponseConsumed = true; return data;
+            };
+            return response;
+        };
+    }""", f"/v1/rooms/{room}/attention?")
+    held = hold_response(ui.page, f"**/v1/rooms/{room}/attention?*", fetch=False)
+    ui.page.locator("#room").dispatch_event("change")
+    wait_held(ui.page, held)
+    ui.page.locator("#room").select_option(str(other["id"]))
+    expect(ui.page.locator("#notice")).to_contain_text("Migawka historii")
+    held[0][0].fulfill(status=200, content_type="application/json", body=json.dumps(old_data))
+    wait_flag(ui.page, "oldResponseConsumed")
+    expect(_attention(ui, "1").locator(".attention-excerpt")).to_have_text(["new-room item"])
+
+
+def test_a_failed_attention_read_keeps_the_page_usable_and_recovers(ui, db, credentials, actors):
+    room, first, _second, _operator = actors
+    publish(db, first, room, uuid4(), Publication(kind="blocked_on", body="still open"))
+    ui.page.route("**/attention?*", lambda route: route.fulfill(status=500, json={}))
+    ui.login()
+    _attention(ui, "?")
+    expect(ui.page.locator("#attention-note")).to_have_text("Lista niedostępna. Odśwież widok.")
+    expect(ui.page.locator("#send")).to_be_enabled()
+    ui.page.unroute("**/attention?*")
+    ui.page.locator("#refresh").click()
+    expect(_attention(ui, "1")).to_have_count(1)
+    ui.page.route("**/attention?*", lambda route: route.fulfill(status=500, json={}))
+    ui.page.locator("#live-toggle").click()
+    stored(db, credentials, "an event")
+    expect(ui.page.locator("#attention-updated")).to_contain_text("Dane są nieaktualne")
+    expect(ui.page.locator("#attention-list > li")).to_have_count(1)
+
+
+def test_live_events_read_an_item_that_came_before_they_started(ui, db, credentials, actors):
+    room, first, _second, _operator = actors
+    ui.login()
+    expect(ui.page.locator("#attention-count")).to_have_text("0")
+    blocker = publish(db, first, room, uuid4(), Publication(kind="blocked_on", body="blocker"))
+    # The read of a thread moves the history position past the blocker.
+    ui.page.locator("#thread").fill(str(blocker["thread_id"]))
+    ui.page.locator("#apply-thread").click()
+    expect(ui.page.locator(".body")).to_have_text(["blocker"])
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#attention-count")).to_have_text("1")
+
+
+def test_more_items_after_a_failed_read_start_from_the_first_page(ui, db, actors):
+    room, first, _second, operator = actors
+    with db.transaction():
+        posted = [publish(db, first, room, uuid4(), Publication(kind="blocked_on", body=f"blocker {index:03}"))
+                  for index in range(102)]
+    ui.login()
+    rows = _attention(ui, "100+")
+    threads.resolve(db, operator, posted[0]["thread_id"], True)
+    ui.page.route("**/attention?*", lambda route: route.fulfill(status=500, json={}))
+    ui.page.locator("#more-attention").click()
+    expect(ui.page.locator("#attention-count")).to_have_text("?")
+    expect(ui.page.locator("#attention-updated")).to_contain_text("Dane są nieaktualne")
+    expect(rows).to_have_count(100)
+    ui.page.unroute("**/attention?*")
+    ui.page.locator("#more-attention").click()
+    expect(ui.page.locator("#attention-count")).to_have_text("101")
+    expect(rows.first.locator(".attention-excerpt")).to_have_text("blocker 001")
+    expect(ui.page.locator("#attention-updated")).not_to_contain_text("Dane są nieaktualne")
