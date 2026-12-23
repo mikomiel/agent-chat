@@ -690,9 +690,11 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // A session resumed in a new Claude Code process reattaches here before any cleanup,
   // and its start and turn requests name that process (`handle` says when each moves the watch). Following the dead one would
   // end the live session's instance after the quiet window. A hint that is not a
-  // running process id never displaces the owner already followed.
+  // running process id never displaces the owner already followed. A waiter belongs to the process that registered it, and
+  // that process can have another setup, so it ends when the watch moves.
   function adoptOwner(pid) {
     if (!Number.isInteger(pid) || pid <= 1 || !alive(pid)) return
+    if (pid !== owner) cancelWaiter({ cancelled: true })
     owner = pid
     ownerStart = startTime(pid)
   }

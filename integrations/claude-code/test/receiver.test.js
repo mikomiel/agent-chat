@@ -2055,6 +2055,34 @@ test("a stop and a wait of a replaced process with another setup change nothing,
   assert.equal(r.exitCode, undefined)
 })
 
+test("a waiter of a process with another setup ends when the first process takes the session back", async () => {
+  let grant
+  const messages = ["msg-1"]
+  const r = await rig({ handlers: {
+    pending: () => ({ messages }),
+    claim: fields => new Promise(resolve => {
+      grant = () => resolve({ dispatch: true, attempt_id: "attempt-1", reservation_ms: 30_000, messages: fields.messages.map(id => row(id)) })
+    }),
+  } })
+  await r.begin()
+  const first = { owner_pid: 4242, setup_hash: setupHash(baseConfig, null) }
+  const second = { owner_pid: 5151, setup_hash: setupHash({ ...baseConfig, noticeBodies: true }, null) }
+  const delivery = r.op(turn(first))
+  await settle()
+  await r.op({ op: "start", wait_ms: 0, ...second }) // a delivery runs, so the receiver stays
+  messages.length = 0
+  grant()
+  await delivery
+  await r.op({ op: "stop", permission_mode: "default", ...second })
+  const wake = hookDouble({ events: r.events })
+  void r.receiver.handle({ op: "wait", ...second }, wake)
+  await r.op({ op: "start", wait_ms: 0, ...first })
+  assert.deepEqual(wake.sent, [{ cancelled: true }])
+  messages.push("msg-2")
+  await r.clock.advance(4_000)
+  assert.equal(wake.sent.length, 1, "it gets no message of the first setup")
+})
+
 test("a stop and a wait of the watched process with a changed config go on with the setup of its turn", async () => {
   const r = await rig({ handlers: { pending: () => ({ messages: ["msg-1"] }) } })
   await r.begin()
