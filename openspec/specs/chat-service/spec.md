@@ -684,6 +684,10 @@ The service MUST answer `/healthz` without database access and without waiting f
 - **WHEN** the recorded migration versions are not exactly 1 through the number of shipped migrations
 - **THEN** `/readyz` refuses with `SCHEMA_MISMATCH`
 
+#### Scenario: Database is not UTF-8
+- **WHEN** the encoding of a migrated database is not `UTF8`
+- **THEN** `/readyz` refuses with `DATABASE_ENCODING`
+
 #### Scenario: Application tables missing
 - **WHEN** the database is reachable but the `event_clock` or `schema_migrations` table does not exist, for example because no migration was ever applied
 - **THEN** `/readyz` answers 503 `DATABASE_UNAVAILABLE` and `/healthz` still answers `ok`
@@ -706,6 +710,10 @@ The service MUST apply migrations only through an explicit migrate operation, in
 #### Scenario: Recorded digest differs
 - **WHEN** an operator runs migrate and a recorded digest differs from the shipped migration of its version and is not a listed legacy digest
 - **THEN** the service refuses with `SCHEMA_MISMATCH` and applies nothing
+
+#### Scenario: Database is not UTF-8
+- **WHEN** an operator runs migrate, with or without check mode, and the encoding of the database is not `UTF8`
+- **THEN** the operation refuses with `DATABASE_ENCODING`, names the encoding and applies nothing
 
 #### Scenario: Legacy digest accepted
 - **WHEN** an operator runs migrate and a recorded digest is one of the reviewed legacy digests for its version
