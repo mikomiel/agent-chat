@@ -33,7 +33,7 @@ from agent_chat import rooms
 from agent_chat.cli import REPLY_KEY_NAMESPACE
 from agent_chat.client import Client as ChatClient
 from agent_chat.mcp.app import create_app
-from agent_chat.mcp.auth import AgentChatTokenVerifier, UpstreamUnavailable, _upstream_unavailable
+from agent_chat.mcp.auth import AgentChatTokenVerifier, SingleHeaders, UpstreamUnavailable, _upstream_unavailable
 from agent_chat.mcp.config import Config
 from agent_chat.mcp.tools import ROSTER_FIELDS
 from agent_chat.models import ROLE_FILTER_STAMPS, ChatError
@@ -902,11 +902,12 @@ def test_write_tools_declare_title_lane_work_and_mute(process_api, credentials, 
         assert "error" not in call(origin, token, "unmute")
 
 
-def test_the_verifier_keeps_fastmcp_default_middleware_and_only_adds_on_error():
-    # get_middleware copies FastMCP's default pair to add `on_error`. A FastMCP upgrade that changes the
-    # default set must fail here rather than silently drop a middleware.
+def test_the_verifier_keeps_fastmcp_default_middleware_behind_its_header_check():
+    # get_middleware copies FastMCP's default pair to add `on_error`, and puts one check before it. A FastMCP
+    # upgrade that changes the default set must fail here rather than silently drop a middleware.
     verifier = AgentChatTokenVerifier.__new__(AgentChatTokenVerifier)
-    ours = verifier.get_middleware()
+    first, *ours = verifier.get_middleware()
+    assert first.cls is SingleHeaders
     default = fastmcp_auth.TokenVerifier.get_middleware(verifier)
     assert [m.cls for m in ours] == [m.cls for m in default]
     assert ours[0].kwargs["on_error"] is _upstream_unavailable
