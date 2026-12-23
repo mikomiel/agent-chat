@@ -5,8 +5,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
 import { createReceiver } from "../lib/receiver.js"
+import { loadConfig } from "../lib/config.js"
 import { runHook } from "../lib/hook.js"
-import { connect, paths, serve } from "../lib/ipc.js"
+import { connect, paths, serve, setupHash } from "../lib/ipc.js"
 import { CHAT_PREFIX } from "../lib/channel.js"
 
 // Issue #133: what an idle-wake waiter does while the receiver rejoins. These cases pin behaviour that was only
@@ -433,6 +434,7 @@ test("a waiter whose connection closes mid-hold exits 0 at once, with no output 
     write: async (stream, text) => { written.push([stream, text]); return true },
     ppid: () => 100, orphanMs: 60_000, holdMs: 30_000, sleep: () => new Promise(() => {}), since: () => 0,
   }
+  const frame = { op: "wait", hold_ms: 30_000, started_at: 0, owner_pid: 100, setup_hash: setupHash(loadConfig(io.env), null) }
   const began = Date.now()
   let code
   try { code = await runHook("wait", io) } finally {
@@ -442,8 +444,8 @@ test("a waiter whose connection closes mid-hold exits 0 at once, with no output 
   const elapsed = Date.now() - began
   assert.equal(code, 0)
   assert.deepEqual(written, [], "no output")
-  assert.deepEqual(received, [{ op: "wait", hold_ms: 30_000, started_at: 0 }], "the waiter registered with the receiver, naming its hold")
-  assert.deepEqual(sent, [{ op: "wait", hold_ms: 30_000, started_at: 0 }], "and sent nothing after it: no done frame")
+  assert.deepEqual(received, [frame], "the waiter registered with the receiver, naming its hold")
+  assert.deepEqual(sent, [frame], "and sent nothing after it: no done frame")
   assert.ok(elapsed >= 90, `it was held until the connection closed (${elapsed} ms)`)
   assert.ok(elapsed < 5000, `the close, not the 30-second hold, ended the wait (${elapsed} ms)`)
 })

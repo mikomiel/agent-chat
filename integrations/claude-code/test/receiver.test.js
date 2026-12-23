@@ -2033,6 +2033,40 @@ test("a turn of a replaced process with another setup gets no message, no bindin
   assert.equal(r.worker.ops("pending").length, asked + 1, "the watched process is served as before")
 })
 
+test("a stop and a wait of a replaced process with another setup change nothing, and the waiter of the watched one gets the message", async () => {
+  const messages = []
+  const r = await rig({ handlers: { pending: () => ({ messages }) } })
+  const own = { owner_pid: 5151, setup_hash: setupHash(baseConfig, null) }
+  const old = { owner_pid: 4242, setup_hash: setupHash({ ...baseConfig, noticeBodies: true }, null) } // it still runs
+  await r.op({ op: "start", wait_ms: 0, ...own }) // a resume in a new process
+  await r.op(turn(own))
+  const states = () => r.worker.ops("state").length
+  const reported = states()
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", ...old })).sent, [{ context: null }])
+  assert.equal(states(), reported, "the session stays busy")
+  await r.op({ op: "stop", permission_mode: "default", ...own })
+  const wake = hookDouble({ events: r.events })
+  void r.receiver.handle({ op: "wait", ...own }, wake)
+  assert.deepEqual((await r.op({ op: "wait", ...old })).sent, [{ context: null }])
+  assert.deepEqual(wake.sent, [], "the waiter of the watched process stays")
+  messages.push("msg-1")
+  await r.clock.advance(2_000)
+  assert.match(wake.sent[0].context, /msg-1/)
+  assert.equal(r.exitCode, undefined)
+})
+
+test("a stop and a wait of the watched process with a changed config go on with the setup of its turn", async () => {
+  const r = await rig({ handlers: { pending: () => ({ messages: ["msg-1"] }) } })
+  await r.begin()
+  const changed = { owner_pid: 4242, setup_hash: setupHash({ ...baseConfig, noticeBodies: true }, null) }
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", ...changed })).sent, [{ ok: true }])
+  const wake = hookDouble({ events: r.events })
+  void r.receiver.handle({ op: "wait", ...changed }, wake)
+  await r.clock.advance(2_000)
+  assert.match(wake.sent[0].context, /msg-1/)
+  assert.equal(r.exitCode, undefined)
+})
+
 for (const op of ["start", "turn"]) {
   test(`a ${op} with another setup during a poll gets nothing of the old one, and the poll claims nothing`, async () => {
     const gate = { release: null }

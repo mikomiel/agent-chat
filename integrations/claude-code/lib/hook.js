@@ -103,7 +103,7 @@ async function quiet(link, request, waitMs) {
 // the hold running out and a vanished parent process, exits 0 without output.
 // The hold is the configured `idleWakeHoldSeconds`, clamped to the limits; `io.holdMs` is the
 // test seam and wins when set.
-async function waitForWake(link, io, config) {
+async function waitForWake(link, io, config, setup) {
   const origin = io.ppid()
   // The receiver cannot see this hook's timer, so the wait frame names the hold it is about to take.
   const hold = io.holdMs ?? effectiveHoldMs(config.idleWakeHoldSeconds)
@@ -114,7 +114,7 @@ async function waitForWake(link, io, config) {
   const started = mono()
   let watch
   try {
-    if (!(await link.send({ op: "wait", hold_ms: hold, started_at: startedAt }))) return 0
+    if (!(await link.send({ op: "wait", hold_ms: hold, started_at: startedAt, owner_pid: origin, ...setup }))) return 0
     const orphan = new Promise(resolve => {
       watch = setInterval(() => { if (io.ppid() !== origin) resolve(null) }, io.orphanMs ?? ORPHAN_MS)
     })
@@ -144,7 +144,7 @@ async function dispatch(name, { payload, config, where, io }) {
       start: () => { startedReceiver = true; io.startReceiver(config, payload.session_id, key.hash) }, connectImpl: io.connect, startMs,
     })
     : io.connect(where.socket))
-  // A start, a turn and an end name this hook's parent. hooks/hooks.json uses the exec form (`args`), which runs node with no
+  // Every hook names its parent. hooks/hooks.json uses the exec form (`args`), which runs node with no
   // shell, so that is Claude Code. A session resumed in a new process reattaches to the old receiver, which must then watch
   // the new one and ignore a late end from the old one (`handle` in lib/receiver.js).
   // Only the prompt that started the receiver waits for its join (`wait_ms`), so that this turn already has the new binding.
@@ -162,8 +162,8 @@ async function dispatch(name, { payload, config, where, io }) {
       return again(async () => converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: io.ppid(), ...setup }, 8_000, io, key.notice))
     case "prompt": return again(() => turn("UserPromptSubmit", 2_500))
     case "tool": return again(repeat => turn("PostToolUse", repeat ? 2_500 : 0))
-    case "stop": return quiet(await open(0), { op: "stop", permission_mode: mode }, 3_500)
-    case "wait": return waitForWake(await open(0), io, config)
+    case "stop": return quiet(await open(0), { op: "stop", permission_mode: mode, owner_pid: io.ppid(), ...setup }, 3_500)
+    case "wait": return waitForWake(await open(0), io, config, setup)
     default: return quiet(await open(0), { op: "end", owner_pid: io.ppid() }, 800)
   }
 }

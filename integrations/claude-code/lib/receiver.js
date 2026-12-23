@@ -714,7 +714,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     request.op === "end" && Number.isInteger(request.owner_pid) && request.owner_pid !== owner && ownerRunning()
   )
 
-  // Whether a start or a turn hook runs with another config or connection key than this receiver. The receiver keeps both for
+  // Whether a hook runs with another config or connection key than this receiver. The receiver keeps both for
   // life: the server takes no other key digest for the same boot id, and an old key must not stay mapped to a session that
   // another process now runs. So it ends its instance, as at a session end, and answers once the worker has closed: the hook
   // then starts the next receiver. An older hook sends no digest, and nothing is compared. A turn of a process that is
@@ -745,6 +745,13 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     // A start moves the owner watch: a session resumed in a new process names it. Any other hook only recovers a receiver whose
     // owner is gone (a start that was missed), so a replaced process that still runs never takes it back. An end never does.
     const moves = first.op === "start" || (first.op !== "end" && !ownerRunning())
+    // A stop and a wait replace no receiver: they go on with the setup that the turn ended with. From another process with
+    // another setup they change nothing, or that process would get the messages of this one and cancel its waiter.
+    if (first.op === "stop" || first.op === "wait") {
+      if (setupDiffers(first) && first.owner_pid !== owner) return link.send({ context: null })
+      if (moves) adoptOwner(first.owner_pid)
+      return first.op === "stop" ? onStop(first, link) : onWait(first, link)
+    }
     const watched = moves || first.owner_pid === owner
     const differs = setupDiffers(first)
     if (differs && !watched) return link.send({ context: null })
@@ -755,8 +762,6 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     switch (first.op) {
       case "start": return onStart(first, link)
       case "turn": return onTurn(first, link).finally(receiptsPass)
-      case "stop": return onStop(first, link)
-      case "wait": return onWait(first, link)
       case "end": return onEnd(first, link)
       default: return link.send({ error: "bad_op" })
     }
