@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -1051,9 +1052,9 @@ def _scripted_claim(
     return clock, claims, settled
 
 
-def _deliver_claim(**fields: Any) -> dict[str, Any]:
+def _deliver_claim(abandoned: Callable[[], bool] = lambda: False, **fields: Any) -> dict[str, Any]:
     frame = {"id": 1, "op": "claim", "key": str(CLAIM_KEY), "messages": [str(CLAIM_MESSAGE)], **fields}
-    return instance_worker._delivery(SimpleNamespace(), frame)
+    return instance_worker._delivery(SimpleNamespace(), frame, abandoned=abandoned)
 
 
 @pytest.mark.parametrize("code", SETTLE_NO_ANSWER)
@@ -1061,10 +1062,10 @@ def test_a_claim_with_no_answer_is_sent_again_once_and_its_grant_is_an_ordinary_
     monkeypatch: pytest.MonkeyPatch, code: str,
 ) -> None:
     clock, claims, settled = _scripted_claim(monkeypatch, [(3.0, _no_answer(code)), (0.1, GRANT)])
-    assert _deliver_claim(budget_ms=6000, bodies=True) == GRANT
+    assert _deliver_claim(budget_ms=8000, bodies=True) == GRANT
     assert [claim.sent for claim in claims] == [(CLAIM_KEY, (CLAIM_MESSAGE,), True)] * 2
     # The repeat ends where the time kept back for a settlement begins.
-    assert claims[1].deadline == clock.start + 6.0 - instance_worker.CLAIM_SETTLE_SECONDS
+    assert claims[1].deadline == clock.start + 8.0 - instance_worker.CLAIM_SETTLE_SECONDS
     assert settled == []
 
 
@@ -1099,7 +1100,7 @@ def test_a_claim_that_committed_before_its_answer_was_lost_is_deferred_and_offer
     assert instance_client.pending(instance) == offered
 
 
-@pytest.mark.parametrize(("budget", "cost"), [(0, 0.0), (1500, 0.0), (4500, 3.0)])
+@pytest.mark.parametrize(("budget", "cost"), [(0, 0.0), (3900, 0.0), (6900, 3.0)])
 def test_a_claim_is_not_sent_again_without_time_for_the_repeat_and_a_settlement(
     monkeypatch: pytest.MonkeyPatch, budget: int, cost: float,
 ) -> None:
@@ -1136,11 +1137,11 @@ def test_the_settlement_of_a_repeated_claim_ends_with_the_budget(monkeypatch: py
         monkeypatch, [(3.0, _no_answer("REQUEST_UNCERTAIN")), (0.1, COMMITTED)], [_no_answer("REQUEST_UNCERTAIN")],
     )
     with pytest.raises(ChatError, match="^REQUEST_UNCERTAIN$"):
-        _deliver_claim(budget_ms=6000)
+        _deliver_claim(budget_ms=8000)
     assert {(call.attempt, call.result, call.deadline) for call in settled} == {
-        (CLAIM_ATTEMPT, DEFERRED, clock.start + 6.0)
+        (CLAIM_ATTEMPT, DEFERRED, clock.start + 8.0)
     }
-    assert clock.now <= clock.start + 6.0
+    assert clock.now <= clock.start + 8.0
 
 
 @pytest.mark.parametrize(
@@ -1153,6 +1154,29 @@ def test_a_definite_refusal_after_a_claim_with_no_answer_is_the_answer(
 ) -> None:
     _scripted_claim(monkeypatch, [(0.0, _no_answer("REQUEST_UNCERTAIN")), (0.0, repeat)], settles)
     assert _deliver_claim(budget_ms=6000) == {"refused": "DELIVERY_CLOSED"}
+
+
+def test_a_claim_is_not_sent_again_for_a_parent_that_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clock, claims, _settled = _scripted_claim(monkeypatch, [(0.0, _no_answer("REQUEST_UNCERTAIN"))])
+    with pytest.raises(ChatError, match="^REQUEST_UNCERTAIN$"):
+        _deliver_claim(abandoned=lambda: True, budget_ms=20_000)
+    assert len(claims) == 1
+
+
+def test_the_grant_of_a_repeat_is_deferred_when_the_parent_left_meanwhile(monkeypatch: pytest.MonkeyPatch) -> None:
+    script = [(0.0, _no_answer("REQUEST_UNCERTAIN")), (0.1, GRANT)]
+    _clock, claims, settled = _scripted_claim(monkeypatch, script, [{}])
+    assert _deliver_claim(abandoned=lambda: len(claims) == 2, budget_ms=20_000) == {"refused": "DELIVERY_BACKOFF"}
+    assert [(call.attempt, call.result) for call in settled] == [(CLAIM_ATTEMPT, DEFERRED)]
+
+
+def test_a_parent_has_left_once_its_end_of_the_pipe_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    read, write = os.pipe()
+    with open(read, "rb") as ours:
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=ours))
+        assert not instance_worker._parent_left()
+        os.close(write)
+        assert instance_worker._parent_left()
 
 
 def test_sigterm_during_a_claim_with_a_budget_still_ends_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:

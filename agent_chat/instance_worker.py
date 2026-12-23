@@ -28,6 +28,7 @@ Without the field a claim is sent once, and one that gets no answer ends the wor
 
 import json
 import re
+import select
 import signal
 import sys
 from collections.abc import Callable
@@ -70,8 +71,9 @@ SETTLE_PAUSE_SECONDS = 0.5
 # The tries end this long before the alarm that is armed, so the worker answers its parent before the alarm fires.
 SETTLE_MARGIN_SECONDS = 1.0
 # A claim is sent again only while its budget still holds both: this long for the repeat, and this long kept back for
-# the settlement that may follow it. A healthy server answers either in milliseconds.
-CLAIM_RETRY_SECONDS = 1.0
+# the settlement that may follow it. The repeat gets the client's full 3 s step, because the server admits a claim for
+# up to 2.25 s (`storage.REQUEST_MARGIN_SECONDS`): a shorter one could be admitted after this worker gave it up.
+CLAIM_RETRY_SECONDS = 3.0
 CLAIM_SETTLE_SECONDS = 1.0
 
 
@@ -117,6 +119,12 @@ def _read(expected: int) -> dict[str, Any] | None:
     if not isinstance(request, dict) or type(request.get("id")) is not int or request["id"] != expected:
         raise ChatError("INVALID_REQUEST")
     return request
+
+
+def _parent_left() -> bool:
+    """The parent closed its pipe while this worker works on a request. It sends nothing before the answer, so a pipe
+    that can be read now is at its end."""
+    return bool(select.select([sys.stdin.buffer], [], [], 0)[0])
 
 
 def _write(frame: dict[str, Any], credentials: tuple[str, ...]) -> None:
@@ -270,7 +278,10 @@ def _settle(
 
 
 def _claim(
-    instance: instance_client.JoinedInstance, request: dict[str, Any], stopping: Callable[[], bool]
+    instance: instance_client.JoinedInstance,
+    request: dict[str, Any],
+    stopping: Callable[[], bool],
+    abandoned: Callable[[], bool],
 ) -> dict[str, Any]:
     """Claim, and inside the parent's budget send a claim that got no answer (`_no_answer`) once more.
 
@@ -286,6 +297,9 @@ def _claim(
     reservation is over) gives the parent that refusal. The answer of the first try is returned as it is, also a late
     one: the parent checks its own time and settles a grant that it cannot use.
 
+    A parent that shuts down closes its pipe and sends SIGTERM only later, so `abandoned` (`_parent_left`) is asked
+    too: no repeat starts for a parent that left, and a grant that a repeat brings after it left is settled `deferred`.
+
     A repeat with no answer by its deadline ends the worker with `REQUEST_UNCERTAIN`, and a settlement as in `_settle`.
     """
     budget = _budget(request)
@@ -297,7 +311,8 @@ def _claim(
     try:
         return instance_client.claim(instance, key, wanted, bodies)
     except ChatError as error:
-        if stopping() or not _no_answer(error) or retry_by - monotonic() < CLAIM_RETRY_SECONDS:
+        too_late = retry_by - monotonic() < CLAIM_RETRY_SECONDS
+        if stopping() or not _no_answer(error) or too_late or abandoned():
             raise
     try:
         grant = instance_client.claim(instance, key, wanted, bodies, deadline=retry_by)
@@ -306,14 +321,17 @@ def _claim(
             # The first try may have committed, whatever the repeat met.
             raise ChatError("REQUEST_UNCERTAIN") from None
         raise
-    if grant["dispatch"]:
+    if grant["dispatch"] and not abandoned():
         return grant
     _settle(instance, UUID(grant["attempt_id"]), DeliveryResult(outcome="deferred", reason="unknown"), stopping, end)
     raise ChatError("DELIVERY_BACKOFF")
 
 
 def _delivery(
-    instance: instance_client.JoinedInstance, request: dict[str, Any], stopping: Callable[[], bool] = lambda: False
+    instance: instance_client.JoinedInstance,
+    request: dict[str, Any],
+    stopping: Callable[[], bool] = lambda: False,
+    abandoned: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
     operation = request.get("op")
     try:
@@ -327,7 +345,7 @@ def _delivery(
             "bodies",
             "budget_ms",
         }:
-            return _claim(instance, request, stopping)
+            return _claim(instance, request, stopping, abandoned)
         if operation == "settle" and set(request) == {"id", "op", "attempt", "result"}:
             return _settle(
                 instance, UUID(request["attempt"]), DeliveryResult.model_validate(request["result"]), stopping
@@ -524,7 +542,7 @@ def main() -> int:
                 result = _end(instance, directory)
                 ended = True
             else:
-                result = _delivery(instance, request, lambda: terminated)
+                result = _delivery(instance, request, lambda: terminated, _parent_left)
             _write({"id": sequence, "result": result}, credentials)
             if ended:
                 break
