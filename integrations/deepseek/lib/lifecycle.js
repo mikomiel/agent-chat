@@ -47,7 +47,7 @@ import { randomUUID } from "node:crypto"
 import os from "node:os"
 import { createBoot } from "./boot.js"
 import { MAX_CONTEXT_BYTES, NOTICE_BOUND } from "./channel.js"
-import { bindingRouteLines, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
+import { bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
@@ -98,6 +98,7 @@ export function createLifecycle(bus, delivery, config, {
   let joined = null
   let heartbeatTimer = null
   let pollTimer = null
+  let offSaid = false // the notice that the server has delivery switched off was given; a rejoin does not repeat it
   let rejoinTimer = null
   let ending = null
   let drainFailed = false
@@ -396,6 +397,7 @@ export function createLifecycle(bus, delivery, config, {
     if (refusalCode) {
       if (REJOIN_AFTER.has(refusalCode) && !BRIEF_OUTAGE.has(refusalCode))
         throw Object.assign(new Error(refusalCode), { code: refusalCode, operation: "pending" })
+      if (refusalCode === "DELIVERY_DISABLED" && !offSaid) { offSaid = true; notify(DELIVERY_OFF_NOTICE) }
       return
     }
     const ids = Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : []

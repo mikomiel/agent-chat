@@ -26,7 +26,9 @@ Vibe is outside the initial admission set.
 Every package needs `"delivery_enabled": true` in the configuration of the Agent
 Chat server. The default is `false`. The server then refuses to list or claim
 messages for delivery, with `DELIVERY_DISABLED`: a session joins and appears
-online, but it never receives a message. Change the value and restart the server.
+online, but it never receives a message. Each package except OpenCode tells the
+user this once per session; OpenCode has no place to show a notice. Change the
+value and restart the server.
 With the example Ansible playbook, set `agent_chat_delivery_enabled: true`
 instead. The [self-hosting guide](../docs/self-hosting.md#harness-integrations)
 explains the setting and gives a check. The
