@@ -5,6 +5,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
 import { HOLD_MS, LIMITS_MS, MAX_HOLD_MS, MIN_HOLD_MS, effectiveHoldMs, runHook } from "../lib/hook.js"
+import { loadConfig } from "../lib/config.js"
+import { setupHash } from "../lib/ipc.js"
 import { MAX_OUTPUT_BYTES } from "../lib/channel.js"
 
 const absent = () => Object.assign(new Error("absent"), { code: "ENOENT" })
@@ -37,7 +39,8 @@ async function run(name, payload, {
   hang = false, holdMs = 50, orphanMs = 10, ppid = () => 100, sleep = never, sendElapsedMs = 0, startElapsedMs = 0, pauseMs = 0,
 } = {}) {
   const w = world(config)
-  const out = { stdout: [], stderr: [], started: [], calls: [], sent: [], log: [], connects: 0, holds: [], waits: [] }
+  const setup_hash = setupHash(loadConfig(w.env) ?? {}, null)
+  const out = { setup_hash, stdout: [], stderr: [], started: [], calls: [], sent: [], log: [], connects: 0, holds: [], waits: [] }
   const pending = [...frames]
   // A monotonic clock that moves only when a send or a receiver start takes time, so a test can delay either.
   let clock = 0
@@ -107,7 +110,7 @@ test("session start prints the binding as additionalContext and acknowledges onl
     hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "Agent Chat is available to this session." },
   })
   assert.equal(result.stdout.length, 1, "one JSON object, written once")
-  assert.deepEqual(result.calls, [{ op: "start", wait_ms: 5000, owner_pid: 100 }])
+  assert.deepEqual(result.calls, [{ op: "start", wait_ms: 5000, owner_pid: 100, setup_hash: result.setup_hash }])
   assert.deepEqual(result.sent, [{ op: "done", outcome: "written" }])
   assert.deepEqual(result.log, ["call:start", "write:stdout:start", "write:stdout:end", "send:done", "close"])
 })
@@ -121,7 +124,7 @@ test("a prompt and a tool event deliver through their own hookEventName", async 
     assert.deepEqual(json(result.stdout), {
       hookSpecificOutput: { hookEventName: event, additionalContext: "Agent Chat message(s) delivered by the native adapter.\n{}" },
     })
-    assert.deepEqual(result.calls, [{ op: "turn", permission_mode: "acceptEdits", patience_ms: 6000, owner_pid: 100 }])
+    assert.deepEqual(result.calls, [{ op: "turn", permission_mode: "acceptEdits", patience_ms: 6000, owner_pid: 100, setup_hash: result.setup_hash }])
     assert.deepEqual(result.sent, [{ op: "done", outcome: "written" }])
   }
 })
@@ -231,7 +234,7 @@ test("a config directory that is not private keeps every hook silent", async () 
 test("a stop event reports the mode and prints nothing, whatever the receiver answers", async () => {
   const result = await run("stop", base, { reply: { context: "should never be printed", ack: true, message: "nor this" } })
   assert.equal(result.code, 0)
-  assert.deepEqual(result.calls, [{ op: "stop", permission_mode: "default" }])
+  assert.deepEqual(result.calls, [{ op: "stop", permission_mode: "default", owner_pid: 100, setup_hash: result.setup_hash }])
   assert.deepEqual(result.stdout.concat(result.stderr), [])
   assert.deepEqual(result.sent, [])
 })
@@ -257,7 +260,7 @@ test("a prompt that starts the receiver asks it to wait for the join, inside the
   for (const [startElapsedMs, patience, wait] of [[0, 6000, 7500], [1000, 6000, 7500], [2500, 4500, 6000]]) {
     const result = await run("prompt", base, { up: false, startElapsedMs })
     assert.deepEqual(result.calls, [
-      { op: "turn", permission_mode: "default", patience_ms: patience, owner_pid: 100, wait_ms: patience },
+      { op: "turn", permission_mode: "default", patience_ms: patience, owner_pid: 100, wait_ms: patience, setup_hash: result.setup_hash },
     ], `a start of ${startElapsedMs} ms`)
     assert.deepEqual(result.waits, [wait])
     assert.ok(startElapsedMs + wait < LIMITS_MS.prompt)
@@ -305,13 +308,13 @@ test("the waiter acknowledges the write only after stderr is flushed, then exits
   assert.deepEqual(result.stderr, ["Agent Chat notice."])
   assert.deepEqual(result.stdout, [])
   assert.deepEqual(result.log, ["send:wait", "write:stderr:start", "write:stderr:end", "send:done", "close"])
-  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 50, started_at: 0 }, { op: "done", outcome: "written" }])
+  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 50, started_at: 0, owner_pid: 100, setup_hash: result.setup_hash }, { op: "done", outcome: "written" }])
 })
 
 test("a waiter whose stderr write failed exits 0 and reports failed", async () => {
   const result = await run("wait", base, { frames: [{ context: "notice", ack: true }], writeOk: false })
   assert.equal(result.code, 0)
-  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 50, started_at: 0 }, { op: "done", outcome: "failed" }])
+  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 50, started_at: 0, owner_pid: 100, setup_hash: result.setup_hash }, { op: "done", outcome: "failed" }])
 })
 
 test("a waiter never writes an oversized notice", async () => {
@@ -319,7 +322,7 @@ test("a waiter never writes an oversized notice", async () => {
     const result = await run("wait", base, { frames: [{ context, ack: true }] })
     assert.equal(result.code, 0)
     assert.deepEqual(result.stderr, [])
-    assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 50, started_at: 0 }, { op: "done", outcome: "refused" }])
+    assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 50, started_at: 0, owner_pid: 100, setup_hash: result.setup_hash }, { op: "done", outcome: "refused" }])
   }
   const exact = await run("wait", base, { frames: [{ context: "y".repeat(MAX_OUTPUT_BYTES), ack: true }] })
   assert.equal(exact.code, 2)
@@ -331,7 +334,7 @@ test("a waiter that is cancelled, disabled, closed or out of hold leaves quietly
     const result = await run("wait", base, { frames, holdMs: 30 })
     assert.equal(result.code, 0, JSON.stringify(frames))
     assert.deepEqual(result.stderr.concat(result.stdout), [])
-    assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 30, started_at: 0 }], "no acknowledgement for a notice it never wrote")
+    assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 30, started_at: 0, owner_pid: 100, setup_hash: result.setup_hash }], "no acknowledgement for a notice it never wrote")
   }
 })
 
@@ -341,7 +344,7 @@ test("a waiter whose parent process vanished leaves without waiting out the hold
   const result = await run("wait", base, { ppid: () => (reads++ === 0 ? 100 : 1), orphanMs: 10, holdMs: 3000 })
   assert.equal(result.code, 0)
   assert.deepEqual(result.stderr, [])
-  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 3000, started_at: 0 }])
+  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 3000, started_at: 0, owner_pid: 100, setup_hash: result.setup_hash }])
   assert.ok(Date.now() - started < 1500, "the orphan check, not the hold, ended the wait")
 })
 
@@ -379,7 +382,7 @@ test("the waiter holds for the configured seconds, raises a shorter hold, clamps
       config: seconds === undefined ? {} : { idleWakeHoldSeconds: seconds }, holdMs: null, frames: [{ cancelled: true }],
     })
     assert.equal(result.code, 0, String(seconds))
-    assert.deepEqual(result.sent, [{ op: "wait", hold_ms: expected, started_at: 0 }], `${seconds}: the waiter registered and named its hold`)
+    assert.deepEqual(result.sent, [{ op: "wait", hold_ms: expected, started_at: 0, owner_pid: 100, setup_hash: result.setup_hash }], `${seconds}: the waiter registered and named its hold`)
     assert.deepEqual(result.holds, [expected], String(seconds))
   }
 })
@@ -390,7 +393,7 @@ test("the wait frame carries hold_ms equal to the effective hold the waiter asks
   for (const [config, holdMs] of [[{}, null], [{ idleWakeHoldSeconds: 120 }, null], [{ idleWakeHoldSeconds: 1 }, null], [{}, 50]]) {
     const result = await run("wait", base, { config, holdMs, frames: [{ cancelled: true }] })
     assert.equal(result.holds.length, 1)
-    assert.deepEqual(result.sent, [{ op: "wait", hold_ms: result.holds[0], started_at: 0 }], JSON.stringify([config, holdMs]))
+    assert.deepEqual(result.sent, [{ op: "wait", hold_ms: result.holds[0], started_at: 0, owner_pid: 100, setup_hash: result.setup_hash }], JSON.stringify([config, holdMs]))
   }
 })
 
@@ -399,7 +402,7 @@ test("the wait frame carries hold_ms equal to the effective hold the waiter asks
 // never outlasts the receiver's view of its hold by more than the receiver's safety margin.
 test("the hold starts before the wait frame is sent: a send that completes late shortens the wait by that time", async () => {
   const result = await run("wait", base, { holdMs: 3_540_000, sendElapsedMs: 30_000, frames: [{ cancelled: true }] })
-  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 3_540_000, started_at: 0 }])
+  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 3_540_000, started_at: 0, owner_pid: 100, setup_hash: result.setup_hash }])
   assert.deepEqual(result.holds, [3_510_000])
 })
 
@@ -450,7 +453,7 @@ test("when the hold runs out the waiter leaves quietly and sends no receipt, and
   const result = await run("wait", base, { config: { idleWakeHoldSeconds: 1 }, holdMs: 50 })
   assert.equal(result.code, 0)
   assert.deepEqual(result.stdout.concat(result.stderr), [])
-  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 50, started_at: 0 }], "it registered, naming its hold, waited and acknowledged nothing: no done frame")
+  assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 50, started_at: 0, owner_pid: 100, setup_hash: result.setup_hash }], "it registered, naming its hold, waited and acknowledged nothing: no done frame")
   assert.deepEqual(result.holds, [50])
 })
 

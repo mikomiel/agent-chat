@@ -502,8 +502,32 @@ When `AGENT_CHAT_CONNECTION_KEY` in the environment of the harness process holds
 
 #### Scenario: Session resumed by a process with another key
 - **WHEN** a start or a turn hook of `claude-code` or `codex` moves the owner watch of a receiver, and its process has another key than the receiver's join, or only one of the two has a key
-- **THEN** the receiver ends its instance, and a start or a prompt hook starts a receiver that joins with the digest of the new process
+- **THEN** the receiver is replaced as for a changed config, and the new one joins with the digest of the new process
 - **AND** a turn hook of such a process does not move the watch while the watched process runs
+
+### Requirement: A receiver is replaced when its config or connection key changes
+Each start and turn hook of `claude-code` and `codex` MUST send one digest of its effective config and its connection key digest. The receiver MUST compare it with the digest of the config that it loaded itself and the key digest of its join, and only when the hook's process is the watched one or becomes it. The digest MUST NOT appear in a file, a log line, an error or a message. A hook that sends no digest MUST change nothing.
+
+#### Scenario: Config changed
+- **WHEN** the digests differ and no delivery runs
+- **THEN** the receiver ends its instance, and the hook repeats its request at most once and starts a receiver that joins with the new config
+
+#### Scenario: Directory changed or chat turned off
+- **WHEN** the config names another `directory`, or `chatEnabled` is no longer true
+- **THEN** no hook reaches the receiver, and it keeps its instance until its own end; the operator ends the session before such a change
+
+#### Scenario: Config changed during a delivery
+- **WHEN** the digests differ while the receiver claims, hands over or settles a batch
+- **THEN** the receiver stays and settles the batch, and a later start or turn hook replaces it
+- **AND** the hook with the other digest gets neither the binding nor a message, and the receiver starts no new claim
+
+#### Scenario: Two processes with different configs
+- **WHEN** a turn hook of a process that is not the watched one, and does not become it, brings another digest
+- **THEN** it gets neither the binding nor a message, and the receiver and its watch stay as they are
+
+#### Scenario: Config changed after an interrupt
+- **WHEN** a start or a tool hook of `codex` brings another digest while an `Interrupt` is latched
+- **THEN** the receiver stays stopped and shows that hook nothing, and the next prompt hook replaces it
 
 ### Requirement: The adapter rejoins after a jittered back-off
 When a request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, when it runs past the adapter's own 20-second request deadline, or when a join meets `BINDING_CONFLICT`, the adapter MUST rejoin after a back-off. A rejoin after the loss of a joined instance MUST use a new boot identifier. A rejoin after a failed join MUST repeat the pending boot identifier with its saved binding file, and MUST use a new one only when that file is gone or the join ended with `STALE_INSTANCE`. A join MUST refuse with `STALE_INSTANCE`, before it sends a request, an existing binding file that was not touched for more than 30 minutes, because the sweep of another session removes a file that was not touched for 1 hour. The nominal wait MUST start at 5 seconds and double to at most 120 seconds, and each wait MUST be multiplied by a random factor from 0.5 to 1, so the first wait lasts 2.5 to 5 seconds.

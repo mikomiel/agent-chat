@@ -24,7 +24,7 @@ import { createThread, monotonic } from "./appserver.js"
 import { createBoot } from "./boot.js"
 import { CHAT_PREFIX, MAX_BINDING_BYTES, MAX_OUTPUT_BYTES, renderWake } from "./channel.js"
 import { appServerPath, CONNECTION_KEY_DIGEST_ENV, HARNESS, loadConfig } from "./config.js"
-import { assertPrivateDirectory, paths, serve } from "./ipc.js"
+import { assertPrivateDirectory, paths, serve, setupHash } from "./ipc.js"
 import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice, WIDEST_METADATA_ROW } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
 import { ownerAlive, processStartTime } from "./process.js"
@@ -122,6 +122,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let closed = false
   let reported = null // the heartbeat state the server confirmed last; null while one is out or after one it did not confirm
   let delivering = false
+  let outdated = false // the last hook that was compared runs with another setup: nothing new is claimed until a hook ends this receiver
   let inflight = 0
   let contact = now()
   let owner = ownerPid // the Codex process the owner check follows; a resume replaces it
@@ -620,7 +621,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // was live when the sequence started (`record`): a claim can take the whole reservation, and an attempt is never settled
   // through a replacement. `from` is the start generation the hook began under (see announcement).
   function deliver({ link = null, wake = false, from, deadline = Infinity }) {
-    if (!live || !joined || closed || failure || delivering || inflight || !eligible(wake)) return Promise.resolve(false)
+    if (!live || !joined || closed || failure || outdated || delivering || inflight || !eligible(wake)) return Promise.resolve(false)
     if (deadline - now() < CLAIM_MARGIN_MS) return Promise.resolve(false)
     return exclusive(async () => {
       const record = live
@@ -638,7 +639,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
         deliveryOff = refusal === "DELIVERY_DISABLED"
         if (refusal) return false
         const ids = Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : []
-        if (!ids.length || link?.closed || !eligible(wake) || deadline - now() < CLAIM_MARGIN_MS) return false
+        if (!ids.length || link?.closed || outdated || !eligible(wake) || deadline - now() < CLAIM_MARGIN_MS) return false
         const modeSeq = wake ? 0 : await modeAllows(record, link, deadline)
         if (modeSeq === null) return false
         if (wake && (!(await clearToWake(record)) || live !== record)) return false
@@ -677,7 +678,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
         // gone: such a hook claims nothing, and a batch that it had claimed by then is not written.
         const overtaken = () => !wake && from !== shown
         // The margin is checked again after the mode read and the packing, with no await before the claim is sent.
-        if (overtaken() || deadline - now() < CLAIM_MARGIN_MS) return false
+        if (overtaken() || outdated || deadline - now() < CLAIM_MARGIN_MS) return false
         const started = now()
         const startedWall = wake ? wall() : null // the claim on the wall clock too, for the wake's check before its add
         if (wake && waking) waking.claimed = true // a hook no longer waits for this wake: it claims now
@@ -778,7 +779,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // the next poll sends it again, whether or not it reads. Polls never overlap: an overlap would start a newer read each
   // time, and with an app-server slower than the period no read, the tick's included, would ever be current.
   async function wakePoll() {
-    if (waking || !thread || thread.route !== true || !threadBound || !live || !joined || closed || failure || inflight || delivering || now() < wakeAfter) return
+    if (waking || !thread || thread.route !== true || !threadBound || !live || !joined || closed || failure || outdated || inflight || delivering || now() < wakeAfter) return
     let finish
     waking = { queued: false, claimed: false, done: new Promise(resolve => { finish = resolve }) }
     try {
@@ -1069,7 +1070,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // end or an interrupt never does: it names no key, so the receiver would keep the key of the old process for the new one. A
   // turn does when the watched process is gone. While it runs, a turn does too when it names a new process,
   // whose start was lost: not the one that the watch moved from last, not one that started before the watched process, and not
-  // one with another connection key. That one would replace this receiver, and the next one does not know which process the
+  // one with another config or connection key. That one would replace this receiver, and the next one does not know which process the
   // watch moved from: two processes that both run would replace each other's receiver at every turn. A start time that cannot
   // be read refuses nothing.
   function movesWatch(request) {
@@ -1077,25 +1078,49 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     if (op === "start") return true
     if (op === "end" || op === "interrupt") return false
     if (!ownerRunning()) return true
-    if (op !== "turn" || pid === owner || pid === replaced || otherKey(request)) return false
+    if (op !== "turn" || pid === owner || pid === replaced || setupDiffers(request)) return false
     const started = startTime(pid)
     return started === null || ownerStart === null || Number(started) >= Number(ownerStart)
   }
 
-  // Whether a hook that moves the owner watch comes from a process with another connection key, or none, than this instance
-  // registered. The server takes no other digest for the same boot id, and the old key must not stay mapped to a session that
-  // another process now runs. So the receiver ends its instance, as at a session end, and its answer comes once the worker
-  // has closed: the hook then starts a receiver that joins with the new key.
-  const otherKey = request => ["start", "turn"].includes(request.op) && (request.connection_key_hash ?? null) !== connectionKeyHash
+  // Whether a start or a turn hook runs with another config or connection key than this receiver. The receiver keeps both for
+  // life: the server takes no other key digest for the same boot id, and an old key must not stay mapped to a session that
+  // another process now runs. So it ends its instance, as at a session end, and answers once the worker has closed: the hook
+  // then starts the next receiver. An older hook sends no digest, and nothing is compared. A turn of a process that is
+  // not the watched one and does not become it (`moves`) ends nothing: its config says nothing about the session now. It gets
+  // nothing either, because the messages of this setup are not for a process that runs with another one.
+  const setup = setupHash(config, connectionKeyHash)
+  const setupDiffers = request => typeof request.setup_hash === "string" && request.setup_hash !== setup
+
+  // The receiver cannot end yet: a delivery runs, and the server settles a claim of an ended instance as uncertain and never
+  // offers that batch again; or an interrupt is latched, which only a prompt may clear and the next receiver would not know.
+  const mustStay = request => delivering || (stopped && request.event !== "prompt")
+
+  // A hook with another setup while the receiver must stay. The state follows the hook, but it gets neither the binding nor a
+  // message of the old setup, and the receiver claims nothing more. A later start or turn hook ends it.
+  function onOtherSetup(request, link) {
+    const start = request.op === "start"
+    if (start) {
+      announced = null
+      shown += 1
+    }
+    setNative(request, start ? "unknown" : "busy", request.event)
+    void report()
+    return link.send({ context: null })
+  }
 
   function handle(first, link) {
     if (late(first)) return link.send({ ok: true })
     contact = now()
     if (closed) return link.send({ disabled: true })
-    if (movesWatch(first)) {
-      if (otherKey(first)) return shutdown(() => link.send({ retired: true }))
-      adoptOwner(first.owner_pid)
-    }
+    const moves = movesWatch(first)
+    const watched = moves || first.owner_pid === owner
+    const differs = setupDiffers(first)
+    if (differs && !watched) return link.send({ context: null })
+    if (watched && typeof first.setup_hash === "string") outdated = differs
+    if (differs && !mustStay(first)) return shutdown(() => link.send({ retired: true }))
+    if (moves) adoptOwner(first.owner_pid)
+    if (differs) return onOtherSetup(first, link)
     switch (first.op) {
       case "start": return onStart(first, link)
       case "turn": return onTurn(first, link).finally(receiptsPass)

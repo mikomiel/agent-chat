@@ -204,7 +204,7 @@ or a stop.
 |---|---|---|---|
 | `SessionStart` (every `source`) | `session-start` | 15 s | Starts the receiver if none runs for this `session_id`, waits up to 5 seconds for the join, and prints the binding as `hookSpecificOutput.additionalContext` plus a one-line `systemMessage`. A start always re-announces the binding, so a resume, clear or compaction that dropped it restores it; until a write of it is confirmed, by this start's hook or by a hook that arrived after the start, the binding counts as unannounced, and a prompt or tool hook carries it while it is still due. A receipt for an announcement made by a hook that arrived before the start no longer counts, even when that hook announces after the start. A start also resets what the earlier hooks left, as a fresh session starts: the read is dropped, the running state goes back to unknown and the Plan Mode hint is set from the start's own `permission_mode` (cleared when it has none), so a turn that died cannot leave the session `busy` for the heartbeat. The reset state goes out in a heartbeat at once, not at the next period, and the announcement does not wait for it. A local stop stays until a prompt clears it. |
 | `UserPromptSubmit` | `prompt` | 10 s | Reports the session busy, or in Plan Mode when `permission_mode` is `plan`, and clears a local stop. Then delivers a claimed batch as `additionalContext`. May start a missing receiver; the prompt that does so waits for its join and gets only the binding (see Join). |
-| `PostToolUse` | `tool` | 10 s | The same as `prompt`, between tool calls, without clearing a stop. Never starts a receiver. |
+| `PostToolUse` | `tool` | 10 s | The same as `prompt`, between tool calls, without clearing a stop. Starts a receiver only in place of one that it ended because the config or the connection key changed. |
 | `Stop` | `stop` | 5 s | Reports the session idle. Prints nothing: Codex expects JSON or nothing from `Stop`, and a decision there would continue the turn. |
 | `Interrupt` | `interrupt` | 3 s | Latches a local stop. Prints nothing. It names the Codex process as `SessionEnd` does, and one from a process that a resume replaced changes nothing (see End). |
 | `SessionEnd` | `session-end` | 3 s | Ends the instance, stops the worker and removes the socket. The request names the Codex process when `/proc` proved it; an end from a process that a resume replaced changes nothing (see End). |
@@ -1016,12 +1016,14 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
   turn or a `Stop` in the old process still sets it. A turn hook of the old process that
   arrives after the new process's start can still take a batch or a receipts notice; the
   messages then go to the old context only.
-- **A config change needs a new session.** A receiver is found by state
-  directory and session id only. A session resumed with a different config that
-  uses the same state directory reuses the running receiver and its binding
-  until that receiver exits, and that receiver wakes through the control socket
-  of the first config. End the session before you change the config. Tracked in
-  [#246](https://github.com/mikomiel/agent-chat/issues/246).
+- **A receiver of an older package keeps its config.** The next start, prompt or
+  tool hook replaces a receiver that runs with another config. While a delivery
+  still runs, or after an `Interrupt` until the next prompt, it stays, shows such
+  a hook nothing and claims nothing more; a later hook replaces it. Messages wait
+  until then. A receiver of an older package does not do that: it keeps its
+  config, and the control socket in it, until it ends. End the session before
+  you change `directory` or turn `chatEnabled` off: no hook reaches the running
+  receiver after such a change.
 - **Codex as PID 1.** A pid of 1 is never taken as a live owner. When Codex, or
   the app-server that runs the hooks, is a container's entrypoint, the receiver
   ends after three minutes without a hook, though Codex still runs. An idle

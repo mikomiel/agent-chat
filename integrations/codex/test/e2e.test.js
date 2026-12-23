@@ -35,7 +35,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
   const frame = JSON.parse(line)
   if (frame.op === "join") {
     dir = frame.directory
-    log({ op: "join", pid: process.pid, ppid: process.ppid, harness: frame.harness, native: frame.native_session_id, key: frame.connection_key_hash, directory: frame.directory, env: Object.keys(process.env) })
+    log({ op: "join", pid: process.pid, ppid: process.ppid, harness: frame.harness, native: frame.native_session_id, key: frame.connection_key_hash, origin: frame.server_origin, directory: frame.directory, env: Object.keys(process.env) })
     return reply(frame.id, {
       session_id: "11111111-1111-4111-8111-111111111111", instance_id: "22222222-2222-4222-8222-222222222222",
       room_id: "${ROOM}", host: "synthetic-host", harness: "codex", instance_file: dir + "/instance.json",
@@ -416,6 +416,35 @@ test("a start with another connection key replaces the receiver, and only digest
     await f.until(() => f.ops("join").slice(0, 2).every(entry => !alive(entry.ppid)), "the replaced receivers to exit")
   } finally {
     await hook(f.env, "session-end", { session_id: SESSION, hook_event_name: "SessionEnd", reason: "other" })
+    for (const { pid, ppid } of f.ops("join")) for (const id of [pid, ppid]) if (alive(id)) reap(id)
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+// Issue #246. The config can change while the harness process lives: the next start or turn must run with the new one.
+test("a changed config replaces the receiver at the next hook, and an unchanged one keeps it", { timeout: 90_000 }, async t => {
+  if (/\s/.test(process.execPath)) return t.skip("the fake worker needs an interpreter path without whitespace")
+  const f = fixture(SESSION, false)
+  const file = f.env.AGENT_CHAT_CODEX_CONFIG
+  const run = (name, event) => hook(f.env, name, { session_id: SESSION, permission_mode: "default", hook_event_name: event, source: "resume" })
+  const change = serverOrigin => writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), serverOrigin }))
+  const events = [["prompt", "UserPromptSubmit"], ["tool", "PostToolUse"], ["session-start", "SessionStart"]]
+  const origins = ["https://chat.example"]
+  try {
+    await run("session-start", "SessionStart")
+    for (const [name, event] of events) {
+      assert.equal((await run(name, event)).code, 0)
+      assert.equal(f.ops("join").length, origins.length, `${name}: the same config keeps the receiver`)
+      origins.push(`https://${name}.example`)
+      change(origins.at(-1))
+      const result = await run(name, event)
+      assert.match(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, /Agent Chat is available to this session/, name)
+      assert.equal(`${result.stdout}${result.stderr}`.includes("synthetic-host-token"), false)
+      assert.deepEqual(f.ops("join").map(entry => entry.origin), origins)
+      assert.equal(f.ops("stdin-closed").length, origins.length - 1, "the old instance ended")
+    }
+  } finally {
+    await run("session-end", "SessionEnd")
     for (const { pid, ppid } of f.ops("join")) for (const id of [pid, ppid]) if (alive(id)) reap(id)
     rmSync(f.root, { recursive: true, force: true })
   }

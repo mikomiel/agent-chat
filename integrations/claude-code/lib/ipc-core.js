@@ -14,6 +14,13 @@ const ABSENT = new Set(["ENOENT", "ECONNREFUSED"])
 
 export const refusal = code => Object.assign(new Error(code), { code })
 
+// The digest of what a receiver runs with: the effective config and the digest of the connection key it joins with. A hook
+// sends its own (`setup_hash`) with each start and turn, and the receiver compares it with the one of the config that it
+// loaded itself. It covers the host token: it travels over the private socket only, and goes into no file, log or message.
+export const setupHash = (config, connectionKeyHash) => (
+  createHash("sha256").update(JSON.stringify([Object.entries(config).sort(), connectionKeyHash])).digest("hex")
+)
+
 // One socket as an ordered stream of JSON objects. `next` resolves null on close
 // or timeout; a malformed or oversized line destroys the socket.
 function channel(socket) {

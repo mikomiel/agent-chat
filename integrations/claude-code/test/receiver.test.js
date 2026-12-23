@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events"
 import { existsSync } from "node:fs"
 import { PassThrough } from "node:stream"
 import { createReceiver, processStartTime, sinceReader } from "../lib/receiver.js"
+import { setupHash } from "../lib/ipc.js"
 import { startWorker } from "../lib/worker.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "../lib/channel.js"
 import { batchFits, DELIVERY_OFF_NOTICE, renderNotice } from "../lib/notice.js"
@@ -1984,3 +1985,128 @@ test("a server with delivery switched off is named to the user once, and a messa
   assert.match((await r.op(turn())).sent[0].context, /"id":"m1"/)
   assert.equal(r.worker.ops("settle")[0].result.outcome, "handed")
 })
+
+// Issue #246: a receiver keeps its config for life, so a hook of its session that runs with another one ends it.
+test("a start or a turn with another setup retires the receiver, and a turn of a replaced process or without a digest does not", async () => {
+  const own = setupHash(baseConfig, null)
+  const other = setupHash({ ...baseConfig, serverOrigin: "https://other.example" }, null)
+  for (const op of ["start", "turn"]) {
+    const r = await rig()
+    await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, setup_hash: own }) // a resume in a new process; 4242 still runs
+    await r.op(turn({ owner_pid: 4242, setup_hash: other }))
+    await r.op(turn({ owner_pid: 5151 }))
+    await r.op(turn({ owner_pid: 5151, setup_hash: own }))
+    assert.equal(r.exitCode, undefined)
+    const hook = await r.op({ ...turn({ owner_pid: 5151, setup_hash: other }), op })
+    assert.deepEqual([hook.sent, r.worker.state.stops, r.exitCode], [[{ retired: true }], 1, 0], op)
+  }
+})
+
+test("another setup during a delivery leaves the receiver to settle it, and the next hook retires the receiver", async () => {
+  let grant
+  const r = await rig({ handlers: {
+    pending: () => ({ messages: grant ? [] : ["msg-1"] }),
+    claim: () => new Promise(resolve => { grant = () => resolve({ dispatch: true, attempt_id: "attempt-1", reservation_ms: 30_000, messages: [row("msg-1")] }) }),
+  } })
+  await r.begin()
+  const delivery = r.op(turn({ owner_pid: 4242 }))
+  await settle()
+  const changed = turn({ owner_pid: 4242, setup_hash: setupHash({ ...baseConfig, noticeBodies: true }, null) })
+  const during = await r.op(changed)
+  assert.deepEqual([during.sent, r.exitCode], [[{ context: null }], undefined])
+  grant()
+  assert.match((await delivery).sent[0].context, /"history_after"/)
+  assert.deepEqual(r.worker.ops("settle").map(entry => entry.result.outcome), ["handed"])
+  assert.deepEqual((await r.op(changed)).sent, [{ retired: true }])
+  assert.equal(r.exitCode, 0)
+})
+
+test("a turn of a replaced process with another setup gets no message, no binding and changes nothing", async () => {
+  const r = await rig({ config: { noticeBodies: true }, handlers: { pending: () => ({ messages: ["msg-1"] }) } })
+  const own = setupHash({ ...baseConfig, noticeBodies: true }, null)
+  await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, setup_hash: own }) // a resume in a new process; 4242 still runs
+  const asked = r.worker.ops("pending").length
+  const old = await r.op(turn({ owner_pid: 4242, setup_hash: setupHash(baseConfig, null) }))
+  assert.deepEqual([old.sent, r.exitCode], [[{ context: null }], undefined])
+  assert.equal(r.worker.ops("pending").length, asked, "it asked for nothing")
+  await r.op(turn({ owner_pid: 5151, setup_hash: own }))
+  assert.equal(r.worker.ops("pending").length, asked + 1, "the watched process is served as before")
+})
+
+test("a stop and a wait of a replaced process with another setup change nothing, and the waiter of the watched one gets the message", async () => {
+  const messages = []
+  const r = await rig({ handlers: { pending: () => ({ messages }) } })
+  const own = { owner_pid: 5151, setup_hash: setupHash(baseConfig, null) }
+  const old = { owner_pid: 4242, setup_hash: setupHash({ ...baseConfig, noticeBodies: true }, null) } // it still runs
+  await r.op({ op: "start", wait_ms: 0, ...own }) // a resume in a new process
+  await r.op(turn(own))
+  const states = () => r.worker.ops("state").length
+  const reported = states()
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", ...old })).sent, [{ context: null }])
+  assert.equal(states(), reported, "the session stays busy")
+  await r.op({ op: "stop", permission_mode: "default", ...own })
+  const wake = hookDouble({ events: r.events })
+  void r.receiver.handle({ op: "wait", ...own }, wake)
+  assert.deepEqual((await r.op({ op: "wait", ...old })).sent, [{ context: null }])
+  assert.deepEqual(wake.sent, [], "the waiter of the watched process stays")
+  messages.push("msg-1")
+  await r.clock.advance(2_000)
+  assert.match(wake.sent[0].context, /msg-1/)
+  assert.equal(r.exitCode, undefined)
+})
+
+test("a waiter of a process with another setup ends when the first process takes the session back", async () => {
+  let grant
+  const messages = ["msg-1"]
+  const r = await rig({ handlers: {
+    pending: () => ({ messages }),
+    claim: fields => new Promise(resolve => {
+      grant = () => resolve({ dispatch: true, attempt_id: "attempt-1", reservation_ms: 30_000, messages: fields.messages.map(id => row(id)) })
+    }),
+  } })
+  await r.begin()
+  const first = { owner_pid: 4242, setup_hash: setupHash(baseConfig, null) }
+  const second = { owner_pid: 5151, setup_hash: setupHash({ ...baseConfig, noticeBodies: true }, null) }
+  const delivery = r.op(turn(first))
+  await settle()
+  await r.op({ op: "start", wait_ms: 0, ...second }) // a delivery runs, so the receiver stays
+  messages.length = 0
+  grant()
+  await delivery
+  await r.op({ op: "stop", permission_mode: "default", ...second })
+  const wake = hookDouble({ events: r.events })
+  void r.receiver.handle({ op: "wait", ...second }, wake)
+  await r.op({ op: "start", wait_ms: 0, ...first })
+  assert.deepEqual(wake.sent, [{ cancelled: true }])
+  messages.push("msg-2")
+  await r.clock.advance(4_000)
+  assert.equal(wake.sent.length, 1, "it gets no message of the first setup")
+})
+
+test("a stop and a wait of the watched process with a changed config go on with the setup of its turn", async () => {
+  const r = await rig({ handlers: { pending: () => ({ messages: ["msg-1"] }) } })
+  await r.begin()
+  const changed = { owner_pid: 4242, setup_hash: setupHash({ ...baseConfig, noticeBodies: true }, null) }
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", ...changed })).sent, [{ ok: true }])
+  const wake = hookDouble({ events: r.events })
+  void r.receiver.handle({ op: "wait", ...changed }, wake)
+  await r.clock.advance(2_000)
+  assert.match(wake.sent[0].context, /msg-1/)
+  assert.equal(r.exitCode, undefined)
+})
+
+for (const op of ["start", "turn"]) {
+  test(`a ${op} with another setup during a poll gets nothing of the old one, and the poll claims nothing`, async () => {
+    const gate = { release: null }
+    const r = await rig({ handlers: { pending: () => new Promise(resolve => { gate.release = () => resolve({ messages: ["msg-1"] }) }) } })
+    await r.begin()
+    const polling = r.op(turn({ owner_pid: 4242 }))
+    await settle()
+    const changed = { ...turn({ owner_pid: 4242, setup_hash: "b".repeat(64) }), op }
+    assert.deepEqual((await r.op(changed)).sent, [{ context: null }], "no binding and no message")
+    gate.release()
+    await polling
+    assert.equal(r.worker.ops("claim").length, 0)
+    assert.deepEqual((await r.op({ ...changed, op: "turn" })).sent, [{ retired: true }])
+  })
+}

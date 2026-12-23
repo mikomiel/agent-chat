@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events"
 import { PassThrough } from "node:stream"
 import { existsSync } from "node:fs"
 import { processStartTime } from "../lib/receiver.js"
+import { setupHash } from "../lib/ipc.js"
 import { startWorker } from "../lib/worker.js"
 import { MAX_BINDING_BYTES, MAX_OUTPUT_BYTES } from "../lib/channel.js"
 import {
@@ -728,7 +729,7 @@ for (const [label, startTime] of [["start times", pid => ({ 4242: "100", 5151: "
     const running = new Set([4242, 5151])
     const r = await rig({ alive: pid => running.has(pid), startTime })
     await r.begin() // 4242 joined without a key
-    const foreign = turn({ event: "tool", owner_pid: 5151, connection_key_hash: "b".repeat(64) })
+    const foreign = turn({ event: "tool", owner_pid: 5151, setup_hash: "b".repeat(64) })
     for (let count = 0; count < 2; count++) assert.notEqual((await r.op(foreign)).sent[0].retired, true)
     await r.op({ op: "end", owner_pid: 5151 })
     assert.equal(r.exitCode, undefined, "the watch stays on the process that started this receiver")
@@ -746,7 +747,7 @@ for (const later of ["turn", "nothing"]) {
     running.delete(4242)
     assert.deepEqual((await r.op({ op: "interrupt", owner_pid: 5151 })).sent, [{ ok: true }])
     if (later === "turn") {
-      const next = await r.op(turn({ event: "prompt", owner_pid: 5151, connection_key_hash: "b".repeat(64) }))
+      const next = await r.op(turn({ event: "prompt", owner_pid: 5151, setup_hash: "b".repeat(64) }))
       assert.deepEqual(next.sent, [{ retired: true }])
     } else {
       await r.clock.advance(210_000)
@@ -847,4 +848,79 @@ test("an unknown operation is refused without touching the worker", async () => 
   const hook = await r.op({ op: "nope" })
   assert.deepEqual(hook.sent, [{ error: "bad_op" }])
   assert.deepEqual(r.worker.log, [])
+})
+
+// Issue #246: a receiver keeps its config for life, so a hook of its session that runs with another one ends it.
+test("a start or a turn with another setup retires the receiver, and a turn of a replaced process or without a digest does not", async () => {
+  const own = setupHash(baseConfig, null)
+  const other = setupHash({ ...baseConfig, serverOrigin: "https://other.example" }, null)
+  for (const op of ["start", "turn"]) {
+    const r = await rig()
+    await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, setup_hash: own }) // a resume in a new process; 4242 still runs
+    await r.op(turn({ owner_pid: 4242, setup_hash: other }))
+    await r.op(turn({ owner_pid: 5151 }))
+    await r.op(turn({ owner_pid: 5151, setup_hash: own }))
+    assert.equal(r.exitCode, undefined)
+    const hook = await r.op({ ...turn({ owner_pid: 5151, setup_hash: other }), op })
+    assert.deepEqual([hook.sent, r.worker.state.stops, r.exitCode], [[{ retired: true }], 1, 0], op)
+  }
+})
+
+test("another setup during a delivery leaves the receiver to settle it, and the next hook retires the receiver", async () => {
+  let grant
+  const r = await rig({ handlers: {
+    pending: () => ({ messages: grant ? [] : [uid(1)] }),
+    claim: () => new Promise(resolve => { grant = () => resolve({ dispatch: true, attempt_id: "attempt-1", reservation_ms: 30_000, messages: [validRow(uid(1))] }) }),
+  } })
+  await r.begin()
+  const delivery = r.op(turn({ owner_pid: 4242 }))
+  await settle()
+  const changed = turn({ owner_pid: 4242, setup_hash: setupHash({ ...baseConfig, noticeBodies: true }, null) })
+  const during = await r.op(changed)
+  assert.deepEqual([during.sent, r.exitCode], [[{ context: null }], undefined])
+  grant()
+  assert.match((await delivery).sent[0].context, /"history_after"/)
+  assert.deepEqual(r.worker.ops("settle").map(entry => entry.result.outcome), ["handed"])
+  assert.deepEqual((await r.op(changed)).sent, [{ retired: true }])
+  assert.equal(r.exitCode, 0)
+})
+
+test("a turn of a replaced process with another setup gets no message, no binding and changes nothing", async () => {
+  const r = await rig({ config: { noticeBodies: true }, handlers: { pending: () => ({ messages: [uid(1)] }) } })
+  const own = setupHash({ ...baseConfig, noticeBodies: true }, null)
+  await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, setup_hash: own }) // a resume in a new process; 4242 still runs
+  const asked = r.worker.ops("pending").length
+  const old = await r.op(turn({ owner_pid: 4242, setup_hash: setupHash(baseConfig, null) }))
+  assert.deepEqual([old.sent, r.exitCode], [[{ context: null }], undefined])
+  assert.equal(r.worker.ops("pending").length, asked, "it asked for nothing")
+  await r.op(turn({ owner_pid: 5151, setup_hash: own }))
+  assert.equal(r.worker.ops("pending").length, asked + 1, "the watched process is served as before")
+})
+
+for (const op of ["start", "turn"]) {
+  test(`a ${op} with another setup during a poll gets nothing of the old one, and the poll claims nothing`, async () => {
+    const gate = { release: null }
+    const r = await rig({ handlers: { pending: () => new Promise(resolve => { gate.release = () => resolve({ messages: [uid(1)] }) }) } })
+    await r.begin()
+    const polling = r.op(turn({ owner_pid: 4242 }))
+    await settle()
+    const changed = { ...turn({ owner_pid: 5151, setup_hash: "b".repeat(64) }), op }
+    if (op === "turn") changed.owner_pid = 4242
+    assert.deepEqual((await r.op(changed)).sent, [{ context: null }], "no binding and no message")
+    gate.release()
+    await polling
+    assert.equal(r.worker.ops("claim").length, 0)
+    assert.deepEqual((await r.op({ ...changed, op: "turn" })).sent, [{ retired: true }])
+  })
+}
+
+test("an interrupt outlives a setup change: only a prompt replaces the receiver, and until then it serves nothing", async () => {
+  const r = await rig()
+  await r.begin()
+  await r.op({ op: "interrupt" })
+  const changed = { owner_pid: 4242, setup_hash: "b".repeat(64) }
+  assert.deepEqual((await r.op({ op: "start", wait_ms: 0, ...changed })).sent, [{ context: null }])
+  assert.deepEqual((await r.op(turn({ event: "tool", ...changed }))).sent, [{ context: null }])
+  assert.deepEqual([r.receiver.state(), r.exitCode], ["stopped", undefined])
+  assert.deepEqual((await r.op(turn({ event: "prompt", ...changed }))).sent, [{ retired: true }])
 })

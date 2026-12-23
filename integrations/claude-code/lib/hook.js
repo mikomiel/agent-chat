@@ -11,7 +11,7 @@
 import { spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { CLAUDE_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
-import { assertPrivateDirectory, connect, connectOrStart, paths, sinceReader } from "./ipc.js"
+import { assertPrivateDirectory, connect, connectOrStart, paths, setupHash, sinceReader } from "./ipc.js"
 import { MAX_OUTPUT_BYTES } from "./channel.js"
 import { connectionKey } from "./worker.js"
 
@@ -88,9 +88,10 @@ async function converse(link, event, request, waitMs, io, notice = null) {
   } finally { link.close() }
 }
 
-// A receiver that joined with another connection key than this process's ends its instance and answers `retired` (`handle` in
-// lib/receiver.js). The request then goes once more: a start or a prompt starts the next receiver, a tool hook finds none.
-const again = async ask => (await ask()) ?? (await ask()) ?? 0
+// A receiver that runs with another config or connection key than this hook's ends its instance and answers `retired` (`handle`
+// in lib/receiver.js). The request then goes once more, and starts the next receiver: a tool hook too, because a turn that has
+// begun may have no later prompt, and a session without a receiver cannot be woken.
+const again = async ask => (await ask(false)) ?? (await ask(true)) ?? 0
 
 async function quiet(link, request, waitMs) {
   try { await link.call(request, waitMs) } finally { link.close() }
@@ -102,7 +103,7 @@ async function quiet(link, request, waitMs) {
 // the hold running out and a vanished parent process, exits 0 without output.
 // The hold is the configured `idleWakeHoldSeconds`, clamped to the limits; `io.holdMs` is the
 // test seam and wins when set.
-async function waitForWake(link, io, config) {
+async function waitForWake(link, io, config, setup) {
   const origin = io.ppid()
   // The receiver cannot see this hook's timer, so the wait frame names the hold it is about to take.
   const hold = io.holdMs ?? effectiveHoldMs(config.idleWakeHoldSeconds)
@@ -113,7 +114,7 @@ async function waitForWake(link, io, config) {
   const started = mono()
   let watch
   try {
-    if (!(await link.send({ op: "wait", hold_ms: hold, started_at: startedAt }))) return 0
+    if (!(await link.send({ op: "wait", hold_ms: hold, started_at: startedAt, owner_pid: origin, ...setup }))) return 0
     const orphan = new Promise(resolve => {
       watch = setInterval(() => { if (io.ppid() !== origin) resolve(null) }, io.orphanMs ?? ORPHAN_MS)
     })
@@ -132,18 +133,18 @@ async function waitForWake(link, io, config) {
 
 async function dispatch(name, { payload, config, where, io }) {
   const mode = typeof payload.permission_mode === "string" ? payload.permission_mode : undefined
-  // Only a session start and a prompt start a missing receiver; tool, stop and
-  // end events just connect, so a receiver that cannot start costs one refused
+  // Only a session start, a prompt and a repeated request (`again`) start a missing
+  // receiver; tool, stop and end events just connect, so a receiver that cannot start costs one refused
   // connect per tool call and nothing more.
   let startedReceiver = false
   const key = connectionKey(io.env)
-  const keyField = key.hash === null ? {} : { connection_key_hash: key.hash }
+  const setup = { setup_hash: setupHash(config, key.hash) }
   const open = startMs => (startMs
     ? connectOrStart(where, {
       start: () => { startedReceiver = true; io.startReceiver(config, payload.session_id, key.hash) }, connectImpl: io.connect, startMs,
     })
     : io.connect(where.socket))
-  // A start, a turn and an end name this hook's parent. hooks/hooks.json uses the exec form (`args`), which runs node with no
+  // Every hook names its parent. hooks/hooks.json uses the exec form (`args`), which runs node with no
   // shell, so that is Claude Code. A session resumed in a new process reattaches to the old receiver, which must then watch
   // the new one and ignore a late end from the old one (`handle` in lib/receiver.js).
   // Only the prompt that started the receiver waits for its join (`wait_ms`), so that this turn already has the new binding.
@@ -153,16 +154,16 @@ async function dispatch(name, { payload, config, where, io }) {
     const link = await open(startMs)
     const waitMs = Math.min(REPLY_MS, LIMITS_MS[name] - EXIT_MS - Math.ceil(mono() - began))
     const patience = Math.min(PATIENCE_MS, waitMs - REPLY_MARGIN_MS)
-    const request = { op: "turn", permission_mode: mode, patience_ms: patience, owner_pid: io.ppid(), ...keyField, ...(startedReceiver ? { wait_ms: patience } : {}) }
+    const request = { op: "turn", permission_mode: mode, patience_ms: patience, owner_pid: io.ppid(), ...setup, ...(startedReceiver ? { wait_ms: patience } : {}) }
     return converse(link, event, request, waitMs, io)
   }
   switch (name) {
     case "session-start":
-      return again(async () => converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: io.ppid(), ...keyField }, 8_000, io, key.notice))
+      return again(async () => converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: io.ppid(), ...setup }, 8_000, io, key.notice))
     case "prompt": return again(() => turn("UserPromptSubmit", 2_500))
-    case "tool": return again(() => turn("PostToolUse", 0))
-    case "stop": return quiet(await open(0), { op: "stop", permission_mode: mode }, 3_500)
-    case "wait": return waitForWake(await open(0), io, config)
+    case "tool": return again(repeat => turn("PostToolUse", repeat ? 2_500 : 0))
+    case "stop": return quiet(await open(0), { op: "stop", permission_mode: mode, owner_pid: io.ppid(), ...setup }, 3_500)
+    case "wait": return waitForWake(await open(0), io, config, setup)
     default: return quiet(await open(0), { op: "end", owner_pid: io.ppid() }, 800)
   }
 }
