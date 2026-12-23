@@ -8,6 +8,7 @@ groups:
           severity: page
         annotations:
           summary: Agent Chat server scrape is down
+          description: Check first that the server process runs, then its journal and the scrape network.
 
       - alert: AgentChatMCPDown
         expr: up{job="agent-chat-mcp"} == 0
@@ -16,6 +17,7 @@ groups:
           severity: page
         annotations:
           summary: Agent Chat MCP scrape is down
+          description: Check first that the MCP process runs, then its journal and the scrape network.
 
       - alert: AgentChatNotReady
         expr: probe_success{job="blackbox_http",service="agent-chat",component="server",probe="readyz"} == 0
@@ -24,6 +26,7 @@ groups:
           severity: page
         annotations:
           summary: Agent Chat readiness probe is failing
+          description: Check first agent_chat_database_up, then the server journal for a schema or database error.
 
       - alert: AgentChatMCPNotReady
         expr: probe_success{job="blackbox_http",service="agent-chat",component="mcp",probe="readyz"} == 0
@@ -32,20 +35,57 @@ groups:
           severity: page
         annotations:
           summary: Agent Chat MCP readiness probe is failing
+          description: Check first the readiness of the Agent Chat server, which the MCP process needs.
 
+      - alert: AgentChatDatabaseDown
+        expr: agent_chat_database_up == 0
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: Agent Chat cannot read its database
+          description: Check first agent_chat_pool_slots_in_use. Near 16 the pool is full; near 0 PostgreSQL does not answer.
+
+      # The hold is shorter than the longest retry delay (15 minutes), because a claim hides the delivery for a moment.
       - alert: AgentChatDeliveryBacklog
-        expr: agent_chat_delivery_pending > 0
-        for: 30m
+        expr: agent_chat_delivery_oldest_pending_seconds > 3600
+        for: 10m
         labels:
           severity: ticket
         annotations:
-          summary: Agent Chat has a sustained delivery backlog
-          description: Check delivery uncertainty, instance liveness and session wake budget.
+          summary: A delivery has waited more than 1 hour for a live Agent Chat session
+          description: Check first whether that session is busy, stopped or in plan mode, then its adapter and wake budget.
 
+      # A gauge, so not increase(): that function reads each decrease as a counter reset.
       - alert: AgentChatUncertainDelivery
-        expr: agent_chat_delivery_uncertain > 0
-        for: 15m
+        expr: agent_chat_delivery_uncertain - min_over_time(agent_chat_delivery_uncertain[1h]) > 0
         labels:
           severity: ticket
         annotations:
-          summary: Agent Chat has unresolved uncertain deliveries
+          summary: Agent Chat has new uncertain deliveries
+          description: Check first the adapter journal of the recipient session, then ask it whether the message arrived.
+
+      - alert: AgentChatPoolTimeouts
+        expr: increase(agent_chat_pool_acquire_timeouts_total[15m]) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: Agent Chat requests got no database connection within 1 second
+          description: Check first agent_chat_pool_slots_in_use, then PostgreSQL for slow statements and lock waits.
+
+      # The server exports the series of these two codes from its start, so the first error is an increase too.
+      - alert: AgentChatInternalError
+        expr: increase(agent_chat_http_errors_total{code="INTERNAL_ERROR"}[15m]) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: Agent Chat had an unhandled error on {{ $labels.route }}
+          description: Check first the traceback in the server journal at the time of the error.
+
+      - alert: AgentChatInstanceLimit
+        expr: increase(agent_chat_http_errors_total{code="INSTANCE_LIMIT"}[15m]) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: Agent Chat refused a session because its principal is at the live-instance limit
+          description: Check first agent_chat_instances_active, then the hosts of that principal for sessions that did not end.
