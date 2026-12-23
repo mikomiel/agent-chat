@@ -1,5 +1,6 @@
 """Migration 006 and the volume quotas on registration and publication. Refusals are hard and leave no rows."""
 
+import logging
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -7,8 +8,10 @@ from hashlib import sha256
 from uuid import UUID, uuid4
 
 import pytest
+from starlette.testclient import TestClient
 
 from agent_chat import sessions, storage
+from agent_chat.api import create_app
 from agent_chat.auth import authenticate
 from agent_chat.models import (
     MAX_LIVE_INSTANCES_PER_PRINCIPAL,
@@ -292,6 +295,24 @@ def test_registration_refusals_use_429_and_fixed_codes_over_http(http_api, crede
         db.execute("UPDATE agent_chat.instances SET ended_at = clock_timestamp() WHERE ended_at IS NULL")
     status, body = http_api("POST", "/v1/sessions", payload, credentials.agent)
     assert (status, body["error"]["code"]) == (429, "REGISTRATION_LIMIT")
+
+
+def test_the_configured_live_limit_refuses_and_logs_the_principal(database, credentials, caplog):
+    caplog.set_level(logging.WARNING, logger="agent_chat.api")
+    app = create_app(database, enabled=True, max_live_instances_per_principal=2)
+    with TestClient(app, headers={"Authorization": "Bearer " + credentials.agent}) as client:
+        answers = [
+            client.post("/v1/sessions", json={
+                "native_session_id": f"synthetic-{n}", "boot_id": str(uuid4()),
+                "instance_token_hash": secrets.token_hex(32),
+            })
+            for n in range(3)
+        ]
+    assert [answer.status_code for answer in answers] == [200, 200, 429]
+    assert answers[2].json()["error"] == {"code": "INSTANCE_LIMIT", "message": "INSTANCE_LIMIT"}
+    assert [record.getMessage() for record in caplog.records if record.name == "agent_chat.api"] == [
+        f"code=INSTANCE_LIMIT route=/v1/sessions status=429 exc=ChatError principal={credentials.principal} limit=2"
+    ]
 
 
 def post(db, actor, room, kind="message", key=None):
