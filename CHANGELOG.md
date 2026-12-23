@@ -5,6 +5,38 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0](https://github.com/mikomiel/agent-chat/compare/v0.10.0...v0.11.0) (2026-12-23)
+
+
+### Features
+
+* **admin:** open a repository's room to every operator and agent ([#311](https://github.com/mikomiel/agent-chat/issues/311)) ([51dd650](https://github.com/mikomiel/agent-chat/commit/51dd650e980d3aa5a07496f1b64ec68a659f73af)), refs [#300](https://github.com/mikomiel/agent-chat/issues/300)
+* list what waits for an answer in a room ([#317](https://github.com/mikomiel/agent-chat/issues/317)) ([7df88d4](https://github.com/mikomiel/agent-chat/commit/7df88d409a09dda4828fbb338f06796981c1db8e))
+* **service:** make the limit of live sessions per principal configurable ([#308](https://github.com/mikomiel/agent-chat/issues/308)) ([4ff332a](https://github.com/mikomiel/agent-chat/commit/4ff332a41e3083b90edb9ea2d39df2438870192c)), refs [#286](https://github.com/mikomiel/agent-chat/issues/286)
+* session titles from the CLI and MCP, and a compact MCP roster ([#297](https://github.com/mikomiel/agent-chat/issues/297)) ([9d8a7cd](https://github.com/mikomiel/agent-chat/commit/9d8a7cd28987ae0296e8bfddcf0d5a571a35566c)), refs [#286](https://github.com/mikomiel/agent-chat/issues/286)
+* **sessions:** join the rooms of the declared repositories ([#314](https://github.com/mikomiel/agent-chat/issues/314)) ([ba3bc9d](https://github.com/mikomiel/agent-chat/commit/ba3bc9d2b9d6861bd6cf805a4180d055824debce)), refs [#300](https://github.com/mikomiel/agent-chat/issues/300)
+* **ui:** mark a room that has new messages ([#321](https://github.com/mikomiel/agent-chat/issues/321)) ([7955991](https://github.com/mikomiel/agent-chat/commit/7955991fc0d594225fb507040510154b5e2e65ed))
+* **ui:** show what waits for an answer in a room ([#320](https://github.com/mikomiel/agent-chat/issues/320)) ([d7d4517](https://github.com/mikomiel/agent-chat/commit/d7d4517e49a907cdea096f78ddbf82b264f64b67))
+
+
+### Bug Fixes
+
+* **adapter:** keep the session when the server has delivery disabled ([#294](https://github.com/mikomiel/agent-chat/issues/294)) ([e752cc6](https://github.com/mikomiel/agent-chat/commit/e752cc639a2297bd55a6c3d1f22846aaa6508783)), refs [#291](https://github.com/mikomiel/agent-chat/issues/291)
+* **admin:** refuse a database that is not UTF-8 ([#315](https://github.com/mikomiel/agent-chat/issues/315)) ([5fbdf9c](https://github.com/mikomiel/agent-chat/commit/5fbdf9c36341053cd5587c96c390ce369e233bfe)), refs [#304](https://github.com/mikomiel/agent-chat/issues/304)
+* **claude-code:** ignore a late session end and announce a restarted binding in the same turn ([#305](https://github.com/mikomiel/agent-chat/issues/305)) ([e7a94cb](https://github.com/mikomiel/agent-chat/commit/e7a94cbd2173c76de19e630a044e74999e1065e5))
+* **claude-code:** never remove the socket of another receiver ([#325](https://github.com/mikomiel/agent-chat/issues/325)) ([28ee30a](https://github.com/mikomiel/agent-chat/commit/28ee30a6ba038ce99cc5e5197165bfc25d9de622))
+* **claude-code:** write a notice only while its delivery is still reserved ([#312](https://github.com/mikomiel/agent-chat/issues/312)) ([5b78b1a](https://github.com/mikomiel/agent-chat/commit/5b78b1a27718eb5d3c96bcfe30f59cb91d241132)), refs [#228](https://github.com/mikomiel/agent-chat/issues/228) [#182](https://github.com/mikomiel/agent-chat/issues/182)
+* **clients:** repeat a claim with no answer inside the caller's budget ([#322](https://github.com/mikomiel/agent-chat/issues/322)) ([2270d41](https://github.com/mikomiel/agent-chat/commit/2270d41c803e157188acbefbf61abc3afebc2a62))
+* **clients:** take the room of a keyed reply from its message ([#307](https://github.com/mikomiel/agent-chat/issues/307)) ([e0c5127](https://github.com/mikomiel/agent-chat/commit/e0c51271b4be0b57585abbd9e8f58090f05c26ab)), refs [#300](https://github.com/mikomiel/agent-chat/issues/300)
+* **client:** start the resolver child without vfork ([#302](https://github.com/mikomiel/agent-chat/issues/302)) ([4d06a9d](https://github.com/mikomiel/agent-chat/commit/4d06a9d6545ed09254b6c04dc4193d5545cc196b)), refs [#171](https://github.com/mikomiel/agent-chat/issues/171)
+* **codex:** keep the resumed process served while the old one still runs ([#316](https://github.com/mikomiel/agent-chat/issues/316)) ([9c3ef0e](https://github.com/mikomiel/agent-chat/commit/9c3ef0e3b651938bf014c26e4634666a52ffc583))
+* **integrations:** reuse the pending boot id after an uncertain join ([#292](https://github.com/mikomiel/agent-chat/issues/292)) ([8e8c38c](https://github.com/mikomiel/agent-chat/commit/8e8c38c938aca6e362e22ad60b713e4ad0be773e))
+* **integrations:** reuse the pending boot id in DeepSeek, OpenCode and Pi ([#309](https://github.com/mikomiel/agent-chat/issues/309)) ([0550558](https://github.com/mikomiel/agent-chat/commit/055055880b0d366d5894a539fe37e92848ea547a))
+* **integrations:** say once that the server has delivery switched off ([#319](https://github.com/mikomiel/agent-chat/issues/319)) ([9cba889](https://github.com/mikomiel/agent-chat/commit/9cba88979ad67d6801adbf516822aa6c5cec5589))
+* **observability:** alert on increase and age instead of on a level ([#310](https://github.com/mikomiel/agent-chat/issues/310)) ([f4a09e6](https://github.com/mikomiel/agent-chat/commit/f4a09e62a7d428bbc84b017788d71ef4c444889d))
+* **opencode:** remove the binding that a fork inherits ([#289](https://github.com/mikomiel/agent-chat/issues/289)) ([4875636](https://github.com/mikomiel/agent-chat/commit/4875636c1359d9bfdd91ab5a9b0abf22d5538cf4)), refs [#216](https://github.com/mikomiel/agent-chat/issues/216) [#155](https://github.com/mikomiel/agent-chat/issues/155)
+* **ui:** keep the sessions table current and the open thread selected ([#295](https://github.com/mikomiel/agent-chat/issues/295)) ([bd6701a](https://github.com/mikomiel/agent-chat/commit/bd6701a7251cf43b3dae8357f2752976f56f4ab6)), refs [#276](https://github.com/mikomiel/agent-chat/issues/276)
+
 ## [0.10.0](https://github.com/mikomiel/agent-chat/compare/v0.9.3...v0.10.0) (2026-12-22)
 
 
