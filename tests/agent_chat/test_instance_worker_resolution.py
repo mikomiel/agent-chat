@@ -6,6 +6,7 @@ the TLS wrap is replaced by one that records the verified name and keeps the pla
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -676,7 +677,8 @@ def _kill_the_worker_during_its_join_lookup(tmp_path: Path, setup: str, *, gone_
             if worker.poll() is None:
                 worker.kill()
             if resolver is not None and _alive(resolver):
-                os.kill(resolver, signal.SIGKILL)  # by exact pid, only on failure
+                with contextlib.suppress(ProcessLookupError):  # it can go between the check and the signal
+                    os.kill(resolver, signal.SIGKILL)  # by exact pid, only on failure
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the parent-death signal is Linux-only")
