@@ -573,17 +573,18 @@ export function createReceiver(config, { sessionId, ownerPid }, {
   // them again: a duplicate notice is data; a lost one is not. It is checked again here and asks the server nothing: the
   // latest mute flag any answer carried must be false and the notice at most one cadence old, counted from the request that
   // asked for it. Otherwise the notice is dropped, and the hook is answered as for any other reply with nothing to carry.
-  async function receiptsReply(link) {
+  async function receiptsReply(link, message) {
+    const send = reply => link.send(message ? { ...reply, message } : reply)
     const notice = staged
-    if (!notice || !live || !joined || closed || failure || chatState() !== "busy") return link.send({ context: null })
+    if (!notice || !live || !joined || closed || failure || chatState() !== "busy") return send({ context: null })
     if (!receipts.showable(receiptState, notice.at, now())) {
       releaseReceipts()
-      return link.send({ context: null })
+      return send({ context: null })
     }
     staged = null
     handing = true
     try {
-      const sent = await link.send({ context: notice.text, ack: true })
+      const sent = await send({ context: notice.text, ack: true })
       const done = sent ? await link.next(HANDOFF_MS) : null
       if (isDone(done, "written")) {
         receiptState = receipts.confirmed(receiptState, notice.ids)
@@ -651,8 +652,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     // so announce the binding that is current now, never one read before them.
     const current = announcement({ from })
     const message = offMessage(link)
-    if (current) return announceOnly(link, current, message)
-    return message ? link.send({ context: null, message }) : receiptsReply(link)
+    return current ? announceOnly(link, current, message) : receiptsReply(link, message)
   }
 
   async function onStop(request, link) {
