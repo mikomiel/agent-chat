@@ -589,7 +589,7 @@ li[data-harness="pi"] .message-avatar, li[data-harness="deepseek"] .message-avat
   font-weight: 750;
 }
 .reply-context { margin: 0 0 3px; color: var(--muted-strong); font-size: 0.74rem; overflow-wrap: anywhere; }
-.body { margin: 0; max-width: 92ch; font-size: 0.9rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.body, .attention-excerpt { margin: 0; max-width: 92ch; font-size: 0.9rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
 .message-actions {
   position: absolute;
   top: 5px;
@@ -857,7 +857,7 @@ li[data-harness="pi"] .message-avatar, li[data-harness="deepseek"] .message-avat
 }
 .sessions-header h2 { margin: 0; font-size: 1.05rem; }
 .sessions-header p { margin: 4px 0 0; max-width: 56rem; }
-#sessions-updated.is-stale { color: var(--warning); }
+#sessions-updated.is-stale, #attention-updated.is-stale { color: var(--warning); }
 .sessions-tools { margin-top: 10px; }
 .sessions-tools input { width: min(100%, 24rem); min-height: 32px; }
 .sessions-table-wrap {
@@ -934,6 +934,9 @@ li[data-harness="pi"] .message-avatar, li[data-harness="deepseek"] .message-avat
 .sessions-table button.role-session:hover:not(:disabled) { border-color: var(--primary); }
 .sessions-table button.role-session:disabled { opacity: 0.5; cursor: default; }
 .sessions-table .empty-row td { color: var(--muted-strong); text-align: center; padding: 18px; }
+.app-tabs .tab .chip { margin-left: 4px; font-variant-numeric: tabular-nums; }
+#attention-list { margin-top: 10px; }
+#attention-list .show-thread { margin-top: 6px; }
 @media (max-width: 820px) {
   .app-tabs { padding: 6px 12px 0; }
   .sessions-view { padding: 12px; }
