@@ -717,8 +717,9 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // Whether a start or a turn hook runs with another config or connection key than this receiver. The receiver keeps both for
   // life: the server takes no other key digest for the same boot id, and an old key must not stay mapped to a session that
   // another process now runs. So it ends its instance, as at a session end, and answers once the worker has closed: the hook
-  // then starts the next receiver. An older hook sends no digest, and nothing is compared. Neither is a turn of a process that
-  // is not the watched one and does not become it (`moves`): its config says nothing about the session now.
+  // then starts the next receiver. An older hook sends no digest, and nothing is compared. A turn of a process that is
+  // not the watched one and does not become it (`moves`) ends nothing: its config says nothing about the session now. It gets
+  // nothing either, because the messages of this setup are not for a process that runs with another one.
   const setup = setupHash(config, connectionKeyHash)
   const setupDiffers = request => typeof request.setup_hash === "string" && request.setup_hash !== setup
 
@@ -744,11 +745,13 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     // A start moves the owner watch: a session resumed in a new process names it. Any other hook only recovers a receiver whose
     // owner is gone (a start that was missed), so a replaced process that still runs never takes it back. An end never does.
     const moves = first.op === "start" || (first.op !== "end" && !ownerRunning())
-    const compared = ["start", "turn"].includes(first.op) && (moves || first.owner_pid === owner)
-    if (compared) outdated = setupDiffers(first)
-    if (compared && outdated && !delivering) return shutdown(() => link.send({ retired: true }))
+    const watched = moves || first.owner_pid === owner
+    const differs = setupDiffers(first)
+    if (differs && !watched) return link.send({ context: null })
+    if (watched && typeof first.setup_hash === "string") outdated = differs
+    if (differs && !delivering) return shutdown(() => link.send({ retired: true }))
     if (moves) adoptOwner(first.owner_pid)
-    if (compared && outdated) return onOtherSetup(first, link)
+    if (differs) return onOtherSetup(first, link)
     switch (first.op) {
       case "start": return onStart(first, link)
       case "turn": return onTurn(first, link).finally(receiptsPass)

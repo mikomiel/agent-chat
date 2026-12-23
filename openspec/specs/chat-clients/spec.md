@@ -521,6 +521,10 @@ Each start and turn hook of `claude-code` and `codex` MUST send one digest of it
 - **THEN** the receiver stays and settles the batch, and a later start or turn hook replaces it
 - **AND** the hook with the other digest gets neither the binding nor a message, and the receiver starts no new claim
 
+#### Scenario: Two processes with different configs
+- **WHEN** a turn hook of a process that is not the watched one, and does not become it, brings another digest
+- **THEN** it gets neither the binding nor a message, and the receiver and its watch stay as they are
+
 #### Scenario: Config changed after an interrupt
 - **WHEN** a start or a tool hook of `codex` brings another digest while an `Interrupt` is latched
 - **THEN** the receiver stays stopped and shows that hook nothing, and the next prompt hook replaces it

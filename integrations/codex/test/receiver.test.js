@@ -885,6 +885,18 @@ test("another setup during a delivery leaves the receiver to settle it, and the 
   assert.equal(r.exitCode, 0)
 })
 
+test("a turn of a replaced process with another setup gets no message, no binding and changes nothing", async () => {
+  const r = await rig({ config: { noticeBodies: true }, handlers: { pending: () => ({ messages: [uid(1)] }) } })
+  const own = setupHash({ ...baseConfig, noticeBodies: true }, null)
+  await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, setup_hash: own }) // a resume in a new process; 4242 still runs
+  const asked = r.worker.ops("pending").length
+  const old = await r.op(turn({ owner_pid: 4242, setup_hash: setupHash(baseConfig, null) }))
+  assert.deepEqual([old.sent, r.exitCode], [[{ context: null }], undefined])
+  assert.equal(r.worker.ops("pending").length, asked, "it asked for nothing")
+  await r.op(turn({ owner_pid: 5151, setup_hash: own }))
+  assert.equal(r.worker.ops("pending").length, asked + 1, "the watched process is served as before")
+})
+
 for (const op of ["start", "turn"]) {
   test(`a ${op} with another setup during a poll gets nothing of the old one, and the poll claims nothing`, async () => {
     const gate = { release: null }
