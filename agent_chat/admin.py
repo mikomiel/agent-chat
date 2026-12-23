@@ -18,7 +18,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from time import monotonic, sleep
-from typing import Any, TextIO
+from typing import Any, TextIO, get_args
 from uuid import UUID, uuid4, uuid5
 
 import psycopg
@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from . import retention
 from .api import create_app
-from .models import MAX_LIVE_INSTANCES_PER_PRINCIPAL, REPOSITORY_PATTERN, ChatError, repository_slug
+from .models import MAX_LIVE_INSTANCES_PER_PRINCIPAL, REPOSITORY_PATTERN, ChatError, Harness, repository_slug
 from .protocol import token_digest, validate_origin
 from .storage import (
     LOCK_TIMEOUT_MS,
@@ -237,7 +237,7 @@ def _parser() -> argparse.ArgumentParser:
     ensure.add_argument("--host", help="agent or producer host")
     ensure.add_argument(
         "--harness",
-        choices=("pi", "claude", "codex", "deepseek", "opencode", "antigravity", "vibe"),
+        choices=get_args(Harness),
         help="agent harness (agent only)",
     )
     ensure.add_argument("--producer", help="producer namespace (producer only)")

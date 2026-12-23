@@ -188,6 +188,18 @@ def test_heartbeat_runs_on_its_own_interval(tmp_path):
     assert adapter.available
 
 
+def test_the_poll_option_off_sends_heartbeats_and_no_delivery_request(tmp_path):
+    adapter, operations, _delivery = make_adapter(tmp_path)
+    assert adapter.config.delivery_poll is True
+    adapter.config = replace(adapter.config, delivery_poll=False)
+    operations.pending_result = {"messages": [str(uuid4())]}
+    adapter.start("native-a")
+    assert adapter.tick(0.0) == 30.0
+    assert adapter.tick(30.0) == 60.0
+    assert len(operations.heartbeats) == 1
+    assert operations.pending_calls == 0 and not operations.claims and not operations.settles
+
+
 def _pending_join(tmp_path, code="REQUEST_UNCERTAIN", *, clock=None):
     adapter, operations, delivery = make_adapter(tmp_path, clock=clock)
     operations.join_errors = [code]

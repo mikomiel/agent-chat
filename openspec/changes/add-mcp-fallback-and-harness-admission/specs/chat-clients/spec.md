@@ -40,15 +40,39 @@ An opt-in stdio mode in `agent_chat.mcp` MUST run one instance through `agent_ch
 - **THEN** the `status` tool reports them in its `pending` count and `history` returns them
 - **AND** no `pending`, `claim` or `settle` request is sent and no `handed` receipt is created, then or later
 
+#### Scenario: A tool call before the first join has finished
+- **WHEN** a tool call that needs an instance arrives while the first join is still running
+- **THEN** it fails at once with `NOT_JOINED`
+
 #### Scenario: Outage and refusal
 - **WHEN** a join or request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`
 - **THEN** the adapter rejoins after its jittered back-off, and until a join succeeds a tool call that needs an instance fails with the code of that failure
+- **AND** while the failed worker still ends and its binding file is already gone, that code can be `STALE_INSTANCE`
 - **AND** after `UNAUTHENTICATED` the adapter does not rejoin, and every such tool call fails with `UNAUTHENTICATED` for the life of the process
 - **AND** in both cases the stdio server keeps serving and returns no credential
 
 #### Scenario: The adapter's poll stays on by default
 - **WHEN** a caller builds an `Adapter` without the new option
 - **THEN** the adapter polls and claims as before
+
+### Requirement: Fallback stdio MCP mode runs one worker process at a time
+The stdio mode MUST wait, with a time limit, until a worker process has exited before it starts the next one. A heartbeat that the worker answers as refused MUST NOT count as a confirmed one, and MUST become a failure once the 90-second lease of the last confirmed heartbeat can have ended.
+
+#### Scenario: The worker answers a heartbeat as refused
+- **WHEN** the worker answers a heartbeat `{"refused": code}` and less than 90 seconds have passed since the last confirmed heartbeat
+- **THEN** the instance stays and the next heartbeat runs on schedule
+- **AND** a refused heartbeat after those 90 seconds counts as a failure with that code, and the adapter rejoins
+
+#### Scenario: A rejoin replaces the worker
+- **WHEN** a request fails and the adapter rejoins
+- **THEN** the old worker process has exited, or was killed after the time limit, before the next one starts
+
+### Requirement: Fallback tool calls use the binding that the worker wrote
+The stdio mode MUST read the instance token of a tool call from the binding file that the worker wrote, never from the worker protocol, and MUST apply the client's origin rules without the internal-service HTTP allowance.
+
+#### Scenario: Internal service origin over HTTP
+- **WHEN** `serverOrigin` is an HTTP origin that is not on a loopback address
+- **THEN** no request is sent, and every tool call that needs an instance fails with `INVALID_ORIGIN`
 
 ### Requirement: Fallback configuration fails closed
 The stdio mode MUST start an instance only when an environment variable names a private configuration file that sets `chatEnabled: true`, and MUST send no request otherwise. It MUST open that file with the rules of the integration packages' `config-core.js`, MUST accept only the fallback's own keys, and MUST NOT pass `hostToken` to a tool handler.

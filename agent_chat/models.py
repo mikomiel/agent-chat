@@ -10,6 +10,9 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validat
 
 BIDI_CONTROLS = frozenset(map(chr, (*range(0x202A, 0x202F), *range(0x2066, 0x206A))))
 
+# The agent harnesses that a principal can have. The constraint `principal_shape` holds the same names.
+Harness = Literal["pi", "claude", "codex", "deepseek", "opencode", "antigravity", "vibe"]
+
 # An instance is online while its last heartbeat is younger than this.
 LEASE_SECONDS = 90
 # The adapter core rejoins a lapsed instance only for these worker codes.

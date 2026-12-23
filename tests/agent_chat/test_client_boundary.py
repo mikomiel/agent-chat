@@ -37,7 +37,7 @@ def test_client_modules_import_with_psycopg_blocked(tmp_path: Path) -> None:
 
 def test_mcp_service_imports_with_psycopg_blocked(tmp_path: Path) -> None:
     # The MCP image carries no PostgreSQL driver, so nothing the service imports may need one.
-    result = _import_without_psycopg(tmp_path, "agent_chat.mcp.app")
+    result = _import_without_psycopg(tmp_path, "agent_chat.mcp.__main__, agent_chat.instance_worker")
     assert result.returncode == 0, result.stderr
 
 

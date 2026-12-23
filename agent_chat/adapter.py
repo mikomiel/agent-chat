@@ -75,6 +75,8 @@ class AdapterConfig:
     poll_seconds: float = 2.0
     #: The SHA-256 digest (lowercase hexadecimal) of the harness process's connection key, never the key itself.
     connection_key_hash: str | None = field(default=None, repr=False)
+    #: False sends no pending, claim or settle request: the session takes part, but nothing is delivered to it.
+    delivery_poll: bool = True
 
     def __post_init__(self) -> None:
         if not self.directory.is_absolute():
@@ -156,6 +158,8 @@ class Adapter:
         self.native_session_id: str | None = None
         self.joined: JoinedInstance | None = None
         self.failed: str | None = None
+        #: The code of the last failure that the adapter answers with a rejoin. It counts while `joined` is None.
+        self.outage: str | None = None
         self._stopped = False
         self._next_heartbeat: float | None = None
         self._next_poll: float | None = None
@@ -328,7 +332,7 @@ class Adapter:
             self._attempt = 0
         # A replay does not renew the lease. A heartbeat already due runs in this tick before polling.
         self._next_heartbeat = first_attempt + self.config.heartbeat_seconds
-        self._next_poll = now
+        self._next_poll = now if self.config.delivery_poll else None
         self.delivery.context(self.context())
 
     def _heartbeat(self, now: float) -> None:
@@ -423,6 +427,7 @@ class Adapter:
         if code == "CLI_INTERRUPTED":
             code = "REQUEST_UNCERTAIN"
         if code in REJOIN_CODES or (joining and code == _JOIN_CONFLICT):
+            self.outage = code
             self._begin_episode(now)
             return
         self._fail(code)
