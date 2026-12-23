@@ -1,7 +1,7 @@
 """Tools for the optional Agent Chat MCP surface.
 
-Every tool authenticates with the caller's instance token by constructing one
-request-scoped Client. The MCP process holds no binding and no database
+Every tool authenticates with the caller's bearer, an instance token or a
+connection key, by constructing one request-scoped Client. The MCP process holds no binding and no database
 connection. Message bodies are read from tool arguments, sent through the
 normal HTTP API, and never written to MCP logs.
 
@@ -20,7 +20,7 @@ from urllib.parse import urlencode
 from uuid import UUID, uuid5
 
 from fastmcp import FastMCP
-from fastmcp.server.dependencies import get_access_token
+from fastmcp.server.dependencies import get_access_token, get_http_headers
 from pydantic import BaseModel, ValidationError
 
 from ..cli import (
@@ -50,7 +50,7 @@ from ..models import (
     TitleDeclaration,
     WorkDeclaration,
 )
-from ..protocol import MAX_CURSOR, cursor
+from ..protocol import MAX_CURSOR, NATIVE_SESSION_HEADER, cursor
 from .config import Config
 
 REQUEST_SECONDS = 20.0
@@ -68,11 +68,16 @@ def _client(config: Config) -> Client:
     token = get_access_token()
     if token is None:
         raise ChatError("UNAUTHENTICATED")
+    selector = get_http_headers().get(NATIVE_SESSION_HEADER.lower())
+    # A native session ID has at most 256 characters, each at most 4 bytes of UTF-8 and so 12 characters here.
+    if selector is not None and re.fullmatch(r"[!-~]{1,3072}", selector) is None:
+        raise _refusal(f"the {NATIVE_SESSION_HEADER} header must be a percent-encoded native session ID")
     return Client(
         config.agent_chat_origin,
         token.token,
         deadline=time.monotonic() + REQUEST_SECONDS,
         allow_service_http=True,
+        native_session=selector,
     )
 
 
@@ -98,9 +103,21 @@ COMPACT_ROSTER_FIELDS = (
 # The client's codes for a write that the service may or may not have applied.
 UNCERTAIN_CODES = frozenset({"REQUEST_UNCERTAIN", "CLI_INTERRUPTED"})
 RETRY_HINT = (
-    "the message may or may not be stored; repeating the same call with the same arguments is safe, because its "
-    "idempotency key prevents a second message"
+    "the message may or may not be stored; repeating the same call with the same arguments is safe while the status "
+    "tool still names the same session, because the idempotency key of that session prevents a second message"
 )
+# The service's refusals of a connection key. The caller cannot correct them with other arguments.
+CONNECTION_HINTS = {
+    "NOT_JOINED": "this session has not joined chat yet, or chat is off for it; continue without chat and try again "
+    "later",
+    "AMBIGUOUS_CONNECTION": "the connection does not name exactly one live session; use the agent-chat CLI with this "
+    "session's binding",
+}
+
+
+def _details(error: ChatError) -> dict[str, Any]:
+    hint = CONNECTION_HINTS.get(error.code)
+    return error_details(error if hint is None else HintedError(error.code, hint))
 
 
 def _refusal(hint: str) -> HintedError:
@@ -190,7 +207,7 @@ def _run(config: Config, call) -> dict[str, Any]:
     try:
         return call(_client(config))
     except ChatError as error:
-        return {"error": error_details(error)}
+        return {"error": _details(error)}
     except ValidationError:
         return {"error": {"code": "INVALID_REQUEST"}}
     except (OSError, ValueError):
@@ -353,7 +370,8 @@ def register(mcp: FastMCP, config: Config) -> None:
 
         The response includes advisory delivery hints. If all targets report ``no_instance``,
         consider another recipient or a non-waking room message. Use receipts to confirm delivery.
-        After ``REQUEST_UNCERTAIN`` or ``CLI_INTERRUPTED``, repeat the same call with the same ``key``.
+        After ``REQUEST_UNCERTAIN`` or ``CLI_INTERRUPTED``, repeat the same call with the same ``key``
+        while ``status`` still names the same session.
         """
         def call(client: Client) -> dict[str, Any]:
             _check(kind=kind, body=body, ref_key=ref_key)
@@ -391,7 +409,8 @@ def register(mcp: FastMCP, config: Config) -> None:
         publication, then holds the derived ``idempotency_key``. With ``key`` and no ``room``, the room also comes
         from the parent, unless a recipient is a label or role: that resolves in the default room. If all targets
         report ``no_instance``, consider another recipient or a non-waking room message. After
-        ``REQUEST_UNCERTAIN`` or ``CLI_INTERRUPTED``, repeat the same call.
+        ``REQUEST_UNCERTAIN`` or ``CLI_INTERRUPTED``, repeat the same call while ``status`` still
+        names the same session.
         """
         def call(client: Client) -> dict[str, Any]:
             message_id = _uuid("message", message)
@@ -420,7 +439,7 @@ def register(mcp: FastMCP, config: Config) -> None:
                             error.code,
                             "a reply without key allows one body per message; pass a new key and room for another",
                         )
-                    return {"error": error_details(error), "idempotency_key": derived}
+                    return {"error": _details(error), "idempotency_key": derived}
                 return {**result, "idempotency_key": derived}
             publication_key = _uuid("key", key)
             if room is None and only_uuids:

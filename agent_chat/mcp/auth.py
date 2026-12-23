@@ -1,11 +1,18 @@
 """Request-scoped authentication for the Agent Chat MCP service.
 
-The MCP process holds no instance binding. Every MCP request presents the
-caller's Agent Chat instance token; the verifier asks the local service whether
-that token names a live instance. Tool calls then use the same token against the
-service HTTP API. No token is cached, logged, or copied into claims.
+The MCP process holds no instance binding. Every MCP request presents a bearer,
+and tool calls use the same bearer against the service HTTP API. No bearer is
+cached, logged, or copied into claims. The format decides between two kinds:
 
-The verifier tells a rejection from an outage. A token the service refuses, or
+- A connection key is checked by its format only, so a harness can connect and
+  list the tools before its session joins. That proves nothing about the caller:
+  the service decides at each tool call.
+- For an instance token the verifier asks the local service whether it names a
+  live instance.
+
+Any other bearer answers 401 without a request to the service.
+
+For an instance token the verifier tells a rejection from an outage. A token the service refuses, or
 names offline or stale, is rejected: the request answers 401. When the service
 cannot answer at all, there is no verdict on the token: the request answers 503
 with `Retry-After`, is never authenticated, and the same token works once the
@@ -30,8 +37,9 @@ from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse, Response
 
 from ..client import Client
-from ..http_boundary import UNMATCHED, log_error
+from ..http_boundary import SINGLE_HEADERS, UNMATCHED, log_error
 from ..models import ChatError
+from ..protocol import connection_key_digest
 
 VERIFY_SECONDS = 5.0
 RETRY_AFTER_SECONDS = 5
@@ -70,8 +78,28 @@ def _canonical_uuid(value: Any) -> str | None:
     return str(parsed) if str(parsed) == value else None
 
 
+class SingleHeaders:
+    """Refuse a request that repeats a header of the service's own list, as the service does.
+
+    Starlette and FastMCP read one value of a repeated header, and the request to the service would carry only that.
+    So the service could not see that the caller named two bearers or two sessions.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            names = [name.lower() for name, _ in scope["headers"]]
+            if any(names.count(name) > 1 for name in SINGLE_HEADERS):
+                headers = {"WWW-Authenticate": 'Bearer error="invalid_token"'}
+                await JSONResponse({"error": "invalid_token"}, status_code=401, headers=headers)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
 class AgentChatTokenVerifier(TokenVerifier):
-    """Verify an Agent Chat instance token through GET /v1/instance/status."""
+    """Verify an instance token through GET /v1/instance/status, and a connection key by its format."""
 
     def __init__(self, agent_chat_origin: str, *, allow_service_http: bool = False):
         super().__init__()
@@ -82,11 +110,17 @@ class AgentChatTokenVerifier(TokenVerifier):
         # FastMCP's own pair, with `on_error` added: without it Starlette answers an AuthenticationError with a
         # 400 and the exception text.
         return [
+            Middleware(SingleHeaders),
             Middleware(AuthenticationMiddleware, backend=BearerAuthBackend(self), on_error=_upstream_unavailable),
             Middleware(AuthContextMiddleware),
         ]
 
     async def verify_token(self, token: str) -> AccessToken | None:
+        if connection_key_digest(token) is not None:
+            # Every key gets the same client ID and no scope or claim: nothing about the caller is verified, and
+            # FastMCP can put the client ID in a trace. So the ID cannot tell two keys apart. The stateless
+            # transport does not need that: it keeps no session that a second bearer could use.
+            return AccessToken(token=token, client_id="unverified-connection-key", scopes=[])
         try:
             status = await asyncio.to_thread(self._status, token)
         except ChatError as error:

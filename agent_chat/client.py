@@ -20,7 +20,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .models import HTTP_ERROR_STATUS, ChatError
-from .protocol import token_digest, validate_origin
+from .protocol import NATIVE_SESSION_HEADER, connection_key_digest, token_digest, validate_origin
 
 
 class Interrupted(TimeoutError):
@@ -343,9 +343,11 @@ class Client:
         submit_seconds: float = 0.0,
         allow_service_http: bool = False,
         addresses: Sequence[Address] = (),
+        native_session: str | None = None,
     ):
         validate_origin(server_origin, allow_service_http=allow_service_http)
-        token_digest(token)
+        if connection_key_digest(token) is None:
+            token_digest(token)
         self._origin = server_origin
         self._token = token
         # A monotonic timestamp bounding the whole operation, or None for the CLI's signal bound.
@@ -355,6 +357,8 @@ class Client:
         # Addresses `resolve_origin` returned earlier. When set, a request connects only to these and resolves
         # nothing; TLS still verifies the origin's host name and the Host header still carries it.
         self._addresses = tuple(addresses)
+        # The percent-encoded native session ID that names one live instance under a connection key.
+        self._native_session = native_session
         # Whole-command response budget, not an unbounded allowance per page.
         self._remaining = 16 * 1024 * 1024
 
@@ -413,6 +417,8 @@ class Client:
             if self._deadline is not None and transport is not None:
                 watchdog = _DeadlineWatchdog(self._deadline, transport)
             headers = {**(headers or {}), "Authorization": "Bearer " + self._token, "Accept": "application/json"}
+            if self._native_session is not None:
+                headers[NATIVE_SESSION_HEADER] = self._native_session
             body = None
             if payload is not None:
                 body = json.dumps(payload, ensure_ascii=True).encode("utf-8")

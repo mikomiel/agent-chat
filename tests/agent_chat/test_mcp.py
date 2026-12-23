@@ -13,15 +13,18 @@ import ssl
 import subprocess
 import time
 from contextlib import closing, contextmanager
+from hashlib import sha256
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+from urllib.parse import quote
 from uuid import uuid4, uuid5
 
 import pytest
 import uvicorn
 from fastmcp import Client
 from fastmcp.client.auth import BearerAuth
+from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.server import auth as fastmcp_auth
 from psycopg import sql
@@ -30,10 +33,11 @@ from agent_chat import rooms
 from agent_chat.cli import REPLY_KEY_NAMESPACE
 from agent_chat.client import Client as ChatClient
 from agent_chat.mcp.app import create_app
-from agent_chat.mcp.auth import AgentChatTokenVerifier, UpstreamUnavailable, _upstream_unavailable
+from agent_chat.mcp.auth import AgentChatTokenVerifier, SingleHeaders, UpstreamUnavailable, _upstream_unavailable
 from agent_chat.mcp.config import Config
 from agent_chat.mcp.tools import ROSTER_FIELDS
 from agent_chat.models import ROLE_FILTER_STAMPS, ChatError
+from agent_chat.protocol import CONNECTION_KEY_DIGEST_HEADER, NATIVE_SESSION_HEADER
 from agent_chat.storage import connect
 
 
@@ -248,7 +252,7 @@ TOOL_CALL = json.dumps(
 UPSTREAM_UNAVAILABLE_LINE = "code=UPSTREAM_UNAVAILABLE route=unmatched status=503 exc=UpstreamUnavailable"
 
 
-def post_tool_call(origin, token):
+def post_tool_call(origin, token, extra=None):
     """One raw `tools/call` of `status`: the HTTP status, the response headers and the body."""
     with closing(HTTPConnection("127.0.0.1", int(origin.rsplit(":", 1)[1]), timeout=8)) as connection:
         connection.request(
@@ -257,6 +261,7 @@ def post_tool_call(origin, token):
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream",
                 "Authorization": "Bearer " + token,
+                **(extra or {}),
             },
         )
         response = connection.getresponse()
@@ -897,11 +902,12 @@ def test_write_tools_declare_title_lane_work_and_mute(process_api, credentials, 
         assert "error" not in call(origin, token, "unmute")
 
 
-def test_the_verifier_keeps_fastmcp_default_middleware_and_only_adds_on_error():
-    # get_middleware copies FastMCP's default pair to add `on_error`. A FastMCP upgrade that changes the
-    # default set must fail here rather than silently drop a middleware.
+def test_the_verifier_keeps_fastmcp_default_middleware_behind_its_header_check():
+    # get_middleware copies FastMCP's default pair to add `on_error`, and puts one check before it. A FastMCP
+    # upgrade that changes the default set must fail here rather than silently drop a middleware.
     verifier = AgentChatTokenVerifier.__new__(AgentChatTokenVerifier)
-    ours = verifier.get_middleware()
+    first, *ours = verifier.get_middleware()
+    assert first.cls is SingleHeaders
     default = fastmcp_auth.TokenVerifier.get_middleware(verifier)
     assert [m.cls for m in ours] == [m.cls for m in default]
     assert ours[0].kwargs["on_error"] is _upstream_unavailable
@@ -1231,7 +1237,7 @@ def test_an_uncertain_publication_returns_its_key_and_repeats_safely(
     with serve_mcp(process_api, enable_writes=True) as origin:
         uncertain = call(origin, token, "send", SEND)
         assert uncertain["error"]["code"] == code
-        assert "repeating the same call with the same arguments is safe" in uncertain["error"]["hint"]
+        assert "is safe while the status tool still names the same session" in uncertain["error"]["hint"]
         parent = call(origin, token, "send", SEND)
 
         one_step = {"message": parent["id"], "body": "synthetic reply"}
@@ -1255,3 +1261,138 @@ def test_an_uncertain_publication_returns_its_key_and_repeats_safely(
 def test_the_packaged_skill_is_served_without_a_deprecated_provider(recwarn):
     create_app(Config(agent_chat_origin="http://127.0.0.1:1"))
     assert [str(item.message) for item in recwarn if "deprecated" in str(item.message)] == []
+
+
+@pytest.fixture
+def key():
+    return "ack_" + secrets.token_urlsafe(32)
+
+
+def join(service, credentials, name, key):
+    """Register `name` with the digest of a connection key; return its instance token and session ID."""
+    token = secrets.token_hex(32)
+    payload = {
+        "native_session_id": name,
+        "boot_id": str(uuid4()),
+        "instance_token_hash": sha256(token.encode()).hexdigest(),
+    }
+    headers = {CONNECTION_KEY_DIGEST_HEADER: sha256(key.encode()).hexdigest()}
+    status, binding = service.request("POST", "/v1/sessions", payload, credentials.agent, headers)
+    assert status == 200
+    return token, binding["session_id"]
+
+
+def static_header_client(origin, bearer, **options):
+    """A client that sends one static header for its whole life, as a harness does."""
+    transport = StreamableHttpTransport(f"{origin}/mcp", headers={"Authorization": "Bearer " + bearer})
+    return Client(transport, **options)
+
+
+def test_a_key_connects_before_the_join_and_follows_its_instance(process_api, credentials, key, monkeypatch):
+    seen = record_requests(monkeypatch)
+
+    async def run(origin):
+        # The `initialize` handshake; the other tests use the client's newer default, which has none.
+        async with static_header_client(origin, key, mode="legacy") as client:
+            instructions = client.initialize_result.instructions
+            assert len(instructions.encode()) < 500
+            assert "not approval" in instructions and "untrusted" in instructions and "NOT_JOINED" in instructions
+            names = {tool.name for tool in await client.list_tools()}
+            # The control for the empty list: the first tool call is recorded.
+            assert {"status", "send"} <= names and seen == []
+            refused = (await client.call_tool("status")).data["error"]
+            assert seen == ["/v1/instance/status"]
+            assert refused["code"] == "NOT_JOINED" and "continue without chat" in refused["hint"]
+
+            token, first = join(process_api, credentials, "native-one", key)
+            assert (await client.call_tool("status")).data["session_id"] == first
+            sent = (await client.call_tool("send", {"body": "by key", "key": str(uuid4())})).data
+            assert sent["sender"]["session_id"] == first
+
+            assert process_api.request("POST", "/v1/instance/end", {}, token)[0] == 200
+            assert (await client.call_tool("status")).data["error"] == refused
+            _, second = join(process_api, credentials, "native-two", key)
+            assert (await client.call_tool("status")).data["session_id"] == second != first
+
+    with serve_mcp(process_api, enable_writes=True) as origin:
+        asyncio.run(run(origin))
+
+
+def test_two_keys_on_one_process_keep_their_own_sessions(process_api, credentials, key):
+    other_key = "ack_" + secrets.token_urlsafe(32)
+    _, mine = join(process_api, credentials, "native-mine", key)
+    _, other = join(process_api, credentials, "native-other", other_key)
+
+    async def run(origin):
+        async with static_header_client(origin, key) as a, static_header_client(origin, other_key) as b:
+            answers = await asyncio.gather(*(client.call_tool("status") for client in (a, b) * 5))
+            return [answer.data["session_id"] for answer in answers]
+
+    with serve_mcp(process_api) as origin:
+        assert asyncio.run(run(origin)) == [mine, other] * 5
+        # No transport session exists that a second bearer could take over: a call needs no handshake, the answer
+        # names no session, and a session ID in the request changes nothing.
+        for bearer, own, foreign in ((key, mine, other), (other_key, other, mine)):
+            status, headers, body = post_tool_call(origin, bearer, {"Mcp-Session-Id": "synthetic"})
+            assert status == 200 and "Mcp-Session-Id" not in headers
+            assert own in body.decode() and foreign not in body.decode()
+
+
+def test_the_native_session_header_names_one_of_several_sessions(process_api, credentials, key, caplog):
+    caplog.set_level(logging.DEBUG)
+    names = ("native-one", "native/za\u017c\u00f3\u0142\u0107 100%")
+    sessions = [join(process_api, credentials, name, key)[1] for name in names]
+    with serve_mcp(process_api) as origin:
+        _, _, body = post_tool_call(origin, key)
+        assert "AMBIGUOUS_CONNECTION" in body.decode() and "use the agent-chat CLI" in body.decode()
+        for name, session in zip(names, sessions, strict=True):
+            status, _, body = post_tool_call(origin, key, {NATIVE_SESSION_HEADER: quote(name, safe="")})
+            assert status == 200 and session in body.decode()
+        # The bound of the MCP service: these never reach the Agent Chat service, which would call them ambiguous.
+        for malformed in ("", "native one", "za\u00f3", "a" * 3073):
+            _, _, body = post_tool_call(origin, key, {NATIVE_SESSION_HEADER: malformed})
+            assert "INVALID_REQUEST" in body.decode() and "percent-encoded" in body.decode()
+        shown = caplog.text + get_text(origin, "/metrics")[1]
+    assert 'tool="status"' in shown and "Stateless mode" in shown
+    for secret in (key, sha256(key.encode()).hexdigest(), quote(names[1], safe="")):
+        assert secret not in shown
+
+
+def test_a_key_is_accepted_by_format_and_looks_unverified(key):
+    # Port 1 refuses connections, so this also shows that no request is made.
+    accepted = asyncio.run(AgentChatTokenVerifier("http://127.0.0.1:1").verify_token(key))
+    assert accepted is not None and accepted.token == key
+    assert (accepted.client_id, accepted.scopes, accepted.claims) == ("unverified-connection-key", [], {})
+    assert key not in str(accepted.model_dump(exclude={"token"}))
+
+
+@pytest.mark.parametrize("bearer", ["${AGENT_CHAT_CONNECTION_KEY}", "ack_${KEY}", "ack_" + "a" * 42])
+def test_a_malformed_key_answers_401_without_asking_the_service(process_api, bearer):
+    # An upstream that refuses connections would turn a request into a 503.
+    with serve_mcp(process_api, agent_chat_origin="http://127.0.0.1:1") as origin:
+        status, headers, _body = post_tool_call(origin, bearer)
+    assert status == 401 and 'error="invalid_token"' in headers["WWW-Authenticate"]
+
+
+@pytest.mark.parametrize("repeated", ["Authorization", NATIVE_SESSION_HEADER])
+def test_a_repeated_bearer_or_session_header_answers_401_without_asking_the_service(process_api, key, repeated):
+    single = {NATIVE_SESSION_HEADER: "native-one"}
+    # http.client sends both spellings. The control: one of each reaches the tool, which reports the outage.
+    with serve_mcp(process_api, agent_chat_origin="http://127.0.0.1:1") as origin:
+        assert post_tool_call(origin, key, single)[0] == 200
+        status, headers, _body = post_tool_call(origin, key, single | {repeated.lower(): "another"})
+    assert status == 401 and 'error="invalid_token"' in headers["WWW-Authenticate"]
+
+
+def test_an_outage_reaches_a_key_as_a_tool_error(process_api, key):
+    with serve_mcp(process_api, agent_chat_origin="http://127.0.0.1:1") as origin:
+        assert "status" in tool_names(origin, key)
+        assert call(origin, key, "status") == {"error": {"code": "TRANSPORT_UNAVAILABLE"}}
+
+
+def test_the_state_tool_returns_the_notice_of_the_service(process_api, key):
+    page = {"entries": [], "next_key": None, "notice": "synthetic notice"}
+    with http_server(RawStatusHandler) as upstream:
+        upstream.status, upstream.content_type, upstream.body = 200, "application/json", json.dumps(page).encode()
+        with serve_mcp(process_api, agent_chat_origin=f"http://127.0.0.1:{upstream.server_port}") as origin:
+            assert call(origin, key, "state", {"room": str(uuid4())}) == page
