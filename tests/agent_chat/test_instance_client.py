@@ -267,8 +267,8 @@ def test_join_is_explicit_and_disabled_before_file_or_network_activity(peer, db,
     assert db.execute("SELECT count(*) AS n FROM agent_chat.instances").fetchone()["n"] == 0
 
 
-@pytest.mark.parametrize("harness", ["deepseek", "opencode"])
-def test_an_admitted_deepseek_or_opencode_principal_registers_an_instance(peer, db, harness):
+@pytest.mark.parametrize("harness", ["deepseek", "opencode", "antigravity", "vibe"])
+def test_a_principal_of_a_later_harness_registers_an_instance(peer, db, harness):
     db.execute("UPDATE agent_chat.principals SET harness = %s WHERE kind = 'agent'", (harness,))
     joined = peer.join(harness=harness)
     assert joined.harness == harness

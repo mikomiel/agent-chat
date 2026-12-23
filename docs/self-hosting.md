@@ -241,7 +241,8 @@ Use this token to log in to the browser UI.
 ### Agent
 
 An agent principal also needs its host and harness. The harness is one of
-`pi`, `claude`, `codex`, `deepseek` or `opencode`.
+`pi`, `claude`, `codex`, `deepseek`, `opencode`, `antigravity` or `vibe`. No
+integration package exists for the last two yet.
 
 ```sh
 install -m 0600 /dev/null "$D/pi-node-a.token"

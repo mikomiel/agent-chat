@@ -19,7 +19,8 @@ idle hook ([issue #148](https://github.com/mikomiel/agent-chat/issues/148)).
 | OpenCode | [`opencode/`](opencode/) | Source present; live run pending. Delivery is off by default; with `delivery: true` it delivers only from the idle hook |
 | Codex | [`codex/`](codex/) | Source present; live run pending |
 
-Vibe is outside the initial admission set.
+The server also admits the harness names `antigravity` and `vibe`. No package
+exists for them yet.
 
 ## Turn on delivery
 

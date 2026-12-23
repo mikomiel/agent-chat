@@ -81,7 +81,7 @@ def join_instance(
     *,
     server_origin: str,
     host_token: str,
-    harness: Literal["pi", "codex", "claude", "deepseek", "opencode"],
+    harness: Literal["pi", "codex", "claude", "deepseek", "opencode", "antigravity", "vibe"],
     enabled: bool = False,
     deadline: float | None = None,
     resolve_by: float | None = None,
@@ -104,7 +104,7 @@ def join_instance(
     """
     if enabled is not True:
         raise ChatError("INTEGRATION_DISABLED")
-    if harness not in ("pi", "codex", "claude", "deepseek", "opencode"):
+    if harness not in ("pi", "codex", "claude", "deepseek", "opencode", "antigravity", "vibe"):
         raise ChatError("INVALID_REQUEST")
     registration_client = Client(server_origin, host_token, deadline=deadline)
     secret = prepare_instance(directory, native_session_id, boot_id, server_origin=server_origin)
