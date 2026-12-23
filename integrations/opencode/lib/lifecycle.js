@@ -30,7 +30,7 @@ import { createBoot } from "./boot.js"
 import { CHAT_PREFIX, NOTICE_BOUND, monotonicNow } from "./channel.js"
 import { bindingRouteLines, renderNotice } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
-import { describeFailure, startWorker } from "./worker.js"
+import { claimBudget, describeFailure, startWorker } from "./worker.js"
 
 const HEARTBEAT_MS = 30_000
 // A reservation with less than this left is not worth an admission: the input could not be proved delivered in time.
@@ -284,9 +284,10 @@ export function createLifecycle(bus, native, config, {
   // whether the caller is still within its time, and it reads the caller's clock: it is asked as the last step before the
   // claim and just before the admission, as well as after each answer, because a timer can run late, and the caller asks
   // again as the last step before its host call. After it turns false nothing moves forward. A grant already held and not
-  // yet admitted is settled deferred: nothing was written to the session, so the server may offer it again. The returned
-  // promise resolves when the turn at the worker is released.
-  async function idle(admit, open = () => true) {
+  // yet admitted is settled deferred: nothing was written to the session, so the server may offer it again. `left()` is what
+  // is left of the caller's time in milliseconds, for the claim's budget. The returned promise resolves when the turn at the
+  // worker is released.
+  async function idle(admit, open = () => true, left = () => Infinity) {
     if (!ready() || beating) return
     const record = live
     beating = true
@@ -309,7 +310,7 @@ export function createLifecycle(bus, native, config, {
       const key = randomUUID()
       const started = now()
       if (!open()) return
-      const grant = await request("claim", { key, messages: ids })
+      const grant = await request("claim", { key, messages: ids, ...claimBudget(joined, left()) })
       // A worker that was replaced or ended while the claim ran cannot settle it: the server ends the reservation itself.
       if (!current()) return
       const refusal = refusedBy(grant)

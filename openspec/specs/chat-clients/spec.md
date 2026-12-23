@@ -544,6 +544,39 @@ Only a `settle` try that gets no status, because the connection fails before the
 - **THEN** the worker answers its parent with `REQUEST_UNCERTAIN` and ends
 - **AND** a pause between tries that ends after the deadline starts no try, and the worker answers with the code of the last failure
 
+### Requirement: The instance worker repeats a claim once inside the budget of its parent
+A `claim` frame MAY carry `budget_ms`, a whole number from 0 of milliseconds, counted from the receipt of the frame, in which the parent can still use an answer. Any other value MUST be `INVALID_REQUEST`. When a claim with the field gets no status or a 5xx reply, and the worker is not stopping, the worker MUST send it once more with the same key and messages, but only when at least 4.5 seconds are left, 3.5 seconds for the repeat and the last second for a settlement, and the parent has not closed its pipe. The worker MUST NOT submit the repeat when less than 3 seconds are left for it once it is connected. The budget MUST end at the latest 1 second before the 20-second request deadline. The repeat MUST end 1 second before the end of the budget, and the settlement that follows a repeat MUST end with it. The worker MUST NOT return the grant of a repeat after the budget. It MUST return the answer of the first try as it is. A claim without the field MUST be sent once, and one that gets no answer MUST end the worker.
+
+#### Scenario: The first claim did not commit
+- **WHEN** a claim gets no answer, nothing was committed, and the repeat is answered in time
+- **THEN** the worker returns the grant of the repeat as for any claim, or its definite refusal as refused
+
+#### Scenario: The first claim had committed
+- **WHEN** the repeat answers `dispatch` false
+- **THEN** the worker settles that attempt `deferred` with reason `unknown` and answers its parent refused with `DELIVERY_BACKOFF`
+- **AND** the ledger holds one attempt for the key, and offers the batch again after its delay
+- **AND** when the ledger refuses that settlement, the worker answers with that refusal instead
+
+#### Scenario: The budget is spent
+- **WHEN** a claim gets no answer and less than 4.5 seconds of the budget are left, or the connection of the repeat takes too long to submit it, or the repeat or its settlement gets no answer by its deadline
+- **THEN** the worker sends no other claim, answers its parent with an error such as `REQUEST_UNCERTAIN` and ends
+
+#### Scenario: The parent leaves during a claim
+- **WHEN** the parent closes the worker's pipe while a claim that then gets no answer is in flight
+- **THEN** the worker sends no other claim
+- **AND** when the pipe closes during the repeat, the worker settles a grant of that repeat `deferred` with reason `unknown`
+
+### Requirement: A package sends the claim budget only to a worker that names `claim-budget`
+A package MUST send `budget_ms` only to a worker whose join reply lists `claim-budget` in `capabilities`. The value MUST NOT exceed the time in which the package can still use a grant: for a hook, what is left of its deadline; for a package or a wake that no hook waits for, at most the worker's 20-second request deadline. A consumer whose deadline is not known MUST get no field.
+
+#### Scenario: A worker without the capability
+- **WHEN** a worker's join reply does not list `claim-budget`
+- **THEN** the package sends the claim without `budget_ms`
+
+#### Scenario: A hook that has used part of its time
+- **WHEN** a hook with 6 seconds of patience claims after 1 second
+- **THEN** its claim carries a `budget_ms` of at most 5,000
+
 ### Requirement: The `pi` footer reads `no live instance` when the instance lease lapses
 The `pi` package MUST show `Agent Chat: no live instance` once 90 seconds have passed on the monotonic clock or on the wall clock since it sent the last join or heartbeat request that the worker answered without `refused`, and the state text again only at the next such answer, even if the wall clock is set back. This text MUST come before every state text. The lapse itself MUST change the footer only: it MUST NOT begin a rejoin episode, withdraw the binding context or raise a fault.
 

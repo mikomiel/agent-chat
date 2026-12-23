@@ -5,6 +5,6 @@
 // credentials that do not belong in it.
 import { workerFor } from "./worker-core.js"
 
-export { describeFailure } from "./worker-core.js"
+export { claimBudget, describeFailure } from "./worker-core.js"
 const OPERATIONS = ["join", "heartbeat", "status", "receipts", "end", "pending", "claim", "settle"]
 export const startWorker = workerFor("opencode", OPERATIONS)

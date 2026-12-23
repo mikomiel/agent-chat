@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { CHAT_PREFIX, MAX_BINDING_BYTES, MAX_OUTPUT_BYTES } from "../lib/channel.js"
 import { DELIVERY_OFF_NOTICE } from "../lib/notice.js"
-import { row, uid, validRow, ADMITTED, bytes, settle, hookDouble, rig, turn, deliverable } from "./receiver-doubles.js"
+import { row, uid, validRow, ADMITTED, bytes, settle, hookDouble, rig, turn, deliverable, idleSession, wakeDouble } from "./receiver-doubles.js"
 
 test("a prompt event reports busy and delivers a claimed batch before it settles handed", async () => {
   const r = await rig({ handlers: { pending: () => ({ messages: ["m1"] }) } })
@@ -131,6 +131,22 @@ test("a slow heartbeat leaves no time for the hook, so no claim starts, and one 
       assert.deepEqual(r.worker.ops("settle"), [], "nothing to settle")
       assert.deepEqual(hook.sent, [{ context: null }])
     }
+  }
+})
+
+// The budget is the time in which the hook can still use a grant (integrations/README.md, "Claim budget"). A wake has no hook:
+// its bound is the worker's own request deadline.
+test("a claim carries the time that is left for its grant, and only to a worker that names claim-budget", async () => {
+  for (const [capabilities, forHook, forWake] of [[["claim-budget"], 5000, 20_000], [["receipts-cancel"], undefined, undefined]]) {
+    let skewMs = 0
+    const r = await rig({ capabilities, skew: () => skewMs, handlers: { pending: () => { skewMs += 1000; return { messages: ["m1"] } } } })
+    await r.begin()
+    await r.op(turn())
+    assert.equal(r.worker.ops("claim")[0].budget_ms, forHook, "6 s of patience, less the second the pending read took")
+    const woken = await rig({ capabilities, handlers: deliverable(), thread: wakeDouble() })
+    await idleSession(woken)
+    await woken.clock.advance(2000)
+    assert.equal(woken.worker.ops("claim")[0].budget_ms, forWake)
   }
 })
 

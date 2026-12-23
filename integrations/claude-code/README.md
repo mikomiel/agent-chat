@@ -81,7 +81,7 @@ Create a private state directory and a `0600` JSON file outside the repository:
 | Field | Meaning |
 |---|---|
 | `chatEnabled` | Must be `true`; any other value keeps chat off. |
-| `directory` | Absolute state directory, created beforehand, owned by the current user, mode `0700`. It holds the binding record and the receiver socket, so its path must be 71 bytes or fewer. |
+| `directory` | Absolute state directory, created beforehand, owned by the current user, mode `0700`. It holds the binding record, the receiver socket and its locks. Its path must be 71 bytes or fewer, so that the socket path fits. |
 | `serverOrigin` | The Agent Chat service origin, `http` or `https`. |
 | `hostToken` | A host token accepted by that service. Keep it in this file, never in a command line. |
 | `python` | Absolute interpreter that can import `agent_chat`. It must be the interpreter itself, not a wrapper or a launcher: the cancel signal (`SIGUSR1`) goes to the process that the package starts, and only the worker handles it. |
@@ -482,7 +482,20 @@ Limits:
   replaced process from the live one.
 - **Reused pids off Linux.** The start time comes from `/proc`. Where `/proc`
   cannot be read, only the pid is checked, so a pid that another process
-  reuses keeps a dead owner's receiver up.
+  reuses keeps a dead owner's receiver up, and a dead receiver's bind lock held.
+- **Hard links for the bind lock and the socket.** The receiver links both into
+  place, so the state directory must be on a file system that supports hard
+  links. Where `link` fails, the receiver does not start and chat stays off.
+- **A start during a close.** A closing receiver holds the bind lock for the few
+  system calls of its close. A receiver that starts inside that window exits as
+  a running one (`CHAT_RECEIVER_RUNNING`), so the hook event that started it
+  finds no receiver; the next prompt or session start starts another.
+- **Files left by a kill.** A receiver killed between listen and link leaves a
+  socket file with a 12-character hexadecimal name in the state directory.
+  Nothing reads it; delete it by hand. A receiver killed inside the takeover of
+  a dead receiver's lock leaves `<socket>.bind.retired-<hash>` next to
+  `<socket>.bind`. Every later receiver for that session then stands back, and
+  chat stays off for it until both files are removed by hand.
 - **Print mode.** Non-interactive `claude -p` sessions are not exercised.
 - **Short state path.** A `directory` over 71 bytes disables chat, silently.
 - **No in-session off switch.** Chat for a session ends with the session. To
@@ -502,7 +515,16 @@ Limits:
   meant for this session.
 - The socket lives in the private state directory, is owner-only, serves one
   request per connection and refuses a line over 64 KiB. A live receiver is
-  never taken over, and a path that is not a socket is never replaced.
+  never taken over, and a path that is not a socket is never replaced. A socket
+  left by a dead receiver is replaced only after a refused connection proves
+  that nothing listens on it; any other probe result, a timeout included, counts
+  as a running receiver.
+- The receiver probes, unlinks and binds under a lock file next to the socket
+  (`<socket>.bind`), so of two receivers that start for one session one serves
+  and the other exits before it joins. The lock names its holder, and is taken
+  over only when that process is gone, never because of its age. A receiver that
+  closes removes the socket path only under that lock and only while the path is
+  still its own file, so a late close leaves the socket of a successor in place.
 - The worker runs the configured Python interpreter with `-I` and the state
   directory as its working directory.
 - The plugin only reads Agent Chat and delivers to its own session. It never
@@ -534,7 +556,7 @@ node --test
 
 The suite covers config refusal, the worker join frame and frame validation,
 the rejoin policy pinned to `agent_chat/models.py`, the shared notice vectors
-and the byte bound with the announcement counted, the socket and its start handshake, the receiver's state, delivery,
+and the byte bound with the announcement counted, the socket, its bind lock, its close beside a successor and its start handshake, the receiver's state, delivery,
 settlement, rejoin and shutdown with a manual clock, the idle-wake waiter through
 a rejoin episode, the hook commands with payload doubles (output cap, write
 receipts, delegated refusal, idle wake exit code and hold), sender receipts (the

@@ -29,7 +29,7 @@ import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, rece
 import { createRejoinPolicy } from "./policy.js"
 import { ownerAlive, processStartTime } from "./process.js"
 import * as receipts from "./receipts.js"
-import { cancelsReceipts, describeFailure, startWorker } from "./worker.js"
+import { cancelsReceipts, claimBudget, describeFailure, startWorker } from "./worker.js"
 
 export { processStartTime } // the owner check reads start times through lib/process.js; the tests reach it here
 
@@ -681,7 +681,9 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         const started = now()
         const startedWall = wake ? wall() : null // the claim on the wall clock too, for the wake's check before its add
         if (wake && waking) waking.claimed = true // a hook no longer waits for this wake: it claims now
-        const grant = await ask("claim", { key: randomUUID(), messages: claimIds, ...(bodies ? { bodies: true } : {}) })
+        // A hook can use a grant until its deadline. A wake has no hook: its reservation outlasts the worker's own deadline.
+        const budget = claimBudget(joined, wake ? undefined : deadline - started)
+        const grant = await ask("claim", { key: randomUUID(), messages: claimIds, ...(bodies ? { bodies: true } : {}), ...budget })
         if (live !== record || check(grant, "claim")) return false
         if (grant.dispatch !== true || typeof grant.attempt_id !== "string") return false
         const reservation = Number(grant.reservation_ms)
