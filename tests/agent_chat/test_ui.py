@@ -3504,3 +3504,36 @@ def test_a_failed_attention_read_keeps_the_page_usable_and_recovers(ui, db, cred
     stored(db, credentials, "an event")
     expect(ui.page.locator("#attention-updated")).to_contain_text("Dane są nieaktualne")
     expect(ui.page.locator("#attention-list > li")).to_have_count(1)
+
+
+def test_live_events_read_an_item_that_came_before_they_started(ui, db, credentials, actors):
+    room, first, _second, _operator = actors
+    ui.login()
+    expect(ui.page.locator("#attention-count")).to_have_text("0")
+    blocker = publish(db, first, room, uuid4(), Publication(kind="blocked_on", body="blocker"))
+    # The read of a thread moves the history position past the blocker.
+    ui.page.locator("#thread").fill(str(blocker["thread_id"]))
+    ui.page.locator("#apply-thread").click()
+    expect(ui.page.locator(".body")).to_have_text(["blocker"])
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#attention-count")).to_have_text("1")
+
+
+def test_more_items_after_a_failed_read_start_from_the_first_page(ui, db, actors):
+    room, first, _second, operator = actors
+    with db.transaction():
+        posted = [publish(db, first, room, uuid4(), Publication(kind="blocked_on", body=f"blocker {index:03}"))
+                  for index in range(102)]
+    ui.login()
+    rows = _attention(ui, "100+")
+    threads.resolve(db, operator, posted[0]["thread_id"], True)
+    ui.page.route("**/attention?*", lambda route: route.fulfill(status=500, json={}))
+    ui.page.locator("#more-attention").click()
+    expect(ui.page.locator("#attention-count")).to_have_text("?")
+    expect(ui.page.locator("#attention-updated")).to_contain_text("Dane są nieaktualne")
+    expect(rows).to_have_count(100)
+    ui.page.unroute("**/attention?*")
+    ui.page.locator("#more-attention").click()
+    expect(ui.page.locator("#attention-count")).to_have_text("101")
+    expect(rows.first.locator(".attention-excerpt")).to_have_text("blocker 001")
+    expect(ui.page.locator("#attention-updated")).not_to_contain_text("Dane są nieaktualne")

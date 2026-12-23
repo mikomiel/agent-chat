@@ -510,7 +510,7 @@ The page MUST offer an operator and a viewer a view of the room's items that wai
 - **THEN** the page shows the conversation filtered to the thread of the item, where the existing reply and resolution controls close it
 
 #### Scenario: Attention list follows live events
-- **WHEN** a message, receipt or thread event for the selected room arrives, or the stream reconnects
+- **WHEN** live events start, a message, receipt or thread event for the selected room arrives, or the stream reconnects
 - **THEN** the next live refresh reads the loaded pages again from the start, and events that arrive together cause one read
 - **AND** no two of these reads overlap, no timer repeats them, and a state or control event alone causes none
 
@@ -522,7 +522,8 @@ The page MUST offer an operator and a viewer a view of the room's items that wai
 #### Scenario: Attention read fails
 - **WHEN** an attention read fails with an error that is not an access refusal
 - **THEN** the count shows a question mark, a loaded list stays with the words that it is out of date, and the rest of the page stays usable
-- **AND** the next live refresh or an explicit refresh reads the list again
+- **AND** the next live refresh, an explicit refresh or a request for more items reads the list again from the start, and only such a read ends the warning
+- **AND** an explicit refresh clears the loaded list first, as it clears the history
 
 ### Requirement: The state panel never shows a stale observation as current
 The page MUST show room state observations as text with the producer, the change time and the observation time, and MUST show a stale observation as unknown with its age, or as unknown because the producer was revoked, never as free or known and without its value. It MUST ask the server again once after the soonest fresh observation expires, and a failure of the panel MUST NOT hide the rest of the view unless access was lost.

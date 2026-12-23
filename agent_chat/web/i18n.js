@@ -280,8 +280,7 @@
   "Kolejne wpisy": "More items",
   "Nie odpowiedzieli:": "Not answered by:",
   "Nic nie czeka na odpowiedź.": "Nothing waits for an answer.",
-  "Lista niedostępna. Odśwież widok.": "List unavailable. Refresh the view.",
-  "Nie udało się pobrać kolejnych wpisów. Odśwież widok i spróbuj ponownie.": "Could not load more items. Refresh the view and try again."
+  "Lista niedostępna. Odśwież widok.": "List unavailable. Refresh the view."
 };
   const normalize = (value) => value.replace(/\s+/g, " ").trim();
   const LOOKUP = Object.fromEntries(Object.entries(EN).map(([key, value]) => [normalize(key), value]));
