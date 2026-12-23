@@ -43,6 +43,10 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   // server sends a page and a cursor, never a room-wide total, so the roster counts describe the loaded page only.
   let rosterPartial = false;
   let selectedRoom = "";
+  // Event positions by room id: the newest message event of a room, and the last history read while it was open. A
+  // room that is not selected is marked while the first is above the second.
+  const roomNews = new Map();
+  const roomRead = new Map();
   let selectedThread = null;
   let selectedRef = null;
   // True once the selected thread has shown a message, so an empty newest page later means that the thread is gone.
@@ -295,6 +299,9 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     clearDraft();
     el("write-key").textContent = el("write-status").textContent = "";
     selectedRoom = "";
+    roomNews.clear();
+    roomRead.clear();
+    el("room-news").textContent = "";
     el("token").value = "";
     el("room-slug").value = el("room-label").value = el("member-session").value = "";
     el("room").replaceChildren();
@@ -1115,6 +1122,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     }
     threadSeen ||= data.messages.length > 0 && (selectedThread !== null || selectedRef !== null);
     historyEventCursor = data.position;
+    roomRead.set(selectedRoom, data.position);
     historyFloor = data.retained_floor;
     const follow = before === null && atBottom();
     renderMessages(data.messages, { follow });
@@ -1713,6 +1721,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     const current = invalidate();
     if (selectedRoom !== el("room").value) selectThread(null);
     selectedRoom = el("room").value;
+    markRooms();
     clearRoom();
     if (!keep) clearDraft();
     if (!selectedRoom) {
@@ -1737,14 +1746,30 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     }, current, { saved });
   }
 
+  // The mark is text in the option, so it needs neither colour nor sight. The room title reads `dataset.label`.
+  // The closed list hides the marks, so a line beside it counts them.
+  function markRooms() {
+    let count = 0;
+    for (const option of el("room").options) {
+      const id = option.value;
+      if (!id) continue;
+      const marked = id !== selectedRoom && BigInt(roomNews.get(id) ?? "0") > BigInt(roomRead.get(id) ?? "0");
+      option.textContent = marked ? t("{room} · nowe wiadomości", { room: option.dataset.name }) : option.dataset.name;
+      if (marked) count += 1;
+    }
+    const line = count ? t("Nowe w innych pokojach: {count}", { count }) : "";
+    if (el("room-news").textContent !== line) el("room-news").textContent = line;
+  }
+
   async function roomOptions(current) {
     const data = await request("/v1/rooms");
     if (current !== generation) return;
     const empty = text("option", t("Wybierz pokój"));
     empty.value = "";
     el("room").replaceChildren(empty, ...data.rooms.map((r) => {
-      const option = text("option", r.label && r.label !== r.slug ? `${r.label} — ${r.slug}` : r.slug);
+      const option = document.createElement("option");
       option.value = r.id;
+      option.dataset.name = r.label && r.label !== r.slug ? `${r.label} — ${r.slug}` : r.slug;
       option.dataset.slug = r.slug;
       option.dataset.label = r.label || r.slug;
       option.title = `${r.label || r.slug} (${r.slug})`;
@@ -1758,6 +1783,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       el("notice").textContent = t("Wybrany pokój nie jest już dostępny. Wybierz pokój z listy.") +
         (composerDraft() ? " Szkic został zachowany." : "");
     }
+    markRooms();
     el("room").value = selectedRoom;
     return data.rooms;
   }
@@ -1879,6 +1905,11 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         el("live-count").textContent = t("Odebrane zdarzenia: {received} · kursor: {cursor}", {
           received: owner.received, cursor: owner.cursor,
         });
+        // A resync replays retained events; a message from before live events started is not news.
+        if (kind === "message" && BigInt(event.lastEventId) > BigInt(owner.start)) {
+          roomNews.set(data.room_id, event.lastEventId);
+          markRooms();
+        }
         if (data.room_id === selectedRoom) {
           // Receipt, state and thread events change nothing that the sessions table shows.
           if (kind === "message" || kind === "control") queueSessions();
@@ -1966,7 +1997,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     attentionOwed = true;
     live = {
       // The history read just rendered is current up to this event position; nothing older is replayed.
-      principal, csrf, cursor: historyEventCursor,
+      principal, csrf, cursor: historyEventCursor, start: historyEventCursor,
       rooms: Array.from(el("room").options, (option) => option.value).filter(Boolean).sort().join(","), received: 0,
       source: null, opened: false, timer: null, controller: new AbortController(), seen: new Map(),
       loading: false, dirty: true, resync: false, backoff: 1000,
