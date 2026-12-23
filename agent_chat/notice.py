@@ -55,6 +55,8 @@ _STARTS = [first for first, _ in ESCAPED_RANGES]
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _CURSOR = re.compile(r"[0-9]{1,19}")
+#: The largest cursor `history --after` takes: `protocol.MAX_CURSOR`, pinned by a test.
+_MAX_CURSOR = 9223372036854775807
 _TIME = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{6}))?\+00:00")
 _NONCE = re.compile(r"[0-9a-f]{16,64}")
 _KINDS = ("question", "consultation", "reply")
@@ -250,6 +252,7 @@ def _frame(row: Any, admitted: datetime) -> _Frame | None:
         and _UUID.fullmatch(room)
         and isinstance(after, str)
         and _CURSOR.fullmatch(after)
+        and int(after) <= _MAX_CURSOR
         and kind in _KINDS
         and sender_ok
         and created is not None
@@ -272,7 +275,7 @@ def _worst_frame_bytes() -> int:
         f"message {zero} kind consultation room {zero} from principal {zero}"
         f" sent 9999-12-31T23:59:59.999999+00:00 age {'9' * 12}s"
     )
-    frame = _Frame(header, zero, "9" * 19, [], True)
+    frame = _Frame(header, zero, str(_MAX_CURSOR), [], True)
     return max(
         sum(len(line.encode("utf-8")) + 1 for line in frame.lines("0" * (_NONCE_BYTES * 2), 0, text.pointer))
         for text in _ROUTES.values()

@@ -65,12 +65,13 @@ const row = (number, body, extra = {}) => ({
   ...extra,
 })
 
-// A message with every header field at its widest: the longest kind, a sending principal, a 19-digit cursor, a
+// A message with every header field at its widest: the longest kind, a sending principal, the largest cursor, a
 // 32-character time, and the 12-digit age that year 1 to year 9999 gives. Its body is cut, so it carries a pointer.
 const WIDEST_ADMITTED = "9999-12-31T23:59:59.999999+00:00"
+const MAX_CURSOR = "9223372036854775807"
 const widest = number => row(number, "x".repeat(16384), {
   kind: "consultation",
-  history_after: "9".repeat(19),
+  history_after: MAX_CURSOR,
   sender_session_id: null,
   created_at: "0001-01-01T00:00:00.000000+00:00",
   body_truncated: true,
@@ -601,7 +602,7 @@ export function runNoticeSuite(label, notice, copy, { noticeBound } = {}) {
       const count = between(rng, 1, 16)
       const rows = Array.from({ length: count }, (_, index) => row(index + 1, hostileBody(rng, pick(rng, [0, 5, 600, 5000, 16384])), {
         kind: pick(rng, ["question", "consultation", "reply"]),
-        history_after: "9".repeat(between(rng, 1, 19)),
+        history_after: MAX_CURSOR.slice(0, between(rng, 1, 19)),
         sender_session_id: pick(rng, [null, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"]),
         created_at: pick(rng, ["0001-01-01T00:00:00.000000+00:00", "2026-01-01T00:00:00+00:00"]),
         body_truncated: rng() < 0.5,

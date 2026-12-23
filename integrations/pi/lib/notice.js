@@ -56,6 +56,8 @@ export const ESCAPED_RANGES = [
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const CURSOR = /^[0-9]{1,19}$/
+// The largest cursor `history --after` takes (MAX_CURSOR in agent_chat/protocol.py), as text: a Number cannot hold it.
+const MAX_CURSOR = "9223372036854775807"
 const TIME = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{6}))?\+00:00$/
 const NONCE = /^[0-9a-f]{16,64}$/
 const KINDS = ["question", "consultation", "reply"]
@@ -256,6 +258,10 @@ const preamble = (joined, python, bodies, text) => [
 
 const isUuid = value => typeof value === "string" && UUID.test(value)
 
+// Digit strings of one length compare as numbers, and a shorter one is always below the maximum.
+const isCursor = value => typeof value === "string" && CURSOR.test(value)
+  && (value.length < MAX_CURSOR.length || value <= MAX_CURSOR)
+
 // A message as a frame, or null when a field it would write into the header is not strictly valid.
 function frameOf(row, admitted) {
   if (row === null || typeof row !== "object") return null
@@ -263,7 +269,7 @@ function frameOf(row, admitted) {
   const senderId = session === null ? row.sender_principal_id : session
   const created = moment(row.created_at)
   if (!isUuid(row.id) || !isUuid(row.room_id) || !isUuid(senderId)) return null
-  if (typeof row.history_after !== "string" || !CURSOR.test(row.history_after)) return null
+  if (!isCursor(row.history_after)) return null
   if (!KINDS.includes(row.kind) || !created) return null
   const text = typeof row.body === "string"
   return {
@@ -293,7 +299,7 @@ export const WORST_FRAME_BYTES = (() => {
   const frame = {
     header: `message ${zero} kind consultation room ${zero} from principal ${zero} sent 9999-12-31T23:59:59.999999+00:00 age ${"9".repeat(12)}s`,
     room: zero,
-    after: "9".repeat(19),
+    after: MAX_CURSOR,
     units: [],
     cut: true,
   }
@@ -377,13 +383,13 @@ export function packCandidates(pending, { joined, python, bound, cap = NOTICE_BO
 
 /**
  * A message row with every field a metadata notice or a wake writes at its widest: UUID identifiers, the longest kind and
- * a 19-digit cursor. A package passes it to the renderer to ask whether a claim could be shown at all.
+ * the largest cursor. A package passes it to the renderer to ask whether a claim could be shown at all.
  */
 export const WIDEST_METADATA_ROW = Object.freeze({
   id: "00000000-0000-4000-8000-000000000000",
   kind: "consultation",
   room_id: "00000000-0000-4000-8000-000000000000",
-  history_after: "9".repeat(19),
+  history_after: MAX_CURSOR,
 })
 
 /**

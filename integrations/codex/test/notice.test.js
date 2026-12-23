@@ -27,7 +27,7 @@ const id = number => `00000000-0000-4000-8000-${String(number).padStart(12, "0")
 const widest = number => ({
   id: id(number),
   room_id: joined.room_id,
-  history_after: "9".repeat(19),
+  history_after: "9223372036854775807",
   kind: "consultation",
   body: "x".repeat(16384),
   body_truncated: true,
