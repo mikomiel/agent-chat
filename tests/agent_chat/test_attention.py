@@ -76,6 +76,20 @@ def test_a_question_lists_only_the_recipients_that_did_not_answer(db, actors, ac
     assert listed(db, operator, room) == []
 
 
+@pytest.mark.parametrize("change", [
+    "DELETE FROM agent_chat.memberships WHERE session_id = %(session)s",
+    "DELETE FROM agent_chat.principal_rooms WHERE principal_id = %(principal)s",
+    "UPDATE agent_chat.principals SET revoked = true WHERE id = %(principal)s",
+])
+def test_a_live_recipient_outside_the_room_stays_listed_as_offline(db, actors, change):
+    room, sender, recipient, operator = actors
+    question = post(db, sender, room, "question", recipient)
+    db.execute(change, {"session": recipient.session_id, "principal": recipient.principal_id})
+    item, = feed.attention(db, operator, room)["items"]
+    assert item["id"] == question["id"]
+    assert [(row["session_id"], row["online"]) for row in item["open_recipients"]] == [(recipient.session_id, False)]
+
+
 def test_an_expired_message_and_another_room_are_not_listed(db, actors):
     room, sender, _peer, operator = actors
     other = uuid4()

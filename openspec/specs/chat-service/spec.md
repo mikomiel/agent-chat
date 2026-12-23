@@ -400,7 +400,7 @@ The service MUST offer a read of the retained messages of a room that still wait
 - **AND** an operator or a viewer that gives `waiting_for` gets `SESSION_FORBIDDEN`
 
 ### Requirement: An attention item is an excerpt with its open recipients
-An item of that read MUST hold an excerpt of at most 240 characters in place of the body and, for a question or consultation, the recipients that did not answer, each with whether it has a live lease. The read MUST store nothing and MUST wake no session.
+An item of that read MUST hold an excerpt of at most 240 characters in place of the body and, for a question or consultation, the recipients that did not answer, each with whether it has a live lease. A recipient that is not a member of the room, or whose principal is revoked or no longer granted the room, MUST be reported without a live lease. The read MUST store nothing and MUST wake no session.
 
 #### Scenario: Question partly answered
 - **WHEN** one of two recipients of a question acknowledges it or replies to it
