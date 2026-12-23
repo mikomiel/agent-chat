@@ -624,12 +624,12 @@ sends its request: it does not wait for the worker to end its instance.
   reuses the pid does not keep a dead owner's receiver alive. A hook command
   may run through a shell, so the owner hint skips up to two shell ancestors.
   A start moves the owner watch to the process it names, and so does any other
-  hook but an end when the watched process is gone. While the watched process
+  hook but an end or an interrupt when the watched process is gone. While the watched process
   runs, a turn moves the watch only to a new process, whose start was lost: not
   to the process that it moved from last, not to one that started before the
   watched one, and not to one with another
   connection key. So a process that a resume replaced and that still runs does not
-  take it back. An end never moves it. A `SessionEnd` or an `Interrupt` that
+  take it back. An end or an interrupt never moves it. A `SessionEnd` or an `Interrupt` that
   names another process than the watched one, while the watched one runs, is
   late: it changes nothing, and does not count as contact for the three minutes.
   Any other end ends the receiver, and any other interrupt latches the stop. Both

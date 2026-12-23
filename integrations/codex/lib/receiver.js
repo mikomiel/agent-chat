@@ -1066,7 +1066,8 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   )
 
   // Whether a hook moves the owner watch to the process it names. A start does: a session resumed in a new process names it. An
-  // end never does. Any hook does when the watched process is gone. While it runs, a turn does too when it names a new process,
+  // end or an interrupt never does: it names no key, so the receiver would keep the key of the old process for the new one. A
+  // turn does when the watched process is gone. While it runs, a turn does too when it names a new process,
   // whose start was lost: not the one that the watch moved from last, not one that started before the watched process, and not
   // one with another connection key. That one would replace this receiver, and the next one does not know which process the
   // watch moved from: two processes that both run would replace each other's receiver at every turn. A start time that cannot
@@ -1074,7 +1075,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   function movesWatch(request) {
     const { op, owner_pid: pid } = request
     if (op === "start") return true
-    if (op === "end") return false
+    if (op === "end" || op === "interrupt") return false
     if (!ownerRunning()) return true
     if (op !== "turn" || pid === owner || pid === replaced || otherKey(request)) return false
     const started = startTime(pid)
@@ -1084,17 +1085,17 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // Whether a hook that moves the owner watch comes from a process with another connection key, or none, than this instance
   // registered. The server takes no other digest for the same boot id, and the old key must not stay mapped to a session that
   // another process now runs. So the receiver ends its instance, as at a session end, and its answer comes once the worker
-  // has closed: the hook then starts a receiver that joins with the new key. A hook of the watched process counts too: an
-  // earlier hook without a digest, such as an interrupt, can have moved the watch to a process with another key.
+  // has closed: the hook then starts a receiver that joins with the new key.
   const otherKey = request => ["start", "turn"].includes(request.op) && (request.connection_key_hash ?? null) !== connectionKeyHash
 
   function handle(first, link) {
     if (late(first)) return link.send({ ok: true })
     contact = now()
     if (closed) return link.send({ disabled: true })
-    const moves = movesWatch(first)
-    if ((moves || first.owner_pid === owner) && otherKey(first)) return shutdown(() => link.send({ retired: true }))
-    if (moves) adoptOwner(first.owner_pid)
+    if (movesWatch(first)) {
+      if (otherKey(first)) return shutdown(() => link.send({ retired: true }))
+      adoptOwner(first.owner_pid)
+    }
     switch (first.op) {
       case "start": return onStart(first, link)
       case "turn": return onTurn(first, link).finally(receiptsPass)
