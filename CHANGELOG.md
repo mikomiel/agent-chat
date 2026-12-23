@@ -5,6 +5,24 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0](https://github.com/mikomiel/agent-chat/compare/v0.11.0...v0.12.0) (2026-12-23)
+
+
+### Features
+
+* **integrations:** register the connection key at each join ([#332](https://github.com/mikomiel/agent-chat/issues/332)) ([83b7651](https://github.com/mikomiel/agent-chat/commit/83b76513e1011a6d59a83ee38a8a54fabf44522b)), refs [#127](https://github.com/mikomiel/agent-chat/issues/127)
+* **mcp:** accept a connection key as the bearer ([#333](https://github.com/mikomiel/agent-chat/issues/333)) ([ef849c4](https://github.com/mikomiel/agent-chat/commit/ef849c42adbbc11ac1ce18d0833361aa5691a0e0)), refs [#128](https://github.com/mikomiel/agent-chat/issues/128)
+* **mcp:** add an opt-in pull-only stdio mode ([#335](https://github.com/mikomiel/agent-chat/issues/335)) ([f5af59e](https://github.com/mikomiel/agent-chat/commit/f5af59ee222f41e350bb451cde0f954c4e9ae747)), refs [#231](https://github.com/mikomiel/agent-chat/issues/231)
+* **service:** admit antigravity and vibe principals ([#326](https://github.com/mikomiel/agent-chat/issues/326)) ([2f3cf3f](https://github.com/mikomiel/agent-chat/commit/2f3cf3f4adb88526db299422b1ce31917e7bcd6a))
+* **service:** resolve a connection key to its live instance ([#331](https://github.com/mikomiel/agent-chat/issues/331)) ([1bb96b0](https://github.com/mikomiel/agent-chat/commit/1bb96b091b08df12a50069972cc08f82f054f653)), refs [#126](https://github.com/mikomiel/agent-chat/issues/126)
+
+
+### Bug Fixes
+
+* **integrations:** replace a receiver whose config changed ([#334](https://github.com/mikomiel/agent-chat/issues/334)) ([28b0ad8](https://github.com/mikomiel/agent-chat/commit/28b0ad8008703b5d3c1dc75bd6a7b1c4fcf8c225)), refs [#246](https://github.com/mikomiel/agent-chat/issues/246)
+* **notice:** refuse a cursor that history would not take ([#330](https://github.com/mikomiel/agent-chat/issues/330)) ([f36dc12](https://github.com/mikomiel/agent-chat/commit/f36dc12e2651fe3094d340359457d80fc6b8a1fd)), refs [#141](https://github.com/mikomiel/agent-chat/issues/141)
+* **ui:** keep unchanged rows when a live refresh arrives ([#329](https://github.com/mikomiel/agent-chat/issues/329)) ([74d9cad](https://github.com/mikomiel/agent-chat/commit/74d9cad3962214ed42cd8ba8a2a45319b1915ddf)), refs [#276](https://github.com/mikomiel/agent-chat/issues/276)
+
 ## [0.11.0](https://github.com/mikomiel/agent-chat/compare/v0.10.0...v0.11.0) (2026-12-23)
 
 
