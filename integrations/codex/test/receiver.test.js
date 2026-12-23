@@ -737,6 +737,16 @@ for (const [label, startTime] of [["start times", pid => ({ 4242: "100", 5151: "
   })
 }
 
+test("a turn with another key replaces a receiver that an interrupt moved to its process", async () => {
+  const running = new Set([4242, 5151])
+  const r = await rig({ alive: pid => running.has(pid) })
+  await r.begin() // 4242 joined without a key
+  running.delete(4242)
+  await r.op({ op: "interrupt", owner_pid: 5151 }) // names its process and no key; the start hook of 5151 was lost
+  const next = await r.op(turn({ event: "prompt", owner_pid: 5151, connection_key_hash: "b".repeat(64) }))
+  assert.deepEqual(next.sent, [{ retired: true }])
+})
+
 // A turn still recovers a receiver whose watched owner is gone (its start was missed): the live process it names is followed.
 test("a turn adopts its process when the watched owner is gone", async () => {
   const running = new Set([4242, 6000])

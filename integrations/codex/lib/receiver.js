@@ -1084,17 +1084,17 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // Whether a hook that moves the owner watch comes from a process with another connection key, or none, than this instance
   // registered. The server takes no other digest for the same boot id, and the old key must not stay mapped to a session that
   // another process now runs. So the receiver ends its instance, as at a session end, and its answer comes once the worker
-  // has closed: the hook then starts a receiver that joins with the new key.
+  // has closed: the hook then starts a receiver that joins with the new key. A hook of the watched process counts too: an
+  // earlier hook without a digest, such as an interrupt, can have moved the watch to a process with another key.
   const otherKey = request => ["start", "turn"].includes(request.op) && (request.connection_key_hash ?? null) !== connectionKeyHash
 
   function handle(first, link) {
     if (late(first)) return link.send({ ok: true })
     contact = now()
     if (closed) return link.send({ disabled: true })
-    if (movesWatch(first)) {
-      if (otherKey(first)) return shutdown(() => link.send({ retired: true }))
-      adoptOwner(first.owner_pid)
-    }
+    const moves = movesWatch(first)
+    if ((moves || first.owner_pid === owner) && otherKey(first)) return shutdown(() => link.send({ retired: true }))
+    if (moves) adoptOwner(first.owner_pid)
     switch (first.op) {
       case "start": return onStart(first, link)
       case "turn": return onTurn(first, link).finally(receiptsPass)
