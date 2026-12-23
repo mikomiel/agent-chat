@@ -73,6 +73,8 @@ class AdapterConfig:
     enabled: bool = False
     heartbeat_seconds: float = 30.0
     poll_seconds: float = 2.0
+    #: The SHA-256 digest (lowercase hexadecimal) of the harness process's connection key, never the key itself.
+    connection_key_hash: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not self.directory.is_absolute():
@@ -106,7 +108,7 @@ class AdapterOperations(Protocol):
 
     def join_instance(self, directory: Path, native_session_id: str, boot_id: UUID, *,
                       server_origin: str, host_token: str, harness: str, enabled: bool,
-                      deadline: float | None = None) -> JoinedInstance: ...
+                      connection_key_hash: str | None = None, deadline: float | None = None) -> JoinedInstance: ...
 
     def heartbeat(self, instance: JoinedInstance, state: Heartbeat, *,
                   deadline: float | None = None) -> dict[str, Any]: ...
@@ -306,6 +308,7 @@ class Adapter:
                 host_token=self.config.host_token,
                 harness=self.config.harness,
                 enabled=self.config.enabled,
+                connection_key_hash=self.config.connection_key_hash,
                 deadline=deadline,
             )
         except ChatError as error:

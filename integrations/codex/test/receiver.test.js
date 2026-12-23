@@ -721,6 +721,22 @@ test("a turn from a superseded live process does not take the owner watch back, 
   assert.equal(r.exitCode, 0, "the new owner's end ends it")
 })
 
+// Issue #127. A minted key differs in each process, and a receiver that is replaced does not hand over which process it
+// replaced. So a turn of another live process with another key must not replace the receiver: the two would do it in turns.
+for (const [label, startTime] of [["start times", pid => ({ 4242: "100", 5151: "200" })[pid]], ["no start time", () => null]]) {
+  test(`a turn of another live process with another key leaves the receiver and its watch: ${label}`, async () => {
+    const running = new Set([4242, 5151])
+    const r = await rig({ alive: pid => running.has(pid), startTime })
+    await r.begin() // 4242 joined without a key
+    const foreign = turn({ event: "tool", owner_pid: 5151, connection_key_hash: "b".repeat(64) })
+    for (let count = 0; count < 2; count++) assert.notEqual((await r.op(foreign)).sent[0].retired, true)
+    await r.op({ op: "end", owner_pid: 5151 })
+    assert.equal(r.exitCode, undefined, "the watch stays on the process that started this receiver")
+    running.delete(4242)
+    assert.deepEqual((await r.op(foreign)).sent, [{ retired: true }], "once that process is gone, the other key replaces it")
+  })
+}
+
 // A turn still recovers a receiver whose watched owner is gone (its start was missed): the live process it names is followed.
 test("a turn adopts its process when the watched owner is gone", async () => {
   const running = new Set([4242, 6000])

@@ -23,7 +23,7 @@ import { randomUUID } from "node:crypto"
 import { createThread, monotonic } from "./appserver.js"
 import { createBoot } from "./boot.js"
 import { CHAT_PREFIX, MAX_BINDING_BYTES, MAX_OUTPUT_BYTES, renderWake } from "./channel.js"
-import { appServerPath, HARNESS, loadConfig } from "./config.js"
+import { appServerPath, CONNECTION_KEY_DIGEST_ENV, HARNESS, loadConfig } from "./config.js"
 import { assertPrivateDirectory, paths, serve } from "./ipc.js"
 import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice, WIDEST_METADATA_ROW } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
@@ -75,7 +75,7 @@ const CANCELLED = Object.freeze({ refused: "CLI_INTERRUPTED" })
 // a notice. A flag that is not a boolean is an unknown flag: nothing is shown until a later answer carries one.
 const statusMute = answer => ({ muted: typeof answer?.muted === "boolean" ? answer.muted : null })
 
-export function createReceiver(config, { sessionId, ownerPid }, {
+export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash = null }, {
   startProcess = startWorker,
   openThread = createThread,
   now = monotonic,
@@ -454,7 +454,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     }
     let id, worker
     try {
-      ({ id, worker } = boot.start(bootId => startProcess(config, { nativeSessionId: sessionId, bootId })))
+      ({ id, worker } = boot.start(bootId => startProcess(config, { nativeSessionId: sessionId, bootId, connectionKeyHash })))
     } catch (error) { return disable(describeFailure(Object.assign(error ?? new Error(), { operation: "join" }))) }
     const record = { worker }
     live = record
@@ -1026,7 +1026,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
 
   // The listener goes first so a resumed session can bind a fresh socket while
   // this worker finishes ending its instance.
-  async function shutdown() {
+  async function shutdown(answer) {
     if (closed) return
     closed = true
     release()
@@ -1034,6 +1034,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     clearTimeoutImpl(rejoinTimer)
     stopLive()
     await within(boot.drop(), STOP_GRACE_MS) // the worker's exit, then the removal of a binding file that it left
+    await answer?.()
     exit(0)
   }
 
@@ -1066,22 +1067,34 @@ export function createReceiver(config, { sessionId, ownerPid }, {
 
   // Whether a hook moves the owner watch to the process it names. A start does: a session resumed in a new process names it. An
   // end never does. Any hook does when the watched process is gone. While it runs, a turn does too when it names a new process,
-  // whose start was lost: not the one that the watch moved from last, and not one that started before the watched process. A
-  // start time that cannot be read refuses nothing.
-  function movesWatch({ op, owner_pid: pid }) {
+  // whose start was lost: not the one that the watch moved from last, not one that started before the watched process, and not
+  // one with another connection key. That one would replace this receiver, and the next one does not know which process the
+  // watch moved from: two processes that both run would replace each other's receiver at every turn. A start time that cannot
+  // be read refuses nothing.
+  function movesWatch(request) {
+    const { op, owner_pid: pid } = request
     if (op === "start") return true
     if (op === "end") return false
     if (!ownerRunning()) return true
-    if (op !== "turn" || pid === owner || pid === replaced) return false
+    if (op !== "turn" || pid === owner || pid === replaced || otherKey(request)) return false
     const started = startTime(pid)
     return started === null || ownerStart === null || Number(started) >= Number(ownerStart)
   }
+
+  // Whether a hook that moves the owner watch comes from a process with another connection key, or none, than this instance
+  // registered. The server takes no other digest for the same boot id, and the old key must not stay mapped to a session that
+  // another process now runs. So the receiver ends its instance, as at a session end, and its answer comes once the worker
+  // has closed: the hook then starts a receiver that joins with the new key.
+  const otherKey = request => ["start", "turn"].includes(request.op) && (request.connection_key_hash ?? null) !== connectionKeyHash
 
   function handle(first, link) {
     if (late(first)) return link.send({ ok: true })
     contact = now()
     if (closed) return link.send({ disabled: true })
-    if (movesWatch(first)) adoptOwner(first.owner_pid)
+    if (movesWatch(first)) {
+      if (otherKey(first)) return shutdown(() => link.send({ retired: true }))
+      adoptOwner(first.owner_pid)
+    }
     switch (first.op) {
       case "start": return onStart(first, link)
       case "turn": return onTurn(first, link).finally(receiptsPass)
@@ -1120,7 +1133,7 @@ export async function runReceiver(argv, env) {
   if (config.directory !== directory) return 1
   const where = paths(config.directory, sessionId)
   let listener = null
-  const receiver = createReceiver(config, { sessionId, ownerPid: Number(owner) }, {
+  const receiver = createReceiver(config, { sessionId, ownerPid: Number(owner), connectionKeyHash: env[CONNECTION_KEY_DIGEST_ENV] ?? null }, {
     release: () => listener?.close(),
     exit: code => process.exit(code),
   })

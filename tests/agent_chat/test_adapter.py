@@ -1,5 +1,6 @@
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -21,6 +22,7 @@ class FakeOperations:
     def __init__(self, directory: Path):
         self.directory = directory
         self.joins = 0
+        self.join_keys: list[tuple[UUID, str | None]] = []
         self.heartbeats: list[Heartbeat] = []
         self.pending_calls = 0
         self.claims: list[tuple[DeliveryClaim, bool]] = []
@@ -44,13 +46,14 @@ class FakeOperations:
 
     def join_instance(self, directory: Path, native_session_id: str, boot_id: UUID, *,
                       server_origin: str, host_token: str, harness: str, enabled: bool,
-                      deadline: float | None = None) -> JoinedInstance:
+                      connection_key_hash: str | None = None, deadline: float | None = None) -> JoinedInstance:
         self._record(deadline)
         assert directory == self.directory
         assert server_origin == "https://chat.test"
         assert host_token == "host-token"
         assert enabled is True
         self.joins += 1
+        self.join_keys.append((boot_id, connection_key_hash))
         secret = prepare_instance(directory, native_session_id, boot_id, server_origin=server_origin)
         if self.join_errors:
             raise ChatError(self.join_errors.pop(0))
@@ -211,6 +214,18 @@ def test_join_retries_the_pending_boot_after_backoff(tmp_path, code):
     assert not operations.heartbeats
     adapter.tick(30.0)
     assert len(operations.heartbeats) == 1
+
+
+def test_a_repeated_join_brings_the_connection_key_digest_again(tmp_path):
+    adapter, operations, _ = make_adapter(tmp_path)
+    digest = "a" * 64
+    adapter.config = replace(adapter.config, connection_key_hash=digest)
+    assert digest not in repr(adapter.config)
+    operations.join_errors = ["REQUEST_UNCERTAIN"]
+    adapter.start("native-a")
+    adapter.tick(2.5)
+    first, second = operations.join_keys
+    assert first == second and first[1] == digest
 
 
 @pytest.mark.parametrize("now", [None, 29.0])

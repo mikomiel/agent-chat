@@ -154,7 +154,7 @@ def _write(frame: dict[str, Any], credentials: tuple[str, ...]) -> None:
 
 def _join(request: dict[str, Any]) -> instance_client.JoinedInstance:
     if (
-        set(request)
+        set(request) - {"connection_key_hash"}
         != {
             "id",
             "op",
@@ -167,6 +167,9 @@ def _join(request: dict[str, Any]) -> instance_client.JoinedInstance:
             "harness",
         }
         or request["op"] != "join"
+        # The optional digest of the harness process's connection key; the key itself never reaches this worker. No
+        # capability can announce the field before a join, and an older worker refuses it. A null is not an absent one.
+        or not isinstance(request.get("connection_key_hash", ""), str)
     ):
         raise ChatError("INVALID_REQUEST")
     if not isinstance(request["directory"], str) or not Path(request["directory"]).is_absolute():
@@ -179,6 +182,7 @@ def _join(request: dict[str, Any]) -> instance_client.JoinedInstance:
         host_token=request["host_token"],
         harness=request["harness"],
         enabled=request["enabled"],
+        connection_key_hash=request.get("connection_key_hash"),
         # The lookup gets what is left of the alarm armed before the join frame, not a fresh budget, so a resolver
         # whose death signal is refused cannot outlive the join's own deadline.
         resolve_by=monotonic() + (signal.getitimer(signal.ITIMER_REAL)[0] or REQUEST_SECONDS),

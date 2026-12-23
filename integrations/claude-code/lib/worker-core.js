@@ -5,6 +5,7 @@
 // This module owns process lifetime, one in-flight request and frame validation.
 // It owns no chat policy: join, heartbeat, pending, claim and settle are the
 // product's `agent_chat.instance_worker` requests. Nothing starts on import.
+import { createHash } from "node:crypto"
 import { spawn } from "node:child_process"
 import { isAbsolute } from "node:path"
 
@@ -33,6 +34,18 @@ export const cancelsReceipts = joined => names(joined, CANCEL_CAPABILITY)
 const BUDGET_CAPABILITY = "claim-budget"
 export const claimBudget = (joined, ms = WORKER_MS) =>
   names(joined, BUDGET_CAPABILITY) && Number.isFinite(ms) ? { budget_ms: Math.max(0, Math.floor(ms)) } : {}
+
+// The connection key of this harness process, from its environment (integrations/README.md, "Connection key"). Only the
+// digest leaves this function: the key goes into no frame, file, log line or other process. `notice` is what a package
+// tells the user, once, about a value that is not a key, an unexpanded `${...}` included; the join then has no key.
+// The format is `connection_key_digest` in agent_chat/protocol.py.
+const CONNECTION_KEY_NOTICE = "Agent Chat: AGENT_CHAT_CONNECTION_KEY is malformed, so this session joins without a connection key. A key is ack_ and 43 to 128 base64url characters."
+export function connectionKey(env = process.env) {
+  const key = env.AGENT_CHAT_CONNECTION_KEY
+  if (key === undefined) return { hash: null, notice: null }
+  if (!/^ack_[A-Za-z0-9_-]{43,128}$/.test(key)) return { hash: null, notice: CONNECTION_KEY_NOTICE }
+  return { hash: createHash("sha256").update(key).digest("hex"), notice: null }
+}
 
 const failure = (code, operation) => Object.assign(new Error(code), operation === undefined ? { code } : { code, operation })
 
@@ -73,7 +86,7 @@ export function workerFor(expected, operations = OPERATIONS) {
 // environment is deliberately empty: the harness process carries provider and
 // tool credentials that do not belong in it. The host token travels on stdin
 // after imports; -I keeps the working directory off sys.path.
-function start(expected, allowed, config, { nativeSessionId, bootId, harness = expected }, {
+function start(expected, allowed, config, { nativeSessionId, bootId, connectionKeyHash = null, harness = expected }, {
   spawnImpl = spawn, setIntervalImpl = setInterval, clearIntervalImpl = clearInterval,
 } = {}) {
   if (![config.python, config.directory].every(value => typeof value === "string" && isAbsolute(value)) ||
@@ -214,6 +227,8 @@ function start(expected, allowed, config, { nativeSessionId, bootId, harness = e
     native_session_id: nativeSessionId,
     boot_id: bootId,
     harness,
+    // Only when there is a key: a core up to 0.11.0 refuses the field.
+    ...(connectionKeyHash === null ? {} : { connection_key_hash: connectionKeyHash }),
   }).then(joined => {
     cancels = cancelsReceipts(joined)
     return joined

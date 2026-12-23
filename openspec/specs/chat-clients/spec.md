@@ -455,6 +455,27 @@ The adapter MUST join only when `enabled` is true and the harness is `pi`, `code
 - **THEN** it sends no end request and discards no binding file
 - **AND** an earlier binding file stays on disk, and the server's 90-second lease ends any live instance
 
+### Requirement: A join registers the digest of the harness process's connection key
+When `AGENT_CHAT_CONNECTION_KEY` in the environment of the harness process holds a connection key, a package MUST send its SHA-256 digest in every join, and the worker MUST pass that digest to the registration. The key MUST NOT leave the process that reads the variable. Neither the key nor the digest may appear in an instance file, a log line, a notice, the binding or a worker reply. Without the variable the join frame MUST NOT change. The adapter MUST take the digest from its configuration and never from the environment.
+
+#### Scenario: Rejoin
+- **WHEN** a package or the adapter joins again, with the same or a new boot identifier
+- **THEN** the join carries the same digest, so the key acts as the new instance
+
+#### Scenario: Malformed key
+- **WHEN** the variable is set and does not hold a connection key, an empty value and an unexpanded `${...}` included
+- **THEN** the package joins without a digest, and `claude-code`, `codex`, `pi` and `deepseek` tell the user without the value
+- **AND** `opencode` has no place to show it, and its README says so
+
+#### Scenario: Malformed digest
+- **WHEN** the join frame holds a `connection_key_hash` that is not 64 lowercase hexadecimal characters
+- **THEN** the worker answers `INVALID_REQUEST`, writes no instance file and sends no request
+
+#### Scenario: Session resumed by a process with another key
+- **WHEN** a start or a turn hook of `claude-code` or `codex` moves the owner watch of a receiver, and its process has another key than the receiver's join, or only one of the two has a key
+- **THEN** the receiver ends its instance, and a start or a prompt hook starts a receiver that joins with the digest of the new process
+- **AND** a turn hook of such a process does not move the watch while the watched process runs
+
 ### Requirement: The adapter rejoins after a jittered back-off
 When a request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, when it runs past the adapter's own 20-second request deadline, or when a join meets `BINDING_CONFLICT`, the adapter MUST rejoin after a back-off. A rejoin after the loss of a joined instance MUST use a new boot identifier. A rejoin after a failed join MUST repeat the pending boot identifier with its saved binding file, and MUST use a new one only when that file is gone or the join ended with `STALE_INSTANCE`. A join MUST refuse with `STALE_INSTANCE`, before it sends a request, an existing binding file that was not touched for more than 30 minutes, because the sweep of another session removes a file that was not touched for 1 hour. The nominal wait MUST start at 5 seconds and double to at most 120 seconds, and each wait MUST be multiplied by a random factor from 0.5 to 1, so the first wait lasts 2.5 to 5 seconds.
 

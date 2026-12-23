@@ -12,6 +12,8 @@ import { trustedFile } from "./trust.js"
 // was copied from another package carries no harness name of its own.
 export const HARNESS = "codex"
 export const CODEX_CHAT_CONFIG_ENV = "AGENT_CHAT_CODEX_CONFIG"
+// The digest of the harness process's connection key, never the key: what a hook gives the receiver that it starts.
+export const CONNECTION_KEY_DIGEST_ENV = "AGENT_CHAT_CONNECTION_KEY_DIGEST"
 
 // The app-server control socket named as unix://PATH: an absolute path and no other scheme. Null when it is not.
 // This only parses the path. `trustedSocket` in trust.js decides before every connection whether the socket and its

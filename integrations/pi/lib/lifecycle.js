@@ -20,7 +20,7 @@ import { bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, receiptsHint, r
 import { createRejoinPolicy } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
-import { CLOSE_MS, cancelsReceipts, claimBudget, describeFailure, startWorker } from "./worker.js"
+import { CLOSE_MS, cancelsReceipts, claimBudget, connectionKey, describeFailure, startWorker } from "./worker.js"
 
 const HEARTBEAT_MS = 30_000
 const POLL_MS = 2_000
@@ -81,6 +81,7 @@ export const sinceReader = platform => (platform === "darwin" ? () => Number(pro
 
 export function createAgentChat(pi, config, {
   startProcess = startWorker,
+  env = process.env,
   now = Date.now,
   since = sinceReader(process.platform), // the reservation's clock: it counts a suspend, and the wall clock counts nothing of it
   mono = () => performance.now(), // monotonic: it only checks that `since` runs
@@ -125,6 +126,7 @@ export function createAgentChat(pi, config, {
   const closing = new Set()
   const policy = createRejoinPolicy({ now, random })
   const boot = createBoot(config.directory) // the boot id of each join, and its binding file
+  const key = connectionKey(env) // read once: a repeated boot id must bring the same digest
   let firstJoin = null // { id, at, wallAt }: the newest boot id and the lease stamp of its first join
   // Footer only: a lapsed lease changes the text and nothing else. It re-renders at its monotonic deadline and on a restoring
   // reply; a lapse that only the wall clock shows, as after a suspend, is rendered by the next tick, in showPresence.
@@ -716,7 +718,7 @@ export function createAgentChat(pi, config, {
     const stamp = lease.stamp() // the join is a lease request: it is stamped before it is written
     try {
       // `closing` did the wait of a repeated boot id. One whose worker outlived that bound is not repeated: the join gets a new id.
-      const started = boot.start(bootId => startProcess(config, { nativeSessionId, bootId }))
+      const started = boot.start(bootId => startProcess(config, { nativeSessionId, bootId, connectionKeyHash: key.hash }))
       worker = started.worker
       // The core does not renew the lease of an instance that a repeated id adopts, so the lease counts from that id's first join.
       if (started.id !== firstJoin?.id) firstJoin = { id: started.id, at: stamp.at, wallAt: stamp.wallAt }
@@ -739,6 +741,7 @@ export function createAgentChat(pi, config, {
       lease.confirm({ ...stamp, at: firstJoin.at, wallAt: firstJoin.wallAt })
       policy.succeeded()
       notify(`Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.`)
+      if (key.notice) { notify(key.notice); key.notice = null }
       heartbeatTimer = setIntervalImpl(() => { void drive({ heartbeat: true }) }, HEARTBEAT_MS)
       pollTimer = setIntervalImpl(() => { void drive({ poll: true }) }, POLL_MS)
       await drive({ heartbeat: true, poll: true })

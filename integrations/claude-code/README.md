@@ -110,6 +110,9 @@ an unknown field to an older one: a package that predates `idleWakeHoldSeconds`
 refuses a record that sets it. Install the version that lists the field before
 you add it.
 
+`AGENT_CHAT_CONNECTION_KEY` in the same environment is optional: it registers the
+[connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key) of the process at each join.
+
 The service and its host-token provisioning are documented in the product
 [README](https://github.com/mikomiel/agent-chat/blob/main/README.md) and [self-hosting guide](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md).
 
@@ -507,8 +510,8 @@ Limits:
   named by `AGENT_CHAT_CLAUDE_CONFIG` opts the process in. A delegated child
   never joins.
 - The host token is read from that file only. It travels to the worker on
-  stdin. The receiver environment is the config path alone and the worker
-  environment is empty. No token appears in argv or in any log line, and hooks
+  stdin. The receiver environment is the config path and the digest of the
+  connection key, when there is one, and the worker environment is empty. No token appears in argv or in any log line, and hooks
   never forward it.
 - The variable is part of the Claude Code environment, so a command the
   session runs as the same user can read the file. Use a host token that is

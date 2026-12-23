@@ -10,9 +10,10 @@
 // that inherited AGENT_CHAT_DELEGATED_CHILD=1 (the config loader refuses it).
 import { spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
-import { CLAUDE_CHAT_CONFIG_ENV, loadConfig } from "./config.js"
+import { CLAUDE_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
 import { assertPrivateDirectory, connect, connectOrStart, paths, sinceReader } from "./ipc.js"
 import { MAX_OUTPUT_BYTES } from "./channel.js"
+import { connectionKey } from "./worker.js"
 
 // hooks/hooks.json sets the matching `timeout` values in seconds. Claude Code
 // enforces the timeout of an asyncRewake hook, so the waiter always leaves before
@@ -67,12 +68,15 @@ async function readPayload(stream) {
   } catch { return null }
 }
 
-// One request, one reply, and a write receipt when the reply carries context.
-async function converse(link, event, request, waitMs, io) {
+// One request, one reply, and a write receipt when the reply carries context. Null when the receiver retired (`again`).
+// `notice` goes to the user beside the reply's own message.
+async function converse(link, event, request, waitMs, io, notice = null) {
   try {
     const reply = await link.call(request, waitMs)
+    if (reply.retired === true) return null
     const output = {}
-    if (typeof reply.message === "string" && reply.message) output.systemMessage = reply.message.slice(0, 500)
+    const message = [typeof reply.message === "string" ? reply.message.slice(0, 500) : "", notice].filter(Boolean).join("\n")
+    if (message) output.systemMessage = message
     let outcome = "written"
     if (typeof reply.context === "string" && reply.context) {
       if (fits(reply.context) && !lapsed(reply, io)) output.hookSpecificOutput = { hookEventName: event, additionalContext: reply.context }
@@ -83,6 +87,10 @@ async function converse(link, event, request, waitMs, io) {
     return 0
   } finally { link.close() }
 }
+
+// A receiver that joined with another connection key than this process's ends its instance and answers `retired` (`handle` in
+// lib/receiver.js). The request then goes once more: a start or a prompt starts the next receiver, a tool hook finds none.
+const again = async ask => (await ask()) ?? (await ask()) ?? 0
 
 async function quiet(link, request, waitMs) {
   try { await link.call(request, waitMs) } finally { link.close() }
@@ -128,29 +136,31 @@ async function dispatch(name, { payload, config, where, io }) {
   // end events just connect, so a receiver that cannot start costs one refused
   // connect per tool call and nothing more.
   let startedReceiver = false
+  const key = connectionKey(io.env)
+  const keyField = key.hash === null ? {} : { connection_key_hash: key.hash }
   const open = startMs => (startMs
     ? connectOrStart(where, {
-      start: () => { startedReceiver = true; io.startReceiver(config, payload.session_id) }, connectImpl: io.connect, startMs,
+      start: () => { startedReceiver = true; io.startReceiver(config, payload.session_id, key.hash) }, connectImpl: io.connect, startMs,
     })
     : io.connect(where.socket))
   // A start, a turn and an end name this hook's parent. hooks/hooks.json uses the exec form (`args`), which runs node with no
   // shell, so that is Claude Code. A session resumed in a new process reattaches to the old receiver, which must then watch
   // the new one and ignore a late end from the old one (`handle` in lib/receiver.js).
   // Only the prompt that started the receiver waits for its join (`wait_ms`), so that this turn already has the new binding.
+  const mono = io.mono ?? (() => performance.now())
+  const began = mono()
   const turn = async (event, startMs) => {
-    const mono = io.mono ?? (() => performance.now())
-    const began = mono()
     const link = await open(startMs)
     const waitMs = Math.min(REPLY_MS, LIMITS_MS[name] - EXIT_MS - Math.ceil(mono() - began))
     const patience = Math.min(PATIENCE_MS, waitMs - REPLY_MARGIN_MS)
-    const request = { op: "turn", permission_mode: mode, patience_ms: patience, owner_pid: io.ppid(), ...(startedReceiver ? { wait_ms: patience } : {}) }
+    const request = { op: "turn", permission_mode: mode, patience_ms: patience, owner_pid: io.ppid(), ...keyField, ...(startedReceiver ? { wait_ms: patience } : {}) }
     return converse(link, event, request, waitMs, io)
   }
   switch (name) {
     case "session-start":
-      return converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: io.ppid() }, 8_000, io)
-    case "prompt": return turn("UserPromptSubmit", 2_500)
-    case "tool": return turn("PostToolUse", 0)
+      return again(async () => converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: io.ppid(), ...keyField }, 8_000, io, key.notice))
+    case "prompt": return again(() => turn("UserPromptSubmit", 2_500))
+    case "tool": return again(() => turn("PostToolUse", 0))
     case "stop": return quiet(await open(0), { op: "stop", permission_mode: mode }, 3_500)
     case "wait": return waitForWake(await open(0), io, config)
     default: return quiet(await open(0), { op: "end", owner_pid: io.ppid() }, 800)
@@ -191,10 +201,11 @@ export function nodeIo() {
       try { process[stream].write(text, error => resolve(!error)) } catch { resolve(false) }
     }),
     // The receiver must outlive this hook and carry no session credential: it is
-    // detached, its stdio is ignored and its whole environment is the config path.
-    startReceiver(config, sessionId) {
+    // detached, its stdio is ignored and its whole environment is the config path and
+    // the digest of the connection key, when there is one.
+    startReceiver(config, sessionId, keyHash) {
       const child = spawn(process.execPath, [RECEIVER, sessionId, String(process.ppid)], {
-        detached: true, stdio: "ignore", cwd: config.directory, env: { [CLAUDE_CHAT_CONFIG_ENV]: raw },
+        detached: true, stdio: "ignore", cwd: config.directory, env: { [CLAUDE_CHAT_CONFIG_ENV]: raw, ...(keyHash === null ? {} : { [CONNECTION_KEY_DIGEST_ENV]: keyHash }) },
       })
       child.on("error", () => {})
       child.unref()

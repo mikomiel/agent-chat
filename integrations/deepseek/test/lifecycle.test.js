@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import { PassThrough } from "node:stream"
 import { createLifecycle, sinceReader } from "../lib/lifecycle.js"
-import { startWorker } from "../lib/worker.js"
+import { connectionKey, startWorker } from "../lib/worker.js"
 import { CHAT_PREFIX, MAX_CONTEXT_BYTES, NOTICE_BOUND } from "../lib/channel.js"
 import { DELIVERY_OFF_NOTICE, renderNotice } from "../lib/notice.js"
 import { withHostClocks } from "../../shared/notice-suite.mjs"
@@ -1097,4 +1097,21 @@ test("a server with delivery switched off is named to the user once, and a messa
   answer = { messages: [message.id] }
   await lifecycle.poll()
   assert.equal(delivery.calls.deliver.length, 1)
+})
+
+test("a join carries the digest of the process's connection key, and a malformed key is named to the user", async () => {
+  for (const [value, valid] of [[`ack_${"k".repeat(43)}`, true], ["${AGENT_CHAT_CONNECTION_KEY}", false]]) {
+    const env = { AGENT_CHAT_CONNECTION_KEY: value }
+    const key = connectionKey(env)
+    const joins = []
+    const startProcess = (_config, identity) => { joins.push(identity.connectionKeyHash); return fakeWorker() }
+    const bus = fakeBus()
+    const notices = []
+    createLifecycle(bus, fakeDelivery(), config, { ...timers, env, startProcess, now: () => 1000, notice: text => notices.push(text) })
+    bus.fire("session_start", { nativeSessionId: "native-1" })
+    await flush()
+    assert.equal(key.hash !== null, valid)
+    assert.deepEqual(joins, [key.hash])
+    assert.equal(notices.includes(key.notice), !valid)
+  }
 })

@@ -100,6 +100,9 @@ current user, a file with any group or world permission bit, a file larger than
 16 KiB, an unknown field and a delegated child (`AGENT_CHAT_DELEGATED_CHILD=1`).
 Chat stays off silently on every refusal; the host token is never logged.
 
+`AGENT_CHAT_CONNECTION_KEY` in the same environment is optional: it registers the
+[connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key) of the process at each join.
+
 The service and its host-token provisioning are documented in the product
 [README](https://github.com/mikomiel/agent-chat/blob/main/README.md) and [self-hosting guide](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md).
 

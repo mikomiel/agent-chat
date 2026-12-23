@@ -30,7 +30,7 @@ import { createBoot } from "./boot.js"
 import { CHAT_PREFIX, NOTICE_BOUND, monotonicNow } from "./channel.js"
 import { bindingRouteLines, renderNotice } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
-import { claimBudget, describeFailure, startWorker } from "./worker.js"
+import { claimBudget, connectionKey, describeFailure, startWorker } from "./worker.js"
 
 const HEARTBEAT_MS = 30_000
 // A reservation with less than this left is not worth an admission: the input could not be proved delivered in time.
@@ -58,6 +58,7 @@ const contextUnavailable = () => Object.assign(new Error("CHAT_CONTEXT_UNAVAILAB
 
 export function createLifecycle(bus, native, config, {
   startProcess = startWorker,
+  env = process.env,
   now = monotonicNow,
   random = Math.random,
   setTimeoutImpl = setTimeout,
@@ -83,6 +84,7 @@ export function createLifecycle(bus, native, config, {
   let disabled = false
   const policy = createRejoinPolicy({ now, random })
   const boot = createBoot(config.directory) // the boot id of each join, and its binding file
+  const key = connectionKey(env) // read once: a repeated boot id must bring the same digest
 
   function notify(text) {
     try { notice(text) } catch { /* advisory */ }
@@ -360,7 +362,7 @@ export function createLifecycle(bus, native, config, {
     rejoinTimer = null
     let worker
     try {
-      ({ worker } = boot.start(bootId => startProcess(config, { nativeSessionId, bootId })))
+      ({ worker } = boot.start(bootId => startProcess(config, { nativeSessionId, bootId, connectionKeyHash: key.hash })))
     } catch (error) { return failClosed(requestFailure(error, "join")) }
     const record = { worker }
     live = record

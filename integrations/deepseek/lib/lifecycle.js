@@ -51,7 +51,7 @@ import { bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, receiptsHint, r
 import { createRejoinPolicy } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
-import { cancelsReceipts, claimBudget, describeFailure, startWorker } from "./worker.js"
+import { cancelsReceipts, claimBudget, connectionKey, describeFailure, startWorker } from "./worker.js"
 
 const HEARTBEAT_MS = 30_000
 const POLL_MS = 2_000
@@ -83,6 +83,7 @@ export const sinceReader = platform => (platform === "darwin" ? () => Number(pro
 
 export function createLifecycle(bus, delivery, config, {
   startProcess = startWorker,
+  env = process.env,
   now = Date.now,
   since = sinceReader(process.platform), // the reservation's clock: it counts a suspend, and the wall clock counts nothing of it
   mono = () => performance.now(), // monotonic: it only checks that `since` runs
@@ -115,6 +116,7 @@ export function createLifecycle(bus, delivery, config, {
   let disabled = false
   const policy = createRejoinPolicy({ now, random })
   const boot = createBoot(config.directory) // the boot id of each join, and its binding file
+  const key = connectionKey(env) // read once: a repeated boot id must bring the same digest
 
   function notify(text) {
     try { notice(text) } catch { /* advisory */ }
@@ -480,7 +482,7 @@ export function createLifecycle(bus, delivery, config, {
     rejoinTimer = null
     let worker
     try {
-      ({ worker } = boot.start(bootId => startProcess(config, { nativeSessionId, bootId })))
+      ({ worker } = boot.start(bootId => startProcess(config, { nativeSessionId, bootId, connectionKeyHash: key.hash })))
     } catch (error) { return failClosed(requestFailure(error, "join")) }
     const record = { worker }
     live = record
@@ -490,6 +492,7 @@ export function createLifecycle(bus, delivery, config, {
       joined = result
       policy.succeeded()
       notify(`Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.`)
+      if (key.notice) { notify(key.notice); key.notice = null }
       publishContext()
       heartbeatTimer = setIntervalImpl(() => { void drive({ heartbeat: true }) }, HEARTBEAT_MS)
       pollTimer = setIntervalImpl(() => { void drive({ poll: true }) }, POLL_MS)

@@ -125,6 +125,9 @@ opens the checked file and refuses it when what it opened is not that file
 directory that is not private. Chat stays off silently on every refusal; the
 host token is never logged.
 
+`AGENT_CHAT_CONNECTION_KEY` in the same environment is optional: it registers the
+[connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key) of the process at each join.
+
 The service and its host-token provisioning are documented in the product
 [README](https://github.com/mikomiel/agent-chat/blob/main/README.md) and [self-hosting guide](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md).
 
@@ -623,8 +626,9 @@ sends its request: it does not wait for the worker to end its instance.
   A start moves the owner watch to the process it names, and so does any other
   hook but an end when the watched process is gone. While the watched process
   runs, a turn moves the watch only to a new process, whose start was lost: not
-  to the process that it moved from last, and not to one that started before the
-  watched one. So a process that a resume replaced and that still runs does not
+  to the process that it moved from last, not to one that started before the
+  watched one, and not to one with another
+  connection key. So a process that a resume replaced and that still runs does not
   take it back. An end never moves it. A `SessionEnd` or an `Interrupt` that
   names another process than the watched one, while the watched one runs, is
   late: it changes nothing, and does not count as contact for the three minutes.
@@ -1157,8 +1161,8 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
   opts the process in. A delegated child
   never joins.
 - The host token is read from that file only. It travels to the worker on
-  stdin. The receiver environment is the config path alone and the worker
-  environment is empty. No token appears in argv or in any log line, and hooks
+  stdin. The receiver environment is the config path and the digest of the
+  connection key, when there is one, and the worker environment is empty. No token appears in argv or in any log line, and hooks
   never forward it. The receiver's arguments are the session id, the pid of its
   owner and the canonical state directory.
 - The variable is part of the Codex environment, so a command the session runs

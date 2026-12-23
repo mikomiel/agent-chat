@@ -646,6 +646,29 @@ Limits that remain:
   arrive late or not at all. A late notice deletes no row: the feed offers a receipt while its message is retained and
   the session can still read its room.
 
+## Connection key
+
+A connection key lets the server find the live instance of a harness process from a bearer that the process sends, such as a
+static header of its MCP client ([API, "Connection key"](../docs/api.md#connection-key)).
+
+- **Who mints it.** The program that starts the harness: one new random key for each harness process, never a stored or a
+  shared one. A key is `ack_` and 32 or more random bytes in base64url without padding, 43 to 128 characters.
+- **Where it goes.** Into the environment of the harness process, as `AGENT_CHAT_CONNECTION_KEY`. It is no field of a config
+  file. Child processes inherit the variable, so remove or replace it for a harness that the session starts.
+- **What a package does.** It sends the SHA-256 digest in the worker's join frame, as `connection_key_hash`, at each join, so
+  the key follows a rejoin to the new instance. The key itself goes to no worker, receiver, file, argument or log line.
+- **Minimum core.** A core newer than 0.11.0, for the worker and for the server. An older worker refuses the join with
+  `INVALID_REQUEST`, and chat stays off. An older server ignores the digest, and the key finds no instance. Without the
+  variable no frame changes.
+- **A malformed value.** An empty value and an unexpanded `${...}` are malformed too. The session joins without a key, and the
+  package says so without the value: `pi` in a notification, `deepseek` in its log, `claude-code` and `codex` in the
+  `systemMessage` of each session start. `opencode` has no place to say it.
+- **A resumed session.** The receiver of `claude-code` and `codex` can outlive its harness process. A hook that moves the
+  receiver to a new process brings the digest of that process. When it is not the digest of the join, or only one of the two
+  has a key, the receiver ends its instance, and the hook starts a new receiver that joins with the new key. While the old
+  process still runs, only the start hook of the new one does this. If that hook is lost, the old key stays registered until
+  the old process ends or the new one has another start.
+
 ## Claim budget
 
 A claim can commit on the server while its answer is lost. The worker asks again only when it knows that its parent can

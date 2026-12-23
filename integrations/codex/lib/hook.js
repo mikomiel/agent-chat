@@ -13,8 +13,9 @@ import { readFileSync } from "node:fs"
 import { performance } from "node:perf_hooks"
 import { fileURLToPath } from "node:url"
 import { MAX_OUTPUT_BYTES } from "./channel.js"
-import { CODEX_CHAT_CONFIG_ENV, loadConfig } from "./config.js"
+import { CODEX_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
 import { assertPrivateDirectory, connect, connectOrStart, paths } from "./ipc.js"
+import { connectionKey } from "./worker.js"
 
 // hooks/hooks.json sets the matching `timeout` values in seconds (SessionEnd and
 // Interrupt are limited to 3); test/plugin.test.js pins every relation.
@@ -49,12 +50,15 @@ async function readPayload(stream) {
   } catch { return null }
 }
 
-// One request, one reply, and a write receipt when the reply carries context.
-async function converse(link, event, request, waitMs, io) {
+// One request, one reply, and a write receipt when the reply carries context. Null when the receiver retired (`again`).
+// `notice` goes to the user beside the reply's own message.
+async function converse(link, event, request, waitMs, io, notice = null) {
   try {
     const reply = await link.call(request, waitMs)
+    if (reply.retired === true) return null
     const output = {}
-    if (typeof reply.message === "string" && reply.message) output.systemMessage = reply.message.slice(0, 500)
+    const message = [typeof reply.message === "string" ? reply.message.slice(0, 500) : "", notice].filter(Boolean).join("\n")
+    if (message) output.systemMessage = message
     let outcome = "written"
     if (typeof reply.context === "string" && reply.context) {
       if (fits(reply.context)) output.hookSpecificOutput = { hookEventName: event, additionalContext: reply.context }
@@ -65,6 +69,10 @@ async function converse(link, event, request, waitMs, io) {
     return 0
   } finally { link.close() }
 }
+
+// A receiver that joined with another connection key than this process's ends its instance and answers `retired` (`handle` in
+// lib/receiver.js). The request then goes once more: a start or a prompt starts the next receiver, a tool hook finds none.
+const again = async ask => (await ask()) ?? (await ask()) ?? 0
 
 async function quiet(link, request, waitMs) {
   try { await link.call(request, waitMs) } finally { link.close() }
@@ -77,9 +85,11 @@ async function dispatch(name, { payload, config, where, io, deadline, now }) {
   // interrupt and end events just connect, so a receiver that cannot start costs
   // one refused connect per tool call and nothing more.
   let startedReceiver = false
+  const key = connectionKey(io.env)
+  const keyField = key.hash === null ? {} : { connection_key_hash: key.hash }
   const open = startMs => (startMs
     ? connectOrStart(where, {
-      start: () => { startedReceiver = true; io.startReceiver(config, payload.session_id) }, connectImpl: io.connect, startMs,
+      start: () => { startedReceiver = true; io.startReceiver(config, payload.session_id, key.hash) }, connectImpl: io.connect, startMs,
     })
     : io.connect(where.socket))
   // A start and a turn name the process that runs this hook's command, Codex. A
@@ -96,17 +106,18 @@ async function dispatch(name, { payload, config, where, io, deadline, now }) {
   // The hook's one deadline for a turn: the time to wait for the reply is what is left of it, and the receiver is given that
   // less the margin, so a reply that it sends in its time is one this hook is still there to write. Only the prompt that started
   // the receiver waits for its join (`wait_ms`), so that this turn already has the new binding.
-  const turn = async (event, hookEventName, link) => {
+  const turn = async (event, hookEventName, startMs) => {
+    const link = await open(startMs)
     const waitMs = Math.max(0, Math.min(REPLY_MS, deadline - now() - EXIT_MS))
     const patience = Math.max(0, Math.min(PATIENCE_MS, waitMs - REPLY_MARGIN_MS))
-    const request = { op: "turn", event, permission_mode: mode, patience_ms: patience, owner_pid: owner, ...(startedReceiver ? { wait_ms: patience } : {}) }
+    const request = { op: "turn", event, permission_mode: mode, patience_ms: patience, owner_pid: owner, ...keyField, ...(startedReceiver ? { wait_ms: patience } : {}) }
     return converse(link, hookEventName, request, waitMs, io)
   }
   switch (name) {
     case "session-start":
-      return converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: owner, permission_mode: mode }, 8_000, io)
-    case "prompt": return turn("prompt", "UserPromptSubmit", await open(2_500))
-    case "tool": return turn("tool", "PostToolUse", await open(0))
+      return again(async () => converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: owner, permission_mode: mode, ...keyField }, 8_000, io, key.notice))
+    case "prompt": return again(() => turn("prompt", "UserPromptSubmit", 2_500))
+    case "tool": return again(() => turn("tool", "PostToolUse", 0))
     case "stop": return quiet(await open(0), { op: "stop", permission_mode: mode }, 3_500)
     case "interrupt": return report("interrupt", 1_500)
     default: return report("end", 800)
@@ -174,12 +185,13 @@ export function nodeIo() {
       try { process.stdout.write(text, error => resolve(!error)) } catch { resolve(false) }
     }),
     // The receiver must outlive this hook and carry no session credential: it is
-    // detached, its stdio is ignored and its whole environment is the config path.
+    // detached, its stdio is ignored and its whole environment is the config path and
+    // the digest of the connection key, when there is one.
     // The directory this hook resolved goes in its arguments (a path is not a credential):
     // the receiver resolves the config path itself and refuses to run unless it finds this one.
-    startReceiver(config, sessionId) {
+    startReceiver(config, sessionId, keyHash) {
       const child = spawn(process.execPath, [RECEIVER, sessionId, String(ownerOf(process.ppid)), config.directory], {
-        detached: true, stdio: "ignore", cwd: config.directory, env: { [CODEX_CHAT_CONFIG_ENV]: raw },
+        detached: true, stdio: "ignore", cwd: config.directory, env: { [CODEX_CHAT_CONFIG_ENV]: raw, ...(keyHash === null ? {} : { [CONNECTION_KEY_DIGEST_ENV]: keyHash }) },
       })
       child.on("error", () => {})
       child.unref()
