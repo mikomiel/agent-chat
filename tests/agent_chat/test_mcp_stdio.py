@@ -20,7 +20,7 @@ from agent_chat import adapter
 from agent_chat.adapter import Adapter
 from agent_chat.instance_file import read_instance
 from agent_chat.mcp import stdio
-from agent_chat.mcp.tools import READ_TOOL_NAMES, WRITE_TOOL_NAMES
+from agent_chat.mcp.tools import READ_TOOL_NAMES, WRITE_TOOL_NAMES, _run
 from agent_chat.models import ChatError, Heartbeat
 
 HOST_TOKEN = "a" * 64
@@ -271,6 +271,15 @@ def test_an_outage_ends_the_worker_and_the_session_rejoins_when_the_service_is_b
     second = until(lambda: isinstance(fast_session._view, Path) and fast_session._view, 60)
     assert second != first and len(workers) > 1
     assert fast_session.client().request("GET", "/v1/instance/status")["online"] is True
+
+
+def test_no_secret_of_the_join_that_the_service_reflects_reaches_a_tool_result(live_record, fast_session):
+    binding = read_instance(fast_session._view)
+    for secret in (binding.token, live_record["hostToken"], str(binding.boot_id)):
+        reflected = {"entries": [{secret: secret.upper()}], "notice": f"a {secret} b"}
+        assert _run(fast_session.client, lambda _client, answer=reflected: answer) == {
+            "entries": [{"[REDACTED]": "[REDACTED]"}], "notice": "a [REDACTED] b",
+        }
 
 
 def test_a_call_while_a_failed_worker_ends_reports_a_stale_instance(tmp_path):

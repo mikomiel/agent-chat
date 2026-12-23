@@ -206,6 +206,7 @@ class StdioSession:
         self.writes = False
         self._stopping = Event()
         self._owner: Thread | None = None
+        self._host_token = ""
         # What tool handlers read: the live binding file, or a code. Only the owner thread replaces it once it runs.
         self._view: Path | str = "BINDING_REQUIRED"
         if not path:
@@ -219,6 +220,7 @@ class StdioSession:
             self._view = "INTEGRATION_DISABLED"
             return
         self._view = "NOT_JOINED"
+        self._host_token = config.host_token
         self._owner = Thread(target=self._run, args=(config,), name="agent-chat-session", daemon=True)
         self._owner.start()
 
@@ -234,7 +236,11 @@ class StdioSession:
                 raise
             # A worker that ends removes the file first; the owner thread publishes the failure once it has exited.
             raise ChatError("STALE_INSTANCE") from None
-        return Client(binding.server_origin, binding.token, deadline=time.monotonic() + REQUEST_SECONDS)
+        # The service got the host token and the boot identifier at the join, so its answers could reflect them.
+        return Client(
+            binding.server_origin, binding.token, deadline=time.monotonic() + REQUEST_SECONDS,
+            hidden=(self._host_token, str(binding.boot_id)),
+        )
 
     def close(self) -> None:
         self._stopping.set()
