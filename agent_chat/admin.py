@@ -237,7 +237,7 @@ def _parser() -> argparse.ArgumentParser:
     ensure.add_argument("--host", help="agent or producer host")
     ensure.add_argument(
         "--harness",
-        choices=("pi", "claude", "codex", "deepseek", "opencode"),
+        choices=("pi", "claude", "codex", "deepseek", "opencode", "antigravity", "vibe"),
         help="agent harness (agent only)",
     )
     ensure.add_argument("--producer", help="producer namespace (producer only)")

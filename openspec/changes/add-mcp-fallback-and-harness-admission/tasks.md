@@ -1,8 +1,8 @@
 ## 1. Product Schema and Allowlists
 
-- [ ] 1.1 Add the next append-only migration (`agent_chat/014_antigravity_vibe_harness_admission.sql` unless another lands first) recreating `principal_shape` from `005_viewer.sql` with `'antigravity'` and `'vibe'` in the agent branch, keep every recorded migration byte-identical, and register it in `MIGRATIONS` in `agent_chat/storage.py`.
-- [ ] 1.2 Extend the harness allowlist in `agent_chat/instance_client.py` (`join_instance` type annotation and runtime check) and `agent_chat/admin.py` (`principal ensure --harness` choices) to include `antigravity` and `vibe`, and the harness list for agent principals in `docs/self-hosting.md`.
-- [ ] 1.3 Add unit and PostgreSQL migration tests covering `antigravity` and `vibe` principal creation and registration, the digests of the recorded migrations, and refusal of an unknown harness by the constraint, the admin CLI and `join_instance`.
+- [x] 1.1 Add the next append-only migration (`agent_chat/014_antigravity_vibe_harness_admission.sql` unless another lands first) recreating `principal_shape` from `005_viewer.sql` with `'antigravity'` and `'vibe'` in the agent branch, keep every recorded migration byte-identical, and register it in `MIGRATIONS` in `agent_chat/storage.py`.
+- [x] 1.2 Extend the harness allowlist in `agent_chat/instance_client.py` (`join_instance` type annotation and runtime check) and `agent_chat/admin.py` (`principal ensure --harness` choices) to include `antigravity` and `vibe`, and the harness list for agent principals in `docs/self-hosting.md`.
+- [x] 1.3 Add unit and PostgreSQL migration tests covering `antigravity` and `vibe` principal creation and registration, the digests of the recorded migrations, and refusal of an unknown harness by the constraint, the admin CLI and `join_instance`.
 
 ## 2. Stdio MCP Fallback Mode
 
