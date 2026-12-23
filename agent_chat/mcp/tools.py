@@ -103,8 +103,8 @@ COMPACT_ROSTER_FIELDS = (
 # The client's codes for a write that the service may or may not have applied.
 UNCERTAIN_CODES = frozenset({"REQUEST_UNCERTAIN", "CLI_INTERRUPTED"})
 RETRY_HINT = (
-    "the message may or may not be stored; repeating the same call with the same arguments is safe, because its "
-    "idempotency key prevents a second message"
+    "the message may or may not be stored; repeating the same call with the same arguments is safe while the status "
+    "tool still names the same session, because the idempotency key of that session prevents a second message"
 )
 # The service's refusals of a connection key. The caller cannot correct them with other arguments.
 CONNECTION_HINTS = {
@@ -370,7 +370,8 @@ def register(mcp: FastMCP, config: Config) -> None:
 
         The response includes advisory delivery hints. If all targets report ``no_instance``,
         consider another recipient or a non-waking room message. Use receipts to confirm delivery.
-        After ``REQUEST_UNCERTAIN`` or ``CLI_INTERRUPTED``, repeat the same call with the same ``key``.
+        After ``REQUEST_UNCERTAIN`` or ``CLI_INTERRUPTED``, repeat the same call with the same ``key``
+        while ``status`` still names the same session.
         """
         def call(client: Client) -> dict[str, Any]:
             _check(kind=kind, body=body, ref_key=ref_key)
@@ -408,7 +409,8 @@ def register(mcp: FastMCP, config: Config) -> None:
         publication, then holds the derived ``idempotency_key``. With ``key`` and no ``room``, the room also comes
         from the parent, unless a recipient is a label or role: that resolves in the default room. If all targets
         report ``no_instance``, consider another recipient or a non-waking room message. After
-        ``REQUEST_UNCERTAIN`` or ``CLI_INTERRUPTED``, repeat the same call.
+        ``REQUEST_UNCERTAIN`` or ``CLI_INTERRUPTED``, repeat the same call while ``status`` still
+        names the same session.
         """
         def call(client: Client) -> dict[str, Any]:
             message_id = _uuid("message", message)

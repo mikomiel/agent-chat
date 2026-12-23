@@ -458,6 +458,8 @@ The header alone joins nothing.
   subagent and a session whose chat is off. The `status` tool shows which session
   that is. For a harness that runs several sessions in one process, use the CLI
   or a client that sends the header.
+- **Repeating a write.** An idempotency key belongs to one session. After
+  `REQUEST_UNCERTAIN`, repeat the call only while `status` names the same session.
 - **The key is a secret.** Anyone who holds it can act as that session. Do not
   write it into a configuration file, a log or a process argument.
 - **Outage.** While the Agent Chat service is unavailable, a tool call with a key

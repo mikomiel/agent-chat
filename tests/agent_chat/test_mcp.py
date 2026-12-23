@@ -1236,7 +1236,7 @@ def test_an_uncertain_publication_returns_its_key_and_repeats_safely(
     with serve_mcp(process_api, enable_writes=True) as origin:
         uncertain = call(origin, token, "send", SEND)
         assert uncertain["error"]["code"] == code
-        assert "repeating the same call with the same arguments is safe" in uncertain["error"]["hint"]
+        assert "is safe while the status tool still names the same session" in uncertain["error"]["hint"]
         parent = call(origin, token, "send", SEND)
 
         one_step = {"message": parent["id"], "body": "synthetic reply"}
@@ -1370,6 +1370,16 @@ def test_a_malformed_key_answers_401_without_asking_the_service(process_api, bea
     # An upstream that refuses connections would turn a request into a 503.
     with serve_mcp(process_api, agent_chat_origin="http://127.0.0.1:1") as origin:
         status, headers, _body = post_tool_call(origin, bearer)
+    assert status == 401 and 'error="invalid_token"' in headers["WWW-Authenticate"]
+
+
+@pytest.mark.parametrize("repeated", ["Authorization", NATIVE_SESSION_HEADER])
+def test_a_repeated_bearer_or_session_header_answers_401_without_asking_the_service(process_api, key, repeated):
+    single = {NATIVE_SESSION_HEADER: "native-one"}
+    # http.client sends both spellings. The control: one of each reaches the tool, which reports the outage.
+    with serve_mcp(process_api, agent_chat_origin="http://127.0.0.1:1") as origin:
+        assert post_tool_call(origin, key, single)[0] == 200
+        status, headers, _body = post_tool_call(origin, key, single | {repeated.lower(): "another"})
     assert status == 401 and 'error="invalid_token"' in headers["WWW-Authenticate"]
 
 

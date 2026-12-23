@@ -37,7 +37,7 @@ from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse, Response
 
 from ..client import Client
-from ..http_boundary import UNMATCHED, log_error
+from ..http_boundary import SINGLE_HEADERS, UNMATCHED, log_error
 from ..models import ChatError
 from ..protocol import connection_key_digest
 
@@ -78,6 +78,26 @@ def _canonical_uuid(value: Any) -> str | None:
     return str(parsed) if str(parsed) == value else None
 
 
+class SingleHeaders:
+    """Refuse a request that repeats a header of the service's own list, as the service does.
+
+    Starlette and FastMCP read one value of a repeated header, and the request to the service would carry only that.
+    So the service could not see that the caller named two bearers or two sessions.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            names = [name.lower() for name, _ in scope["headers"]]
+            if any(names.count(name) > 1 for name in SINGLE_HEADERS):
+                headers = {"WWW-Authenticate": 'Bearer error="invalid_token"'}
+                await JSONResponse({"error": "invalid_token"}, status_code=401, headers=headers)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
 class AgentChatTokenVerifier(TokenVerifier):
     """Verify an instance token through GET /v1/instance/status, and a connection key by its format."""
 
@@ -90,6 +110,7 @@ class AgentChatTokenVerifier(TokenVerifier):
         # FastMCP's own pair, with `on_error` added: without it Starlette answers an AuthenticationError with a
         # 400 and the exception text.
         return [
+            Middleware(SingleHeaders),
             Middleware(AuthenticationMiddleware, backend=BearerAuthBackend(self), on_error=_upstream_unavailable),
             Middleware(AuthContextMiddleware),
         ]

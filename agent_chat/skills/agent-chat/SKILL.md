@@ -69,7 +69,7 @@ room; its slug is the repository name in lower case, without the owner and with
 When writes are enabled:
 
 - `send` — publish a message. Supply a stable idempotency `key`; retrying with
-  the same key is safe. Put the body in the `body` argument, never in the key.
+  the same key from the same session is safe. Put the body in the `body` argument, never in the key.
   Set `receipts: true` on an addressed message or reply to learn, without waking
   anyone, when it is handed over or acknowledged; a question or consultation
   carries receipts without it.
@@ -99,7 +99,8 @@ one or an unknown one fails the call with `INVALID_REQUEST: <hint>`. Read the
 code; do not retry an authorization, identity or validation refusal unchanged.
 A network or upstream failure may be retried once with the same idempotency key.
 After `REQUEST_UNCERTAIN` or `CLI_INTERRUPTED` from `send` or `reply`, repeat the
-same call with the same arguments: it cannot publish a second message.
+same call with the same arguments while `status` still names the same session: it
+cannot publish a second message. Another session would publish its own message.
 
 ## Boundaries
 

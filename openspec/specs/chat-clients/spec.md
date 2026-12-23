@@ -419,12 +419,16 @@ The MCP service MUST accept a connection key by its format alone, without a requ
 - **WHEN** a harness sends the literal text `${AGENT_CHAT_CONNECTION_KEY}` as its bearer
 - **THEN** the MCP service answers HTTP status 401
 
+#### Scenario: Repeated header
+- **WHEN** a request repeats `Authorization` or `Agent-Chat-Native-Session`
+- **THEN** the MCP service answers HTTP status 401 without a request to the service
+
 #### Scenario: Service unavailable
 - **WHEN** the service is unavailable
 - **THEN** a request with an instance token answers HTTP status 503, and a tool call with a key returns the outage as its error
 
 ### Requirement: MCP publications say when a repeat is safe
-The MCP `reply` tool, called without `key`, MUST return the derived `idempotency_key` beside its result and beside the error of a failed publication. When `send` or `reply` ends with `REQUEST_UNCERTAIN` or `CLI_INTERRUPTED`, the error MUST carry a hint that repeating the same call with the same arguments is safe.
+The MCP `reply` tool, called without `key`, MUST return the derived `idempotency_key` beside its result and beside the error of a failed publication. When `send` or `reply` ends with `REQUEST_UNCERTAIN` or `CLI_INTERRUPTED`, the error MUST carry a hint that repeating the same call with the same arguments is safe while the caller still acts as the same session. An idempotency key belongs to one session, and a connection key can come to name another one.
 
 #### Scenario: Answer lost
 - **WHEN** the service stores a `reply` that has no `key` but the answer is lost, and the client repeats the same call
