@@ -189,6 +189,12 @@ or a stop. Only the idle-wake waiter exits 2.
   it starts no turn itself: only the waiter's exit 2 can wake an idle session.
   A session starts stopped; the first turn event clears that. A missing or
   non-string `permission_mode` is `unknown` and claims nothing.
+- **Delivery switched off on the server.** When the server answers `pending` with
+  `DELIVERY_DISABLED`, the next prompt or tool hook shows one `systemMessage`
+  that names the code and the server setting `delivery_enabled`. It never enters
+  the model context, and a rejoin does not repeat it. The session stays joined
+  and can still publish and read history. The receiver keeps asking, so delivery
+  works once the server allows it.
 - **Settlement.** `handed` is reported only after the hook has written the
   output and its write callback has fired, and said so over the socket. A
   refused output settles `failed`. A claimed batch whose hook (a prompt or

@@ -340,6 +340,12 @@ fits on `cli` fits on every route.
   goes to a worker only through the instance that its caller was started for, so a loop or a
   continuation that outlives its instance reaches no worker, and above all not the one that
   replaced it.
+- **Delivery switched off on the server.** When the server answers `pending` with
+  `DELIVERY_DISABLED`, the extension shows one Pi notification that names the code
+  and the server setting `delivery_enabled`. A rejoin does not repeat it; a new
+  runtime, as after `/reload`, shows it again. The footer does not change. The
+  session stays joined and can still publish and read history. The 2-second poll
+  goes on, so delivery works once the server allows it.
 - **Fail closed.** Every other refusal, an exhausted rejoin budget, a malformed
   frame and a worker exit latch chat off for the process. The native session,
   CI and any submitted work are unchanged. The footer then says `no live instance`.

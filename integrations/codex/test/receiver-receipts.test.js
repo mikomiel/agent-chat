@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs"
 import { PassThrough } from "node:stream"
 import { createReceiver } from "../lib/receiver.js"
 import { MAX_OUTPUT_BYTES, WAKE_PREFIX } from "../lib/channel.js"
-import { renderReceiptNotice } from "../lib/notice.js"
+import { DELIVERY_OFF_NOTICE, renderReceiptNotice } from "../lib/notice.js"
 import { POLL_MS } from "../lib/receipts.js"
 import { startWorker } from "../lib/worker.js"
 
@@ -98,7 +98,7 @@ function workerDouble({ events }) {
     if (failure) throw failure()
     switch (op) {
       case "heartbeat": return server.heartbeat ? server.heartbeat(fields) : {}
-      case "pending": return { messages: server.pending }
+      case "pending": return typeof server.pending === "string" ? { refused: server.pending } : { messages: server.pending }
       case "claim": return { dispatch: true, attempt_id: `attempt-${++attempts}`, reservation_ms: 30_000, messages: fields.messages.map(peerRow) }
       case "status": return server.status ? server.status() : { muted: false }
       case "settle": server.pending = []; return {}
@@ -602,6 +602,16 @@ test("only a notice the hook confirmed written is marked, at once, and with exac
   assert.deepEqual(r.marks(), [{ receipts: ids(feed) }], "the shown ids, oldest first, and no other field")
   for (let index = 0; index < 3; index += 1) { await r.clock.advance(POLL_MS); await r.op(turn()) }
   assert.equal(r.count("receipts_delivered"), 1, "marked once")
+})
+
+test("the notice that delivery is switched off goes to the user with a staged receipts notice, which is confirmed as usual", async () => {
+  const r = await staged({ rows: [rcpt(1)] })
+  r.server.pending = "DELIVERY_DISABLED"
+  const { sent } = await r.op(turn())
+  assert.equal(sent.length, 1)
+  assert.ok(isNoticeText(sent[0].context))
+  assert.deepEqual([sent[0].message, sent[0].ack], [DELIVERY_OFF_NOTICE, true])
+  assert.deepEqual(r.marks(), [{ receipts: [rcpt(1).id] }])
 })
 
 test("no poll is made while a notice is out and unconfirmed, and polling resumes once it is confirmed", async () => {
@@ -1749,7 +1759,7 @@ function coreChild(clock) {
         room_id: ROOM, host: "synthetic-host", harness: "codex", instance_file: `/tmp/agent-chat-state/${frame.boot_id}.json`,
         capabilities: ["receipts-cancel"],
       }
-      case "pending": return { messages: server.pending }
+      case "pending": return typeof server.pending === "string" ? { refused: server.pending } : { messages: server.pending }
       case "claim": return { dispatch: true, attempt_id: `attempt-${++attempts}`, reservation_ms: 30_000, messages: frame.messages.map(peerRow) }
       case "status": return { muted: false }
       case "settle": server.pending = []; return {}

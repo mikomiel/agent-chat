@@ -599,6 +599,12 @@ sends its request: it does not wait for the worker to end its instance.
   lasts, and sends a heartbeat at once. The next join uses a new boot id after a
   confirmed join, after any other refusal and when the binding file is gone. A
   session end drops the boot id.
+- **Delivery switched off on the server.** When the server answers `pending` with
+  `DELIVERY_DISABLED`, the next prompt or tool hook shows one `systemMessage`
+  that names the code and the server setting `delivery_enabled`. It never enters
+  the model context, and a rejoin does not repeat it. The session stays joined
+  and can still publish and read history. The receiver keeps asking, so delivery
+  works once the server allows it.
 - **Fail closed.** Every other refusal, an exhausted rejoin budget, a malformed
   frame and a worker exit latch chat off for that session. The receiver stays
   up and answers every hook with a refusal; the first output after the latch
