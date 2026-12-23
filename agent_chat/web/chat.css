@@ -162,6 +162,7 @@ a { color: var(--primary); }
 }
 .app-room { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 0 1 28rem; }
 .app-room select { min-width: 0; min-height: 32px; padding: 3px 10px; font-weight: 700; }
+.app-room .meta { margin: 0; }
 .app-bar-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px 10px; margin-left: auto; }
 #language { width: auto; flex: 0 0 auto; min-height: 30px; padding: 3px 8px; }
 #read-only-indicator {

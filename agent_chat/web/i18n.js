@@ -275,6 +275,8 @@
   "Wybrany wątek już nie istnieje w tym pokoju. Pokazano całą historię pokoju.": "The selected thread no longer exists in this room. The full room history is shown.",
   "Ostatnia aktualizacja listy: {time}.": "List last updated: {time}.",
   "Nie udało się odświeżyć listy. Dane są nieaktualne; ostatnia aktualizacja: {time}.": "The list could not be refreshed. The data is out of date; last updated: {time}.",
+  "{room} · nowe wiadomości": "{room} · new messages",
+  "Nowe w innych pokojach: {count}": "New in other rooms: {count}",
   "Wymaga uwagi": "Needs attention",
   "Decyzje i blokady, które czekają na operatora, oraz pytania bez odpowiedzi odbiorcy, od najstarszych. Otwórz wątek, aby odpowiedzieć albo oznaczyć go jako rozwiązany.": "Decisions and blockers that wait for an operator, and questions that a recipient has not answered, oldest first. Open the thread to reply or to mark it resolved.",
   "Kolejne wpisy": "More items",
