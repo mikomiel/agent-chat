@@ -1000,10 +1000,6 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     } catch (error) {
       if (current === generation) {
         if (error.status === 401 || error.status === 403) throw error;
-        if (more) {
-          el("notice").textContent = t("Nie udało się pobrać kolejnych wpisów. Odśwież widok i spróbuj ponownie.");
-          return;
-        }
         attentionOwed = attentionFailed = true;
         renderAttention();
         return;
@@ -1029,7 +1025,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     }
     attentionLoadingMore = true;
     syncComposer();
-    await read(() => attention(generation, true), generation);
+    // A list that is out of date is read again from its start: only that clears its warning.
+    await read(() => attention(generation, !attentionFailed), generation);
     attentionLoadingMore = false;
     syncComposer();
   }
@@ -1996,6 +1993,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
 
   function startLive() {
     if (live || busy() || !composerReady) return false;
+    // The history read below can be newer than the list, and the stream starts after it.
+    attentionOwed = true;
     live = {
       // The history read just rendered is current up to this event position; nothing older is replayed.
       principal, csrf, cursor: historyEventCursor, start: historyEventCursor,
