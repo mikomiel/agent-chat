@@ -660,6 +660,26 @@ test("a staged notice is not handed while chat is down, and is shown and marked 
   assert.deepEqual(r.worker.ops("receipts_delivered").map(entry => [entry.boot, entry.receipts]), [[2, [rcpt(1).id]]])
 })
 
+// Issue #156: both hooks wait for their mode read, the old one's comes first, and the resume has made its context the ending one.
+test("a hook that arrived before a resume is sent no notice, and the new process gets it", async () => {
+  const reads = []
+  let hold = false
+  const thread = threadDouble({ mode: () => (hold ? new Promise(resolve => { reads.push(() => resolve({ plan: false })) }) : { plan: false }) })
+  const r = await staged({ rows: [rcpt(1)], thread })
+  hold = true
+  const hooks = [hookDouble(), hookDouble()]
+  const old = r.receiver.handle(turn({ event: "tool" }), hooks[0])
+  await settle()
+  await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, permission_mode: "default" })
+  const resumed = r.receiver.handle(turn({ owner_pid: 5151 }), hooks[1])
+  await settle()
+  assert.equal(reads.length, 2, "both wait for their read")
+  for (const release of reads) release()
+  await Promise.all([old, resumed])
+  assert.deepEqual(hooks[0].sent, [{ context: null }])
+  assert.equal(hooks[1].sent[0].ack, true, "the notice reaches the new process")
+})
+
 test("a hook that is past its patience is sent no notice, and the next event gets it", async () => {
   const r = await staged({ rows: [rcpt(1)] })
   const late = await r.op(turn({ patience_ms: 0 }))
