@@ -2,5 +2,5 @@
 // byte-identical copy of integrations/shared/worker-core.js; this file fixes the name it joins as.
 import { workerFor } from "./worker-core.js"
 
-export { cancelsReceipts, describeFailure } from "./worker-core.js"
+export { cancelsReceipts, claimBudget, describeFailure } from "./worker-core.js"
 export const startWorker = workerFor("deepseek")

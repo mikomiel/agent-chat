@@ -548,7 +548,7 @@ def test_a_real_worker_ends_a_held_receipts_read_on_the_cancel_signal_and_serves
     ) as process:
         try:
             joined = ask(process, join)["result"]
-            assert joined["capabilities"] == ["receipts-cancel"]
+            assert "receipts-cancel" in joined["capabilities"]
             # A signal while the worker is idle is for the request that follows, and no other. Whether the worker reads
             # it before or after that request begins, the answer is the same, and the next request is served.
             process.send_signal(signal.SIGUSR1)

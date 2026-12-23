@@ -51,7 +51,7 @@ import { bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, receiptsHint, r
 import { createRejoinPolicy } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
-import { cancelsReceipts, describeFailure, startWorker } from "./worker.js"
+import { cancelsReceipts, claimBudget, describeFailure, startWorker } from "./worker.js"
 
 const HEARTBEAT_MS = 30_000
 const POLL_MS = 2_000
@@ -416,6 +416,7 @@ export function createLifecycle(bus, delivery, config, {
       key: randomUUID(),
       messages: claimIds,
       ...(bodies ? { bodies: true } : {}),
+      ...claimBudget(joined), // no hook waits: a grant is used while its 30 s reservation lasts, which the worker's deadline is inside
     })
     if (!live) return
     const claimRefusal = refused(grant)

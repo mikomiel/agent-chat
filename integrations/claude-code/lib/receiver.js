@@ -27,7 +27,7 @@ import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, rece
 import { createRejoinPolicy } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
-import { cancelsReceipts, describeFailure, startWorker } from "./worker.js"
+import { cancelsReceipts, claimBudget, describeFailure, startWorker } from "./worker.js"
 
 export { sinceReader }
 
@@ -45,7 +45,8 @@ const CLAIM_MARGIN_MS = 2_500 // a hook consumer needs this long left to claim a
 // measures elapsed time, so the hold's end and every comparison against it use the monotonic clock (`mono`), never a
 // wall clock that a step could move.
 const WAIT_SAFETY_MS = 1_000
-const WAKE_FLOOR_MS = CLAIM_MARGIN_MS + 1_500
+const WAKE_WRITE_MS = 1_500
+const WAKE_FLOOR_MS = CLAIM_MARGIN_MS + WAKE_WRITE_MS
 const MAX_BINDING_BYTES = 4_096
 const HARNESS = "claude" // the name lib/worker.js joins as, for the longest binding
 const OWNER_CHECK_MS = 30_000
@@ -395,6 +396,9 @@ export function createReceiver(config, { sessionId, ownerPid }, {
     // Too little left to claim and answer. A waiter that knows its hold needs the whole wake floor; any other consumer
     // needs the claim margin before its deadline.
     const short = () => (holder?.ends != null ? holder.ends - mono() < WAKE_FLOOR_MS : deadline - now() < CLAIM_MARGIN_MS)
+    // How long a grant is still of use: a waiter needs the status call and the write inside its hold, while a turn hook waits
+    // for its reply longer than its deadline says. An older waiter that names no hold has no known end, so no budget is sent.
+    const usable = () => (holder?.ends != null ? holder.ends - mono() - WAKE_WRITE_MS : deadline - now())
     if (!live || !joined || closed || failure || delivering || inflight || !eligible(wake)) return Promise.resolve(false)
     if (deadline - now() < CLAIM_MARGIN_MS) return Promise.resolve(false)
     return exclusive(async () => {
@@ -435,7 +439,7 @@ export function createReceiver(config, { sessionId, ownerPid }, {
         if (short()) return false
         let read
         const reserve = startReservation({ since: () => (read = since()), mono }) // before the claim is sent, so that the claim's own round trip counts
-        const grant = await ask("claim", { key: randomUUID(), messages: claimIds, ...(bodies ? { bodies: true } : {}) })
+        const grant = await ask("claim", { key: randomUUID(), messages: claimIds, ...(bodies ? { bodies: true } : {}), ...claimBudget(joined, usable()) })
         if (!live || check(grant, "claim")) return false
         if (grant.dispatch !== true || typeof grant.attempt_id !== "string") return false
         // What is left of the reservation, in milliseconds, on the reservation clock (reservation.js): -Infinity when it cannot be trusted.

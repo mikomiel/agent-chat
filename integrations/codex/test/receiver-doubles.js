@@ -58,7 +58,7 @@ export function scheduler() {
 // The product's worker, as a double. `handlers` override one operation each. `gate` holds a join open: one gate for
 // every worker, or a function of the worker's number (1 is the first) that returns the gate of that worker, if any.
 // Like the product's worker, a worker whose join is still open refuses every other request as busy.
-export function workerDouble({ events, handlers = {}, gate, joinErrors = [] } = {}) {
+export function workerDouble({ events, handlers = {}, gate, joinErrors = [], capabilities } = {}) {
   const log = []
   const bootIds = []
   const state = { stops: 0, busy: 0 }
@@ -77,6 +77,7 @@ export function workerDouble({ events, handlers = {}, gate, joinErrors = [] } = 
     const joined = {
       session_id: "11111111-1111-4111-8111-111111111111", instance_id: "22222222-2222-4222-8222-222222222222",
       room_id: ROOM, host: "synthetic-host", harness: "codex", instance_file: `/tmp/agent-chat-state/${identity.bootId}.json`,
+      ...(capabilities ? { capabilities } : {}),
     }
     const refusal = joinErrors[bootIds.length - 1]
     const hold = typeof gate === "function" ? gate(bootIds.length) : gate
@@ -130,10 +131,10 @@ export function hookDouble({ events, receipt = "written", answer = true, sendOk 
 // `skew` returns milliseconds added to the receiver's clock, so a test can move the policy's time without moving the timers.
 // `start` replaces the worker double's `startProcess`, to run the real worker wrapper over a fake child process.
 // `wall` is the receiver's wall clock, read only for a wake's check before its add.
-export async function rig({ handlers, gate, joinErrors, alive = () => true, startTime = () => null, config = {}, thread, skew = () => 0, start, wall, sessionId = "session-1" } = {}) {
+export async function rig({ handlers, gate, joinErrors, alive = () => true, startTime = () => null, config = {}, thread, skew = () => 0, start, wall, sessionId = "session-1", capabilities } = {}) {
   const clock = scheduler()
   const events = []
-  const worker = workerDouble({ events, handlers, gate, joinErrors })
+  const worker = workerDouble({ events, handlers, gate, joinErrors, capabilities })
   let exitCode
   const receiver = createReceiver({ ...baseConfig, ...(thread ? { appServer: APP_SERVER } : {}), ...config }, { sessionId, ownerPid: 4242 }, {
     startProcess: start ?? worker.startProcess,
