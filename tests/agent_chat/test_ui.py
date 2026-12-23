@@ -1722,6 +1722,125 @@ def test_live_scope_error_with_inherited_event_id_loads_older_new_scope(ui, db, 
     expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
 
 
+WIDGETS = "Widgets — acme-widgets"
+
+
+def _widgets_room(ui, db, credentials):
+    """A second room whose slug sorts before homelab, after a sign-in: its message writer, its id and its option."""
+    operator = authenticate(db, credentials.operator)
+    room = create(db, operator, RoomCreation(slug="acme-widgets", label="Widgets"))["id"]
+    stored(db, credentials, "home history")
+
+    def write(body):
+        return publish(db, operator, room, uuid4(), Publication(kind="message", body=body))
+
+    write("older than live events")
+    ui.login()
+    return write, room, ui.page.locator(f'#room option[value="{room}"]')
+
+
+def _first_stream(ui, body):
+    """Answer the first event stream with `body`; later streams reach the server. Returns the requested URLs."""
+    urls = []
+
+    def transport(route):
+        urls.append(route.request.url)
+        if len(urls) == 1:
+            route.fulfill(status=200, content_type="text/event-stream", body=body)
+        else:
+            route.continue_()
+
+    ui.page.route("**/v1/events?*", transport)
+    ui.page.locator("#live-toggle").click()
+    return urls
+
+
+def test_the_page_opens_the_default_room_although_another_slug_sorts_earlier(ui, db, credentials):
+    _widgets_room(ui, db, credentials)
+    assert ui.page.locator("#room").input_value() == credentials.room
+    expect(ui.page.locator(".body")).to_have_text(["home history"])
+
+
+def test_a_new_message_marks_its_unselected_room_until_that_room_is_opened(ui, db, credentials):
+    write, room, option = _widgets_room(ui, db, credentials)
+    page = ui.page
+    page.locator("#live-toggle").click()
+    expect(page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+    title = page.locator("#room-title").text_content()
+    expect(option).to_have_text(WIDGETS)
+    page.locator("#body").fill("unsent draft")
+    reads = []
+    page.on("request", lambda request: reads.append(request.url) if str(room) in request.url else None)
+    write("only in widgets")
+    expect(option).to_have_text(f"{WIDGETS} · nowe wiadomości")
+    # A message in the open room makes the page read the room list again: the mark stays, and on that room only.
+    stored(db, credentials, "home again")
+    expect(page.locator(".body")).to_have_text(["home history", "home again"])
+    marked = page.locator("#room option").filter(has_text="nowe wiadomości")
+    expect(marked).to_have_text([f"{WIDGETS} · nowe wiadomości"])
+    expect(page.locator("#room-news")).to_have_text("Nowe w innych pokojach: 1")
+    assert page.locator("#room").input_value() == credentials.room
+    assert page.locator("#body").input_value() == "unsent draft"
+    assert page.locator("#room-title").text_content() == title
+    assert reads == []
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.locator("#room").select_option(str(room))
+    expect(page.locator(".body")).to_have_text(["older than live events", "only in widgets"])
+    expect(page.locator("#room-news")).to_be_empty()
+    expect(page.locator("#room-title")).to_have_text("Widgets")
+    page.locator("#room").select_option(credentials.room)
+    expect(page.locator(".body")).to_have_text(["home history", "home again"])
+    expect(option).to_have_text(WIDGETS)
+
+
+def test_a_message_read_in_its_room_does_not_mark_it_when_its_event_arrives_late(ui, db, credentials):
+    write, room, option = _widgets_room(ui, db, credentials)
+    held = hold_response(ui.page, "**/v1/events?*", fetch=False, first=True)
+    ui.page.locator("#live-toggle").click()
+    wait_held(ui.page, held)
+    write("read before its event")
+    ui.page.locator("#room").select_option(str(room))
+    expect(ui.page.locator(".body")).to_have_text(["older than live events", "read before its event"])
+    ui.page.locator("#room").select_option(credentials.room)
+    expect(ui.page.locator(".body")).to_have_text(["home history"])
+    held[0][0].continue_()
+    expect(ui.page.locator("#live-count")).to_contain_text("Odebrane zdarzenia: 1")
+    expect(option).to_have_text(WIDGETS)
+
+
+def test_events_other_than_messages_do_not_mark_an_unselected_room(ui, db, credentials):
+    write, room, option = _widgets_room(ui, db, credentials)
+    start = db.execute("SELECT position FROM agent_chat.event_clock").fetchone()["position"]
+    data = json.dumps({"room_id": str(room)})
+    _first_stream(ui, "".join(
+        f"id: {start + n}\nevent: {kind}\ndata: {data}\n\n"
+        for n, kind in enumerate(("receipt", "control", "state", "thread"), 1)
+    ))
+    expect(ui.page.locator("#live-count")).to_contain_text("Odebrane zdarzenia: 4")
+    expect(option).to_have_text(WIDGETS)
+    # The same room is marked once a message passes those positions.
+    with db.transaction():
+        for index in range(5):
+            write(f"after the start {index}")
+    expect(option).to_have_text(f"{WIDGETS} · nowe wiadomości")
+
+
+def test_a_replay_after_a_scope_change_does_not_mark_older_messages(ui, db, credentials):
+    write, _room, option = _widgets_room(ui, db, credentials)
+    error = json.dumps({"error": {"code": "ROOM_SCOPE_CHANGED"}})
+    urls = _first_stream(ui, f"event: control\ndata: {error}\n\n")
+    # The replay from the retained floor delivers the old message of each room.
+    expect(ui.page.locator("#live-count")).to_contain_text("Odebrane zdarzenia: 2")
+    assert urls[1].endswith("after=0")
+    expect(option).to_have_text(WIDGETS)
+    write("after the start")
+    expect(option).to_have_text(f"{WIDGETS} · nowe wiadomości")
+    ui.page.get_by_role("button", name="Wyloguj", exact=True).click()
+    expect(ui.page.locator("#notice")).to_have_text("Wylogowano.")
+    ui.login()
+    expect(option).to_have_text(WIDGETS)
+
+
 def test_vanished_room_keeps_the_draft_and_never_selects_another_room(ui, db, credentials):
     operator = authenticate(db, credentials.operator)
     spare = create(db, operator, RoomCreation(slug="z-spare", label="Spare"))
@@ -1863,6 +1982,7 @@ def test_language_selector_translates_static_and_dynamic_ui(ui, credentials):
     page.get_by_role("button", name="Send", exact=True).click()
     expect(page.locator("#notice")).to_contain_text("Stored")
     expect(page.locator("#notice")).to_contain_text("not confirmation of a wake or ACK")
+    assert page.evaluate("AgentChatI18n.t('{room} · nowe wiadomości', {room: 'Widgets'})") == "Widgets · new messages"
 
 
 def test_language_selection_works_when_storage_is_blocked(ui):
