@@ -200,8 +200,8 @@ fails when its copy differs from the shared source, and so does `tests/test_shar
 job. `shared/` holds the sources of the byte-identical modules, `notice.js`, `receipts.js`, `reservation.js`,
 `worker-core.js`, `config-core.js`, `policy.js` and `boot.js`, and the suites that the packages' tests run: `notice-suite.mjs`
 against its copies, `worker-suite.mjs` against its own `lib/worker.js`, `config-suite.mjs` against its own
-`lib/config.js`, and `policy-suite.mjs` against its copy of the rejoin policy, `lib/policy.js`. `claude-code` and
-`codex` ship `boot.js`, which decides when a join repeats its boot id, and run `boot-suite.mjs` against their receivers
+`lib/config.js`, and `policy-suite.mjs` against its copy of the rejoin policy, `lib/policy.js`. Each package also
+ships `boot.js`, which decides when a join repeats its boot id, and runs `boot-suite.mjs` against its receiver or lifecycle
 ([#265](https://github.com/mikomiel/agent-chat/issues/265)).
 In every package, `lib/worker.js` only fixes the harness name with `workerFor` from its copy of `worker-core.js`.
 `opencode` also passes the operations it takes, without `receipts_delivered`, and never calls the handle's `cancel`

@@ -26,6 +26,7 @@
 // settlement that finds it taken waits for it and is never dropped.
 // This module never starts a model turn and never treats a peer message as authorization.
 import { randomUUID } from "node:crypto"
+import { createBoot } from "./boot.js"
 import { CHAT_PREFIX, NOTICE_BOUND, monotonicNow } from "./channel.js"
 import { bindingRouteLines, renderNotice } from "./notice.js"
 import { createRejoinPolicy } from "./policy.js"
@@ -81,6 +82,7 @@ export function createLifecycle(bus, native, config, {
   let closed = false
   let disabled = false
   const policy = createRejoinPolicy({ now, random })
+  const boot = createBoot(config.directory) // the boot id of each join, and its binding file
 
   function notify(text) {
     try { notice(text) } catch { /* advisory */ }
@@ -108,6 +110,7 @@ export function createLifecycle(bus, native, config, {
   function disconnect() {
     clearTimeoutImpl(rejoinTimer)
     rejoinTimer = null
+    void boot.drop() // no later join repeats the boot id, and its binding file goes once its worker has closed
     return stopLive()
   }
 
@@ -129,6 +132,9 @@ export function createLifecycle(bus, native, config, {
     const joining = error?.operation === "join"
     const rejoinable = typeof code === "string" && REJOIN_AFTER.has(code) && (code !== "BINDING_CONFLICT" || joining)
     if (!rejoinable) return failClosed(error)
+    if (joining) boot.failed(code)
+    let open = true
+    void live.worker.closed.then(() => { open = false })
     notify(`Agent Chat reconnecting (${code}).`)
     // Keep the draining worker's exit proof: disposal during the backoff must
     // still be able to prove that the previous instance ended.
@@ -137,7 +143,9 @@ export function createLifecycle(bus, native, config, {
     try { delay = policy.next(code) }
     catch (exhausted) { return failClosed(exhausted) }
     notify(`Agent Chat reconnecting in ${Math.ceil(delay / 1000)}s (${code}).`)
-    rejoinTimer = setTimeoutImpl(() => { void connect(true) }, delay)
+    // A repeated boot id waits for the worker that used it, and only then is the host asked (`connect`). Once that worker has
+    // closed, nothing is awaited.
+    rejoinTimer = setTimeoutImpl(() => { void (open ? boot.ready().then(() => connect(true)) : connect(true)) }, delay)
   }
 
   function bindingText() {
@@ -351,7 +359,7 @@ export function createLifecycle(bus, native, config, {
     rejoinTimer = null
     let worker
     try {
-      worker = startProcess(config, { nativeSessionId, bootId: randomUUID() })
+      ({ worker } = boot.start(bootId => startProcess(config, { nativeSessionId, bootId })))
     } catch (error) { return failClosed(requestFailure(error, "join")) }
     const record = { worker }
     live = record
