@@ -69,7 +69,7 @@
 // a session has finished model work and has no input left. It claims and admits only there, and it reads no state that was
 // kept from events: the hook asks the host about the session at that moment, and the worker's own reply decides the rest. An
 // event is read only against the attempt the hook made (`session.inbox.delivered`, lib/delivery.js) or as a reset of the cap
-// (`session.execution.started` and the end events of a run). It never creates a record and never runs on a session's chain:
+// (`session.execution.started`). It never creates a record and never runs on a session's chain:
 // it takes the lifecycle's turn at the worker, or claims nothing. Everything it awaits is under one budget, `IDLE_BUDGET_MS`: the host does not time a hook
 // out, so a hook that did not return would stall the session's end of turn. The budget is a deadline on the monotonic clock,
 // the hook's start plus the budget. A timer armed for what is left of it releases the hook, and the hook reads the clock
@@ -357,7 +357,8 @@ export function createManager(ctx, config, parts, {
     const starts = event.type === RUN_START
     const seq = event.durable?.seq
     const turns = (starts || RUN_ENDS.includes(event.type)) && !(seq <= (records.get(id)?.runSeq ?? -1))
-    if (turns) delivery.restart(id) // each execution has its own allowance of hook deliveries
+    // Each execution has its own allowance of hook deliveries. Only a start gives it: a late end can be of an older execution.
+    if (turns && starts) delivery.restart(id)
     if (event.type === "session.deleted") {
       markDeleted(id)
       return

@@ -1350,44 +1350,42 @@ async function spentAllowance(t) {
 }
 
 test("idle release: the three deliveries of an execution stay counted across a release and a rejoin", async t => {
-  for (const clearing of ["session.execution.started", ...RUN_ENDS]) {
-    const s = await spentAllowance(t)
-    await s.see("session.compaction.ended") // joins again inside the same execution
-    await s.tickAt(0)
-    assert.deepEqual(s.workers[1]?.ops(), ["heartbeat"], "joined again, with the hook able to claim")
-    await idle(s)
-    assert.equal(claimsOf(s), 3, `a fourth input in one execution (${clearing})`)
-    await s.see(clearing)
-    await idle(s)
-    assert.equal(claimsOf(s), 4, clearing)
-  }
-})
-
-test("idle delivery: a start or end seen again does not give a newer execution another allowance", async t => {
-  for (const type of ["session.execution.started", "session.execution.succeeded"]) {
-    const s = await idleSession(t, { config: DELIVERING })
-    const event = seq => ({ ...ev(type, "ses_a"), durable: { aggregateID: "ses_a", seq, version: 1 } })
-    s.registry.dispatch(event(20))
-    for (let number = 1; number <= 3; number++) { // in an execution whose start was lost with the stream
-      await idle(s)
-      await s.see(DELIVERED, { inboxID: inboxIDOf(attemptID(number)) })
-    }
-    for (const seq of [20, 19]) s.registry.dispatch(event(seq)) // the lagging stream
-    await idle(s)
-    assert.equal(claimsOf(s), 3, type)
-    s.registry.dispatch(event(21))
-    await idle(s)
-    assert.equal(claimsOf(s), 4, type)
-  }
-})
-
-test("idle release: the end of a run and a deletion drop the count of a released session", async t => {
-  for (const type of ["session.execution.succeeded", "session.deleted"]) {
-    const s = await spentAllowance(t)
-    assert.equal(s.delivery.allowed("ses_a"), false)
+  const s = await spentAllowance(t)
+  await s.see("session.compaction.ended") // joins again inside the same execution
+  await s.tickAt(0)
+  assert.deepEqual(s.workers[1]?.ops(), ["heartbeat"], "joined again, with the hook able to claim")
+  for (const type of ["session.compaction.ended", ...RUN_ENDS]) { // an end can be late, of an execution before this one
     await s.see(type)
-    assert.equal(s.delivery.allowed("ses_a"), true, type)
+    await idle(s)
+    assert.equal(claimsOf(s), 3, `a fourth input in one execution (${type})`)
   }
+  await s.see("session.execution.started")
+  await idle(s)
+  assert.equal(claimsOf(s), 4)
+})
+
+test("idle delivery: a start seen again does not give a newer execution another allowance", async t => {
+  const s = await idleSession(t, { config: DELIVERING })
+  const event = (type, seq) => ({ ...ev(type, "ses_a"), durable: { aggregateID: "ses_a", seq, version: 1 } })
+  s.registry.dispatch(event("session.execution.started", 20))
+  s.registry.dispatch(event("session.execution.succeeded", 21))
+  for (let number = 1; number <= 3; number++) { // in an execution whose start was lost with the stream
+    await idle(s)
+    await s.see(DELIVERED, { inboxID: inboxIDOf(attemptID(number)) })
+  }
+  s.registry.dispatch(event("session.execution.started", 20)) // the lagging stream
+  await idle(s)
+  assert.equal(claimsOf(s), 3)
+  s.registry.dispatch(event("session.execution.started", 22))
+  await idle(s)
+  assert.equal(claimsOf(s), 4)
+})
+
+test("idle release: the deletion of a released session drops its count", async t => {
+  const s = await spentAllowance(t)
+  assert.equal(s.delivery.allowed("ses_a"), false)
+  await s.see("session.deleted")
+  assert.equal(s.delivery.allowed("ses_a"), true)
 })
 
 test("idle release: the next run joins the same session again, once the old worker has closed", async t => {

@@ -306,7 +306,7 @@ of OpenCode 2.6.7; the page of 2.3.2 has the same fields. Neither was run live.
   `session.inbox.delivered`. That event never opens a session and never starts a
   claim: it settles the one attempt that the idle hook made and restarts the idle
   time of a joined session (see [Delivery](#delivery)). `session.execution.started`
-  and the three end events also clear the hook's continuation count.
+  also clears the hook's continuation count.
 - **Binding context.** The binding text is one keyed instruction entry,
   `agent-chat-binding`, written with `session.instructions.entry.put`. The text
   gives the session its instance file and the `agent_chat.cli` commands to read
@@ -543,12 +543,12 @@ The server also ends a reservation that nothing settles.
 **Continuation cap.** An input that the hook admits joins the execution that is
 ending. The execution runs again and ends again, and the hook runs again. Two
 peers could keep each other going. So the hook admits at most 3 inputs for each
-execution, counted when it admits one. `session.execution.started` and the end
-events for the session clear the count, and so does a deletion. An idle release
-and the rejoin after it keep the count. When the plugin sees neither the end of
-one execution nor the start of the next, the count stays, so a missed event only
-reduces delivery. A start or an end that it has already read, from a second stream
-or as a replay, does not clear the count.
+execution, counted when it admits one. `session.execution.started` for the
+session clears the count, and so does a deletion. The end of a run, an idle
+release and the rejoin after it keep the count. A start that the plugin never
+saw leaves the count where it was, so a missed start only reduces delivery. A
+start that is not newer than the last start or end it has read, from a second
+stream or as a replay, does not clear the count.
 
 **Delivery switched off on the server.** When the server answers `pending` with
 `DELIVERY_DISABLED`, the hook returns, and the next hook asks again. The plugin
@@ -581,9 +581,10 @@ that a later change in this package removes.
 - **Only the owner's locations deliver.** OpenCode loads a plugin once per
   location, and a hook belongs to its location. A session whose hook runs in an
   instance that does not own the joins gets no delivery.
-- **A repeated execution event can clear the count early after a release.** A
-  record made after an idle release or by a new owner has read no event number,
-  so an old start or end from a second stream starts the continuation count again.
+- **A late `session.execution.started` can clear the count early.** The plugin
+  can only order a start against the events it has read. After a lost event, an
+  idle release or a change of owner, an old start from a second stream can start
+  the continuation count again.
 - **A claim the server ended unsettled stays `uncertain`.** This is a ledger
   rule in the core and applies to every integration. If the claim reply is
   lost (the hook's 1.5 seconds leave no time to repeat the claim), or the hook

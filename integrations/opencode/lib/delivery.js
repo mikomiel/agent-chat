@@ -19,9 +19,9 @@
 //
 // THE CAP. An input admitted by the hook joins the execution that is ending, which then runs again and ends again, and a
 // hook runs again at that end. Two peers could keep each other going. So at most MAX_HOOK_DELIVERIES inputs are admitted per
-// execution, and `restart` (`session.execution.started` or an end of the run) clears the count, as `forget` does. The
-// manager keeps the count across an idle release. When neither the end of one execution nor the start of the next is seen,
-// the count stays, so a missed event only reduces delivery. The manager drops a start or an end that it has read before.
+// execution, and `restart` (`session.execution.started` for the session) clears the count. The manager keeps the count
+// across an idle release. A restart the plugin never saw leaves the count where it was, so a missed one only reduces
+// delivery. The manager drops a start that is not newer than the last start or end it has read.
 import { monotonicNow } from "./channel.js"
 
 export const MAX_HOOK_DELIVERIES = 3
@@ -41,7 +41,7 @@ export function createDelivery({
   clearTimeoutImpl = clearTimeout,
 } = {}) {
   const attempts = new Map() // session id -> the open attempt
-  const counts = new Map() // session id -> inputs admitted in the session's current execution
+  const counts = new Map() // session id -> inputs admitted since the session's last execution start
 
   function finish(sessionID, attempt, result) {
     if (attempts.get(sessionID) !== attempt) return
@@ -79,7 +79,7 @@ export function createDelivery({
       finish(sessionID, attempt, now() < attempt.deadline ? HANDED : UNCERTAIN)
     },
 
-    // `session.execution.started` or an end of the run: each execution has its own allowance.
+    // `session.execution.started`: a new execution has its own allowance.
     restart: sessionID => { counts.delete(sessionID) },
 
     // The event stream broke or restarted: the delivered event may have been lost with it, so every open attempt ends.

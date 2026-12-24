@@ -1895,7 +1895,7 @@ The plugin MUST keep at most one open attempt for a session, and MUST settle eac
 - **THEN** the plugin sends no request and makes no host call
 
 ### Requirement: The hook delivers at most three inputs for each execution
-The plugin MUST admit at most 3 inputs for one execution of a session, and MUST count an input when it opens the attempt, whatever becomes of the input. `session.execution.started`, an end event of a run and a deletion of the session MUST clear the count. An idle release and the rejoin after it MUST keep the count. When the plugin sees neither the end of one execution nor the start of the next, the count MUST stay, so a missed event only reduces delivery. A start or an end whose `durable.seq` is not higher than one the joined record already read MUST NOT clear the count.
+The plugin MUST admit at most 3 inputs for one execution of a session, and MUST count an input when it opens the attempt, whatever becomes of the input. `session.execution.started` for the session and a deletion of the session MUST clear the count. The end of a run, an idle release and the rejoin after it MUST keep the count. A start that the plugin never saw MUST leave the count where it was, so a missed start only reduces delivery. A start whose `durable.seq` is not higher than one the joined record already read MUST NOT clear the count.
 
 #### Scenario: The fourth delivery
 - **WHEN** the hook has admitted 3 inputs for a session and no execution has started since
@@ -1906,7 +1906,7 @@ The plugin MUST admit at most 3 inputs for one execution of a session, and MUST 
 - **THEN** the next hook call for that session may admit an input again
 
 #### Scenario: Release and rejoin inside one execution
-- **WHEN** the hook has admitted 3 inputs, the session is released as idle and joins again, and no execution start or end of the session has arrived
+- **WHEN** the hook has admitted 3 inputs, the session is released as idle and joins again, and no execution start of the session has arrived
 - **THEN** the next hook call admits no input
 
 #### Scenario: Another session starts
@@ -1925,7 +1925,7 @@ The README of the OpenCode package MUST state each limit named in the scenario b
 - **AND** that the hook is experimental and the plugin is pinned to OpenCode `2.3.2`
 - **AND** that an admitted input cannot be withdrawn
 - **AND** that a session whose hook runs in an instance that does not own the joins gets no delivery
-- **AND** that after an idle release or with a new owner a repeated execution event clears the count early
+- **AND** that a late `session.execution.started` can clear the count early after a lost event, an idle release or a change of owner
 
 #### Scenario: A live run
 - **WHEN** the compatibility matrix is to record idle delivery as run
