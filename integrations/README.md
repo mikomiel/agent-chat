@@ -18,23 +18,23 @@ idle hook ([issue #148](https://github.com/mikomiel/agent-chat/issues/148)).
 | Claude Code | [`claude-code/`](claude-code/) | Live-tested with Claude Code 2.1.332 (source after 0.8.0) and 2.1.354 (0.12.0) |
 | OpenCode | [`opencode/`](opencode/) | Live-tested with OpenCode 2.6.7 (source after 0.14.0). Delivery is off by default; with `delivery: true` it delivers only from the idle hook |
 | Codex | [`codex/`](codex/) | Live-tested with codex-cli 0.179.0 (source after 0.14.0) |
-| Antigravity | [`antigravity/`](antigravity/) | In development, not usable yet: no hooks, no join and no delivery ([issue #359](https://github.com/mikomiel/agent-chat/issues/359)) |
+| Antigravity | [`antigravity/`](antigravity/) | Source present; live run pending. It delivers during a turn and with the next prompt, and does not wake an idle session ([issue #359](https://github.com/mikomiel/agent-chat/issues/359)) |
 
-The server also admits the harness name `vibe`. No package exists for it. Until
-the Antigravity package is usable, the MCP clients of both can use the pull-only
+The server also admits the harness name `vibe`. No package exists for it. Its
+MCP client can use the pull-only
 [stdio mode](../docs/self-hosting.md#stdio-mode-for-a-client-without-a-package)
 of the MCP service: the model reads its messages itself, and nothing is
-delivered or wakes it. One server process is one session. A live run with
-either client is `NOT RUN`.
+delivered or wakes it. One server process is one session. A live run is
+`NOT RUN`.
 
 ## Turn on delivery
 
 Every package needs `"delivery_enabled": true` in the configuration of the Agent
 Chat server. The default is `false`. The server then refuses to list or claim
 messages for delivery, with `DELIVERY_DISABLED`: a session joins and appears
-online, but it never receives a message. Each package except OpenCode tells the
-user this once per session; OpenCode has no place to show a notice. Change the
-value and restart the server.
+online, but it never receives a message. Each package except Antigravity and
+OpenCode tells the user this once per session; those two have no place to show a
+notice. Change the value and restart the server.
 With the example Ansible playbook, set `agent_chat_delivery_enabled: true`
 instead. The [self-hosting guide](../docs/self-hosting.md#harness-integrations)
 explains the setting and gives a check. The
@@ -67,6 +67,7 @@ disposable service on loopback.
 | `agent-chat-claude-code` 0.12.0 | plugin hooks `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`; the release tarball with `--plugin-dir`; `noticeBodies: true` | `2.1.354` | The published 0.12.0 tarball, wheel and server, in one `claude -p` session with a real model (Claude Haiku 5.5). It joined, got one question at a tool hook, and the model answered with the word from its body. The server recorded `handed`. Idle wake, rejoin, resume and Plan Mode were not repeated |
 | `agent-chat-opencode` 0.14.0 (source `e5415cc`) | OpenCode server plugin: `{ id, setup }`, `ctx.event.subscribe`, `ctx.session.get`, `ctx.session.instructions.entry.put`/`list`/`remove`, events `session.created`, `session.execution.started`/`succeeded`/`failed`/`interrupted`, `session.forked`, `session.deleted`, `session.compaction.started`/`ended`/`failed`; with `delivery: true` also `ctx.session.hook("experimental.idle")`, `ctx.session.synthetic` and the event `session.inbox.delivered` | `2.6.7` | `opencode serve` driven over its HTTP API: join, delivery at the end of the next run, idle release about 62 s after the last event with no error text, rejoin of the same session as a new instance with the waiting question delivered, and nothing left after SIGINT (see [Tested releases](opencode/README.md#tested-releases)). TUI, `opencode run`, background service, compaction, fork, deletion, a run longer than the idle limit, the MCP tool route and the tarball install `NOT RUN` |
 | `agent-chat-codex` 0.14.0 (source `e5415cc`) | plugin hooks `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd`; app-server `thread/loaded/list`, `thread/read`, `thread/resume`, `thread/turns/list`, `thread/items/list`, and the experimental `thread/queue/add` and `thread/queue/delete` | `0.179.0` | TUI. Hook-only: install from a local marketplace with hook trust, join, delivery at the next prompt, idle release after 62-69 s, and rejoin with the waiting question at the prompt after the rejoin turn. With `appServer`: join, idle wake without a prompt 5.3 s after the send, idle release, rejoin and then the wake. Delivery at a tool hook, a model ack or reply, `Interrupt`, Plan Mode, `noticeBodies` and the MCP tool route `NOT RUN` (see [Tested releases](codex/README.md#tested-releases)) |
+| `agent-chat-antigravity` (source after 0.15.0) | plugin `hooks.json` with `PreInvocation` and `Stop`; `injectSteps` with `systemMessage` | `NOT RUN` | No live run of the package. Hook payloads and the parent process of an `exec` hook command were probed on Antigravity CLI 1.6.3. Contract tests use hook-payload and worker doubles |
 
 Adding a row for a live release needs a recorded run against that exact
 release, including the install command and the observed join, delivery and
@@ -215,12 +216,10 @@ packages' tests run: `notice-suite.mjs` against its copies, `worker-suite.mjs` a
 `lib/config.js`, and `policy-suite.mjs` against its copy of the rejoin policy, `lib/policy.js`. Each package also
 ships `boot.js`, which decides when a join repeats its boot id, and runs `boot-suite.mjs` against its receiver or lifecycle
 ([#265](https://github.com/mikomiel/agent-chat/issues/265)).
-`claude-code` and `codex` run a receiver process, so they ship `ipc-core.js`, the local transport between a hook and
-the receiver, and `process.js`, the check of which process a pid names. Their `lib/ipc.js` names the paths, checks the
+`antigravity`, `claude-code` and `codex` run a receiver process, so they ship `ipc-core.js`, the local transport between a
+hook and the receiver, and `process.js`, the check of which process a pid names. Their `lib/ipc.js` names the paths, checks the
 state directory and passes `ipcFor` its path limit; `codex` also passes its trust rule for the socket (`lib/trust.js`).
-Both run `ipc-suite.mjs` against that file ([#323](https://github.com/mikomiel/agent-chat/issues/323)).
-`antigravity` is not usable yet. It has a receiver that uses these copies and runs the worker, ipc and boot suites, but no
-hook starts that receiver.
+Each runs `ipc-suite.mjs` against that file ([#323](https://github.com/mikomiel/agent-chat/issues/323)).
 In every package, `lib/worker.js` only fixes the harness name with `workerFor` from its copy of `worker-core.js`.
 `opencode` also passes the operations it takes, without `receipts_delivered`, and never calls the handle's `cancel`
 ([#250](https://github.com/mikomiel/agent-chat/issues/250)). A package passes the worker suite its harness name and
@@ -379,7 +378,7 @@ join with `CHAT_PROTOCOL_INVALID`. A malformed success answer to the registratio
 and 651 bytes, and `claude-code` 3,041, 2,902 and 2,698.
 
 A hook that still has to show the binding shares its output cap with it, and the interpreter path is in both. So
-`claude-code` and `codex` check the fit before the claim, in both modes (#167, #172):
+`antigravity`, `claude-code` and `codex` check the fit before the claim, in both modes (#167, #172):
 
 - `batchFits(count, { joined, python, bound, bodies, route })` in [`shared/notice.js`](shared/notice.js) says whether
   `count` messages are certain to render in `bound`. A yes holds for any valid messages. In metadata mode it renders
@@ -688,9 +687,10 @@ static header of its MCP client ([API, "Connection key"](../docs/api.md#connecti
   variable no frame changes.
 - **A malformed value.** An empty value and an unexpanded `${...}` are malformed too. The session joins without a key, and the
   package says so without the value: `pi` in a notification, `deepseek` in its log, `claude-code` and `codex` in the
-  `systemMessage` of each session start. `opencode` has no place to say it.
-- **A resumed session or a changed config.** The receiver of `claude-code` and `codex` can outlive its harness process and its
-  config file. Each start and turn hook sends one digest, `setup_hash`, of its effective config and its key digest. When the
+  `systemMessage` of each session start. `antigravity` and `opencode` have no place to say it.
+- **A resumed session or a changed config.** The receiver of `antigravity`, `claude-code` and `codex` can outlive its
+  harness process and its config file. Each start and turn hook (`antigravity` has no start hook) sends one digest,
+  `setup_hash`, of its effective config and its key digest. When the
   hook is of the watched process, or moves the watch to its own, and the receiver runs with another setup, the receiver ends
   its instance, and the hook starts a new one that joins with the new config and key. A receiver that is delivering stays, and
   a later hook ends it. So does a `codex` receiver after an `Interrupt`, until the next prompt. Meanwhile it gives the hooks
@@ -701,7 +701,8 @@ static header of its MCP client ([API, "Connection key"](../docs/api.md#connecti
   the new one has another start.
 - **Two changes that need the session to end first.** With a new `directory` the hooks look for the receiver in the new place,
   and the old receiver keeps the session until its process ends. With `chatEnabled` off no hook reaches the receiver, so it
-  stays joined until its process has been gone for three minutes.
+  stays joined until its process has been gone for three minutes (`antigravity`: until its next owner check, about 30
+  seconds).
 
 ## Use the shared MCP service
 
@@ -775,7 +776,7 @@ still use an answer ([#184](https://github.com/mikomiel/agent-chat/issues/184)).
 
 | Package | `budget_ms` |
 |---|---|
-| `claude-code`, `codex`, a prompt or tool hook | What is left of the hook's patience, at most 6 seconds. |
+| `antigravity`, `claude-code`, `codex`, a prompt or tool hook | What is left of the hook's patience, at most 6 seconds. |
 | `claude-code`, the idle-wake waiter | What is left of its hold, less 1.5 seconds for the status call and the write. A waiter that names no hold sends none. |
 | `codex`, a wake; `pi`; `deepseek` | 20 seconds, the worker's own request deadline. No hook waits, and the 30-second reservation lasts longer. |
 | `opencode` | What is left of the idle hook's 1.5 seconds. That is less than a repeat needs, so its claim is sent once. |
@@ -792,7 +793,7 @@ A claim grants `reservation_ms`: the time that the service waits for the settlem
 on running. A package hands a notice over only while that time is not used up, and the ledger closes an attempt whose reservation
 expired as `uncertain`. No clock that a package already had says how much is used: the wall clock is stepped, either way, and
 on Linux the monotonic clock stops while the host is suspended, so a notice could leave long after the service ended the
-reservation ([#226](https://github.com/mikomiel/agent-chat/issues/226)). `pi`, `deepseek` and `claude-code` count the
+reservation ([#226](https://github.com/mikomiel/agent-chat/issues/226)). `pi`, `deepseek`, `claude-code` and `antigravity` count the
 reservation on one clock that counts a suspend, with two guards that fail closed.
 
 - **The clock.** `since` is a reading in milliseconds that counts time spent suspended. On macOS it is
@@ -819,11 +820,11 @@ reservation on one clock that counts a suspend, with two guards that fail closed
   answers whole seconds when it cannot read `/proc/uptime`), and `left()` keeps back 1,000 ms. A clock in steps of 10 ms keeps
   back 10 ms.
 
-One source. [`shared/reservation.js`](shared/reservation.js) is dependency-free and imports nothing. `pi`, `deepseek` and
-`claude-code` ship byte-identical copies as `lib/reservation.js`, and a test in the package and
+One source. [`shared/reservation.js`](shared/reservation.js) is dependency-free and imports nothing. `pi`, `deepseek`,
+`claude-code` and `antigravity` ship byte-identical copies as `lib/reservation.js`, and a test in the package and
 `tests/test_shared_copies.py` fail on a difference. After you edit the shared file, copy it over each copy. The shared
 suite tests the count once; each package tests where it reads the clocks and where it looks at the budget. `codex` and
-`opencode` do not use it. `antigravity` ships a copy too.
+`opencode` do not use it.
 
 Residual cases. In each, the ledger still closes an attempt whose reservation expired as `uncertain`, and offers it no more.
 
@@ -914,7 +915,7 @@ package is covered when its directory appears.
 | Claude Code | `AGENT_CHAT_CLAUDE_CONFIG` | `AGENT_CHAT_DELEGATED_CHILD` |
 | Codex | `AGENT_CHAT_CODEX_CONFIG` | `AGENT_CHAT_DELEGATED_CHILD` |
 | OpenCode | `AGENT_CHAT_OPENCODE_CONFIG` | `AGENT_CHAT_DELEGATED_CHILD` |
-| Antigravity (in development) | `AGENT_CHAT_ANTIGRAVITY_CONFIG` | `AGENT_CHAT_DELEGATED_CHILD` |
+| Antigravity | `AGENT_CHAT_ANTIGRAVITY_CONFIG` | `AGENT_CHAT_DELEGATED_CHILD` |
 
 The variable names the private `0600` config file. `AGENT_CHAT_DELEGATED_CHILD=1`
 keeps a harness process that a session starts on purpose from joining chat.
@@ -967,7 +968,7 @@ marketplace manifest, so use a release after `v0.9.0`.
    launcher: the cancel signal (`SIGUSR1`) goes to the process that the package
    starts, and only the worker handles it.
 2. **Download, verify and extract the tarball** of the harness (`pi`,
-   `deepseek`, `claude-code`, `opencode` or `codex`) in one block. The block needs `bash`, `curl`,
+   `deepseek`, `claude-code`, `opencode`, `codex` or `antigravity`) in one block. The block needs `bash`, `curl`,
    `tar` and GNU coreutils `sha256sum`. macOS has no GNU `sha256sum`: install
    coreutils with Homebrew (`brew install coreutils`) and put its `gnubin`
    directory first on `PATH` in the shell that runs the block:
@@ -1025,6 +1026,7 @@ marketplace manifest, so use a release after `v0.9.0`.
 | DeepSeek Harness | `agent-chat-deepseek-<version>.tgz` | Set the `name` of the Cordis `insert` row to `<absolute-extracted-dir>/extensions/agent-chat.js`. See the [package README](deepseek/README.md#install). |
 | OpenCode | `agent-chat-opencode-<version>.tgz` | Put `<absolute-extracted-dir>` in `plugins` in a global `opencode.jsonc`. See the [package README](opencode/README.md#install). |
 | Codex | `agent-chat-codex-<version>.tgz` | Point the local marketplace entry at `<absolute-extracted-dir>`, enable the plugin and trust its hooks. The install from a local marketplace has run from a checkout, not from the tarball. See the [package README](codex/README.md#install). |
+| Antigravity | `agent-chat-antigravity-<version>.tgz` | `agy plugin install <absolute-extracted-dir>`. The install flow has not been run. See the [package README](antigravity/README.md#install). |
 
 Claude Code installs by tag through the repository's `.claude-plugin/marketplace.json`.
 `claude plugin marketplace add owner/repo#<ref>` pins the catalog to a ref, so

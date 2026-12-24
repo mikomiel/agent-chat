@@ -1,0 +1,138 @@
+// Hook commands. Antigravity runs one short-lived process for each hook event. Each asks the conversation's receiver
+// (lib/receiver.js) over its private socket and prints exactly one JSON object.
+//
+// A hook never fails the harness: every refusal and error prints `{}` and exits 0. Antigravity has no channel that only the
+// user sees, so no notice for the user is printed. A subagent never joins and never receives a delivery: its payload names
+// a root conversation other than its own, and the config loader refuses a process with AGENT_CHAT_DELEGATED_CHILD=1.
+import { spawn } from "node:child_process"
+import { fileURLToPath } from "node:url"
+import { MAX_OUTPUT_BYTES } from "./channel.js"
+import { ANTIGRAVITY_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
+import { assertPrivateDirectory, connect, connectOrStart, paths, setupHash, sinceReader } from "./ipc.js"
+import { connectionKey } from "./worker.js"
+
+// hooks.json sets the matching `timeout` values in seconds; test/plugin.test.js pins the relation.
+export const LIMITS_MS = { turn: 9_000, stop: 4_000 }
+const START_MS = 2_500
+const STOP_REPLY_MS = 3_500
+const PATIENCE_MS = 6_000
+// A turn hook's reply comes within its own limit: what the connect (and a receiver start) took comes off the REPLY_MS it waits,
+// EXIT_MS stays for the write, the receipt and the exit, and the receiver's patience ends REPLY_MARGIN_MS before that wait.
+const REPLY_MS = 7_500
+const REPLY_MARGIN_MS = 1_500
+const EXIT_MS = 500
+const MAX_STDIN = 32 * 1024 * 1024
+const PLAN = /^\/plan(\s|$)/
+const RECEIVER = fileURLToPath(new URL("../scripts/receiver.js", import.meta.url))
+
+async function readPayload(stream) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of stream) {
+    size += chunk.length
+    if (size > MAX_STDIN) return null
+    chunks.push(chunk)
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"))
+}
+
+// One request, one reply, and a write receipt when the reply carries context. A delivery names the last moment for its write
+// (`write_by`): after it the receiver has settled the attempt `uncertain`, so nothing is written. True when the receiver
+// retired.
+async function converse(link, request, waitMs, io, print) {
+  try {
+    const reply = await link.call(request, waitMs)
+    if (reply.retired === true) return true
+    const { context } = reply
+    let outcome = "written"
+    if (typeof context === "string" && context) {
+      const since = io.since ?? sinceReader(process.platform)
+      if (Buffer.byteLength(context, "utf8") > MAX_OUTPUT_BYTES || (Number.isFinite(reply.write_by) && since() >= reply.write_by)) {
+        outcome = "refused"
+      } else if (!(await print({ injectSteps: [{ systemMessage: { systemMessage: context } }] }))) outcome = "failed"
+    }
+    if (reply.ack === true) await link.send({ op: "done", outcome })
+    return false
+  } finally { link.close() }
+}
+
+async function dispatch(name, { payload, config, where, io, print }) {
+  const key = connectionKey(io.env)
+  const hook = { owner_pid: io.ppid(), setup_hash: setupHash(config, key.hash) }
+  if (name === "stop") {
+    const link = await io.connect(where.socket)
+    try {
+      await link.call({ op: "stop", stopped: payload.terminationReason === "USER_CANCELED", ...hook }, STOP_REPLY_MS)
+    } finally { link.close() }
+    return
+  }
+  const plan = typeof payload.lastUserInput === "string" && PLAN.test(payload.lastUserInput)
+  const mono = io.mono ?? (() => performance.now())
+  const began = mono()
+  // No event starts a session, so any turn hook starts a missing receiver, in the middle of a turn too. Only the hook that
+  // started it waits for its join (`wait_ms`), so that this model call already has the binding.
+  const turn = async () => {
+    let started = false
+    const link = await connectOrStart(where, {
+      start: () => { started = true; io.startReceiver(config, payload.conversationId, key.hash) }, connectImpl: io.connect, startMs: START_MS,
+    })
+    const waitMs = Math.min(REPLY_MS, LIMITS_MS.turn - EXIT_MS - Math.ceil(mono() - began))
+    const patience = Math.min(PATIENCE_MS, waitMs - REPLY_MARGIN_MS)
+    const request = { op: "turn", plan, patience_ms: patience, ...hook, ...(started ? { wait_ms: patience } : {}) }
+    return converse(link, request, waitMs, io, print)
+  }
+  // A receiver that runs with another config or connection key ends its instance and answers `retired` (`handle` in
+  // lib/receiver.js). The request then goes once more, and starts the next receiver.
+  if (await turn()) await turn()
+}
+
+export async function runHook(name, io) {
+  let printed = null
+  // One JSON object for each run: the first print wins, and a later one only waits for it.
+  const print = output => {
+    if (printed) return printed.then(() => false)
+    printed = io.write(`${JSON.stringify(output)}\n`)
+    return printed
+  }
+  try {
+    const limit = LIMITS_MS[name]
+    const payload = limit === undefined ? null : await readPayload(io.stdin)
+    const id = payload?.conversationId
+    const config = typeof id === "string" && id && id === payload.rootConversationId ? loadConfig(io.env) : null
+    if (config) {
+      const where = paths(config.directory, id)
+      assertPrivateDirectory(config.directory)
+      await Promise.race([dispatch(name, { payload, config, where, io, print }), io.sleep(limit)])
+    }
+  } catch { /* a hook never fails the harness */ }
+  await print({})
+  return 0
+}
+
+export function nodeIo() {
+  const raw = process.env[ANTIGRAVITY_CHAT_CONFIG_ENV]
+  // A reader that closed the pipe gets EPIPE twice: through the write callback, which reports the write as failed, and then
+  // as an 'error' event. Left unhandled, that event ends the hook with a trace before it can send its receipt.
+  process.stdout.on("error", () => {})
+  return {
+    stdin: process.stdin,
+    env: process.env,
+    connect,
+    ppid: () => process.ppid,
+    sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+    write: text => new Promise(resolve => {
+      try { process.stdout.write(text, error => resolve(!error)) } catch { resolve(false) }
+    }),
+    // The receiver must outlive this hook, whose process group Antigravity kills at the timeout, and carry no session
+    // credential: it is detached, its stdio is ignored and its whole environment is the config path and the digest of the
+    // connection key, when there is one. The parent of this hook is the harness process: hooks.json starts it with `exec`.
+    startReceiver(config, conversationId, keyHash) {
+      const child = spawn(process.execPath, [RECEIVER, conversationId, String(process.ppid)], {
+        detached: true, stdio: "ignore", cwd: config.directory,
+        env: { [ANTIGRAVITY_CHAT_CONFIG_ENV]: raw, ...(keyHash === null ? {} : { [CONNECTION_KEY_DIGEST_ENV]: keyHash }) },
+      })
+      child.on("error", () => {})
+      child.unref()
+    },
+  }
+}

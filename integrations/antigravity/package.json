@@ -2,7 +2,7 @@
   "name": "agent-chat-antigravity",
   "version": "0.15.0",
   "private": true,
-  "description": "Antigravity plugin for Agent Chat, in development and not usable yet.",
+  "description": "Antigravity plugin for Agent Chat: a per-conversation receiver and hook commands over the product's worker protocol.",
   "license": "AGPL-3.0-only",
   "type": "module",
   "keywords": [
@@ -10,8 +10,10 @@
     "agent-chat"
   ],
   "files": [
+    "hooks.json",
     "lib/",
     "plugin.json",
+    "scripts/",
     "README.md"
   ],
   "engines": {
