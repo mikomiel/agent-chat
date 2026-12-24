@@ -112,14 +112,16 @@ export function isChatEligibleAgent(ctx, agent) {
 // The lifecycle and the native half are loaded lazily: when chat is off, or a
 // library file is broken, nothing here may keep the Web process from booting.
 async function defaultLoadParts() {
-  const [{ createLifecycle }, { createDelivery }, { startWorker }] = await Promise.all([
+  const [{ createLifecycle }, { createDelivery }, { startWorker }, { connectMcp }] = await Promise.all([
     import("../lib/lifecycle.js"),
     import("../lib/delivery.js"),
     import("../lib/worker.js"),
+    import("../lib/mcp.js"),
   ])
   return {
     createLifecycle,
     createDelivery,
+    connectMcp,
     startProcess: (config, identity) => startWorker(config, { ...identity, harness: HARNESS }),
   }
 }
@@ -181,6 +183,7 @@ export function createAgentChat({ env = process.env, loadParts = defaultLoadPart
       function dispose(agent, state) {
         if (state.closing) return state.closing
         try { state.delivery?.dispose?.() } catch { /* the fence is already closed */ }
+        void state.mcp?.dispose()
         let ended
         try { ended = state.lifecycle?.stop ? state.lifecycle.stop() : Promise.resolve({ code: 0 }) } catch { ended = Promise.resolve(null) }
         const closing = Promise.all([retiring.get(agent.id) ?? true, ended])
@@ -209,6 +212,7 @@ export function createAgentChat({ env = process.env, loadParts = defaultLoadPart
         const state = {
           delivery: null,
           lifecycle: null,
+          mcp: null, // the agent's own MCP client, only with `mcpUrl` (lib/mcp.js)
           bootstrap: null, // the binding text that the native session logged
           offered: null, // { id, turn, content } of the last binding message, until its id is logged
           closing: null,
@@ -257,6 +261,13 @@ export function createAgentChat({ env = process.env, loadParts = defaultLoadPart
             }
           }
           state.latchEvents = []
+          if (config.mcpUrl) {
+            // Not awaited: neither the join nor the agent waits for the MCP service, and its fault is not chat's.
+            state.mcp = loaded.connectMcp(webCtx, agent, { url: config.mcpUrl, env })
+            state.mcp.ready.catch(error => {
+              log("warn", `no MCP client for one agent (${error?.code ?? error?.name ?? "fault"}); chat is unchanged`)
+            })
+          }
         } catch (error) {
           states.delete(agent)
           isolate(agent, error)

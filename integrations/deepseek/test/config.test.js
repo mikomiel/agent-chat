@@ -1,5 +1,5 @@
 // The loader tests that every package shares are in integrations/shared/config-suite.mjs, which runs them
-// against this package's lib/config.js. DeepSeek takes no key of its own.
+// against this package's lib/config.js. DeepSeek's own key is `mcpUrl`, tested below.
 import test from "node:test"
 import assert from "node:assert/strict"
 import { chmodSync, fstatSync, mkdtempSync, openSync, closeSync, rmSync, writeFileSync } from "node:fs"
@@ -14,6 +14,26 @@ runConfigSuite("deepseek", {
   env: "AGENT_CHAT_DEEPSEEK_CONFIG",
   url: new URL("../lib/config.js", import.meta.url),
   optional: ["noticeBodies", "toolRoute"],
+})
+
+test("deepseek: mcpUrl is optional and takes an http or https URL", () => {
+  const record = {
+    chatEnabled: true, directory: "/tmp/agent-chat-state", serverOrigin: "https://chat.example",
+    hostToken: "synthetic-host-token", python: "/usr/bin/python3",
+  }
+  const dir = mkdtempSync(join(tmpdir(), "agent-chat-config-"))
+  const file = join(dir, "chat.json")
+  const load = mcpUrl => {
+    writeFileSync(file, JSON.stringify({ ...record, mcpUrl }), { mode: 0o600 })
+    return loadConfig({ AGENT_CHAT_DEEPSEEK_CONFIG: file })
+  }
+  try {
+    for (const url of ["https://mcp.example.invalid/mcp", "http://127.0.0.1:8080/mcp"]) assert.equal(load(url)?.mcpUrl, url)
+    assert.deepEqual(load(undefined), record, "absent")
+    for (const url of ["", "mcp.example.invalid/mcp", "file:///tmp/mcp", "https://", true, null, {}]) {
+      assert.equal(load(url), null, JSON.stringify(url))
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
 // The core is byte-identical in every package that ships it, so its own contract is tested once, here.
