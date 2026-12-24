@@ -209,8 +209,9 @@ of OpenCode 2.6.7; the page of 2.3.2 has the same fields. Neither was run live.
   because every event the owner acts on is safe to repeat: a copy from another
   stream, or a lagging stream's replay after a handoff, only shows that the
   stream is up, restarts the idle time or owes the binding's read-back again.
-  An execution event with a lower `durable.seq` than one already read does not
-  change whether a run goes on (see Idle release below). An event that arrives
+  An execution event whose `durable.seq` is not higher than one already read
+  changes neither the run state nor the continuation count (see Idle release
+  below). An event that arrives
   while there is no owner is lost, and its session joins at its next event. A
   `session.forked` or `session.deleted` event is recorded from any stream,
   before the owner check, and a session with that evidence is refused by the
@@ -444,8 +445,8 @@ of OpenCode 2.6.7; the page of 2.3.2 has the same fields. Neither was run live.
   - A run whose start the plugin did not see, or during which the event stream was
     lost, does not block the release: after the whole time with no event it counts
     as inactive.
-  - The host numbers the events of a session (`durable.seq`), so a late start or end
-    from a lagging stream does not undo a newer one. A record made after a release
+  - The host numbers the events of a session (`durable.seq`), so a late or repeated
+    start or end from a lagging stream does not undo a newer one. A record made after a release
     or a new owner has read no number yet, so there a very late event still applies.
   - The next event of the session, normally the start of a run, joins again with the
     same chat session and a new binding, after the old worker has ended. It spends no
@@ -546,8 +547,8 @@ execution, counted when it admits one. `session.execution.started` and the end
 events for the session clear the count, and so does a deletion. An idle release
 and the rejoin after it keep the count. When the plugin sees neither the end of
 one execution nor the start of the next, the count stays, so a missed event only
-reduces delivery. A start that it sees twice, from two streams or as a replay,
-clears the count early.
+reduces delivery. A start or an end that it has already read, from a second stream
+or as a replay, does not clear the count.
 
 **Delivery switched off on the server.** When the server answers `pending` with
 `DELIVERY_DISABLED`, the hook returns, and the next hook asks again. The plugin
@@ -580,9 +581,9 @@ that a later change in this package removes.
 - **Only the owner's locations deliver.** OpenCode loads a plugin once per
   location, and a hook belongs to its location. A session whose hook runs in an
   instance that does not own the joins gets no delivery.
-- **A repeated `session.execution.started` clears the count early.** A second
-  stream, or a replay, can deliver the same restart twice. The continuation
-  count then starts again, as described above.
+- **A repeated execution event can clear the count early after a release.** A
+  record made after an idle release or by a new owner has read no event number,
+  so an old start or end from a second stream starts the continuation count again.
 - **A claim the server ended unsettled stays `uncertain`.** This is a ledger
   rule in the core and applies to every integration. If the claim reply is
   lost (the hook's 1.5 seconds leave no time to repeat the claim), or the hook

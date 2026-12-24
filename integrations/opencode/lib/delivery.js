@@ -21,8 +21,7 @@
 // hook runs again at that end. Two peers could keep each other going. So at most MAX_HOOK_DELIVERIES inputs are admitted per
 // execution, and `restart` (`session.execution.started` or an end of the run) clears the count, as `forget` does. The
 // manager keeps the count across an idle release. When neither the end of one execution nor the start of the next is seen,
-// the count stays, so a missed event only reduces delivery. A start that is seen twice, from two streams or as a replay,
-// clears the count early.
+// the count stays, so a missed event only reduces delivery. The manager drops a start or an end that it has read before.
 import { monotonicNow } from "./channel.js"
 
 export const MAX_HOOK_DELIVERIES = 3

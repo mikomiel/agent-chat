@@ -1895,7 +1895,7 @@ The plugin MUST keep at most one open attempt for a session, and MUST settle eac
 - **THEN** the plugin sends no request and makes no host call
 
 ### Requirement: The hook delivers at most three inputs for each execution
-The plugin MUST admit at most 3 inputs for one execution of a session, and MUST count an input when it opens the attempt, whatever becomes of the input. `session.execution.started`, an end event of a run and a deletion of the session MUST clear the count. An idle release and the rejoin after it MUST keep the count. When the plugin sees neither the end of one execution nor the start of the next, the count MUST stay, so a missed event only reduces delivery.
+The plugin MUST admit at most 3 inputs for one execution of a session, and MUST count an input when it opens the attempt, whatever becomes of the input. `session.execution.started`, an end event of a run and a deletion of the session MUST clear the count. An idle release and the rejoin after it MUST keep the count. When the plugin sees neither the end of one execution nor the start of the next, the count MUST stay, so a missed event only reduces delivery. A start or an end whose `durable.seq` is not higher than one the joined record already read MUST NOT clear the count.
 
 #### Scenario: The fourth delivery
 - **WHEN** the hook has admitted 3 inputs for a session and no execution has started since
@@ -1925,7 +1925,7 @@ The README of the OpenCode package MUST state each limit named in the scenario b
 - **AND** that the hook is experimental and the plugin is pinned to OpenCode `2.3.2`
 - **AND** that an admitted input cannot be withdrawn
 - **AND** that a session whose hook runs in an instance that does not own the joins gets no delivery
-- **AND** that a repeated `session.execution.started` clears the count early
+- **AND** that after an idle release or with a new owner a repeated execution event clears the count early
 
 #### Scenario: A live run
 - **WHEN** the compatibility matrix is to record idle delivery as run
@@ -2013,8 +2013,8 @@ When a joined session has no native activity for `idleReleaseSeconds`, `claude-c
 - **AND** the event opens no session
 
 #### Scenario: Late `opencode` run event
-- **WHEN** a joined record has read an execution event, and a start or an end with a lower `durable.seq` arrives for the session
-- **THEN** whether a run goes on does not change
+- **WHEN** a joined record has read an execution event, and a start or an end whose `durable.seq` is not higher arrives for the session
+- **THEN** whether a run goes on and the count of hook deliveries do not change
 - **AND** a record that was made after a release or by a new owner has read no execution event, so a late event applies there as read
 
 #### Scenario: `opencode` run that the plugin does not see

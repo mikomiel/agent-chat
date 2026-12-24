@@ -14,7 +14,7 @@
 // publishes one `session.execution.started` when a session gets busy and one succeeded, failed or interrupted event when it
 // settles, however many prompts it took between them. A lost stream can lose that end, so after it a run counts as inactive.
 // Two streams can give these events, one of them late. Each carries `durable.seq`, the host's order of one session's events
-// (read in the schema source of tag v2.3.2, never run), and one older than already read changes nothing about the run.
+// (read in the schema source of tag v2.3.2, never run), and one not newer than already read changes nothing about the run or the cap.
 // A record made after a release or by a new owner has read none, so there a very late event still applies.
 //
 // A GAP OWES A READ-BACK. The binding context owes it from the reset, and the manager asks for it at the next event the
@@ -352,8 +352,12 @@ export function createManager(ctx, config, parts, {
       if (known) known.seen = monotonic()
       return
     }
-    // A new execution has its own allowance of hook deliveries.
-    if (event.type === RUN_START) delivery.restart(id)
+    // `durable.seq` is the host's order of one session's events. A start or an end that is not newer than the last one read
+    // comes from a lagging stream or a replay and changes nothing below. One with no sequence applies as read.
+    const starts = event.type === RUN_START
+    const seq = event.durable?.seq
+    const turns = (starts || RUN_ENDS.includes(event.type)) && !(seq <= (records.get(id)?.runSeq ?? -1))
+    if (turns) delivery.restart(id) // each execution has its own allowance of hook deliveries
     if (event.type === "session.deleted") {
       markDeleted(id)
       return
@@ -365,20 +369,15 @@ export function createManager(ctx, config, parts, {
     if (isRefused(id)) return
     let record = records.get(id)
     if (!record) {
-      record = { id, context: null, lifecycle: null, fire: null, chain: Promise.resolve(), dead: false, closing: null, seen: 0, running: false, runSeq: 0 }
+      record = { id, context: null, lifecycle: null, fire: null, chain: Promise.resolve(), dead: false, closing: null, seen: 0, running: false, runSeq: -1 }
       records.set(id, record)
       record.chain = record.chain.then(() => start(record)).catch(error => isolate(record, error))
     }
     const current = record
     current.seen = monotonic()
-    // `durable.seq` is the host's order of one session's events, so a lagging stream's older start or end changes nothing
-    // here. The same event again, and an event with no sequence, apply as read.
-    const starts = event.type === RUN_START
-    const seq = event.durable?.seq
-    if ((starts || RUN_ENDS.includes(event.type)) && !(seq < current.runSeq)) {
+    if (turns) {
       current.running = starts
       current.runSeq = seq ?? current.runSeq
-      if (!starts) delivery.restart(id) // the execution is over, and so is its count
     }
     const applied = applyNow(current, context => context.observe(event))
     current.chain = current.chain.then(() => handle(current, event, applied)).catch(error => isolate(current, error))

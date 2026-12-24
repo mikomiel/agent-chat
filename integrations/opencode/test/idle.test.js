@@ -1363,6 +1363,24 @@ test("idle release: the three deliveries of an execution stay counted across a r
   }
 })
 
+test("idle delivery: a start or end seen again does not give a newer execution another allowance", async t => {
+  for (const type of ["session.execution.started", "session.execution.succeeded"]) {
+    const s = await idleSession(t, { config: DELIVERING })
+    const event = seq => ({ ...ev(type, "ses_a"), durable: { aggregateID: "ses_a", seq, version: 1 } })
+    s.registry.dispatch(event(20))
+    for (let number = 1; number <= 3; number++) { // in an execution whose start was lost with the stream
+      await idle(s)
+      await s.see(DELIVERED, { inboxID: inboxIDOf(attemptID(number)) })
+    }
+    for (const seq of [20, 19]) s.registry.dispatch(event(seq)) // the lagging stream
+    await idle(s)
+    assert.equal(claimsOf(s), 3, type)
+    s.registry.dispatch(event(21))
+    await idle(s)
+    assert.equal(claimsOf(s), 4, type)
+  }
+})
+
 test("idle release: the end of a run and a deletion drop the count of a released session", async t => {
   for (const type of ["session.execution.succeeded", "session.deleted"]) {
     const s = await spentAllowance(t)
