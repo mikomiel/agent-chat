@@ -609,6 +609,7 @@ def tls_port(tls_cert: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> It
     """A TLS server on 127.0.0.1 whose certificate the client trusts."""
     cert, key = tls_cert
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert, key)
     monkeypatch.setenv("SSL_CERT_FILE", str(cert))
     server = _QuietServer(("127.0.0.1", 0), _JsonHandler)
