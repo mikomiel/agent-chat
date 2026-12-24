@@ -236,7 +236,7 @@ def create_app(config: Config):
     allowed_hosts = sorted(host for host in allowed_hosts if host)
     metrics = Metrics()
     auth = AgentChatTokenVerifier(config.agent_chat_origin, allow_service_http=True)
-    mcp = create_mcp(partial(bearer_client, config), config.enable_writes, metrics, auth=auth)
+    mcp = create_mcp(partial(bearer_client, config, auth.upstream), config.enable_writes, metrics, auth=auth)
     mcp.add_middleware(NamedSession())
     mcp.add_transform(SessionArgument())
     app = mcp.http_app(

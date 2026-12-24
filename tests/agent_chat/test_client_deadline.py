@@ -37,6 +37,13 @@ from .test_ui import tls_cert as tls_cert
 BINDING_VALUE = "0123456789abcdef" * 4
 
 
+def _named_client(port: int, seconds: float) -> Client:
+    """A client of an origin whose host is a name, so it starts the resolver child."""
+    return Client(
+        f"http://agent-chat:{port}", BINDING_VALUE, deadline=time.monotonic() + seconds, allow_service_http=True
+    )
+
+
 class _DripHandler(BaseHTTPRequestHandler):
     """A peer that keeps the body open one chunk at a time, well inside the socket timeout."""
 
@@ -145,8 +152,10 @@ def test_stalled_dns_is_interrupted_and_reaped(
     # The old in-process resolver must encounter the same delay as the child.
     monkeypatch.setattr(socket, "getaddrinfo", stalled)
     children = resolver_process("import time; time.sleep(1.2)")
-    hostname = "127.0.0.1" if scheme == "http" else "chat.example.test"
-    client = Client(f"{scheme}://{hostname}:{port}", BINDING_VALUE, deadline=time.monotonic() + 0.3)
+    hostname = "agent-chat" if scheme == "http" else "chat.example.test"
+    client = Client(
+        f"{scheme}://{hostname}:{port}", BINDING_VALUE, deadline=time.monotonic() + 0.3, allow_service_http=True
+    )
     started = time.monotonic()
 
     with pytest.raises(ChatError) as error:
@@ -186,7 +195,7 @@ def test_address_attempts_share_the_remaining_deadline(
             raise TimeoutError("synthetic unreachable address")
 
     monkeypatch.setattr(socket, "socket", Unreachable)
-    client = Client(drip_server, BINDING_VALUE, deadline=time.monotonic() + 0.4)
+    client = _named_client(port, 0.4)
     started = time.monotonic()
 
     with pytest.raises(ChatError) as error:
@@ -304,7 +313,7 @@ def test_a_failed_address_does_not_hide_a_working_address(
 
     monkeypatch.setattr(socket, "socket", socket_factory)
     try:
-        client = Client(f"http://127.0.0.1:{peer.port}", BINDING_VALUE, deadline=time.monotonic() + 1)
+        client = _named_client(peer.port, 1)
         assert client.request("GET", "/v1/rooms") == {}
         assert attempts == 2
         assert all(transport.fileno() == -1 for transport in refused)
@@ -319,7 +328,7 @@ def test_resolver_failure_is_a_value_free_transport_refusal(
     resolver_process: Callable[[str], list[subprocess.Popen[bytes]]],
 ) -> None:
     children = resolver_process("raise OSError('synthetic DNS failure')")
-    client = Client(drip_server, BINDING_VALUE, deadline=time.monotonic() + 1)
+    client = _named_client(int(drip_server.rsplit(":", 1)[1]), 1)
     with pytest.raises(ChatError) as error:
         client.request("GET", "/v1/rooms")
     assert error.value.code == "TRANSPORT_UNAVAILABLE"
