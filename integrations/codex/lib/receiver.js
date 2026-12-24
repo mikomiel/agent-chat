@@ -117,7 +117,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let failureShown = false
   let deliveryOff = false // the newest pending answer was DELIVERY_DISABLED
   let offShown = false
-  let full = false // the newest failure is a join that the server refused with INSTANCE_LIMIT
+  let full = false // the server refused a join of this wait with INSTANCE_LIMIT; only a join ends the wait
   let fullShown = false // the user was told; a join ends the wait, and a later one is told again
   let closed = false
   let reported = null // the heartbeat state the server confirmed last; null while one is out or after one it did not confirm
@@ -358,7 +358,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     stopLive()
     let delay
     try { delay = policy.next(code) } catch (exhausted) { return disable(describeFailure(exhausted)) }
-    full = code === "INSTANCE_LIMIT"
+    if (code === "INSTANCE_LIMIT") full = true
     rejoinTimer = setTimeoutImpl(() => { void connect() }, delay)
   }
 

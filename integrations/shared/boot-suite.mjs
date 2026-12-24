@@ -139,6 +139,14 @@ export function runBootSuite(label, options) {
     assert.notEqual(r.receiver.state(), "offline")
   })
 
+  it("another failure in the same wait does not remove the notice before the session shows it", async t => {
+    const r = await rig(t, ["INSTANCE_LIMIT", "TRANSPORT_UNAVAILABLE"])
+    await r.retry()
+    assert.equal(r.workers.length, 2)
+    assert.equal(await r.receiver.look(), null)
+    assert.equal(r.notices.filter(text => text.includes("INSTANCE_LIMIT")).length, 1)
+  })
+
   it("a session that lost its instance and then finds no free place is told again", async t => {
     const r = await rig(t, ["INSTANCE_LIMIT", undefined, "INSTANCE_LIMIT"])
     await r.receiver.look()
