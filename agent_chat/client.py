@@ -151,13 +151,16 @@ def _connect(
         except Interrupted:
             raise  # the caller's alarm ends the whole request, not just this address
         except OSError as error:
-            last_error = error
+            last_error = error.with_traceback(None)  # its traceback leads back to this frame and to the caller's
         finally:
             if transport is not None and not connected:
                 transport.close()
     if deadline is not None:
         _time_left(deadline)
-    raise last_error
+    try:
+        raise last_error
+    finally:
+        del last_error  # or the error and this frame hold each other, and with them the caller's TLS context
 
 
 def _connect_before_deadline(
@@ -260,7 +263,10 @@ def _deferring_signals() -> Generator[None]:
                 if failure is None:
                     failure = error
         if failure is not None:
-            raise failure
+            try:
+                raise failure
+            finally:
+                del failure  # the same cycle as in `_connect`
 
 
 def _start_timer(timer: threading.Timer) -> None:
@@ -316,7 +322,7 @@ class _DeadlineWatchdog:
         try:
             _start_timer(self._timer)
         except BaseException:
-            self._timer.cancel()
+            self.cancel()
             raise
 
     def _interrupt(self) -> None:
@@ -332,6 +338,9 @@ class _DeadlineWatchdog:
 
     def cancel(self) -> None:
         self._timer.cancel()
+        # The timer's bound method closes a reference cycle that keeps the socket and its TLS context until the cyclic
+        # collector runs. Not None: a timer that expires at this moment can still call its function.
+        self._timer.function = lambda: None
 
 
 class Client:
