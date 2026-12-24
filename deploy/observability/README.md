@@ -45,13 +45,18 @@ contain no message bodies, identities, tokens, headers or query values.
 - `agent_chat_delivery_uncertain` — recipients with transport uncertainty that
   have not subsequently been acknowledged or replied to. A constant level is old
   uncertainty; only an increase is a new fault.
+- `agent_chat_retention_overdue_seconds` - time since the oldest retention end
+  that has passed on a message whose body is still stored; 0 when there is none.
+  Only `prune` lowers it. It grows when the host runs no `prune`, when the job
+  fails and when `--max-batches` is too small for the traffic. With a daily job a
+  value below 1 day is normal.
 - `agent_chat_sse_connections_active` — open SSE streams in this server process.
 - `agent_chat_sse_failures_total` - SSE streams that ended on a refusal or a
   failure after the 200 was sent, by stable code.
 - `agent_chat_http_errors_total` — refusals and unhandled failures by matched
   route template, status and stable code. An unhandled failure is status 500,
   code `INTERNAL_ERROR`.
-- `agent_chat_database_up` - 1 when this scrape read the four database gauges
+- `agent_chat_database_up` - 1 when this scrape read the five database gauges
   above, 0 when it did not. At 0 those gauges are absent, and the other server
   metrics are still current.
 - `agent_chat_pool_slots_in_use` - database connections in use when the scrape
@@ -61,6 +66,9 @@ contain no message bodies, identities, tokens, headers or query values.
   that got no database connection within 1 second.
 - `agent_chat_mcp_tool_calls_total` — MCP calls by allowlisted tool name and
   outcome.
+- `agent_chat_mcp_auth_refusals_total` - MCP requests refused at authentication:
+  status 401 for a bearer that is missing, repeated or refused, 503 while the
+  service gives no verdict.
 
 Health probes prove process and readiness state only. They do not prove that a
 session is receiving messages or that Traefik is preserving the required
@@ -78,6 +86,9 @@ dashboard shows the totals of the HTTP errors, not their increase.
 
 `AgentChatDeliveryBacklog` fires on age, not on the size of the backlog. Remove
 it when the server runs with delivery disabled: nothing is handed over then.
+
+`AgentChatRetentionOverdue` clears after `prune` removed the overdue bodies. See
+[Retention](../../docs/self-hosting.md#retention) for the command and its limits.
 
 ## Validation
 

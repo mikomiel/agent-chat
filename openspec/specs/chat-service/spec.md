@@ -405,6 +405,17 @@ The service MUST retain messages for 30 days (720 hours, not configurable) and M
 - **AND** it removes browser sessions past their expiry and room state that expired 30 days ago
 - **AND** each batch handles at most a bounded number of items of each kind, so one run can leave some of this work for a later run
 
+### Requirement: Overdue retention is measurable
+The server metrics MUST include the gauge `agent_chat_retention_overdue_seconds` without labels. Its value MUST be the time in seconds since the oldest expiry that has passed on a message that still has a body, and `0` when there is none. The gauge MUST cover exactly the messages that the prune operation still has to redact. It MUST be absent from a scrape that could not read the database.
+
+#### Scenario: Nothing is overdue
+- **WHEN** no expired message has a body, as on a new installation or after prune removed all expired bodies
+- **THEN** the gauge is `0`, also while redacted messages remain
+
+#### Scenario: Prune ends at its limit
+- **WHEN** a prune run ends at its batch limit and expired bodies are left
+- **THEN** the gauge stays above `0` and shows the oldest expiry that is left
+
 ### Requirement: History reads backwards in pages that never repeat
 A history read with `before` MUST return the newest retained messages below that cursor, at most `limit` (1 to 100), in commit order. `next_cursor` MUST be the cursor of the oldest message on the page, or the current position when the page is empty, and `has_more` MUST be true only while an older message that matches the filters remains. Paging with `before` set to `next_cursor` MUST NOT repeat a message. The service MUST refuse `before` together with `after` with `INVALID_REQUEST`.
 

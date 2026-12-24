@@ -679,6 +679,12 @@ python -m agent_chat.admin prune --config "$D/config.json" \
 stops after the configured bound or after a batch makes no change. It reports
 counts by category and never prints message bodies.
 
+The API hides a message body after 30 days, but only this command removes it from
+the database. Run it once a day. It also exits with `0` when the bound ended the
+run and expired bodies are left. The gauge `agent_chat_retention_overdue_seconds`
+shows such a backlog; see the
+[observability example](../deploy/observability/README.md#metric-semantics).
+
 ### Logs and refusals
 
 The launcher and API emit fixed codes, not submitted values or exception text.
