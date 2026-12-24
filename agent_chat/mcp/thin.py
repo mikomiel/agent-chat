@@ -22,7 +22,15 @@ from urllib.parse import quote, urlsplit
 from ..client import _tls_context
 from ..contract import ChatError, check_uuid
 from ..protocol import NATIVE_SESSION_HEADER
-from . import CALL_LOG, CONNECTION_HINTS, PULL_INSTRUCTIONS, RETRY_HINT, log_call, product_version, registered_tool_names
+from . import (
+    CALL_LOG,
+    CONNECTION_HINTS,
+    PULL_INSTRUCTIONS,
+    RETRY_HINT,
+    log_call,
+    product_version,
+    registered_tool_names,
+)
 from .stdio import StdioSession
 
 CONNECT_SECONDS = 3.0
