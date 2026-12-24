@@ -30,7 +30,7 @@ from fastmcp.server import auth as fastmcp_auth
 from psycopg import sql
 
 from agent_chat import rooms
-from agent_chat.cli import REPLY_KEY_NAMESPACE
+from agent_chat.cli import REPLY_KEY_NAMESPACE, STATE_HEADER
 from agent_chat.client import Client as ChatClient
 from agent_chat.mcp.app import create_app
 from agent_chat.mcp.auth import AgentChatTokenVerifier, SingleHeaders, UpstreamUnavailable, _upstream_unavailable
@@ -210,11 +210,13 @@ def get_json(origin, path):
 def call(origin, token, name, arguments=None):
     async def run():
         async with Client(f"{origin}/mcp", auth=BearerAuth(token)) as client:
-            return await client.call_tool(name, arguments or {})
+            return await client.call_tool(name, arguments or {}, raise_on_error=False)
     result = asyncio.run(run())
-    if isinstance(result.data, dict):
-        return result.data
-    return json.loads(result.content[0].text)
+    if result.structured_content is None:  # the framework's own refusal, which is text only
+        raise ToolError(result.content[0].text)
+    assert json.loads(result.content[0].text) == result.structured_content
+    assert result.is_error is ("error" in result.structured_content)
+    return result.structured_content
 
 
 def tool_names(origin, token):
@@ -1300,7 +1302,7 @@ def test_a_key_connects_before_the_join_and_follows_its_instance(process_api, cr
             names = {tool.name for tool in await client.list_tools()}
             # The control for the empty list: the first tool call is recorded.
             assert {"status", "send"} <= names and seen == []
-            refused = (await client.call_tool("status")).data["error"]
+            refused = (await client.call_tool("status", raise_on_error=False)).structured_content["error"]
             assert seen == ["/v1/instance/status"]
             assert refused["code"] == "NOT_JOINED" and "continue without chat" in refused["hint"]
 
@@ -1310,7 +1312,8 @@ def test_a_key_connects_before_the_join_and_follows_its_instance(process_api, cr
             assert sent["sender"]["session_id"] == first
 
             assert process_api.request("POST", "/v1/instance/end", {}, token)[0] == 200
-            assert (await client.call_tool("status")).data["error"] == refused
+            again = await client.call_tool("status", raise_on_error=False)
+            assert again.structured_content["error"] == refused
             _, second = join(process_api, credentials, "native-two", key)
             assert (await client.call_tool("status")).data["session_id"] == second != first
 
@@ -1402,7 +1405,9 @@ def test_a_bearer_that_the_service_reflects_reaches_no_tool_result(process_api, 
         upstream.status, upstream.content_type = 200, "application/json"
         with serve_mcp(process_api, agent_chat_origin=f"http://127.0.0.1:{upstream.server_port}") as origin:
             answer = call(origin, key, "state", {"room": str(uuid4())})
-    assert answer == {"entries": [{"[REDACTED]": "[REDACTED]"}], "notice": "a [REDACTED] b"}
+    assert answer == {
+        "entries": [{"[REDACTED]": "[REDACTED]"}], "notice": "a [REDACTED] b", "observation_notice": STATE_HEADER,
+    }
 
 
 def test_the_state_tool_returns_the_notice_of_the_service(process_api, key):
@@ -1410,4 +1415,111 @@ def test_the_state_tool_returns_the_notice_of_the_service(process_api, key):
     with http_server(RawStatusHandler) as upstream:
         upstream.status, upstream.content_type, upstream.body = 200, "application/json", json.dumps(page).encode()
         with serve_mcp(process_api, agent_chat_origin=f"http://127.0.0.1:{upstream.server_port}") as origin:
-            assert call(origin, key, "state", {"room": str(uuid4())}) == page
+            answer = call(origin, key, "state", {"room": str(uuid4())})
+            assert answer == {**page, "observation_notice": STATE_HEADER}
+
+
+def test_only_a_result_with_the_error_envelope_is_marked_as_an_error(process_api, key):
+    page = {"entries": [{"value": {"error": "synthetic"}}], "next_key": None}
+
+    async def run(origin):
+        async with static_header_client(origin, key) as client:
+            return [
+                await client.call_tool_mcp("state", {"room": room})
+                for room in (str(uuid4()), "no-such-room")
+            ]
+
+    with http_server(RawStatusHandler) as upstream:
+        upstream.status, upstream.content_type = 200, "application/json"
+        upstream.body = json.dumps({**page, "rooms": []}).encode()
+        with serve_mcp(process_api, agent_chat_origin=f"http://127.0.0.1:{upstream.server_port}") as origin:
+            read, refused = asyncio.run(run(origin))
+            counters = tool_call_counters(origin)
+    assert read.is_error is False and read.structured_content["entries"] == page["entries"]
+    assert refused.is_error is True and refused.structured_content["error"]["code"] == "ROOM_FORBIDDEN"
+    assert json.loads(refused.content[0].text) == refused.structured_content
+    assert counters == [
+        'agent_chat_mcp_tool_calls_total{outcome="error",tool="state"} 1',
+        'agent_chat_mcp_tool_calls_total{outcome="ok",tool="state"} 1',
+    ]
+
+
+@contextmanager
+def malformed_service(process_api, status, content_type, body):
+    """An MCP service with writes, over a service that gives every request the same answer."""
+    class Handler(RawStatusHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.do_GET()
+
+    with http_server(Handler) as upstream:
+        upstream.status, upstream.content_type, upstream.body = status, content_type, body
+        agent_chat_origin = f"http://127.0.0.1:{upstream.server_port}"
+        with serve_mcp(process_api, enable_writes=True, agent_chat_origin=agent_chat_origin) as origin:
+            yield origin
+
+
+WRONG_FIELDS = json.dumps(
+    dict.fromkeys((
+        "rooms", "participants", "messages", "items", "entries", "session_id", "id", "message_id", "thread_id",
+        "instance_id",
+    ), 7)
+).encode()
+
+
+@pytest.mark.parametrize(("status", "content_type", "body"), [
+    (200, "text/html", b"<h1>synthetic</h1>"),
+    (200, "application/json", b"not json"),
+    (200, "application/json", b"[]"),
+    (200, "application/json", b"{}"),
+    (200, "application/json", WRONG_FIELDS),
+    (403, "text/html", b"<h1>synthetic</h1>"),
+])
+def test_a_malformed_answer_is_invalid_for_a_read_and_uncertain_for_a_write(
+    process_api, key, status, content_type, body
+):
+    room = str(uuid4())
+    with malformed_service(process_api, status, content_type, body) as origin:
+        for name in ("who", "history", "attention", "state"):
+            assert call(origin, key, name, {"room": room}) == {"error": {"code": "INVALID_RESPONSE"}}, name
+        # The last two read the session before they write, and stop there.
+        for name, arguments in (
+            ("rooms", {}), ("status", {}), ("mute", {}), ("reply", {"message": MESSAGE_ID, "body": "synthetic"}),
+        ):
+            assert call(origin, key, name, arguments) == {"error": {"code": "INVALID_RESPONSE"}}, name
+        for name, arguments in (("send", {**SEND, "room": room}), ("reply", {**SEND, "message": MESSAGE_ID})):
+            uncertain = call(origin, key, name, arguments)["error"]
+            assert uncertain["code"] == "REQUEST_UNCERTAIN" and "is safe while" in uncertain["hint"], name
+        for name, arguments in (
+            ("ack", {"message": MESSAGE_ID}),
+            ("resolve", {"thread": MESSAGE_ID}), ("unresolve", {"thread": MESSAGE_ID}),
+            ("lane", {"clear": True}), ("title", {"clear": True}), ("work", {"clear": True}),
+        ):
+            assert call(origin, key, name, arguments) == {"error": {"code": "REQUEST_UNCERTAIN"}}, name
+
+
+def test_a_mute_whose_answer_names_no_mute_state_is_uncertain(process_api, key):
+    # The session that the tool reads first is valid here, so the call reaches the write.
+    body = json.dumps({"session_id": MESSAGE_ID}).encode()
+    with malformed_service(process_api, 200, "application/json", body) as origin:
+        for name in ("mute", "unmute"):
+            assert call(origin, key, name) == {"error": {"code": "REQUEST_UNCERTAIN"}}, name
+
+
+@pytest.mark.parametrize("status", [408, 429])
+def test_an_unnamed_limit_of_a_proxy_reads_as_an_outage(process_api, key, status):
+    with malformed_service(process_api, status, "application/json", b"{}") as origin:
+        assert call(origin, key, "rooms") == {"error": {"code": "SERVICE_UNAVAILABLE"}}
+
+
+@pytest.mark.parametrize("answer", [
+    {"rooms": [{"slug": "homelab"}]},
+    {"rooms": [{"slug": "homelab", "id": 7}]},
+    {"rooms": [{"slug": "homelab", "id": "not-a-uuid"}]},
+    {"rooms": [{"slug": "homelab", "id": MESSAGE_ID}], "participants": [{}], "next_session_id": None},
+    {"rooms": [{"slug": "homelab", "id": MESSAGE_ID}], "participants": []},
+])
+def test_a_field_that_a_selector_cannot_use_is_an_invalid_response(process_api, key, answer):
+    with malformed_service(process_api, 200, "application/json", json.dumps(answer).encode()) as origin:
+        refused = call(origin, key, "send", SEND | {"recipients": ["synthetic-label"]})
+        assert refused == {"error": {"code": "INVALID_RESPONSE"}}

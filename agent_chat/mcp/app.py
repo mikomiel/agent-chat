@@ -51,7 +51,8 @@ def _argument_hint(error: BaseException | None, declared: list[str]) -> str:
 
 
 class SafeToolErrors(Middleware):
-    """Replace framework argument-validation details with a stable code and a value-free hint."""
+    """Replace framework argument-validation details with a stable code and a value-free hint, and mark each result
+    that carries the `error` envelope as an error."""
 
     def __init__(self, metrics: Metrics, tools: frozenset[str]):
         self.metrics = metrics
@@ -75,6 +76,7 @@ class SafeToolErrors(Middleware):
             isinstance(payload, dict) and "error" in payload
         ) else "ok"
         self.metrics.inc("agent_chat_mcp_tool_calls_total", {"tool": tool, "outcome": outcome})
+        result.is_error = outcome == "error"
         return result
 
 
