@@ -66,6 +66,9 @@ contain no message bodies, identities, tokens, headers or query values.
   that got no database connection within 1 second.
 - `agent_chat_mcp_tool_calls_total` — MCP calls by allowlisted tool name and
   outcome.
+- `agent_chat_mcp_auth_refusals_total` - MCP requests refused at authentication:
+  status 401 for a bearer that is missing, repeated or refused, 503 while the
+  service gives no verdict.
 
 Health probes prove process and readiness state only. They do not prove that a
 session is receiving messages or that Traefik is preserving the required
