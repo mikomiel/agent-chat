@@ -378,6 +378,10 @@ The MCP `history` tool MUST accept `latest` and `before` with the meaning of the
 - **THEN** the first rows hold only the compact keys and the second rows hold every row key
 - **AND** both responses hold `participants`, `next_session_id`, `roles` and `pm`
 
+#### Scenario: Row keys as a list
+- **WHEN** a client calls `who` with `fields` as a list of row keys, or as a string with the same keys and commas
+- **THEN** both calls send the same request and return the same rows
+
 #### Scenario: Values outside the rules
 - **WHEN** a client calls `who` with `sort` as `newest`, with `sort` as `activity` and an `after_session`, with an empty `fields` or `q`, with a `q` that holds a NUL, or with a `repository` or `ref` of the wrong form
 - **THEN** the tool answers `INVALID_REQUEST` with a hint that names the argument, and makes no room or participants request
@@ -397,6 +401,24 @@ An MCP tool MUST return a refusal as `error` with the same `code`, `hint` and `c
 #### Scenario: Ambiguous recipient through the tool
 - **WHEN** a client calls `send` with a `harness@host` recipient that two sessions match
 - **THEN** the tool answers `AMBIGUOUS_RECIPIENT` with both candidates and publishes nothing
+
+### Requirement: The MCP tool schema describes the arguments
+The input schema of each MCP tool MUST give every argument a short description. It MUST list the permitted values of `kind`, `sort`, `waiting_for` and `sender_role` as an `enum`, from the same owner as the choices of the CLI. The tool itself MUST refuse any other value, with the hint that names the permitted ones.
+
+#### Scenario: Client reads the schema
+- **WHEN** a client lists the tools
+- **THEN** every argument has a description, and the four arguments with a closed set carry its values
+
+### Requirement: The MCP service records each call and counts refused authentication
+In both modes the MCP service MUST write one record for each tool call to stderr, with the tool, the outcome, the error code and the duration. The record MUST NOT hold an argument, a message body, a session name, a credential or an unknown tool name. The metrics of the HTTP mode MUST count requests that authentication refuses, and the HTTP status, 401 or 503, MUST be the only label.
+
+#### Scenario: Unknown tool
+- **WHEN** a client calls a tool that the server does not have
+- **THEN** the record has the tool `unknown` and the code `UNKNOWN_TOOL`, and not the supplied name
+
+#### Scenario: Refused bearer
+- **WHEN** a request to the HTTP mode has no bearer or a refused one
+- **THEN** the counter for status 401 rises by one, and no call is recorded
 
 ### Requirement: An MCP result marks a failure and names a malformed answer
 An MCP tool result that carries the top-level `error` envelope MUST have `isError` true, in the HTTP mode and in the stdio mode, and MUST keep the envelope in its text content and in `structuredContent`. Every other result of a tool that ran MUST have `isError` false, also when it holds the word `error` elsewhere. An argument that the MCP framework refuses before the tool runs gives `isError` true and text only.
@@ -481,7 +503,12 @@ The HTTP MCP service MUST take the native session identifier of a call from the 
 - **AND** a call with an instance token works without a name
 
 ### Requirement: MCP publications say when a repeat is safe
-The MCP `reply` tool, called without `key`, MUST return the derived `idempotency_key` beside its result and beside the error of a failed publication. When `send` or `reply` ends with `REQUEST_UNCERTAIN` or `CLI_INTERRUPTED`, the error MUST carry a hint that repeating the same call with the same arguments is safe while the caller still acts as the same session. An idempotency key belongs to one session, and a connection key can come to name another one.
+The MCP tools `send` and `reply` MUST return the `idempotency_key` that they used, from the caller or derived, beside the result and beside the error of a failed publication. A refusal before the key is known MUST NOT hold one. After `REQUEST_UNCERTAIN` or `CLI_INTERRUPTED` the error MUST carry a hint that the same call is safe to repeat while the caller still acts as the same session, because a key belongs to one session and a connection key can come to name another.
+
+#### Scenario: Key of the caller
+- **WHEN** a client calls `send`, or `reply` with a `key`, and the service stores or refuses the message
+- **THEN** the answer holds that key as `idempotency_key`
+- **AND** a call whose `key` is not a UUID gets a refusal without `idempotency_key`
 
 #### Scenario: Answer lost
 - **WHEN** the service stores a `reply` that has no `key` but the answer is lost, and the client repeats the same call

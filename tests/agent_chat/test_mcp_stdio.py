@@ -62,7 +62,7 @@ class Server:
     """`agent-chat-mcp --stdio` as an MCP client runs it. It keeps everything the process writes."""
 
     def __init__(self, config, log):
-        self.output, self.log, self.sequence = "", log, 0
+        self.output, self.log, self.sequence, self.calls = "", log, 0, 0
         with log.open("wb") as errors:
             self.process = subprocess.Popen(
                 [sys.executable, "-m", "agent_chat.mcp", "--stdio"], text=True, stderr=errors,
@@ -88,6 +88,7 @@ class Server:
                 return answer["result"]
 
     def call(self, name, **arguments):
+        self.calls += 1
         result = self.ask("tools/call", name=name, arguments=arguments)
         return result.get("structuredContent") or result
 
@@ -126,7 +127,13 @@ def test_one_session_joins_pulls_answers_and_ends_when_stdin_closes(
         server.process.stdin.close()
         assert server.process.wait(timeout=15) == 0
         server.output += server.process.stdout.read()
-    assert not [secret for secret in secrets if secret in server.output + server.log.read_text()]
+    log = server.log.read_text()
+    assert not [secret for secret in [*secrets, message["id"], "an answer"] if secret in log]
+    assert not [secret for secret in secrets if secret in server.output]
+    # One record for each call, on stderr: the client reads stdout as the protocol.
+    assert log.count(" agent_chat.mcp tool=") == server.calls and " agent_chat.mcp " not in server.output
+    assert " agent_chat.mcp tool=reply outcome=ok code=none duration_ms=" in log
+    assert " agent_chat.mcp tool=history outcome=error code=INVALID_REQUEST duration_ms=" in log
     assert not list(directory.iterdir())
     row = db.execute("SELECT ended_at, native_state FROM agent_chat.instances").fetchone()
     assert row["ended_at"] is not None and row["native_state"] == "unknown"
