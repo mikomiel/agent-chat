@@ -13,7 +13,7 @@ runConfigSuite("deepseek", {
   loadConfig,
   env: "AGENT_CHAT_DEEPSEEK_CONFIG",
   url: new URL("../lib/config.js", import.meta.url),
-  optional: ["noticeBodies", "toolRoute"],
+  optional: ["idleReleaseSeconds", "noticeBodies", "toolRoute"],
 })
 
 test("deepseek: mcpUrl is optional and takes an http or https URL", () => {

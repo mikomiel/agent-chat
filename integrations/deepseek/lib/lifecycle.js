@@ -13,6 +13,8 @@
 //                             pass and a notice's output read it, with `running`:
 //                             busy only while a turn runs, never for an idle agent
 //                             with a parked inbox item. Without it, receipts are held.
+//   delivery.running()        false when no turn runs, also for a stopped agent. Anything
+//                             else blocks the idle release.
 //   delivery.heartbeatState() the Heartbeat object published every 30 seconds.
 //   delivery.deliver(batch, deadline, left)
 //                             hands one rendered notice to the model and
@@ -47,6 +49,7 @@ import { randomUUID } from "node:crypto"
 import os from "node:os"
 import { createBoot } from "./boot.js"
 import { MAX_CONTEXT_BYTES, NOTICE_BOUND } from "./channel.js"
+import { IDLE_RELEASE_SECONDS } from "./config-core.js"
 import { bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import * as receipts from "./receipts.js"
@@ -56,6 +59,8 @@ import { cancelsReceipts, claimBudget, connectionKey, describeFailure, startWork
 const HEARTBEAT_MS = 30_000
 const POLL_MS = 2_000
 const MIN_RESERVATION_MS = 500
+// The longest that a turn waits for the join after an idle release, so that its first step has the binding.
+const JOIN_WAIT_MS = 5_000
 
 // Every outcome and the reasons it may carry, from `agent_chat/models.py`.
 // Anything else is uncertain; the server never receives an invented pair.
@@ -86,7 +91,7 @@ export function createLifecycle(bus, delivery, config, {
   env = process.env,
   now = Date.now,
   since = sinceReader(process.platform), // the reservation's clock: it counts a suspend, and the wall clock counts nothing of it
-  mono = () => performance.now(), // monotonic: it only checks that `since` runs
+  mono = () => performance.now(), // monotonic: it checks that `since` runs, and counts the idle time
   random = Math.random,
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
@@ -115,6 +120,9 @@ export function createLifecycle(bus, delivery, config, {
   let stopped = true
   let closed = false
   let disabled = false
+  let active = mono() // the last native activity: a session start, an input, the start of a turn or its end
+  let released = false // the instance was ended because the session was idle: the next activity joins again
+  let returning = null // the bounded wait for that join
   const policy = createRejoinPolicy({ now, random })
   const boot = createBoot(config.directory) // the boot id of each join, and its binding file
   const key = connectionKey(env) // read once: a repeated boot id must bring the same digest
@@ -169,6 +177,30 @@ export function createLifecycle(bus, delivery, config, {
     rejoinTimer = null
     void boot.drop() // no later join repeats the boot id, and its binding file goes once its worker has closed
     return stopLive()
+  }
+
+  // Issue #371: a session with no native activity for the whole time gives its live place back. The loop is out (`busy`) from a
+  // claim to its settle, and the server settles a claim of an ended instance as uncertain and never offers that batch again: so
+  // nothing is awaited between this check and the stop. Without a join there is no place to give back.
+  const idleLimit = (config.idleReleaseSeconds ?? IDLE_RELEASE_SECONDS) * 1_000
+  const idleTooLong = () => idleLimit > 0 && joined && !busy && mono() - active >= idleLimit && delivery.running?.() === false
+
+  // The clean stop, and no stop of chat: no latch, no notice and no rejoin timer.
+  function releaseIdle() {
+    released = true
+    void trackDrain(disconnect())
+  }
+
+  // An input or the start of a turn. After a release it joins again, once the old worker has closed: directly, so it opens no
+  // episode and spends no budget.
+  function activity() {
+    active = mono()
+    if (!released) return
+    released = false
+    returning = new Promise(resolve => {
+      const timer = setTimeoutImpl(resolve, JOIN_WAIT_MS)
+      void Promise.all(draining).then(connect).then(() => { clearTimeoutImpl(timer); resolve() })
+    }).then(() => { returning = null })
   }
 
   function disableChat(reason) {
@@ -500,9 +532,9 @@ export function createLifecycle(bus, delivery, config, {
       notify(`Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.`)
       if (key.notice) { notify(key.notice); key.notice = null }
       publishContext()
-      heartbeatTimer = setIntervalImpl(() => { void drive({ heartbeat: true }) }, HEARTBEAT_MS)
+      heartbeatTimer = setIntervalImpl(() => { if (idleTooLong()) releaseIdle(); else void drive({ heartbeat: true }) }, HEARTBEAT_MS)
       pollTimer = setIntervalImpl(() => { void drive({ poll: true }) }, POLL_MS)
-      await drive({ heartbeat: true, poll: true })
+      void drive({ heartbeat: true, poll: true }) // not awaited: a turn that waits for the join must not wait for these requests
     } catch (error) {
       if (live !== record) return
       joined = null
@@ -518,16 +550,19 @@ export function createLifecycle(bus, delivery, config, {
   bus.on("session_start", event => {
     if (closed || disabled) return
     stopped = true
+    active = mono()
     nativeSessionId = typeof event?.nativeSessionId === "string" && event.nativeSessionId ? event.nativeSessionId : null
     if (nativeSessionId) void connect()
   })
   bus.on("input", event => {
     if (closed || disabled) return
+    activity()
     if (event?.source !== "local") { stopped = true; return }
     stopped = false
   })
   bus.on("agent_start", event => {
     if (closed || disabled) return
+    activity()
     // A running agent is a state change worth publishing now, not at the next
     // scheduled heartbeat.
     if (live) void drive({ heartbeat: true })
@@ -538,6 +573,7 @@ export function createLifecycle(bus, delivery, config, {
   })
   bus.on("agent_settled", event => {
     if (closed || disabled) return
+    active = mono()
     if (event?.aborted === true) stopped = true
     if (live) void drive({ heartbeat: true })
   })
@@ -592,6 +628,7 @@ export function createLifecycle(bus, delivery, config, {
   return {
     connect, disconnect, disable: disableChat, stop, state, context: bindingText, heartbeatState,
     receiptsNotice, receiptsConfirmed,
+    returning: () => returning, // the wait for the join after an idle release, or null
     // Contract-test hooks. A DSH process drives these through the timers only.
     poll: () => drive({ poll: true }),
     heartbeat: () => drive({ heartbeat: true }),
