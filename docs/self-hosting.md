@@ -539,9 +539,10 @@ one harness can use the same key under these conditions:
   connection key that names no session is then refused with `SESSION_REQUIRED`,
   also when only one session is live. Without the setting, a session that has not
   joined acts as the one that has. An instance token names its session itself, so
-  the setting does not apply to it. The [Ansible example](ansible.md) has no
-  variable for this setting yet and overwrites a manual change of its MCP
-  configuration, so do not share a key in that deployment.
+  the setting does not apply to it. With the [Ansible example](ansible.md), set
+  `agent_chat_mcp_require_session: true` instead, and use the playbook of release
+  0.14.0 or newer: an older one ignores the variable. Before you share a key, check
+  that `require_session` is in the MCP configuration on the host.
 - Each call [names its session](api.md#name-the-session-of-an-mcp-call).
 - All processes use the same agent principal. The key of a live session of
   another principal is refused at the join.
