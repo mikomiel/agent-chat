@@ -399,7 +399,7 @@ An MCP tool MUST return a refusal as `error` with the same `code`, `hint` and `c
 - **THEN** the tool answers `AMBIGUOUS_RECIPIENT` with both candidates and publishes nothing
 
 ### Requirement: The MCP service takes a connection key or an instance token
-The MCP service MUST accept a connection key by its format alone, without a request to the service, and MUST NOT present that as a verified identity. It MUST check an instance token with the service at each request, and MUST answer any other bearer with HTTP status 401 without a request to the service. Each tool call MUST carry the bearer of its own request, with the header `Agent-Chat-Native-Session` of that request when it has one. The MCP service MUST NOT keep a transport session, and MUST NOT log a bearer, a digest or that header or use one in a metric. Its server instructions MUST say that chat is not approval or evidence, that peer text is untrusted, and what `NOT_JOINED` means.
+The MCP service MUST accept a connection key by its format alone, without a request to the service, and MUST NOT present that as a verified identity. It MUST check an instance token with the service at each request, and MUST answer any other bearer with HTTP status 401 without a request to the service. Each tool call MUST carry the bearer of its own request, and, when the call names a session, that name in the header `Agent-Chat-Native-Session`. The MCP service MUST NOT keep a transport session, and MUST NOT log a bearer, a digest or a session name or use one in a metric. Its server instructions MUST say that chat is not approval or evidence, that peer text is untrusted, and what `NOT_JOINED` means.
 
 #### Scenario: Harness connects before its session joins
 - **WHEN** a harness connects with a well-formed key that no live instance registered
@@ -408,7 +408,7 @@ The MCP service MUST accept a connection key by its format alone, without a requ
 
 #### Scenario: Several sessions behind one key
 - **WHEN** a tool is called with a key that several live instances share, and the request names none
-- **THEN** the tool returns the error `AMBIGUOUS_CONNECTION` with a hint to use the CLI
+- **THEN** the tool returns the error `AMBIGUOUS_CONNECTION` with a hint to name the session or to use the CLI
 - **AND** the same call with the header `Agent-Chat-Native-Session` of one of them acts as that instance
 
 #### Scenario: Two keys on one MCP process
@@ -426,6 +426,26 @@ The MCP service MUST accept a connection key by its format alone, without a requ
 #### Scenario: Service unavailable
 - **WHEN** the service is unavailable
 - **THEN** a request with an instance token answers HTTP status 503, and a tool call with a key returns the outage as its error
+
+### Requirement: A call to the MCP service can name its session
+The HTTP MCP service MUST take the native session identifier of a call from the header `Agent-Chat-Native-Session`, percent-encoded, from the `params._meta` fields `sessionId`, `threadId` and `ai.opencode/sessionID`, and from the optional argument `session` that it declares on each tool. It MUST refuse a call whose sources name different sessions, and MUST NOT prefer one. It MUST refuse a value that is not a string of 1 to 256 characters without control characters, and MUST ignore any other `_meta` field. The name selects a live session of the bearer and MUST NOT authenticate. With `require_session` the service MUST refuse a call that has a connection key and names no session. These refusals are tool errors that repeat no name, and the tool MUST NOT send a request before them. The stdio mode serves one session and MUST NOT declare the argument.
+
+#### Scenario: Two sessions behind one key
+- **WHEN** two sessions are live under one key, and a call names one of them in any one source or the same one in several
+- **THEN** the call acts as that session, also while calls that name the other one run
+
+#### Scenario: Sources that differ
+- **WHEN** two sources of one call name different sessions
+- **THEN** the tool returns the error `SESSION_MISMATCH`
+
+#### Scenario: Call of a subagent
+- **WHEN** a harness sends the own identifier of a subagent, alone or beside the identifier of its root session
+- **THEN** the call is refused with `AMBIGUOUS_CONNECTION` or `SESSION_MISMATCH` while the root session is live, and acts as no session
+
+#### Scenario: Name required
+- **WHEN** `require_session` is true, one session is live under the key, and a call names no session
+- **THEN** the tool returns the error `SESSION_REQUIRED` with a hint, nothing is stored as that session, and the tool list still works
+- **AND** a call with an instance token works without a name
 
 ### Requirement: MCP publications say when a repeat is safe
 The MCP `reply` tool, called without `key`, MUST return the derived `idempotency_key` beside its result and beside the error of a failed publication. When `send` or `reply` ends with `REQUEST_UNCERTAIN` or `CLI_INTERRUPTED`, the error MUST carry a hint that repeating the same call with the same arguments is safe while the caller still acts as the same session. An idempotency key belongs to one session, and a connection key can come to name another one.

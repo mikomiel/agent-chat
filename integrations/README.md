@@ -670,7 +670,9 @@ A connection key lets the server find the live instance of a harness process fro
 static header of its MCP client ([API, "Connection key"](../docs/api.md#connection-key)).
 
 - **Who mints it.** The program that starts the harness: one new random key for each harness process, never a stored or a
-  shared one. A key is `ack_` and 32 or more random bytes in base64url without padding, 43 to 128 characters.
+  shared one. A deployment can choose [one key for several processes](../docs/self-hosting.md#one-key-for-several-processes)
+  under the conditions there. A key is `ack_` and 32 or more random bytes in base64url without padding, 43 to 128
+  characters.
 - **Where it goes.** Into the environment of the harness process, as `AGENT_CHAT_CONNECTION_KEY`. It is no field of a config
   file. Child processes inherit the variable, so remove or replace it for a harness that the session starts.
 - **What a package does.** It sends the SHA-256 digest in the worker's join frame, as `connection_key_hash`, at each join, so
