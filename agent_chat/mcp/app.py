@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import sys
+import time
 from collections.abc import Callable
 from functools import partial
 from importlib import metadata
@@ -16,6 +18,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.server.middleware import Middleware
 from fastmcp.skills.provider import SkillsDirectoryProvider
+from fastmcp.tools.base import ToolResult
 from pydantic import ValidationError
 from starlette.responses import JSONResponse, Response
 
@@ -25,6 +28,10 @@ from .auth import UPSTREAM_UNAVAILABLE_BODY, AgentChatTokenVerifier
 from .config import Config
 from .session import NamedSession, SessionArgument
 from .tools import bearer_client, register, registered_tool_names
+
+# One record for each tool call; `__main__` gives it its handler on stderr.
+CALL_LOG = logging.getLogger("agent_chat.mcp")
+AUTH_REFUSALS = "agent_chat_mcp_auth_refusals_total"
 
 # The start of a pydantic error type -> the rule it broke. pydantic's own message can quote the refused value.
 _ARGUMENT_RULES = {
@@ -44,41 +51,60 @@ def _argument_hint(error: BaseException | None, declared: list[str]) -> str:
         name = detail["loc"][0] if detail["loc"] else None
         if name not in declared:
             hints.append(f"unknown argument; this tool takes {', '.join(declared) or 'no arguments'}")
-        elif len(detail["loc"]) > 1:
-            hints.append(f"{name} must be a list of strings")
+        elif len(detail["loc"]) > 1:  # an item of a list, or a member of the union of `fields`, which has a name
+            either = "a string or " if isinstance(detail["loc"][1], str) else ""
+            hints.append(f"{name} must be {either}a list of strings")
         else:
             hints.append(f"{name} {_ARGUMENT_RULES.get(detail['type'].split('_')[0], 'has the wrong type')}")
     return "; ".join(dict.fromkeys(hints)) or "invalid arguments"
 
 
+def _error_code(result: ToolResult) -> str | None:
+    """The code of a failed result. It is a fixed code of this process or of the service: `tools._read` and
+    `tools._write` refuse an answer of the service that holds `error` itself."""
+    payload = result.structured_content
+    if isinstance(payload, dict) and "error" in payload:
+        return payload["error"]["code"]
+    return "INTERNAL_ERROR" if result.is_error else None
+
+
 class SafeToolErrors(Middleware):
-    """Replace framework argument-validation details with a stable code and a value-free hint, and mark each result
-    that carries the `error` envelope as an error."""
+    """Replace framework argument-validation details with a stable code and a value-free hint, mark each result that
+    carries the `error` envelope as an error, and count and log each call.
+
+    The record has a fixed vocabulary. An unknown tool name comes from the caller, so it is logged as `unknown`.
+    """
 
     def __init__(self, metrics: Metrics, tools: frozenset[str]):
         self.metrics = metrics
         self.tools = tools
 
     async def on_call_tool(self, context, call_next):
-        requested = getattr(getattr(context, "message", None), "name", "unknown")
-        tool = requested if requested in self.tools else "unknown"
+        requested = context.message.name
+        known = requested in self.tools
+        tool = requested if known else "unknown"
+        code: str | None = "INTERNAL_ERROR" if known else "UNKNOWN_TOOL"
+        started = time.monotonic()
         try:
             result = await call_next(context)
+            code = _error_code(result)
+            result.is_error = code is not None
+            return result
         except FastMCPValidationError as error:
-            self.metrics.inc("agent_chat_mcp_tool_calls_total", {"tool": tool, "outcome": "error"})
+            code = "INVALID_REQUEST"
             called = await context.fastmcp_context.fastmcp.get_tool(requested)
             declared = list(called.parameters.get("properties", {})) if called is not None else []
             raise ToolError(f"INVALID_REQUEST: {_argument_hint(error.__cause__, declared)}") from None
-        except Exception:
-            self.metrics.inc("agent_chat_mcp_tool_calls_total", {"tool": tool, "outcome": "error"})
+        except asyncio.CancelledError:
+            code = "CANCELLED"
             raise
-        payload = getattr(result, "structured_content", None)
-        outcome = "error" if getattr(result, "is_error", False) or (
-            isinstance(payload, dict) and "error" in payload
-        ) else "ok"
-        self.metrics.inc("agent_chat_mcp_tool_calls_total", {"tool": tool, "outcome": outcome})
-        result.is_error = outcome == "error"
-        return result
+        finally:
+            outcome = "ok" if code is None else "error"
+            self.metrics.inc("agent_chat_mcp_tool_calls_total", {"tool": tool, "outcome": outcome})
+            CALL_LOG.info(
+                "tool=%s outcome=%s code=%s duration_ms=%d",
+                tool, outcome, code or "none", (time.monotonic() - started) * 1000,
+            )
 
 
 # Every session that connects reads this, so it stays under 500 bytes.
@@ -149,13 +175,17 @@ finally:
 
 
 class HealthEndpoints:
-    """Serve liveness and readiness outside MCP authentication."""
+    """Serve liveness, readiness and metrics outside MCP authentication, and count the requests that it refuses."""
 
     def __init__(self, app, config: Config, metrics: Metrics):
         self.app = app
         self.config = config
         self.metrics = metrics
         self._readiness: asyncio.Task[bool] | None = None
+        # A bearer that is missing or refused answers 401, one without a verdict 503. Both series exist from the
+        # start: increase() cannot see the refusal that creates one.
+        for status in ("401", "503"):
+            metrics.inc(AUTH_REFUSALS, {"status": status}, value=0)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http" and scope["method"] == "GET":
@@ -175,7 +205,13 @@ class HealthEndpoints:
                 else:
                     await JSONResponse(UPSTREAM_UNAVAILABLE_BODY, status_code=503)(scope, receive, send)
                 return
-        await self.app(scope, receive, send)
+
+        async def counted(message):
+            if message["type"] == "http.response.start" and message["status"] in (401, 503):
+                self.metrics.inc(AUTH_REFUSALS, {"status": str(message["status"])})
+            await send(message)
+
+        await self.app(scope, receive, counted)
 
     async def _readiness_check(self) -> bool:
         if self._readiness is None or self._readiness.done():

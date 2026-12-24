@@ -6,6 +6,7 @@ import asyncio
 import importlib.metadata
 import json
 import logging
+import re
 import secrets
 import shutil
 import socket
@@ -27,16 +28,19 @@ from fastmcp.client.auth import BearerAuth
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.server import auth as fastmcp_auth
+from fastmcp.server.middleware import MiddlewareContext
+from mcp.types import CallToolRequestParams
 from psycopg import sql
 
 from agent_chat import rooms
-from agent_chat.cli import REPLY_KEY_NAMESPACE, STATE_HEADER
+from agent_chat.cli import REPLY_KEY_NAMESPACE, ROLE_CHOICES, SEND_KINDS, SORT_CHOICES, STATE_HEADER
 from agent_chat.client import Client as ChatClient
-from agent_chat.mcp.app import create_app
+from agent_chat.mcp.app import SafeToolErrors, create_app, create_mcp
 from agent_chat.mcp.auth import AgentChatTokenVerifier, SingleHeaders, UpstreamUnavailable, _upstream_unavailable
 from agent_chat.mcp.config import Config
 from agent_chat.mcp.tools import ROSTER_FIELDS
-from agent_chat.models import ROLE_FILTER_STAMPS, ChatError
+from agent_chat.metrics import Metrics
+from agent_chat.models import ROLE_FILTER_STAMPS, WAITING_FOR, ChatError
 from agent_chat.protocol import CONNECTION_KEY_DIGEST_HEADER, NATIVE_SESSION_HEADER
 from agent_chat.storage import connect
 
@@ -865,14 +869,16 @@ def test_keyed_reply_without_a_room_takes_the_room_of_its_message(process_api, c
         assert reply["room_id"] == private["id"] and reply["thread_id"] == root["thread_id"]
         assert call(origin, token, "reply", keyed) == reply
         assert call(origin, token, "reply", {**keyed, "body": "changed"}) == {
-            "error": {"code": "IDEMPOTENCY_CONFLICT"}
+            "error": {"code": "IDEMPOTENCY_CONFLICT"}, "idempotency_key": keyed["key"],
         }
         # A key that an earlier client stored through the room route replays without the room.
         upgraded = {"message": root["id"], "body": "stored", "key": str(uuid4())}
         stored = call(origin, token, "reply", {**upgraded, "room": "private"})
         assert "error" not in stored and call(origin, token, "reply", upgraded) == stored
         wrong = {"message": root["id"], "room": "homelab", "body": "wrong room", "key": str(uuid4())}
-        assert call(origin, token, "reply", wrong) == {"error": {"code": "NOT_FOUND"}}
+        assert call(origin, token, "reply", wrong) == {
+            "error": {"code": "NOT_FOUND"}, "idempotency_key": wrong["key"],
+        }
     assert db.execute("SELECT count(*) AS n FROM agent_chat.messages").fetchone()["n"] == 3
 
 
@@ -1122,7 +1128,7 @@ def test_a_refused_argument_is_named_with_its_rule_and_never_echoed(
     thread_key = "must be pr:OWNER/REPO#N, lane:<lane-ref> or resource:<host>:<name>"
     refused = [
         ("who", {"fields": f"label,{marker}"},
-         f"fields must be all, or a comma-separated list, without spaces, of {', '.join(ROSTER_FIELDS)}"),
+         f"fields must be all, or a list or comma-separated string, without spaces, of {', '.join(ROSTER_FIELDS)}"),
         ("who", {"sort": marker}, "sort must be one of session, activity"),
         ("attention", {"waiting_for": marker}, "waiting_for must be one of me, others"),
         ("who", {"sort": "activity", "after_session": MESSAGE_ID},
@@ -1177,6 +1183,9 @@ def test_a_refused_argument_is_named_with_its_rule_and_never_echoed(
         assert refusal(origin, token, "send", SEND | {"recipients": [{marker: marker}]}) == (
             "INVALID_REQUEST: recipients must be a list of strings"
         )
+        assert refusal(origin, token, "who", {"fields": [{marker: marker}]}) == (
+            "INVALID_REQUEST: fields must be a string or a list of strings"
+        )
         # The name of an unknown argument is supplied text too.
         assert refusal(origin, token, "ack", {"message": MESSAGE_ID, marker: marker}) == (
             "INVALID_REQUEST: unknown argument; this tool takes message, session"
@@ -1184,6 +1193,37 @@ def test_a_refused_argument_is_named_with_its_rule_and_never_echoed(
         # Only the token check asked the service: every refusal came before a request of the tool's own.
         assert set(seen) == {"/v1/instance/status"}
     assert marker not in caplog.text
+
+
+def test_the_schema_describes_each_argument_and_lists_the_values_of_a_closed_set():
+    closed = {}
+    for tool in asyncio.run(create_mcp(lambda: None, True, Metrics()).list_tools()):
+        for name, schema in tool.parameters["properties"].items():
+            assert 0 < len(schema["description"]) <= 100, (tool.name, name)  # every session pays for the schema
+            options = [option["enum"] for option in (schema, *schema.get("anyOf", ())) if "enum" in option]
+            if options:
+                closed[tool.name, name] = tuple(*options)
+    # A wrong value still gets the hint with the permitted values: see the test above.
+    assert closed == {
+        ("who", "sort"): SORT_CHOICES, ("history", "sender_role"): ROLE_CHOICES,
+        ("attention", "waiting_for"): WAITING_FOR, ("send", "kind"): SEND_KINDS,
+    }
+
+
+def test_who_takes_row_keys_as_a_list_and_as_a_string(process_api, credentials, register, monkeypatch):
+    token, _ = register(process_api, credentials, "mcp-who-fields")
+    with serve_mcp(process_api) as origin:
+        seen = record_requests(monkeypatch)
+        rows = [
+            call(origin, token, "who", {"fields": fields})["participants"]
+            for fields in ("session_id,label", ["session_id", "label"])
+        ]
+        assert rows[0] == rows[1] and list(rows[0][0]) == ["session_id", "label"]
+        assert len(set(read_paths(seen, "participants"))) == 1
+        for refused in ([], ["session_id", "SYNTHETIC_PRIVATE"], ["session_id", "all"]):
+            error = call(origin, token, "who", {"fields": refused})["error"]
+            assert error["code"] == "INVALID_REQUEST" and error["hint"].startswith("fields must be all, or a list")
+            assert "SYNTHETIC_PRIVATE" not in error["hint"]
 
 
 def test_the_named_roster_fields_are_the_ones_the_service_accepts():
@@ -1239,7 +1279,7 @@ def test_an_uncertain_publication_returns_its_key_and_repeats_safely(
     monkeypatch.setattr(ChatClient, "request", lose_the_first_answer)
     with serve_mcp(process_api, enable_writes=True) as origin:
         uncertain = call(origin, token, "send", SEND)
-        assert uncertain["error"]["code"] == code
+        assert uncertain["error"]["code"] == code and uncertain["idempotency_key"] == SEND["key"]
         assert "is safe while the status tool still names the same session" in uncertain["error"]["hint"]
         parent = call(origin, token, "send", SEND)
 
@@ -1259,6 +1299,93 @@ def test_an_uncertain_publication_returns_its_key_and_repeats_safely(
             },
             "idempotency_key": key,
         }
+
+
+def test_a_publication_returns_the_key_of_the_caller(process_api, credentials, register, monkeypatch):
+    token, _ = register(process_api, credentials, "mcp-returned-key")
+    key = str(uuid4())
+    with serve_mcp(process_api, enable_writes=True) as origin:
+        sent = call(origin, token, "send", SEND | {"key": key.upper()})
+        assert sent["id"] and sent["idempotency_key"] == key  # in the form that the service got
+        reply = {"message": sent["id"], "body": "synthetic", "key": str(uuid4())}
+        for arguments in (reply, reply | {"key": str(uuid4()), "room": "homelab"}):
+            answer = call(origin, token, "reply", arguments)
+            assert answer["reply_to"] == sent["id"] and answer["idempotency_key"] == arguments["key"]
+        for name, arguments, code in (
+            ("send", SEND | {"key": key, "body": "changed"}, "IDEMPOTENCY_CONFLICT"),
+            ("send", SEND | {"room": "no-such-room"}, "ROOM_FORBIDDEN"),
+            ("reply", reply | {"recipients": ["no-such-label"]}, "INVALID_RECIPIENT"),
+        ):
+            answer = call(origin, token, name, arguments)
+            assert (answer["error"]["code"], answer["idempotency_key"]) == (code, arguments["key"])
+        for name, arguments in (("send", SEND), ("reply", reply)):
+            assert call(origin, token, name, arguments | {"key": "synthetic"}) == {
+                "error": {"code": "INVALID_REQUEST", "hint": "key must be a UUID"}
+            }
+
+
+def call_records(caplog):
+    """Each record of the call log without its duration."""
+    lines = [record.getMessage() for record in caplog.records if record.name == "agent_chat.mcp"]
+    matches = [re.fullmatch(r"(tool=\w+ outcome=\w+ code=\w+) duration_ms=\d+", line) for line in lines]
+    assert all(matches), lines
+    return [match[1] for match in matches]
+
+
+def test_each_call_leaves_one_record_without_text_of_the_caller(process_api, credentials, register, caplog):
+    token, binding = register(process_api, credentials, "mcp-call-log")
+    marker = "SYNTHETIC_PRIVATE_" + secrets.token_hex(8)
+    caplog.set_level(logging.INFO, logger="agent_chat.mcp")
+    with serve_mcp(process_api, enable_writes=True) as origin:
+        sent = call(origin, token, "send", SEND | {"body": marker})
+        call(origin, token, "send", SEND | {"body": marker, "room": marker})
+        refusal(origin, token, "who", {"limit": marker})
+        refusal(origin, token, marker, {})
+        refusal(origin, token, "unknown", {})
+        call(origin, token, "status", {"session": marker})
+    assert call_records(caplog) == [
+        "tool=send outcome=ok code=none",
+        "tool=send outcome=error code=ROOM_FORBIDDEN",
+        "tool=who outcome=error code=INVALID_REQUEST",
+        *["tool=unknown outcome=error code=UNKNOWN_TOOL"] * 2,
+        "tool=status outcome=error code=AMBIGUOUS_CONNECTION",
+    ]
+    for private in (marker, token, SEND["key"], sent["id"], binding["session_id"]):
+        assert private not in caplog.text
+
+
+@pytest.mark.parametrize(("failure", "code"), [
+    (asyncio.CancelledError(), "CANCELLED"), (RuntimeError("SYNTHETIC_PRIVATE"), "INTERNAL_ERROR"),
+])
+def test_a_call_that_does_not_end_normally_leaves_a_record_too(caplog, failure, code):
+    async def call_next(_context):
+        raise failure
+
+    caplog.set_level(logging.INFO, logger="agent_chat.mcp")
+    context = MiddlewareContext(message=CallToolRequestParams(name="status"))
+    with pytest.raises(type(failure)):
+        asyncio.run(SafeToolErrors(Metrics(), frozenset({"status"})).on_call_tool(context, call_next))
+    assert call_records(caplog) == [f"tool=status outcome=error code={code}"]
+
+
+def test_refused_authentication_is_counted_by_status(process_api, key):
+    def refusals(origin):
+        lines = get_text(origin, "/metrics")[1].splitlines()
+        return [line for line in lines if line.startswith("agent_chat_mcp_auth_refusals_total")]
+
+    with serve_mcp(process_api, agent_chat_origin="http://127.0.0.1:1") as origin:
+        for bearer, extra, status in (
+            (key, {}, 200),
+            ("synthetic", {}, 401),
+            (key, {"authorization": "Bearer another"}, 401),
+            ("b" * 64, {}, 503),
+        ):
+            assert post_tool_call(origin, bearer, extra)[0] == status
+        assert get_json(origin, "/readyz")[0] == 503  # the outage itself, which refuses nobody
+        assert refusals(origin) == [
+            'agent_chat_mcp_auth_refusals_total{status="401"} 2',
+            'agent_chat_mcp_auth_refusals_total{status="503"} 1',
+        ]
 
 
 def test_the_packaged_skill_is_served_without_a_deprecated_provider(recwarn):
@@ -1466,6 +1593,12 @@ WRONG_FIELDS = json.dumps(
         "instance_id",
     ), 7)
 ).encode()
+# Every field has its type, but only a refusal can hold `error`: the call log would take its text for a code.
+UNEXPECTED_ERROR = json.dumps(
+    dict.fromkeys(("rooms", "participants", "messages", "items", "entries"), [])
+    | dict.fromkeys(("session_id", "id", "message_id", "thread_id", "instance_id"), MESSAGE_ID)
+    | {"error": {"code": "SYNTHETIC_PRIVATE"}}
+).encode()
 
 
 @pytest.mark.parametrize(("status", "content_type", "body"), [
@@ -1474,6 +1607,7 @@ WRONG_FIELDS = json.dumps(
     (200, "application/json", b"[]"),
     (200, "application/json", b"{}"),
     (200, "application/json", WRONG_FIELDS),
+    (200, "application/json", UNEXPECTED_ERROR),
     (403, "text/html", b"<h1>synthetic</h1>"),
 ])
 def test_a_malformed_answer_is_invalid_for_a_read_and_uncertain_for_a_write(
@@ -1523,4 +1657,4 @@ def test_an_unnamed_limit_of_a_proxy_reads_as_an_outage(process_api, key, status
 def test_a_field_that_a_selector_cannot_use_is_an_invalid_response(process_api, key, answer):
     with malformed_service(process_api, 200, "application/json", json.dumps(answer).encode()) as origin:
         refused = call(origin, key, "send", SEND | {"recipients": ["synthetic-label"]})
-        assert refused == {"error": {"code": "INVALID_RESPONSE"}}
+        assert refused == {"error": {"code": "INVALID_RESPONSE"}, "idempotency_key": SEND["key"]}
