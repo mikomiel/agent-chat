@@ -143,9 +143,52 @@ def test_sigterm_ends_the_instance_while_stdin_is_open(live_record, tmp_path, db
     assert db.execute("SELECT ended_at FROM agent_chat.instances").fetchone()["ended_at"] is not None
 
 
+@pytest.mark.parametrize("closed", ["stdout", "both"])
+def test_a_client_that_hangs_up_ends_the_session_without_a_traceback(live_record, tmp_path, db, closed):
+    with serve(write(tmp_path, live_record), tmp_path) as server:
+        server.joined()
+        server.process.stdout.close()
+        try:
+            server.send({"jsonrpc": "2.0", "id": 99, "method": "tools/list", "params": {}})  # its answer has no reader
+            if closed == "both":
+                server.process.stdin.close()
+        except BrokenPipeError:
+            pass  # the server had ended already
+        assert server.process.wait(timeout=15) == 0
+    log = server.log.read_text()
+    assert "Traceback" not in log and "BrokenPipeError" not in log
+    assert not list(Path(live_record["directory"]).iterdir())
+    assert db.execute("SELECT ended_at FROM agent_chat.instances").fetchone()["ended_at"] is not None
+
+
+def serve_with(run):
+    """`serve` in its own process, with `run` as the body of the MCP server's own `run`."""
+    source = f"""
+from agent_chat.mcp import stdio
+
+class Broken:
+    def run(self, **_options):
+        {run}
+
+stdio.create_mcp = lambda *_args, **_options: Broken()
+stdio.serve()
+"""
+    return subprocess.run([sys.executable, "-c", source], env={}, capture_output=True, text=True, timeout=20)
+
+
+def test_a_failed_write_ends_cleanly_and_another_error_stays_visible():
+    # The write can fail before the hang-up is seen.
+    lost = serve_with("raise ExceptionGroup('synthetic', [BrokenPipeError()])")
+    assert (lost.returncode, lost.stderr) == (0, "")
+    broken = serve_with("raise ExceptionGroup('synthetic', [BrokenPipeError(), RuntimeError('synthetic fault')])")
+    assert broken.returncode == 1 and "RuntimeError: synthetic fault" in broken.stderr
+
+
 def test_without_the_variable_the_server_still_serves_and_names_the_missing_binding(tmp_path):
     with serve(None, tmp_path) as server:
-        assert server.call("status") == {"error": {"code": "BINDING_REQUIRED"}}
+        answer = server.ask("tools/call", name="status", arguments={})
+        assert answer["structuredContent"] == {"error": {"code": "BINDING_REQUIRED"}}
+        assert answer["isError"] is True
 
 
 def refusal(session):
