@@ -121,8 +121,8 @@ each route takes.
   transport is unavailable, and the rule not to replay an uncertain send or reply
   on the other transport.
 
-An `mcp` route needs an MCP server entry named `agent-chat` in the harness
-configuration, outside this package, with write tools for `ack`, `reply` and
+An `mcp` route needs `mcpUrl`, or an MCP server entry named `agent-chat` in the
+harness configuration, outside this package. The server needs write tools for `ack`, `reply` and
 `send`: the product's MCP service needs `enable_writes: true` for them. On a
 rejoin the binding says to call `bind` again with the new `instance_file`.
 
