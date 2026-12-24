@@ -223,66 +223,74 @@ def _tls_context() -> ssl.SSLContext:
     return context
 
 
-#: How long `Upstream` uses the addresses of one lookup. A failed connection ends that time early. So the limit matters
-#: only when the server has moved and its old address still accepts connections, which can then be another service.
-#: One lookup in 30 seconds costs next to nothing, so a longer time would gain nothing.
+#: How long `Upstream` uses the addresses of one lookup for HTTPS. A failed connection, which includes a host with the
+#: wrong certificate, ends that time early. One lookup in 30 seconds costs next to nothing, so a longer time would gain
+#: nothing.
 ADDRESS_SECONDS = 30.0
 
 
 @dataclass
 class _Route:
+    """What one lookup found. No addresses: it failed."""
+
     addresses: tuple[Address, ...]
-    #: The monotonic time from which the next request resolves again. A failed connection sets it to zero, so it can
-    #: only end the route that failed, and never a newer one of another thread.
+    #: The monotonic time at which the lookup ended. A caller that asked before then shares the result.
+    ended: float
+    #: The monotonic time from which a later caller resolves again. A failed connection sets it to zero, so it can only
+    #: end the route that failed, and never a newer one of another thread.
     until: float
+
+
+@contextmanager
+def _locked(lock: threading.Lock, deadline: float) -> Generator[None]:
+    if not lock.acquire(timeout=_time_left(deadline)):
+        raise ChatError("CLI_INTERRUPTED")
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 class Upstream:
     """What the clients of one long-lived process share: the addresses of a recent lookup, and one TLS context.
 
     Without it a client starts a resolver child for each request with a deadline, and loads the CA certificates for
-    each HTTPS request. Threads can share it. One lock covers a lookup and the load of the certificates, so callers
-    that come together start one lookup and share its result, also a failure. Each waits no longer than its own
-    deadline. The certificates are read once: a changed CA bundle needs a new process.
+    each HTTPS request. Threads can share it. Callers that come together start one lookup and share its result, also a
+    failure, and each waits no longer than its own deadline. A later caller uses the addresses again only when `keep`
+    allows it. The certificates are read once: a changed CA bundle needs a new process.
     """
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        # Two locks: a caller that waited for the certificates behind a lookup would come too late to share it.
+        self._context_lock = threading.Lock()
+        self._route_lock = threading.Lock()
         self._context: ssl.SSLContext | None = None
         self._routes: dict[tuple[str, int], _Route] = {}
-        #: The monotonic time at which the last lookup of a destination failed.
-        self._failed: dict[tuple[str, int], float] = {}
-
-    @contextmanager
-    def _locked(self, deadline: float) -> Generator[None]:
-        if not self._lock.acquire(timeout=_time_left(deadline)):
-            raise ChatError("CLI_INTERRUPTED")
-        try:
-            yield
-        finally:
-            self._lock.release()
 
     def context(self, deadline: float) -> ssl.SSLContext:
-        with self._locked(deadline):
+        with _locked(self._context_lock, deadline):
             if self._context is None:
                 self._context = _tls_context()
             return self._context
 
-    def route(self, hostname: str, port: int, deadline: float) -> _Route:
+    def route(self, hostname: str, port: int, deadline: float, *, keep: bool) -> _Route:
+        """The addresses of `hostname`. `keep` them for later callers only when TLS proves who answers there: over
+        plain HTTP a service that took over an old address would get the token."""
         asked = time.monotonic()
-        with self._locked(deadline):
+        with _locked(self._route_lock, deadline):
             route = self._routes.get((hostname, port))
-            if route is None or time.monotonic() >= route.until:
-                if self._failed.get((hostname, port), 0.0) > asked:
-                    raise OSError("hostname resolution failed")  # the lookup that this caller waited for
+            if route is None or (route.ended <= asked and asked >= route.until):
                 try:
                     addresses = tuple(_resolve(hostname, port, deadline=deadline))
                 except (OSError, ValueError):
                     # Not a ChatError: that is the deadline of this caller alone, and the next one can have more time.
-                    self._failed[hostname, port] = time.monotonic()
-                    raise
-                route = self._routes[hostname, port] = _Route(addresses, time.monotonic() + ADDRESS_SECONDS)
-            return route
+                    addresses = ()
+                ended = time.monotonic()
+                route = _Route(addresses, ended, ended + ADDRESS_SECONDS if keep and addresses else 0.0)
+                self._routes[hostname, port] = route
+        if not route.addresses:
+            raise OSError("hostname resolution failed")
+        return route
 
 
 #: The signals that handlers gave to `defer_signal` while `_deferring_signals` ran: each once, in the order it came.
@@ -501,7 +509,8 @@ class Client:
             elif self._deadline is not None:
                 factory = partial(_connect_before_deadline, deadline=self._deadline)
                 if self._upstream is not None:
-                    route = self._upstream.route(origin.hostname, port, self._deadline)
+                    keep = origin.scheme == "https"
+                    route = self._upstream.route(origin.hostname, port, self._deadline, keep=keep)
                     factory = partial(_connect_pinned, route.addresses, deadline=self._deadline)
                 setattr(connection, "_create_connection", factory)
             try:

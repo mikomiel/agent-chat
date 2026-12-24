@@ -26,6 +26,7 @@ from agent_chat.instance_file import prepare_instance
 from agent_chat.mcp.stdio import StdioSession
 from agent_chat.models import ChatError
 
+from .test_client_deadline import _JsonHandler
 from .test_client_deadline import resolver_process as resolver_process
 from .test_client_deadline import tls_port as tls_port
 from .test_mcp import call, http_server, serve_mcp
@@ -67,6 +68,12 @@ def _request(origin: str, upstream: Upstream, seconds: float = 10.0) -> Any:
         return error.code
 
 
+def _wait_for_a_lookup(children: list[subprocess.Popen[bytes]]) -> None:
+    until = time.monotonic() + 5
+    while not children and time.monotonic() < until:
+        time.sleep(0.01)
+
+
 @pytest.fixture
 def loads(monkeypatch: pytest.MonkeyPatch) -> list[ssl.SSLContext]:
     """Each TLS context that loads the CA certificates."""
@@ -81,40 +88,47 @@ def loads(monkeypatch: pytest.MonkeyPatch) -> list[ssl.SSLContext]:
     return loaded
 
 
+@pytest.fixture
+def status_port(tls_port: int, monkeypatch: pytest.MonkeyPatch) -> int:
+    """The TLS server, with the answer of `_StatusHandler`. Its certificate holds the name `agent-chat`."""
+    monkeypatch.setattr(_JsonHandler, "do_GET", _StatusHandler.do_GET)
+    return tls_port
+
+
 @pytest.mark.parametrize(("host", "lookups"), [("127.0.0.1", 0), ("agent-chat", 1)])
 def test_tool_calls_start_no_child_for_an_ip_origin_and_share_one_lookup_for_a_name(
-    host: str, lookups: int, resolver_process: Install
+    host: str, lookups: int, status_port: int, resolver_process: Install
 ) -> None:
-    with http_server(_StatusHandler) as service:
-        children = resolver_process(_answer(service.server_port))
-        with serve_mcp(None, agent_chat_origin=f"http://{host}:{service.server_port}") as origin:
-            # An instance token makes two requests for each call, the check of the token and the tool's own.
-            for bearer in (TOKEN, KEY, TOKEN):
-                assert call(origin, bearer, "status")["session_id"] == STATUS["session_id"]
+    children = resolver_process(_answer(status_port))
+    with serve_mcp(None, agent_chat_origin=f"https://{host}:{status_port}") as origin:
+        # An instance token makes two requests for each call, the check of the token and the tool's own.
+        for bearer in (TOKEN, KEY, TOKEN):
+            assert call(origin, bearer, "status")["session_id"] == STATUS["session_id"]
     assert len(children) == lookups
 
 
-@pytest.mark.parametrize("lifetime", [0.0, client_module.ADDRESS_SECONDS])
-def test_an_address_is_used_only_for_its_lifetime(
-    lifetime: float, resolver_process: Install, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("scheme", "lifetime", "lookups"), [("https", 30.0, 1), ("https", 0.0, 3), ("http", 30.0, 3)])
+def test_an_address_is_used_again_only_over_tls_and_for_its_lifetime(
+    scheme: str, lifetime: float, lookups: int, status_port: int, resolver_process: Install,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(client_module, "ADDRESS_SECONDS", lifetime)
     upstream = Upstream()
     with http_server(_StatusHandler) as service:
-        children = resolver_process(_answer(service.server_port))
+        children = resolver_process(_answer(status_port if scheme == "https" else service.server_port))
         for _ in range(3):
-            assert _request("http://agent-chat:8443", upstream) == STATUS
-    assert len(children) == (1 if lifetime else 3)
+            assert _request(f"{scheme}://agent-chat:8443", upstream) == STATUS
+    assert len(children) == lookups
 
 
-def test_a_failed_connection_makes_the_next_call_resolve_again(resolver_process: Install) -> None:
+def test_a_failed_connection_makes_the_next_call_resolve_again(status_port: int, resolver_process: Install) -> None:
     upstream = Upstream()
-    with http_server(_StatusHandler) as service, socket.socket() as closed:
+    with socket.socket() as closed:
         closed.bind(("127.0.0.1", 0))  # bound and not listening: it refuses every connection
         resolver_process(_answer(closed.getsockname()[1]))
-        assert _request("http://agent-chat:8443", upstream) == "TRANSPORT_UNAVAILABLE"
-        children = resolver_process(_answer(service.server_port))
-        assert [_request("http://agent-chat:8443", upstream) for _ in range(2)] == [STATUS] * 2
+        assert _request("https://agent-chat:8443", upstream) == "TRANSPORT_UNAVAILABLE"
+        children = resolver_process(_answer(status_port))
+        assert [_request("https://agent-chat:8443", upstream) for _ in range(2)] == [STATUS] * 2
     assert len(children) == 2
 
 
@@ -159,9 +173,7 @@ def test_concurrent_callers_share_a_lookup_and_each_keeps_its_own_deadline(resol
     with http_server(_StatusHandler) as service, ThreadPoolExecutor(5) as pool:
         children = resolver_process("import time; time.sleep(1.5); " + _answer(service.server_port))
         waiting = [pool.submit(_request, "http://agent-chat:8443", upstream)]
-        until = time.monotonic() + 5
-        while not children and time.monotonic() < until:
-            time.sleep(0.01)
+        _wait_for_a_lookup(children)
         waiting += [pool.submit(_request, "http://agent-chat:8443", upstream) for _ in range(3)]
         started = time.monotonic()
         assert _request("http://agent-chat:8443", upstream, seconds=0.2) == "CLI_INTERRUPTED"
@@ -171,12 +183,17 @@ def test_concurrent_callers_share_a_lookup_and_each_keeps_its_own_deadline(resol
     assert len(children) == 1
 
 
-def test_concurrent_callers_share_a_failed_lookup_and_a_later_call_resolves_again(resolver_process: Install) -> None:
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_concurrent_callers_share_a_failed_lookup_and_a_later_call_resolves_again(
+    scheme: str, resolver_process: Install
+) -> None:
     upstream = Upstream()
     with ThreadPoolExecutor(5) as pool:
         children = resolver_process("import time; time.sleep(1.5); raise SystemExit(1)")
-        waiting = [pool.submit(_request, "http://agent-chat:8443", upstream) for _ in range(5)]
+        waiting = [pool.submit(_request, f"{scheme}://agent-chat:8443", upstream)]
+        _wait_for_a_lookup(children)
+        waiting += [pool.submit(_request, f"{scheme}://agent-chat:8443", upstream) for _ in range(4)]
         assert [future.result() for future in waiting] == ["TRANSPORT_UNAVAILABLE"] * 5
         assert len(children) == 1
-        assert _request("http://agent-chat:8443", upstream) == "TRANSPORT_UNAVAILABLE"
+        assert _request(f"{scheme}://agent-chat:8443", upstream) == "TRANSPORT_UNAVAILABLE"
     assert len(children) == 2

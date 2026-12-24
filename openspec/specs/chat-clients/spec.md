@@ -483,11 +483,15 @@ The MCP service MUST accept a connection key by its format alone, without a requ
 - **THEN** a request with an instance token answers HTTP status 503, and a tool call with a key returns the outage as its error
 
 ### Requirement: The MCP service shares its lookup and its TLS context
-For token checks and tool calls, in both modes, the MCP service MUST use the addresses of one name lookup for at most 30 seconds, and MUST look the name up again after a connection to them fails. Calls that need a lookup at the same time MUST share it and its failure, each within its own deadline. An IP address MUST need no lookup and no child process. For these requests the service MUST load the CA certificates once. Every HTTPS connection MUST still verify the host name of the configured origin.
+For token checks and tool calls, in both modes, the MCP service MUST use the addresses of one name lookup for at most 30 seconds when the origin is HTTPS, and MUST look the name up again after a connection to them fails. For a name in a plain HTTP origin it MUST NOT send a request to the addresses of a lookup that ended before the request, because nothing there proves which service answers. Calls that need a lookup at the same time MUST share it and its failure, each within its own deadline. An IP address MUST need no lookup and no child process. For these requests the service MUST load the CA certificates once. Every HTTPS connection MUST still verify the host name of the configured origin.
 
 #### Scenario: Several calls to a named server
-- **WHEN** clients call tools several times within 30 seconds and every connection succeeds
+- **WHEN** clients call tools several times within 30 seconds over HTTPS and every connection succeeds
 - **THEN** the MCP service starts one lookup
+
+#### Scenario: Named server without TLS
+- **WHEN** clients call tools one after another and the origin is a name over plain HTTP
+- **THEN** the MCP service looks the name up for each request
 
 #### Scenario: Connection fails
 - **WHEN** no address of the last lookup accepts a connection, or the TLS handshake fails

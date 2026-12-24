@@ -503,9 +503,11 @@ The MCP process exposes unauthenticated `GET /healthz` and `GET /readyz`.
 Readiness requires the upstream Agent Chat `/readyz` to answer; it returns HTTP
 503 with `UPSTREAM_UNAVAILABLE` otherwise.
 
-For token checks and tool calls, the process uses the result of a name lookup for
-30 seconds, or until a connection fails, so a new address of the server needs no
-restart. It reads the CA certificates once, at the first HTTPS request. Restart
+For token checks and tool calls to an HTTPS origin, the process uses the result of
+a name lookup for 30 seconds, or until a connection fails, so a new address of the
+server needs no restart. For a name over plain HTTP it looks the name up for each
+request, because nothing proves which service answers at an old address. An IP
+address needs no lookup and is the fastest choice on one host. The process reads the CA certificates once, at the first HTTPS request. Restart
 the MCP service after a change of the CA bundle, also in
 [stdio mode](#stdio-mode-for-a-client-without-a-package). `GET /readyz` reads the
 certificates at each check, so it does not show that this restart is missing.
