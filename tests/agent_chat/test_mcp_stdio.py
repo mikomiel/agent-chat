@@ -310,6 +310,11 @@ def tool_result(**result):
     tool_result(content=[], isError=True, structuredContent={"error": "text"}),
     tool_result(content=[], isError=True, structuredContent={"error": {}}),
     tool_result(content=[], isError=True, structuredContent={"error": {"code": 1}}),
+    tool_result(content=[], structuredContent={"error": {"code": "REQUEST_UNCERTAIN"}}),
+    tool_result(content=[{}]),
+    b'{"id": 0, "result": {"content": []}}',
+    b'{"jsonrpc": "2.0", "id": 0, "error": {}}',
+    b'{"jsonrpc": "2.0", "id": 0, "result": {"content": []}, "error": {"code": -32603, "message": "x"}}',
 ])
 def test_every_request_gets_an_answer_and_a_malformed_answer_is_no_answer(live_record, tmp_path, answer):
     with broken_service(200, answer) as url:

@@ -81,17 +81,29 @@ def _usable(method: str, result: dict[str, Any]) -> bool:
         )
     if method != "tools/call":
         return True
-    if not _objects(result.get("content")):
-        return False
-    if not result.get("isError"):
-        return True
+    content, failed = result.get("content"), result.get("isError", False)
     envelope = result.get("structuredContent") or {}
-    if not isinstance(envelope, dict):
+    if not _objects(content) or not isinstance(failed, bool) or not isinstance(envelope, dict):
+        return False
+    if not all(isinstance(block.get("type"), str) for block in content):
         return False
     if "error" not in envelope:
         return True
+    # A refusal that is not marked as one would read as a success.
     error = envelope["error"]
-    return isinstance(error, dict) and isinstance(error.get("code"), str)
+    return failed and isinstance(error, dict) and isinstance(error.get("code"), str)
+
+
+def _member(method: str, message: dict[str, Any]) -> dict[str, Any]:
+    """The one `result` or `error` member of a JSON-RPC answer; ValueError for another form."""
+    result, error = message.get("result"), message.get("error")
+    if message.get("jsonrpc") == "2.0":
+        if "error" not in message and isinstance(result, dict) and _usable(method, result):
+            return {"result": result}
+        if "result" not in message and isinstance(error, dict):
+            if type(error.get("code")) is int and isinstance(error.get("message"), str):
+                return {"error": error}
+    raise ValueError("unusable answer")
 
 
 def _forward(session: StdioSession, request_id: Any, method: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -137,11 +149,7 @@ def _forward(session: StdioSession, request_id: Any, method: str, params: dict[s
             frames = [data]
         for message in map(json.loads, frames):
             if isinstance(message, dict) and message.get("id") == request_id:
-                for member in ("result", "error"):
-                    if isinstance(message.get(member), dict):
-                        if member == "result" and not _usable(method, message[member]):
-                            raise ValueError("unusable result")
-                        return {member: message[member]}
+                return _member(method, message)
         raise ValueError("no answer in the stream")
     except (OSError, http.client.HTTPException, ValueError, RecursionError):
         raise _NoAnswer(sent=sent) from None
