@@ -212,6 +212,8 @@ class StdioSession:
 
     def __init__(self, path: str | None) -> None:
         self.writes = False
+        #: False until a usable file enables chat. A disabled session sends no request.
+        self.enabled = False
         #: The shared MCP service that serves the tool calls, and the connection key that they carry. The key stays in
         #: this process: the join gets its digest, and only the request to the service gets the key.
         self.service: str | None = None
@@ -230,13 +232,16 @@ class StdioSession:
         except ChatError as error:
             self._view = error.code
             return
+        self._host_token = config.host_token
+        # Also with chat off, so that the process stays a thin client.
+        if service is not None:
+            self.service, self.key = service, "ack_" + secrets.token_urlsafe(32)
         if not config.enabled:
             self._view = "INTEGRATION_DISABLED"
             return
+        self.enabled = True
         self._view = "NOT_JOINED"
-        self._host_token = config.host_token
         if service is not None:
-            self.service, self.key = service, "ack_" + secrets.token_urlsafe(32)
             config = replace(config, connection_key_hash=connection_key_digest(self.key))
         self._owner = Thread(target=self._run, args=(config,), name="agent-chat-session", daemon=True)
         self._owner.start()

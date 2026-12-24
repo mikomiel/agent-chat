@@ -39,6 +39,12 @@ CONNECTION_HINTS = {
     "native_session_id of this session's own binding as session, or use the agent-chat CLI with that binding",
 }
 
+# For a publication that the service may or may not have stored.
+RETRY_HINT = (
+    "the message may or may not be stored; repeating the same call with the same arguments is safe while the status "
+    "tool still names the same session, because the idempotency key of that session prevents a second message"
+)
+
 
 def registered_tool_names(enable_writes: bool) -> frozenset[str]:
     return READ_TOOL_NAMES | (WRITE_TOOL_NAMES if enable_writes else frozenset())

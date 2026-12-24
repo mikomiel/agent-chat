@@ -15,8 +15,9 @@ import time
 from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread, Timer
 from uuid import uuid4
 
 import pytest
@@ -24,9 +25,9 @@ import pytest
 from agent_chat import adapter
 from agent_chat.adapter import Adapter
 from agent_chat.instance_file import read_instance
-from agent_chat.mcp import stdio
+from agent_chat.mcp import stdio, thin
 from agent_chat.mcp.auth import AgentChatTokenVerifier
-from agent_chat.mcp.tools import READ_TOOL_NAMES, WRITE_TOOL_NAMES, _run
+from agent_chat.mcp.tools import READ_TOOL_NAMES, RETRY_HINT, WRITE_TOOL_NAMES, _run
 from agent_chat.models import ChatError, Heartbeat
 
 from .test_mcp import serve_mcp
@@ -95,15 +96,24 @@ class Server:
         self.process.stdin.write(json.dumps(message) + "\n")
         self.process.stdin.flush()
 
-    def ask(self, method, **params):
+    def request(self, method, params):
+        """The whole answer to one request. A request with no answer ends the process, so the test fails."""
         self.sequence += 1
         self.send({"jsonrpc": "2.0", "id": self.sequence, "method": method, "params": params})
-        while True:
-            line = self.process.stdout.readline()
-            assert line, self.log.read_text()
-            self.output += line
-            if (answer := json.loads(line)).get("id") == self.sequence:
-                return answer["result"]
+        guard = Timer(20.0, self.process.kill)
+        guard.start()
+        try:
+            while True:
+                line = self.process.stdout.readline()
+                assert line, self.log.read_text()
+                self.output += line
+                if (answer := json.loads(line)).get("id") == self.sequence:
+                    return answer
+        finally:
+            guard.cancel()
+
+    def ask(self, method, **params):
+        return self.request(method, params)["result"]
 
     def call(self, name, **arguments):
         self.calls += 1
@@ -241,6 +251,79 @@ def test_a_session_that_starts_without_the_shared_service_gets_one_error_and_rec
         assert down["error"]["code"] == "TRANSPORT_UNAVAILABLE" and "shared MCP service" in down["error"]["hint"]
         with serve_mcp(process_api, port=port):
             assert server.call("status")["online"] is True
+
+
+@contextmanager
+def broken_service(status, body):
+    """An `mcpUrl` that answers every request with `status` and `body`; `"id": 0` becomes the id of the request."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            answer = body.replace(b'"id": 0', b'"id": %d' % request["id"])
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(answer)))
+            self.end_headers()
+            self.wfile.write(answer)
+
+        def log_message(self, *_args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/mcp"
+        finally:
+            server.shutdown()
+
+
+def first_answer(server):
+    """The `status` answer after the first join, also when it is an error."""
+    return until(lambda: (status := server.call("status"))["error"]["code"] != "NOT_JOINED" and status)
+
+
+@pytest.mark.parametrize("answer", [b"[]", b'{"id": 0}', b'{"id": 0, "result": "text"}'])
+def test_every_request_gets_an_answer_and_a_malformed_answer_is_no_answer(live_record, tmp_path, answer):
+    with broken_service(200, answer) as url:
+        with serve(write(tmp_path, {**live_record, "mcpUrl": url, "writes": True}), tmp_path) as server:
+            assert first_answer(server)["error"]["code"] == "TRANSPORT_UNAVAILABLE"
+            assert server.call("ack", message=str(uuid4()))["error"]["code"] == "REQUEST_UNCERTAIN"
+            internal = {"code": -32603, "message": "Internal error"}
+            assert server.request("tools/call", {"name": "status", "arguments": "{}"})["error"] == internal
+            assert server.request("tools/call", ["status"])["error"] == internal
+            log = server.log.read_text()
+            assert "Traceback" not in log and log.count("a request failed with an internal error") == 2
+
+
+def test_an_uncertain_write_says_when_a_repeat_is_safe(live_record, tmp_path):
+    with broken_service(500, b"") as url:
+        with serve(write(tmp_path, {**live_record, "mcpUrl": url, "writes": True}), tmp_path) as server:
+            first_answer(server)
+            uncertain = {"error": {"code": "REQUEST_UNCERTAIN", "hint": RETRY_HINT}}
+            key = str(uuid4())
+            assert server.call("send", body="synthetic", key=key) == {**uncertain, "idempotency_key": key}
+            assert server.call("reply", message=str(uuid4()), body="synthetic") == uncertain
+            changed = server.call("ack", message=str(uuid4()))["error"]["hint"]
+            assert "may or may not be stored" in changed and "same session" in changed and "message" not in changed
+
+
+def test_a_disabled_session_with_a_shared_service_stays_thin_and_sends_nothing(record, tmp_path):
+    with socket.create_server(("127.0.0.1", 0)) as service:
+        service.setblocking(False)
+        url = f"http://127.0.0.1:{service.getsockname()[1]}/mcp"
+        with serve(write(tmp_path, {**record, "chatEnabled": False, "mcpUrl": url}), tmp_path) as server:
+            assert "pydantic" not in Path(f"/proc/{server.process.pid}/maps").read_text()
+            assert server.call("status")["error"]["code"] == "INTEGRATION_DISABLED"
+            assert {tool["name"] for tool in server.ask("tools/list")["tools"]} == READ_TOOL_NAMES
+            assert "error" in server.request("resources/list", {})
+        with pytest.raises(BlockingIOError):
+            service.accept()
+
+
+@pytest.mark.parametrize(("requested", "answered"), [("2025-03-26", "2025-03-26"), ("1999-01-01", "2025-11-25")])
+def test_the_thin_client_answers_with_a_protocol_version_that_it_knows(requested, answered):
+    request = {"id": 1, "method": "initialize", "params": {"protocolVersion": requested}}
+    assert thin._answer(stdio.StdioSession(None), request)["result"]["protocolVersion"] == answered
 
 
 def serve_with(run):

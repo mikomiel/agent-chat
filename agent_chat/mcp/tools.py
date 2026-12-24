@@ -52,7 +52,7 @@ from ..models import (
     WorkDeclaration,
 )
 from ..protocol import MAX_CURSOR, cursor
-from . import CONNECTION_HINTS
+from . import CONNECTION_HINTS, RETRY_HINT
 from . import READ_TOOL_NAMES as READ_TOOL_NAMES
 from . import WRITE_TOOL_NAMES as WRITE_TOOL_NAMES
 from . import registered_tool_names as registered_tool_names
@@ -113,10 +113,6 @@ COMPACT_ROSTER_FIELDS = (
 )
 # The client's codes for a write that the service may or may not have applied.
 UNCERTAIN_CODES = frozenset({"REQUEST_UNCERTAIN", "CLI_INTERRUPTED"})
-RETRY_HINT = (
-    "the message may or may not be stored; repeating the same call with the same arguments is safe while the status "
-    "tool still names the same session, because the idempotency key of that session prevents a second message"
-)
 def _details(error: ChatError) -> dict[str, Any]:
     hint = CONNECTION_HINTS.get(error.code)
     return error_details(error if hint is None else HintedError(error.code, hint))

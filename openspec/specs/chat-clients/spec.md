@@ -675,7 +675,7 @@ With `require_session` the HTTP MCP service MUST refuse a call that has a connec
 - **AND** a call with an instance token works without a name
 
 ### Requirement: MCP publications say when a repeat is safe
-The MCP tools `send` and `reply` MUST return the `idempotency_key` that they used, from the caller or derived, beside the result and beside the error of a failed publication. A refusal before the key is known MUST NOT hold one. After `REQUEST_UNCERTAIN` or `CLI_INTERRUPTED` the error MUST carry a hint that the same call is safe to repeat while the caller still acts as the same session, because a key belongs to one session and a connection key can come to name another.
+The MCP tools `send` and `reply` MUST return the `idempotency_key` that they used, from the caller or derived, beside the result and beside the error of a failed publication. A refusal before the key is known MUST NOT hold one. After `REQUEST_UNCERTAIN` or `CLI_INTERRUPTED` the error MUST carry a hint that the same call is safe to repeat while the caller still acts as the same session, because a key belongs to one session and a connection key can come to name another. The stdio mode with `mcpUrl` does not know a key that the service derives, so its own `REQUEST_UNCERTAIN` for a `reply` without `key` carries the hint and MUST NOT hold an `idempotency_key`.
 
 #### Scenario: Key of the caller
 - **WHEN** a client calls `send`, or `reply` with a `key`, and the service stores or refuses the message

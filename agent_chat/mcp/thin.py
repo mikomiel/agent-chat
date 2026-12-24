@@ -20,15 +20,22 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 
 from ..client import _tls_context
-from ..contract import ChatError
+from ..contract import ChatError, check_uuid
 from ..protocol import NATIVE_SESSION_HEADER
-from . import CONNECTION_HINTS, PULL_INSTRUCTIONS, log_call, product_version, registered_tool_names
+from . import CALL_LOG, CONNECTION_HINTS, PULL_INSTRUCTIONS, RETRY_HINT, log_call, product_version, registered_tool_names
 from .stdio import StdioSession
 
 CONNECT_SECONDS = 3.0
 # Longer than the service takes for one tool call.
 ANSWER_SECONDS = 30.0
 NO_ANSWER = "the shared MCP service gave no usable answer; try again later"
+# The sent writes that are no publication set a state, so a repeat changes nothing more.
+UNSURE_CHANGE = (
+    "the change may or may not be stored; repeating the same call with the same arguments is safe while the status "
+    "tool still names the same session"
+)
+# The protocol revisions of the initialize handshake, oldest first.
+PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 RESOURCE_METHODS = frozenset({"resources/list", "resources/templates/list", "resources/read"})
 # The tool list of this installation, for a client that starts while the service is down. A child builds it and exits,
 # so this process stays without FastMCP.
@@ -50,6 +57,8 @@ class _NoAnswer(Exception):
 def _forward(session: StdioSession, request_id: Any, method: str, params: dict[str, Any]) -> dict[str, Any]:
     """The `result` or `error` member of the service's answer to one request."""
     assert session.service is not None
+    if not session.enabled:  # a disabled session sends no request
+        raise _NoAnswer(sent=False)
     url = urlsplit(session.service)
     assert url.hostname is not None
     if url.scheme == "https":
@@ -84,8 +93,10 @@ def _forward(session: StdioSession, request_id: Any, method: str, params: dict[s
         else:
             frames = [data]
         for message in map(json.loads, frames):
-            if message.get("id") == request_id:
-                return {key: message[key] for key in ("result", "error") if key in message}
+            if isinstance(message, dict) and message.get("id") == request_id:
+                for member in ("result", "error"):
+                    if isinstance(message.get(member), dict):
+                        return {member: message[member]}
         raise ValueError("no answer in the stream")
     except (OSError, http.client.HTTPException, ValueError):
         raise _NoAnswer(sent=sent) from None
@@ -93,12 +104,20 @@ def _forward(session: StdioSession, request_id: Any, method: str, params: dict[s
         connection.close()
 
 
-def _failure(code: str, hint: str | None = None) -> dict[str, Any]:
+def _failure(code: str, hint: str | None = None, **beside: str) -> dict[str, Any]:
     """A failed tool result, in the envelope that the tools of the full server use."""
     hint = hint or CONNECTION_HINTS.get(code)
-    envelope = {"error": {"code": code} if hint is None else {"code": code, "hint": hint}}
+    envelope = {"error": {"code": code} if hint is None else {"code": code, "hint": hint}, **beside}
     content = [{"type": "text", "text": json.dumps(envelope)}]
     return {"content": content, "structuredContent": envelope, "isError": True}
+
+
+def _caller_key(arguments: dict[str, Any]) -> dict[str, str]:
+    """The caller's idempotency key. Only the service knows the key that it derives for a reply without one."""
+    try:
+        return {"idempotency_key": str(check_uuid(arguments.get("key")))}
+    except ValueError:
+        return {}
 
 
 def _code(result: dict[str, Any]) -> str | None:
@@ -128,8 +147,13 @@ def _call(session: StdioSession, request_id: Any, params: dict[str, Any]) -> dic
             answer = {"result": _failure(error.code)}
         except _NoAnswer as error:
             # A write that was sent may be stored.
-            unsure = error.sent and name not in registered_tool_names(False)
-            answer = {"result": _failure("REQUEST_UNCERTAIN" if unsure else "TRANSPORT_UNAVAILABLE", NO_ANSWER)}
+            if error.sent and name not in registered_tool_names(False):
+                publication = name in ("send", "reply")
+                beside = _caller_key(arguments) if publication else {}
+                hint = RETRY_HINT if publication else UNSURE_CHANGE
+                answer = {"result": _failure("REQUEST_UNCERTAIN", hint, **beside)}
+            else:
+                answer = {"result": _failure("TRANSPORT_UNAVAILABLE", NO_ANSWER)}
     result = answer.get("result")
     log_call(name if name in allowed else "unknown", "INTERNAL_ERROR" if result is None else _code(result), started)
     return answer
@@ -155,8 +179,9 @@ def _answer(session: StdioSession, request: dict[str, Any]) -> dict[str, Any]:
     request_id, method = request["id"], request["method"]
     params = {key: value for key, value in (request.get("params") or {}).items() if key != "_meta"}
     if method == "initialize":
+        requested = params.get("protocolVersion")
         return {"result": {
-            "protocolVersion": params.get("protocolVersion"),
+            "protocolVersion": requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[-1],
             "capabilities": {"tools": {}, "resources": {}},
             "serverInfo": {"name": "agent-chat", "version": product_version()},
             "instructions": PULL_INSTRUCTIONS,
@@ -180,7 +205,12 @@ def serve(session: StdioSession, stop: Callable[[], None]) -> None:
     writing = Lock()
 
     def answer(request: dict[str, Any]) -> None:
-        message = session.redact({"jsonrpc": "2.0", "id": request["id"], **_answer(session, request)})
+        try:
+            message = session.redact({"jsonrpc": "2.0", "id": request["id"], **_answer(session, request)})
+        except Exception:  # every request gets an answer, and no exception text or traceback leaves the process
+            CALL_LOG.error("a request failed with an internal error")
+            error = {"code": -32603, "message": "Internal error"}
+            message = {"jsonrpc": "2.0", "id": request["id"], "error": error}
         view = memoryview(json.dumps(message).encode() + b"\n")
         try:
             with writing:
