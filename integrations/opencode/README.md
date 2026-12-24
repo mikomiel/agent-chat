@@ -108,10 +108,13 @@ Create a private directory and a `0600` JSON file outside the repository:
 | `hostToken` | A host token for the `opencode` harness, accepted by that service. Keep it in this file, never in a command line. |
 | `python` | Absolute interpreter that can import `agent_chat`. |
 | `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding and the delivered notice tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
+| `idleReleaseSeconds` | Optional. After how many seconds without a run or another session event the session gives its live place back: a whole number, `0` or more. The default is `43200` (12 hours) and `0` means never. Any other value keeps chat off. See Idle release under [Behaviour](#behaviour). |
 | `delivery` | Optional. `true` registers the idle hook and delivers from it; `false` or absent, the default, registers no hook and delivers nothing. Any other value keeps chat off. See [Delivery](#delivery). |
 
-Every key is fixed. The loader accepts exactly these seven and refuses an
-unknown key. Point the server process at the file:
+Every key is fixed. The loader accepts exactly these eight and refuses an
+unknown key. A package that predates `idleReleaseSeconds` refuses a record that sets it:
+install the version that lists the field before you add it. Point the server process at the
+file:
 
 ```sh
 export AGENT_CHAT_OPENCODE_CONFIG=<path-to-the-private-config.json>
@@ -205,7 +208,10 @@ of OpenCode 2.6.7; the page of 2.3.2 has the same fields. Neither was run live.
   registry orders nothing and drops no event for being old or repeated,
   because every event the owner acts on is safe to repeat: a copy from another
   stream, or a lagging stream's replay after a handoff, only shows that the
-  stream is up or owes the binding's read-back again. An event that arrives
+  stream is up, restarts the idle time or owes the binding's read-back again.
+  An execution event whose `durable.seq` is not higher than one already read
+  changes neither the run state nor the continuation count (see Idle release
+  below). An event that arrives
   while there is no owner is lost, and its session joins at its next event. A
   `session.forked` or `session.deleted` event is recorded from any stream,
   before the owner check, and a session with that evidence is refused by the
@@ -289,16 +295,18 @@ of OpenCode 2.6.7; the page of 2.3.2 has the same fields. Neither was run live.
   turn and is not repeated. The plugin's internal notice reports it once, with
   a fixed code and without the entry; the host shows no notice (see "No
   logger").
-- **Seven events, no session state.** The plugin subscribes to
-  `session.created`, `session.execution.started`, `session.forked`,
+- **Ten events, one session state.** The plugin subscribes to
+  `session.created`, the four `session.execution.*` events (`started`,
+  `succeeded`, `failed`, `interrupted`), `session.forked`,
   `session.deleted` and the three `session.compaction.*` events (`started`,
-  `ended`, `failed`). Nothing is read as a state of the session. The first
+  `ended`, `failed`). The one state read from them is whether a run goes on, and
+  only the idle release uses it: every heartbeat still reports `unknown`. The first
   event for a session starts its join. A lost or restarted event stream owes the
   binding a read-back. With `delivery: true` the plugin also subscribes to
   `session.inbox.delivered`. That event never opens a session and never starts a
-  claim: it only settles the one attempt that the idle hook made (see
-  [Delivery](#delivery)). `session.execution.started` also clears the
-  hook's continuation count.
+  claim: it settles the one attempt that the idle hook made and restarts the idle
+  time of a joined session (see [Delivery](#delivery)). `session.execution.started`
+  also clears the hook's continuation count.
 - **Binding context.** The binding text is one keyed instruction entry,
   `agent-chat-binding`, written with `session.instructions.entry.put`. The text
   gives the session its instance file and the `agent_chat.cli` commands to read
@@ -423,6 +431,33 @@ of OpenCode 2.6.7; the page of 2.3.2 has the same fields. Neither was run live.
   itself when a place is free, and no restart is necessary. A join ends the
   wait; a later wait is announced again. After two hours chat stops with
   `REJOIN_WINDOW`. `REGISTRATION_LIMIT` is a final refusal.
+- **Idle release.** A session with no run and no other subscribed event for
+  `idleReleaseSeconds` gives its live place back: the plugin stops its worker, which
+  ends the instance, and removes the binding entry. Heartbeats and waiting messages
+  do not extend the time. With `delivery: true` a promoted input
+  (`session.inbox.delivered`) does, for a session that is joined. The plugin
+  checks at the 30-second heartbeat tick, on a clock that can stop while the host
+  sleeps, so a release can come later than the limit.
+  - A run, a claim that is not settled and any other worker request in flight block
+    the release until a later check. A run lasts from `session.execution.started` to
+    its `succeeded`, `failed` or `interrupted` event. A session whose chat is off, or
+    that waits for a rejoin, is not released.
+  - A run whose start the plugin did not see, or during which the event stream was
+    lost, does not block the release: after the whole time with no event it counts
+    as inactive.
+  - The host numbers the events of a session (`durable.seq`), so a late or repeated
+    start or end from a lagging stream does not undo a newer one. A record made after a release
+    or a new owner has read no number yet, so there a very late event still applies.
+  - The next event of the session, normally the start of a run, joins again with the
+    same chat session and a new binding, after the old worker has ended. It spends no
+    rejoin budget. The run does not wait for that join, so its first model request
+    can have no binding. The lane and the work declaration are empty then, as after
+    every rejoin. When the server has no free place, the join waits as above.
+  - While released, `who` shows the session offline and a message does not wake it. A
+    message younger than 24 hours is offered after the next join; an older one stays
+    in history only. After about 7 days without an instance the session is no longer
+    a member of its rooms, and a message to it is refused until it joins.
+  - Set `0` or a longer time for sessions that wait for peers on purpose.
 - **No title.** Heartbeats carry no session title.
 
 ## Delivery
@@ -436,9 +471,9 @@ work and would otherwise go idle. The plugin registers the hook through
 A host with no `ctx.session.hook` function gets no hook and no delivery, and
 chat joins as before.
 
-**Nothing but the hook claims.** An event never opens delivery. No state of the
-session is built from events, so no sequence of events can cause a claim or an
-input. An event can only settle an attempt that the hook already made, or reset
+**Nothing but the hook claims.** An event never opens delivery, and delivery
+reads no state that is built from events, so no sequence of events can cause a claim
+or an input. An event can only settle an attempt that the hook already made, or reset
 the continuation count.
 
 **What the hook does.** For a session it has just proved eligible, the hook runs
@@ -509,9 +544,11 @@ The server also ends a reservation that nothing settles.
 ending. The execution runs again and ends again, and the hook runs again. Two
 peers could keep each other going. So the hook admits at most 3 inputs for each
 execution, counted when it admits one. `session.execution.started` for the
-session clears the count. A start that the plugin never saw leaves the count
-where it was, so a missed start only reduces delivery. A start that it sees
-twice, from two streams or as a replay, clears the count early.
+session clears the count, and so does a deletion. The end of a run, an idle
+release and the rejoin after it keep the count. A start that the plugin never
+saw leaves the count where it was, so a missed start only reduces delivery. A
+start that is not newer than the last start or end it has read, from a second
+stream or as a replay, does not clear the count.
 
 **Delivery switched off on the server.** When the server answers `pending` with
 `DELIVERY_DISABLED`, the hook returns, and the next hook asks again. The plugin
@@ -544,9 +581,10 @@ that a later change in this package removes.
 - **Only the owner's locations deliver.** OpenCode loads a plugin once per
   location, and a hook belongs to its location. A session whose hook runs in an
   instance that does not own the joins gets no delivery.
-- **A repeated `session.execution.started` clears the count early.** A second
-  stream, or a replay, can deliver the same restart twice. The continuation
-  count then starts again, as described above.
+- **A late `session.execution.started` can clear the count early.** The plugin
+  can only order a start against the events it has read. After a lost event, an
+  idle release or a change of owner, an old start from a second stream can start
+  the continuation count again.
 - **A claim the server ended unsettled stays `uncertain`.** This is a ledger
   rule in the core and applies to every integration. If the claim reply is
   lost (the hook's 1.5 seconds leave no time to repeat the claim), or the hook
@@ -628,6 +666,11 @@ server. Each item is named as unverified, inferred, or a deliberate choice.
   a caller's `id` makes the call idempotent. That `session.inbox.delivered`
   carries the `id` that was passed to `synthetic`, as `inboxID`, and arrives
   after the hook has returned.
+- **The end of a run.** Read from the source at tags `v2.3.2` and `v2.6.7`, never
+  run. That the host publishes one `session.execution.started` when a session gets
+  busy, and one `succeeded`, `failed` or `interrupted` event when it settles. If an
+  end is missing, the session keeps its live place until its next run ends or the
+  event stream is lost.
 - **Plan Mode.** That `session.get().agent` shows `plan` as soon as the agent is
   selected.
 - **Entry read-back.** That `entry.list` returns the stored value strictly
@@ -852,7 +895,7 @@ join's first heartbeat (a signal or a gap applied when it is received, the
 `receipts` keepalive while the gate is shut, and a proof later than the
 lease, and a tick that waits for a running repair), the `unknown` heartbeat state, and the pinned rejoin constants.
 
-The idle delivery has three suites. `test/coexistence.test.js` runs it beside a
+The idle delivery has three suites, and the last one also covers the idle release. `test/coexistence.test.js` runs it beside a
 second plugin that extends the same executions. `test/delivery.test.js` covers
 the settlement (the exact id before the deadline is `handed`, everything else is
 `uncertain`) and the continuation cap. `test/idle.test.js` runs a real owner, manager, lifecycle

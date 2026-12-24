@@ -10,7 +10,7 @@
 import { readerFor } from "./config-core.js"
 
 export const OPENCODE_CHAT_CONFIG_ENV = "AGENT_CHAT_OPENCODE_CONFIG"
-const readConfig = readerFor(["toolRoute"], { delivery: value => typeof value === "boolean" })
+const readConfig = readerFor(["idleReleaseSeconds", "toolRoute"], { delivery: value => typeof value === "boolean" })
 
 export function loadConfig(env = process.env, name = OPENCODE_CHAT_CONFIG_ENV) {
   if (env.AGENT_CHAT_DELEGATED_CHILD === "1") return null

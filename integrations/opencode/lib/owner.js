@@ -6,7 +6,8 @@
 // one stream covers every location, or that each stream is a separate one, so the same event can arrive more than
 // once: from several streams, or as a lagging stream's replay after a handoff. The registry keeps no order and drops
 // nothing, because every event the manager acts on is safe to repeat. A `session.created` or `session.execution.started`
-// for a session already joined only shows that the stream is up. A compaction signal, early, late or twice, only owes
+// for a session already joined starts no second join. The manager orders the starts and ends of a run by `durable.seq`,
+// so an older one does not undo a newer one (lib/manager.js). A compaction signal, early, late or twice, only owes
 // an idempotent read-back again. A fork or a deletion is final and is recorded once per session.
 // An event that arrives while there is no owner is lost: nobody saw it. A session that it would have joined joins at
 // its next event.

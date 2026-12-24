@@ -14,7 +14,7 @@ import { loadConfig } from "../lib/config.js"
 import { renderNotice } from "../lib/notice.js"
 import { BINDING_KEY, CHAT_PREFIX, CHAT_SOURCE, MAX_CONTEXT_BYTES, NOTICE_BOUND } from "../lib/channel.js"
 
-// The idle delivery, end to end below the plugin: a real owner, manager, lifecycle and binding context, over a host double
+// The idle delivery and the idle release, end to end below the plugin: a real owner, manager, lifecycle and binding context, over a host double
 // that records every way in which input could reach a session, and a worker double that rejects an overlapping request as
 // the real worker does (CHAT_WORKER_BUSY ends it). Time is a clock the test moves by hand, so no test waits for the budget.
 
@@ -272,7 +272,7 @@ test("config: delivery is an optional boolean, absent by default, and the loader
   assert.equal(withConfig({ ...DELIVERING, extra: 1 }), null)
 })
 
-test("delivery off, absent or false in the file: no hook is registered and the stream is the seven events", async t => {
+test("delivery off, absent or false in the file: no hook is registered and the stream is the ten events", async t => {
   for (const config of [BASE, { ...BASE, delivery: false }, withConfig({ ...BASE, delivery: false })]) {
     const h = build({ config })
     t.after(() => h.detach())
@@ -299,7 +299,7 @@ test("delivery on: the hook is registered once for experimental.idle, and the de
   assert.deepEqual(h.host.calls.subscribe[0].types, [...EVENT_TYPES, DELIVERED])
 })
 
-test("delivery on with a host that has no session.hook: nothing is registered, nothing throws, and the stream is the seven events", async t => {
+test("delivery on with a host that has no session.hook: nothing is registered, nothing throws, and the stream is the ten events", async t => {
   const h = build({ host: hostContext({ hook: false }) })
   t.after(() => h.detach())
   await join(h)
@@ -1194,4 +1194,225 @@ test("property: any sequence of events with no hook call makes no claim and no a
     assert.equal(claimsOf(h), 1, `seed ${seed}`)
     assert.equal(h.host.calls.synthetic.length, 1, `seed ${seed}`)
   }
+})
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The idle release (issue #371): a session with no run for `idleReleaseSeconds` gives its live place back. The check runs on the
+// heartbeat tick.
+
+const HOUR = 3_600_000
+const RUN_ENDS = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
+
+// One joined session. Worker n joins as boot n. `tickAt(ms)` moves the clock, with no timer run, and runs the newest tick.
+async function idleSession(t, { config = { ...BASE, idleReleaseSeconds: 600 }, answers = {}, stop, clock, delivery } = {}) {
+  const identities = []
+  const h = build({
+    config,
+    clock,
+    delivery,
+    worker: identity => {
+      identities.push(identity)
+      const worker = strictWorker(answers)
+      worker.ready = Promise.resolve({ ...JOINED, instance_file: `/tmp/agent-chat-state/boot-${identities.length}.json` })
+      const end = worker.stop
+      worker.stops = 0
+      worker.stop = () => { worker.stops += 1; return stop ? stop(end) : end() }
+      return worker
+    },
+  })
+  t.after(() => h.detach())
+  await join(h)
+  return {
+    ...h, identities,
+    entry: () => h.host.entries.get(`ses_a/${BINDING_KEY}`),
+    async tickAt(ms) { h.clock.jump(ms); h.ticks.at(-1)(); await flush() },
+    async see(type, data) { h.registry.dispatch(ev(type, "ses_a", data)); await flush() },
+  }
+}
+
+test("idle release: the instance and its binding end at the limit, and heartbeats do not extend the time", async t => {
+  const s = await idleSession(t)
+  for (let passed = 0; passed < 570_000; passed += 30_000) await s.tickAt(30_000)
+  assert.equal(s.workers[0].ops().filter(op => op === "heartbeat").length, 20)
+  assert.deepEqual([s.workers[0].stops, typeof s.entry()], [0, "string"])
+  await s.tickAt(30_000)
+  assert.deepEqual([s.workers[0].stops, s.entry()], [1, undefined])
+  await s.tickAt(HOUR)
+  assert.equal(s.workers.length, 1, "nothing but an event joins again")
+})
+
+test("idle release: 12 hours by default, and never with 0", async t => {
+  for (const [config, stops] of [[BASE, 1], [{ ...BASE, idleReleaseSeconds: 0 }, 0]]) {
+    const s = await idleSession(t, { config })
+    await s.tickAt(12 * HOUR - 1)
+    assert.equal(s.workers[0].stops, 0)
+    await s.tickAt(1)
+    assert.equal(s.workers[0].stops, stops)
+  }
+})
+
+test("idle release: a run blocks it however long it is, and each kind of its end restarts the time", async t => {
+  for (const end of RUN_ENDS) {
+    const s = await idleSession(t)
+    await s.see("session.execution.started")
+    await s.tickAt(24 * HOUR)
+    await s.see(end)
+    await s.tickAt(599_999)
+    assert.equal(s.workers[0].stops, 0, end)
+    await s.tickAt(1)
+    assert.equal(s.workers[0].stops, 1, end)
+  }
+})
+
+test("idle release: after a lost stream the end of a run may be lost too, so the run counts as inactive after the whole time", async t => {
+  const s = await idleSession(t)
+  await s.see("session.execution.started")
+  await s.tickAt(HOUR)
+  s.member.reset()
+  await s.tickAt(599_999)
+  assert.equal(s.workers[0].stops, 0)
+  await s.tickAt(1)
+  assert.equal(s.workers[0].stops, 1)
+})
+
+// The server settles a claim of an ended instance as uncertain and never offers that batch again.
+test("idle release: a claim in flight, and an admitted input that is not settled, block it", async t => {
+  const config = { ...DELIVERING, idleReleaseSeconds: 10 } // shorter than the reservation of 20 s
+  const grant = defer(t, {})
+  const claiming = await idleSession(t, { config, answers: { claim: () => grant.promise } })
+  const hook = idle(claiming)
+  await flush()
+  claiming.clock.advance(BUDGET_MS)
+  await hook
+  await claiming.tickAt(10_000)
+  assert.deepEqual([lastRequest(claiming).op, claiming.workers[0].stops], ["claim", 0])
+  grant.resolve({ dispatch: true, attempt_id: attemptID(1), reservation_ms: 20_000, messages: [MESSAGE] })
+  await flush()
+  assert.deepEqual(claiming.workers[0].requests.filter(row => row.op === "settle").map(row => row.fields.result), [DEFERRED])
+  await claiming.tickAt(0)
+  assert.equal(claiming.workers[0].stops, 1)
+
+  const admitted = await idleSession(t, { config })
+  await idle(admitted)
+  await admitted.tickAt(10_000)
+  assert.equal(admitted.workers[0].stops, 0)
+  await admitted.see(DELIVERED, { inboxID: inboxIDOf(attemptID(1)) })
+  assert.deepEqual(lastRequest(admitted).fields, { attempt: attemptID(1), result: HANDED })
+  await admitted.tickAt(9_999)
+  assert.equal(admitted.workers[0].stops, 0, "the delivered input restarted the time")
+  await admitted.tickAt(1)
+  assert.equal(admitted.workers[0].stops, 1)
+})
+
+test("idle release: any delivered input of a joined session restarts the time, and opens no session", async t => {
+  const s = await idleSession(t, { config: { ...DELIVERING, idleReleaseSeconds: 600 } })
+  await s.tickAt(599_999)
+  await s.see(DELIVERED, { inboxID: "msg_x" }) // another plugin's input
+  await s.tickAt(599_999)
+  assert.equal(s.workers[0].stops, 0)
+  s.registry.dispatch(delivered("ses_unseen", "msg_x"))
+  await s.tickAt(1)
+  assert.equal(s.workers[0].stops, 1)
+  await s.see(DELIVERED, { inboxID: "msg_x" }) // a replay after the release
+  assert.deepEqual([s.workers.length, s.host.calls.get], [1, ["ses_a"]])
+})
+
+// Two streams give the same events, and one can lag. `durable.seq` is the host's per-session order of them.
+test("idle release: an execution event older than one already read does not change whether a run goes on", async t => {
+  const s = await idleSession(t)
+  const event = (type, seq) => ({ ...ev(type, "ses_a"), durable: { aggregateID: "ses_a", seq, version: 1 } })
+  const startA = event("session.execution.started", 1)
+  const endA = event("session.execution.succeeded", 2)
+  const startB = event("session.execution.started", 3)
+  for (const item of [startA, endA, startB, startA, endA]) s.registry.dispatch(item)
+  await flush()
+  await s.tickAt(HOUR)
+  assert.equal(s.workers[0].stops, 0, "the late end of the first run does not end the second")
+  const endB = event("session.execution.succeeded", 4)
+  for (const item of [endB, startB, endB]) s.registry.dispatch(item) // the lagging stream catches up
+  await flush()
+  await s.tickAt(600_000)
+  assert.equal(s.workers[0].stops, 1, "a late start does not reopen a run that ended")
+})
+
+// One execution whose start the plugin did not see, so it does not block the release.
+async function spentAllowance(t) {
+  const clock = fakeClock()
+  const delivery = createDelivery(clock)
+  const s = await idleSession(t, { config: { ...DELIVERING, idleReleaseSeconds: 10 }, clock, delivery })
+  for (let number = 1; number <= 3; number++) {
+    await idle(s)
+    await s.see(DELIVERED, { inboxID: inboxIDOf(attemptID(number)) })
+  }
+  await s.tickAt(10_000)
+  assert.deepEqual([claimsOf(s), s.workers[0].stops], [3, 1])
+  return { ...s, delivery }
+}
+
+test("idle release: the three deliveries of an execution stay counted across a release and a rejoin", async t => {
+  const s = await spentAllowance(t)
+  await s.see("session.compaction.ended") // joins again inside the same execution
+  await s.tickAt(0)
+  assert.deepEqual(s.workers[1]?.ops(), ["heartbeat"], "joined again, with the hook able to claim")
+  for (const type of ["session.compaction.ended", ...RUN_ENDS]) { // an end can be late, of an execution before this one
+    await s.see(type)
+    await idle(s)
+    assert.equal(claimsOf(s), 3, `a fourth input in one execution (${type})`)
+  }
+  await s.see("session.execution.started")
+  await idle(s)
+  assert.equal(claimsOf(s), 4)
+})
+
+test("idle delivery: a start seen again does not give a newer execution another allowance", async t => {
+  const s = await idleSession(t, { config: DELIVERING })
+  const event = (type, seq) => ({ ...ev(type, "ses_a"), durable: { aggregateID: "ses_a", seq, version: 1 } })
+  s.registry.dispatch(event("session.execution.started", 20))
+  s.registry.dispatch(event("session.execution.succeeded", 21))
+  for (let number = 1; number <= 3; number++) { // in an execution whose start was lost with the stream
+    await idle(s)
+    await s.see(DELIVERED, { inboxID: inboxIDOf(attemptID(number)) })
+  }
+  s.registry.dispatch(event("session.execution.started", 20)) // the lagging stream
+  await idle(s)
+  assert.equal(claimsOf(s), 3)
+  s.registry.dispatch(event("session.execution.started", 22))
+  await idle(s)
+  assert.equal(claimsOf(s), 4)
+})
+
+test("idle release: the deletion of a released session drops its count", async t => {
+  const s = await spentAllowance(t)
+  assert.equal(s.delivery.allowed("ses_a"), false)
+  await s.see("session.deleted")
+  assert.equal(s.delivery.allowed("ses_a"), true)
+})
+
+test("idle release: the next run joins the same session again, once the old worker has closed", async t => {
+  const closing = defer(t)
+  const s = await idleSession(t, { stop: end => closing.promise.then(end) })
+  await s.tickAt(600_000)
+  await s.see("session.execution.started")
+  assert.equal(s.workers.length, 1, "no worker starts beside the one that is closing")
+  closing.resolve()
+  await flush()
+  assert.equal(s.workers.length, 2)
+  assert.match(s.entry(), /boot-2\.json/)
+  assert.deepEqual(s.workers[1].ops(), ["heartbeat"])
+  assert.deepEqual(s.identities.map(identity => identity.nativeSessionId), ["ses_a", "ses_a"])
+  assert.notEqual(s.identities[0].bootId, s.identities[1].bootId)
+  await s.tickAt(24 * HOUR)
+  assert.equal(s.workers[1].stops, 0, "the run that joined again blocks the next release")
+})
+
+test("idle release: a session whose chat is latched off is not released, and no run joins again", async t => {
+  let refused = false
+  const heartbeat = () => { if (refused) throw Object.assign(new Error("UNAUTHORIZED"), { code: "UNAUTHORIZED" }); return {} }
+  const s = await idleSession(t, { answers: { heartbeat } })
+  refused = true
+  await s.tickAt(30_000)
+  assert.equal(s.workers[0].stops, 1)
+  await s.tickAt(HOUR)
+  await s.see("session.execution.started")
+  assert.equal(s.workers.length, 1)
 })

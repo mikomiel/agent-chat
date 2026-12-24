@@ -1727,7 +1727,7 @@ The OpenCode plugin MUST read an optional boolean config key `delivery` that def
 
 #### Scenario: Delivery is off
 - **WHEN** the config file has no `delivery` key, or `delivery` is `false`
-- **THEN** the plugin registers no hook and subscribes to the seven session events only
+- **THEN** the plugin registers no hook and subscribes to the ten session events only
 - **AND** it sends no `pending`, `claim` or `settle` request and makes no `synthetic` or `prompt` call
 
 #### Scenario: A value that is not a boolean
@@ -1736,7 +1736,7 @@ The OpenCode plugin MUST read an optional boolean config key `delivery` that def
 
 #### Scenario: Delivery is on
 - **WHEN** `delivery` is `true` and the host has a `ctx.session.hook` function
-- **THEN** the plugin registers one `experimental.idle` hook and subscribes to `session.inbox.delivered` in addition to the seven session events
+- **THEN** the plugin registers one `experimental.idle` hook and subscribes to `session.inbox.delivered` in addition to the ten session events
 - **AND** it disposes the hook when its instance ends, including a registration that the host answers after the instance ended
 
 #### Scenario: A host with no hook
@@ -1744,7 +1744,7 @@ The OpenCode plugin MUST read an optional boolean config key `delivery` that def
 - **THEN** the plugin registers nothing, delivers nothing, and joins and keeps the binding as with `delivery` off
 
 ### Requirement: Only the idle hook claims, and no event does
-With `delivery` set to `true`, the OpenCode plugin MUST claim a message and MUST send input to a session only inside the host's `experimental.idle` hook. It MUST NOT build any state of a session from events, and no event MAY cause a claim or an input.
+With `delivery` set to `true`, the OpenCode plugin MUST claim a message and MUST send input to a session only inside the host's `experimental.idle` hook. The only session state that it builds from events is whether a run goes on, and only the idle release MAY read it. No event MAY cause a claim or an input.
 
 #### Scenario: Events alone never deliver
 - **WHEN** any sequence of events arrives and the hook is never called, including bad envelopes, replays, compaction events, execution starts and `session.inbox.delivered` events
@@ -1895,7 +1895,7 @@ The plugin MUST keep at most one open attempt for a session, and MUST settle eac
 - **THEN** the plugin sends no request and makes no host call
 
 ### Requirement: The hook delivers at most three inputs for each execution
-The plugin MUST admit at most 3 inputs for one execution of a session, and MUST count an input when it opens the attempt, whatever becomes of the input. `session.execution.started` for the session MUST clear the count. A start that the plugin never saw MUST leave the count where it was, so a missed start only reduces delivery.
+The plugin MUST admit at most 3 inputs for one execution of a session, and MUST count an input when it opens the attempt, whatever becomes of the input. `session.execution.started` for the session and a deletion of the session MUST clear the count. The end of a run, an idle release and the rejoin after it MUST keep the count. A start that the plugin never saw MUST leave the count where it was, so a missed start only reduces delivery. A start whose `durable.seq` is not higher than one the joined record already read MUST NOT clear the count.
 
 #### Scenario: The fourth delivery
 - **WHEN** the hook has admitted 3 inputs for a session and no execution has started since
@@ -1904,6 +1904,10 @@ The plugin MUST admit at most 3 inputs for one execution of a session, and MUST 
 #### Scenario: A new execution
 - **WHEN** `session.execution.started` arrives for the session
 - **THEN** the next hook call for that session may admit an input again
+
+#### Scenario: Release and rejoin inside one execution
+- **WHEN** the hook has admitted 3 inputs, the session is released as idle and joins again, and no execution start of the session has arrived
+- **THEN** the next hook call admits no input
 
 #### Scenario: Another session starts
 - **WHEN** `session.execution.started` arrives for another session
@@ -1921,7 +1925,7 @@ The README of the OpenCode package MUST state each limit named in the scenario b
 - **AND** that the hook is experimental and the plugin is pinned to OpenCode `2.3.2`
 - **AND** that an admitted input cannot be withdrawn
 - **AND** that a session whose hook runs in an instance that does not own the joins gets no delivery
-- **AND** that a repeated `session.execution.started` clears the count early
+- **AND** that a late `session.execution.started` can clear the count early after a lost event, an idle release or a change of owner
 
 #### Scenario: A live run
 - **WHEN** the compatibility matrix is to record idle delivery as run
@@ -1966,8 +1970,8 @@ The notice that a join waits for a free place MUST hold no peer or server text, 
 - **THEN** `claude-code` and `codex` give it in the `systemMessage` of the next session start, prompt or tool hook, `pi` in a notification and `deepseek` in a log line
 - **AND** `opencode` shows none
 
-### Requirement: `claude-code`, `pi` and `deepseek` release the instance of an idle session
-When a joined session has no native activity for `idleReleaseSeconds`, `claude-code`, `pi` and `deepseek` MUST end its instance through their clean stop. The setting is a whole number of seconds, the default is 43,200 (12 hours), and `0` disables the release. A session start, a prompt, a tool event, the end of a turn and a message that woke the session are native activity. Heartbeats, polls, the idle-wake waiter, messages that wait and events of a subagent MUST NOT count.
+### Requirement: `claude-code`, `pi`, `deepseek` and `opencode` release the instance of an idle session
+When a joined session has no native activity for `idleReleaseSeconds`, `claude-code`, `pi`, `deepseek` and `opencode` MUST end its instance through their clean stop. The setting is a whole number of seconds, the default is 43,200 (12 hours), and `0` disables the release. A session start, a prompt, a tool event, the end of a turn and a message that woke the session are native activity. Heartbeats, polls, the idle-wake waiter, messages that wait and events of a subagent MUST NOT count. `opencode` sees no tool events: for it, only the session events that it subscribes to are native activity.
 
 #### Scenario: Limit reached
 - **WHEN** an idle session has had no native activity for the set time, while heartbeats and the polls of a waiter went on
@@ -1977,15 +1981,15 @@ When a joined session has no native activity for `idleReleaseSeconds`, `claude-c
 - **WHEN** `idleReleaseSeconds` is `0`
 - **THEN** the session keeps its instance however long it is idle
 
-### Requirement: Only `claude-code`, `pi` and `deepseek` release an idle session for now
-`codex` and `opencode` do not release an idle session yet. Until a package does, it MUST refuse a config record that holds `idleReleaseSeconds`.
+### Requirement: Only `claude-code`, `pi`, `deepseek` and `opencode` release an idle session for now
+`codex` does not release an idle session yet. Until it does, it MUST refuse a config record that holds `idleReleaseSeconds`.
 
 #### Scenario: Setting in the record of another package
-- **WHEN** the config record of `codex` or `opencode` holds `idleReleaseSeconds`
+- **WHEN** the config record of `codex` holds `idleReleaseSeconds`
 - **THEN** the package refuses the record and chat stays off
 
 ### Requirement: An open claim blocks the idle release
-`claude-code`, `pi` and `deepseek` MUST NOT release a session while a worker request is in flight or a claim is not settled, and MUST NOT wait between that check and the stop. In `claude-code`, a turn with no main-session event for the whole time MUST count as inactive, because an operator interrupt gives no event. `pi` MUST NOT release a session while Pi reports it as not idle, and `deepseek` MUST NOT release one while DSH does not report its agent as `idle`.
+`claude-code`, `pi`, `deepseek` and `opencode` MUST NOT release a session while a worker request is in flight or a claim is not settled, and MUST NOT wait between that check and the stop. In `claude-code`, a turn with no main-session event for the whole time MUST count as inactive, because an operator interrupt gives no event. `pi` MUST NOT release a session while Pi reports it as not idle, and `deepseek` MUST NOT release one while DSH does not report its agent as `idle`.
 
 #### Scenario: Claim open at the limit
 - **WHEN** the set time ends while a claimed batch is not settled
@@ -1999,8 +2003,26 @@ When a joined session has no native activity for `idleReleaseSeconds`, `claude-c
 - **WHEN** the operator interrupts a `claude-code` turn, and no main-session event follows for the set time
 - **THEN** the session is released
 
+#### Scenario: Long `opencode` run
+- **WHEN** the set time ends between the start event and the end event of an `opencode` run
+- **THEN** the session is not released, and the set time starts again at the end event
+
+#### Scenario: Promoted input in `opencode`
+- **WHEN** `delivery` is `true` and `session.inbox.delivered` arrives for a session
+- **THEN** the set time of a joined session starts again
+- **AND** the event opens no session
+
+#### Scenario: Late `opencode` run event
+- **WHEN** a joined record has read an execution event, and a start or an end whose `durable.seq` is not higher arrives for the session
+- **THEN** whether a run goes on and the count of hook deliveries do not change
+- **AND** a record that was made after a release or by a new owner has read no execution event, so a late event applies there as read
+
+#### Scenario: `opencode` run that the plugin does not see
+- **WHEN** the event stream is lost while an `opencode` run goes on, or the plugin did not see the run start, and no subscribed event of the session follows for the set time
+- **THEN** the session is released
+
 ### Requirement: The next prompt of a released session joins again
-The next prompt or session start of a released `claude-code`, `pi` or `deepseek` session MUST join with a new boot identifier for the same native session, and MUST spend no rejoin budget. A tool event alone MUST NOT join. In `pi` and `deepseek`, the start of every run MUST join too, and that run MUST wait for the join for at most 5 seconds.
+The next prompt or session start of a released `claude-code`, `pi` or `deepseek` session MUST join with a new boot identifier for the same native session, and MUST spend no rejoin budget. A tool event alone MUST NOT join. In `pi` and `deepseek`, the start of every run MUST join too, and that run MUST wait for the join for at most 5 seconds. In `opencode`, the next subscribed event of the session MUST join in this way, after the old worker has ended, and no run waits for the join.
 
 #### Scenario: Prompt after a release
 - **WHEN** the user sends a prompt in a released session
@@ -2020,7 +2042,7 @@ The next prompt or session start of a released `claude-code`, `pi` or `deepseek`
 - **THEN** the session waits for a free place as at any other join
 
 ### Requirement: An idle release is not a stop of chat
-An idle release MUST NOT latch chat off, give a failure message or start a rejoin timer. `claude-code`, `pi` and `deepseek` MUST NOT release a session whose chat is latched off. After a release, the `pi` footer MUST read `Agent Chat: no live instance`.
+An idle release MUST NOT latch chat off, give a failure message or start a rejoin timer. `claude-code`, `pi`, `deepseek` and `opencode` MUST NOT release a session whose chat is latched off. After a release, the `pi` footer MUST read `Agent Chat: no live instance`.
 
 #### Scenario: Waiter at the release
 - **WHEN** a session with an idle-wake waiter is released

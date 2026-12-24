@@ -8,5 +8,5 @@ runConfigSuite("opencode", {
   loadConfig,
   env: "AGENT_CHAT_OPENCODE_CONFIG",
   url: new URL("../lib/config.js", import.meta.url),
-  optional: ["toolRoute", "delivery"],
+  optional: ["idleReleaseSeconds", "toolRoute", "delivery"],
 })

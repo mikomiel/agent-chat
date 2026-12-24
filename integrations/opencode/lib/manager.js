@@ -7,8 +7,15 @@
 // is refused too: when in doubt a session stays out. A parent pointer is not trusted as a root test either way.
 //
 // THE FIRST EVENT OF A SESSION ONLY SAYS THAT IT EXISTS. The first event the manager handles for a session it has not
-// seen, of any subscribed kind but `session.inbox.delivered`, starts the lookup and the join. It says nothing about what the session is doing, and
-// nothing here keeps such a state.
+// seen, of any subscribed kind but `session.inbox.delivered`, starts the lookup and the join.
+//
+// ONE STATE IS KEPT: DOES A RUN GO ON? Only the idle release reads it (`release`): a session with no event and no run for
+// `idleReleaseSeconds` ends its instance, and its next event starts a new record, which waits for the old worker's end. The host
+// publishes one `session.execution.started` when a session gets busy and one succeeded, failed or interrupted event when it
+// settles, however many prompts it took between them. A lost stream can lose that end, so after it a run counts as inactive.
+// Two streams can give these events, one of them late. Each carries `durable.seq`, the host's order of one session's events
+// (read in the schema source of tag v2.3.2, never run), and one not newer than already read changes nothing about the run or the cap.
+// A record made after a release or by a new owner has read none, so there a very late event still applies.
 //
 // A GAP OWES A READ-BACK. The binding context owes it from the reset, and the manager asks for it at the next event the
 // session handles. A gap and a compaction signal are applied to a context that exists when they are received, so the
@@ -59,11 +66,11 @@
 // for ever: the cooldown below applies, and the next event after it asks afresh.
 //
 // THE IDLE HOOK DELIVERS, AND NOTHING ELSE DOES. `idle(sessionID)` is what OpenCode's `experimental.idle` hook calls when
-// a session has finished model work and has no input left. It claims and admits only there, so no state of the session is
+// a session has finished model work and has no input left. It claims and admits only there, and it reads no state that was
 // kept from events: the hook asks the host about the session at that moment, and the worker's own reply decides the rest. An
 // event is read only against the attempt the hook made (`session.inbox.delivered`, lib/delivery.js) or as a reset of the cap
-// (`session.execution.started`). It never creates a record and never runs on a session's chain: it takes the lifecycle's turn
-// at the worker, or claims nothing. Everything it awaits is under one budget, `IDLE_BUDGET_MS`: the host does not time a hook
+// (`session.execution.started`). It never creates a record and never runs on a session's chain:
+// it takes the lifecycle's turn at the worker, or claims nothing. Everything it awaits is under one budget, `IDLE_BUDGET_MS`: the host does not time a hook
 // out, so a hook that did not return would stall the session's end of turn. The budget is a deadline on the monotonic clock,
 // the hook's start plus the budget. A timer armed for what is left of it releases the hook, and the hook reads the clock
 // itself as the last step before the claim and as the last step before the host call: a timer can run late. At the budget
@@ -76,21 +83,24 @@
 // that faulted stays out while its refusal is in the bounded lookup cache, so a worker that is still ending is not
 // raced by a second join until that entry is evicted.
 import { CHAT_SOURCE, monotonicNow } from "./channel.js"
+import { IDLE_RELEASE_SECONDS } from "./config-core.js"
 import { CALL_TIMEOUT_MS, createContext, isMissing } from "./context.js"
 import { createDelivery, inboxIDOf } from "./delivery.js"
 import { describeFailure } from "./worker.js"
 
 // The events the manager reads. Session events of other kinds, such as every tool call, are never subscribed to.
 // Each kind shows that a session exists: the first event seen for a session starts its join, and any later one is a
-// sign that the stream is up. No event is read as a state of the session. A compaction signal also owes the binding
-// read-back.
+// sign that the stream is up and of activity. The execution events also say whether a run goes on. A compaction signal also
+// owes the binding read-back.
+const RUN_START = "session.execution.started"
+const RUN_ENDS = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
 export const EVENT_TYPES = Object.freeze([
-  "session.created", "session.execution.started", "session.forked", "session.deleted",
+  "session.created", RUN_START, ...RUN_ENDS, "session.forked", "session.deleted",
   "session.compaction.started", "session.compaction.ended", "session.compaction.failed",
 ])
 
 // The event of an input promoted into a session's history. Subscribed only when the config turns delivery on, and read only
-// against an attempt the idle hook made. Not one of EVENT_TYPES: none of those is read as a state of the session.
+// against an attempt the idle hook made. Not one of EVENT_TYPES: it never starts a join.
 export const DELIVERY_EVENT = "session.inbox.delivered"
 
 // Every await of one idle hook runs under this budget, from the first host call to the admission.
@@ -140,14 +150,17 @@ export function createManager(ctx, config, parts, {
   reportLateWrite = null,
   inherited = new Set(), // refused forks and children whose inherited binding entry is still to be removed; shared like `forked`
   idleBudgetMs = IDLE_BUDGET_MS,
-  // The clock of the hook's own deadline, the hook's start plus the budget. Monotonic, so a wall-clock step cannot move it.
+  // The clock of the idle time and of the hook's own deadline, the hook's start plus the budget. Monotonic, so a wall-clock
+  // step cannot move them.
   monotonic = monotonicNow,
   // The open attempt of each session and the cap. Its clock is the lifecycle's, not `now` above: a deadline is on that one.
   delivery = createDelivery(),
 } = {}) {
-  const records = new Map() // session id -> { id, context, lifecycle, chain, dead, closing }
+  const records = new Map() // session id -> { id, context, lifecycle, chain, dead, closing, seen, running, runSeq }
   const refused = new Map() // session id -> time until which it is not looked up again (Infinity: never)
   const closings = new Set() // ends still in flight, so stop() also waits for a session that ended before it was called
+  const released = new Map() // session id -> the end of its released instance, while it is in flight
+  const idleLimit = (config?.idleReleaseSeconds ?? IDLE_RELEASE_SECONDS) * 1_000
   let active = true
 
   function refuse(id, until) {
@@ -167,11 +180,12 @@ export function createManager(ctx, config, parts, {
 
   // Ends one session's chat. The lifecycle stops first: it queues the removal of the binding entry and proves the
   // worker's end. The binding context is disposed afterwards, so a check still in flight proves and repairs nothing.
-  function dispose(record) {
+  // An idle release keeps the hook's count, because the same execution can go on and join again. No attempt is open then.
+  function dispose(record, idle = false) {
     if (record.closing) return record.closing
     record.dead = true
     records.delete(record.id)
-    delivery.forget(record.id)
+    if (!idle) delivery.forget(record.id)
     let ended
     try { ended = record.lifecycle ? Promise.resolve(record.lifecycle.stop()) : Promise.resolve({ code: 0 }) }
     catch { ended = Promise.resolve(null) }
@@ -180,6 +194,15 @@ export function createManager(ctx, config, parts, {
     closings.add(record.closing)
     void record.closing.then(() => closings.delete(record.closing))
     return record.closing
+  }
+
+  // Issue #371: a session with no native activity for the whole time gives its live place back. The lifecycle asks at its tick,
+  // with no claim open. The clean stop, and no stop of chat: nothing is refused or announced, so the next event joins again.
+  function release(record) {
+    if (idleLimit === 0 || record.running || monotonic() - record.seen < idleLimit) return false
+    released.set(record.id, dispose(record, true))
+    void record.closing.then(() => released.delete(record.id))
+    return true
   }
 
   // Removes the binding entry that a refused session inherited: once, whatever the outcome. A session that the host no longer
@@ -222,6 +245,7 @@ export function createManager(ctx, config, parts, {
   }
 
   async function start(record) {
+    await released.get(record.id)
     if (!active || record.dead) return
     let info
     try { info = await lookup(record.id) }
@@ -260,6 +284,7 @@ export function createManager(ctx, config, parts, {
     record.lifecycle = parts.createLifecycle(bus, record.context, config, {
       startProcess: parts.startProcess,
       notice: text => notice(String(text)),
+      release: () => release(record),
     })
     record.fire("session_start", { nativeSessionId: record.id })
   }
@@ -300,6 +325,7 @@ export function createManager(ctx, config, parts, {
     inherited.delete(id)
     const known = records.get(id)
     if (known) void dispose(known)
+    else delivery.forget(id) // a released session has no record, but can still have a count
   }
 
   // This session is a fork or a child: never a root. Recorded before any refusal check, lookup or join, so it is not
@@ -318,13 +344,21 @@ export function createManager(ctx, config, parts, {
     if (!active) return
     const id = sessionOf(event)
     if (id === null) return
-    // An input promoted into a session settles the attempt the hook made for it, and nothing else. It opens no record.
+    // An input promoted into a session settles the attempt the hook made for it and restarts the idle time of a joined
+    // session. It opens no record.
     if (event.type === DELIVERY_EVENT) {
       delivery.delivered(id, event.data?.inboxID)
+      const known = records.get(id)
+      if (known) known.seen = monotonic()
       return
     }
-    // A new execution has its own allowance of hook deliveries.
-    if (event.type === "session.execution.started") delivery.restart(id)
+    // `durable.seq` is the host's order of one session's events. A start or an end that is not newer than the last one read
+    // comes from a lagging stream or a replay and changes nothing below. One with no sequence applies as read.
+    const starts = event.type === RUN_START
+    const seq = event.durable?.seq
+    const turns = (starts || RUN_ENDS.includes(event.type)) && !(seq <= (records.get(id)?.runSeq ?? -1))
+    // Each execution has its own allowance of hook deliveries. Only a start gives it: a late end can be of an older execution.
+    if (turns && starts) delivery.restart(id)
     if (event.type === "session.deleted") {
       markDeleted(id)
       return
@@ -336,11 +370,16 @@ export function createManager(ctx, config, parts, {
     if (isRefused(id)) return
     let record = records.get(id)
     if (!record) {
-      record = { id, context: null, lifecycle: null, fire: null, chain: Promise.resolve(), dead: false, closing: null }
+      record = { id, context: null, lifecycle: null, fire: null, chain: Promise.resolve(), dead: false, closing: null, seen: 0, running: false, runSeq: -1 }
       records.set(id, record)
       record.chain = record.chain.then(() => start(record)).catch(error => isolate(record, error))
     }
     const current = record
+    current.seen = monotonic()
+    if (turns) {
+      current.running = starts
+      current.runSeq = seq ?? current.runSeq
+    }
     const applied = applyNow(current, context => context.observe(event))
     current.chain = current.chain.then(() => handle(current, event, applied)).catch(error => isolate(current, error))
   }
@@ -350,6 +389,7 @@ export function createManager(ctx, config, parts, {
   function reset() {
     delivery.reset() // a delivered event may have been lost with the stream: an open attempt can no longer be proved
     for (const record of [...records.values()]) {
+      if (record.running) { record.running = false; record.seen = monotonic() } // its end may have been lost too
       if (applyNow(record, context => context.reset())) continue
       record.chain = record.chain.then(() => {
         if (record.dead || !record.context) return

@@ -19,9 +19,9 @@
 //
 // THE CAP. An input admitted by the hook joins the execution that is ending, which then runs again and ends again, and a
 // hook runs again at that end. Two peers could keep each other going. So at most MAX_HOOK_DELIVERIES inputs are admitted per
-// execution, and `restart` (`session.execution.started` for the session) clears the count. A restart the plugin
-// never saw leaves the count where it was, so a missed one only reduces delivery. A restart that is seen twice, from two
-// streams or as a replay, clears the count early.
+// execution, and `restart` (`session.execution.started` for the session) clears the count. The manager keeps the count
+// across an idle release. A restart the plugin never saw leaves the count where it was, so a missed one only reduces
+// delivery. The manager drops a start that is not newer than the last start or end it has read.
 import { monotonicNow } from "./channel.js"
 
 export const MAX_HOOK_DELIVERIES = 3
