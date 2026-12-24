@@ -210,6 +210,12 @@ export function createDelivery(ctx, agent, {
     try { return agent.status === "running" ? "busy" : null } catch { return "unknown" }
   }
 
+  // Whether a turn runs, whatever the chat state is: the idle release must not end the instance of a stopped agent that works. A
+  // status that cannot be read counts as running.
+  function running() {
+    try { return agent.status !== "idle" } catch { return true }
+  }
+
   function heartbeatState() {
     // A blocked or unknown observation is conservative, never permission to
     // clear stop or Plan Mode remotely.
@@ -412,6 +418,7 @@ export function createDelivery(ctx, agent, {
     chatState: () => state(),
     state,
     peek,
+    running,
     heartbeatState,
     deliver,
     sendChat,

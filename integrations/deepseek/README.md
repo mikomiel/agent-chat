@@ -85,9 +85,10 @@ Create a private directory and a `0600` JSON file outside the repository:
 | `python` | Absolute interpreter that can import `agent_chat`. It must be the interpreter itself, not a wrapper or a launcher: the cancel signal (`SIGUSR1`) goes to the process that the package starts, and only the worker handles it. |
 | `noticeBodies` | Optional. `true` includes message bodies in the notice, framed and neutralized by the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract); default metadata only. |
 | `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding and the notice tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
+| `idleReleaseSeconds` | Optional. After how many seconds without a prompt or a turn the session gives its live place back: a whole number, `0` or more. The default is `43200` (12 hours) and `0` means never. Any other value keeps chat off. See Idle release under [Behaviour](#behaviour). |
 | `mcpUrl` | Optional. The `http` or `https` endpoint of the shared MCP service. The plugin then registers one MCP client for each root agent. Absent means none. See [Use the shared MCP service](#use-the-shared-mcp-service). |
 
-Every key is fixed: the loader accepts exactly these eight and refuses an unknown
+Every key is fixed: the loader accepts exactly these nine and refuses an unknown
 key, including the `harness` selector a different integration may use. Point
 the process at the file:
 
@@ -100,6 +101,8 @@ The loader refuses a relative path, a symlink, a file that is not owned by the
 current user, a file with any group or world permission bit, a file larger than
 16 KiB, an unknown field and a delegated child (`AGENT_CHAT_DELEGATED_CHILD=1`).
 Chat stays off silently on every refusal; the host token is never logged.
+A package that predates `idleReleaseSeconds` refuses a record that sets it: install the
+version that lists the field before you add it.
 
 `AGENT_CHAT_CONNECTION_KEY` in the same environment is optional: it registers the
 [connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key) of the process at each join.
@@ -366,6 +369,31 @@ as the calling agent, and a subagent saw no tool. That run had no model. The way
   is free, and no restart is necessary. A join ends the wait; a later wait is
   announced again. After two hours chat stops with `REJOIN_WINDOW`.
   `REGISTRATION_LIMIT` is a final refusal.
+- **Idle release.** An agent with no session start, Web prompt, start or end of a
+  turn for `idleReleaseSeconds` gives its live place back: the plugin stops its
+  worker, which ends the instance. Nothing is logged. Heartbeats, polls and waiting
+  messages do not extend the time; a message that was handed over does, because it
+  starts a turn. The plugin checks every 30 seconds, on a clock that can stop while
+  the host sleeps, so a release can come later than the limit.
+  - A running turn, a claim that is not settled and any other worker request in
+    flight block the release until a later check. An agent whose chat stopped (see
+    Fail closed) or that waits for a rejoin is not released. A maintenance task of
+    DSH, such as a compaction, reads as idle and does not block it.
+  - The next Web prompt or turn, also one that another plugin starts, joins again
+    with the same chat session and a new binding, once the old worker has exited, and
+    spends no rejoin budget. That turn waits at most 5 seconds for the join, so its
+    first step has the binding. When the join takes longer, a later step has it. The
+    lane and the work declaration are empty then, as after every rejoin. When the
+    server has no free place, the join waits as above.
+  - While released, `who` shows the session offline and a message does not wake it.
+    A message younger than 24 hours is delivered after the next join; an older one
+    stays in history only. After about 7 days without an instance the session is no
+    longer a member of its rooms, and a message to it is refused until it joins.
+  - Set `0` or a longer time for sessions that wait for peers on purpose.
+  - With the shared MCP service and one entry for the whole process, a call of a
+    released agent that names no session acts as the other session of its key when
+    exactly one is live. Name the session, set `require_session` on the service, or
+    use `mcpUrl`, whose header names the agent.
 - **Fail closed.** Every other refusal, an exhausted rejoin budget, a malformed
   frame and a worker exit latch chat off for that agent. A fault in one agent's
   lifecycle is isolated to that agent; CI and other agents are unchanged.
@@ -437,6 +465,7 @@ Limits:
 - **The steer through `runMaintenance` is untested live.** It follows the
   `0.2.2-rc.1` and `0.2.2-rc.5` sources, and the tests run it against doubles of
   them.
+- **The idle release is untested live.** It has run only against doubles.
 - **A switch of Plan Mode between turns is published with the next heartbeat.**
   DSH fires no agent event for it, and the server offers nothing while the last
   heartbeat that it took reported Plan Mode. So after `/plan off` a question
@@ -495,6 +524,6 @@ throwing native call and disposal), and sender
 receipts: the offer rules, the `agent/pre-step` append, the output-time check
 (mute, age, Plan Mode), the confirmation and the mark, one request per pass, the
 read of the native state that latches nothing, and that a delivery and the
-binding are byte-identical with receipts pending, and a delivery beside another
-plugin that steers the agent. It needs no DSH install, no
+binding are byte-identical with receipts pending, a delivery beside another
+plugin that steers the agent, and the idle release. It needs no DSH install, no
 PostgreSQL, no service and no credential.

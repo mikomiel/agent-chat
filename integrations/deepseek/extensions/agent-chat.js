@@ -298,6 +298,9 @@ export function createAgentChat({ env = process.env, loadParts = defaultLoadPart
             // DSH spends no model call on a first step whose decision is empty (its "removed waking message" case). Neither the
             // binding nor a notice is ever the reason for a step, so both wait for a step that something else already owns.
             if (step === 1 && decision.messages.length === 0) return decision
+            // The turn that ends an idle release waits for the join, at most 5 seconds. A chat that ended meanwhile has no binding.
+            const returning = state.lifecycle?.returning?.()
+            if (returning) await returning
             const content = state.lifecycle?.context?.()
             const added = []
             // DSH drops the decision when Stop lands during pre-step, so only the logged message confirms the binding. A dropped
