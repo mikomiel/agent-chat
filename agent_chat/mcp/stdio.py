@@ -270,16 +270,19 @@ class StdioSession:
             upstream=self._upstream, hidden=(self._host_token, str(binding.boot_id)),
         )
 
-    def redact(self, result: dict[str, Any]) -> dict[str, Any]:
-        """`result` of the shared service without the key and without what the join gave the Agent Chat service."""
+    def hidden(self) -> tuple[str, ...]:
+        """What the join gave the Agent Chat service, as far as the binding of this moment says."""
         try:
             binding = self.binding()
-            hidden = (self._host_token, str(binding.boot_id), binding.token)
         except ChatError:
-            hidden = (self._host_token,)
+            return (self._host_token,)
+        return (self._host_token, str(binding.boot_id), binding.token)
+
+    def redact(self, result: dict[str, Any], earlier: tuple[str, ...] = ()) -> dict[str, Any]:
+        """`result` of the shared service without the key, `earlier` and what `hidden` gives now."""
         assert self.service is not None
         parts = urlsplit(self.service)
-        return Client(f"{parts.scheme}://{parts.netloc}", self.key, hidden=hidden).redact(result)
+        return Client(f"{parts.scheme}://{parts.netloc}", self.key, hidden=(*earlier, *self.hidden())).redact(result)
 
     def close(self) -> None:
         self._stopping.set()

@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import time
 from importlib import metadata
+from uuid import UUID
 
 # One record for each tool call; `__main__` gives it its handler on stderr.
 CALL_LOG = logging.getLogger("agent_chat.mcp")
@@ -48,6 +49,16 @@ RETRY_HINT = (
 
 def registered_tool_names(enable_writes: bool) -> frozenset[str]:
     return READ_TOOL_NAMES | (WRITE_TOOL_NAMES if enable_writes else frozenset())
+
+
+def canonical_uuid(value: object) -> str | None:
+    """`value` as the tools send a UUID, such as a key of the caller, or None when it is no UUID."""
+    if isinstance(value, str):
+        try:
+            return str(UUID(value))
+        except ValueError:
+            pass
+    return None
 
 
 def product_version() -> str:

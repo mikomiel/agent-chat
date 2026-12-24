@@ -52,7 +52,7 @@ from ..models import (
     WorkDeclaration,
 )
 from ..protocol import MAX_CURSOR, cursor
-from . import CONNECTION_HINTS, RETRY_HINT
+from . import CONNECTION_HINTS, RETRY_HINT, canonical_uuid
 from . import READ_TOOL_NAMES as READ_TOOL_NAMES
 from . import WRITE_TOOL_NAMES as WRITE_TOOL_NAMES
 from . import registered_tool_names as registered_tool_names
@@ -196,9 +196,9 @@ def _check(**arguments: Any) -> None:
 
 
 def _uuid(name: str, value: str) -> str:
-    if not _is_uuid(value):
+    if (canonical := canonical_uuid(value)) is None:
         raise _refusal(f"{name} must be a UUID")
-    return str(UUID(value))
+    return canonical
 
 
 def _outcome(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:

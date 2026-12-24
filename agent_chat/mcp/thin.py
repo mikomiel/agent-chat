@@ -16,17 +16,18 @@ import sys
 import time
 from collections.abc import Callable
 from threading import Lock, Thread
-from typing import Any
+from typing import Any, TypeGuard
 from urllib.parse import quote, urlsplit
 
-from ..client import _tls_context
-from ..contract import ChatError, check_uuid
+from ..client import _DeadlineWatchdog, _tls_context
+from ..contract import ChatError
 from ..protocol import NATIVE_SESSION_HEADER
 from . import (
     CALL_LOG,
     CONNECTION_HINTS,
     PULL_INSTRUCTIONS,
     RETRY_HINT,
+    canonical_uuid,
     log_call,
     product_version,
     registered_tool_names,
@@ -45,6 +46,8 @@ UNSURE_CHANGE = (
 # The protocol revisions of the initialize handshake, oldest first.
 PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 RESOURCE_METHODS = frozenset({"resources/list", "resources/templates/list", "resources/read"})
+# The form of an error code. The log is not redacted, so no other text of the service reaches it.
+ERROR_CODE = re.compile(r"[A-Z][A-Z_]{1,62}")
 # The tool list of this installation, for a client that starts while the service is down. A child builds it and exits,
 # so this process stays without FastMCP.
 LIST_TOOLS = """
@@ -62,6 +65,35 @@ class _NoAnswer(Exception):
         self.sent = sent
 
 
+def _objects(value: Any) -> TypeGuard[list[dict[str, Any]]]:
+    return isinstance(value, list) and all(isinstance(item, dict) for item in value)
+
+
+def _usable(method: str, result: dict[str, Any]) -> bool:
+    """Whether what this process reads of `result` has the expected types."""
+    if method == "tools/list":
+        tools = result.get("tools")
+        return _objects(tools) and all(
+            isinstance(tool.get("name"), str)
+            and isinstance(schema := tool.get("inputSchema"), dict)
+            and isinstance(schema.get("properties", {}), dict)
+            for tool in tools
+        )
+    if method != "tools/call":
+        return True
+    if not _objects(result.get("content")):
+        return False
+    if not result.get("isError"):
+        return True
+    envelope = result.get("structuredContent") or {}
+    if not isinstance(envelope, dict):
+        return False
+    if "error" not in envelope:
+        return True
+    error = envelope["error"]
+    return isinstance(error, dict) and isinstance(error.get("code"), str)
+
+
 def _forward(session: StdioSession, request_id: Any, method: str, params: dict[str, Any]) -> dict[str, Any]:
     """The `result` or `error` member of the service's answer to one request."""
     assert session.service is not None
@@ -75,9 +107,12 @@ def _forward(session: StdioSession, request_id: Any, method: str, params: dict[s
         connection = http.client.HTTPConnection(url.hostname, url.port or 80)
     connection.timeout = CONNECT_SECONDS
     sent = False
+    watchdog = None
     try:
         connection.connect()
         connection.sock.settimeout(ANSWER_SECONDS)
+        # The socket timeout bounds only silence. This also ends a stream of keepalives.
+        watchdog = _DeadlineWatchdog(time.monotonic() + ANSWER_SECONDS, connection.sock)
         sent = True
         connection.request(
             "POST",
@@ -104,11 +139,15 @@ def _forward(session: StdioSession, request_id: Any, method: str, params: dict[s
             if isinstance(message, dict) and message.get("id") == request_id:
                 for member in ("result", "error"):
                     if isinstance(message.get(member), dict):
+                        if member == "result" and not _usable(method, message[member]):
+                            raise ValueError("unusable result")
                         return {member: message[member]}
         raise ValueError("no answer in the stream")
-    except (OSError, http.client.HTTPException, ValueError):
+    except (OSError, http.client.HTTPException, ValueError, RecursionError):
         raise _NoAnswer(sent=sent) from None
     finally:
+        if watchdog is not None:
+            watchdog.cancel()
         connection.close()
 
 
@@ -122,10 +161,8 @@ def _failure(code: str, hint: str | None = None, **beside: str) -> dict[str, Any
 
 def _caller_key(arguments: dict[str, Any]) -> dict[str, str]:
     """The caller's idempotency key. Only the service knows the key that it derives for a reply without one."""
-    try:
-        return {"idempotency_key": str(check_uuid(arguments.get("key")))}
-    except ValueError:
-        return {}
+    key = canonical_uuid(arguments.get("key"))
+    return {} if key is None else {"idempotency_key": key}
 
 
 def _code(result: dict[str, Any]) -> str | None:
@@ -134,9 +171,11 @@ def _code(result: dict[str, Any]) -> str | None:
         return None
     envelope = result.get("structuredContent") or {}
     if "error" in envelope:
-        return envelope["error"]["code"]
-    refused = re.match(r"([A-Z_]+):", str((result.get("content") or [{}])[0].get("text")))
-    return refused[1] if refused else "INTERNAL_ERROR"
+        code = envelope["error"]["code"]
+    else:
+        refused = re.match(r"([A-Z_]+):", str((result.get("content") or [{}])[0].get("text")))
+        code = refused[1] if refused else ""
+    return code if ERROR_CODE.fullmatch(code) else "INTERNAL_ERROR"
 
 
 def _call(session: StdioSession, request_id: Any, params: dict[str, Any]) -> dict[str, Any]:
@@ -214,7 +253,9 @@ def serve(session: StdioSession, stop: Callable[[], None]) -> None:
 
     def answer(request: dict[str, Any]) -> None:
         try:
-            message = session.redact({"jsonrpc": "2.0", "id": request["id"], **_answer(session, request)})
+            # The binding can end or change during the call, so the values of its start are removed too.
+            hidden = session.hidden()
+            message = session.redact({"jsonrpc": "2.0", "id": request["id"], **_answer(session, request)}, hidden)
         except Exception:  # every request gets an answer, and no exception text or traceback leaves the process
             CALL_LOG.error("a request failed with an internal error")
             error = {"code": -32603, "message": "Internal error"}

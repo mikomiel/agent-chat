@@ -12,7 +12,7 @@ import socket
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -254,13 +254,25 @@ def test_a_session_that_starts_without_the_shared_service_gets_one_error_and_rec
 
 
 @contextmanager
-def broken_service(status, body):
-    """An `mcpUrl` that answers every request with `status` and `body`; `"id": 0` becomes the id of the request."""
+def broken_service(status, body, *, keepalive=False):
+    """An `mcpUrl` that answers every request with `status` and `body`; `"id": 0` becomes the id of the request. A
+    `body` that is a function gets the request headers. With `keepalive` it sends comments for 5 seconds and no
+    answer."""
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            answer = body.replace(b'"id": 0', b'"id": %d' % request["id"])
+            if keepalive:
+                self.send_response(status)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                with suppress(OSError):
+                    for _ in range(50):
+                        self.wfile.write(b": ping\n\n")
+                        time.sleep(0.1)
+                return
+            answer = body(self.headers) if callable(body) else body
+            answer = answer.replace(b'"id": 0', b'"id": %d' % request["id"])
             self.send_response(status)
             self.send_header("Content-Length", str(len(answer)))
             self.end_headers()
@@ -282,12 +294,32 @@ def first_answer(server):
     return until(lambda: (status := server.call("status"))["error"]["code"] != "NOT_JOINED" and status)
 
 
-@pytest.mark.parametrize("answer", [b"[]", b'{"id": 0}', b'{"id": 0, "result": "text"}'])
+def tool_result(**result):
+    return json.dumps({"jsonrpc": "2.0", "id": 0, "result": result}).encode()
+
+
+@pytest.mark.parametrize("answer", [
+    b"[]",
+    b'{"id": 0}',
+    b'{"id": 0, "result": "text"}',
+    pytest.param(b"[" * 100_000, id="too-deep"),
+    tool_result(),
+    tool_result(content="text"),
+    tool_result(content=["text"]),
+    tool_result(content=[], isError=True, structuredContent="error"),
+    tool_result(content=[], isError=True, structuredContent={"error": "text"}),
+    tool_result(content=[], isError=True, structuredContent={"error": {}}),
+    tool_result(content=[], isError=True, structuredContent={"error": {"code": 1}}),
+])
 def test_every_request_gets_an_answer_and_a_malformed_answer_is_no_answer(live_record, tmp_path, answer):
     with broken_service(200, answer) as url:
         with serve(write(tmp_path, {**live_record, "mcpUrl": url, "writes": True}), tmp_path) as server:
             assert first_answer(server)["error"]["code"] == "TRANSPORT_UNAVAILABLE"
             assert server.call("ack", message=str(uuid4()))["error"]["code"] == "REQUEST_UNCERTAIN"
+            key = str(uuid4())
+            assert server.call("send", body="synthetic", key=key) == {
+                "error": {"code": "REQUEST_UNCERTAIN", "hint": RETRY_HINT}, "idempotency_key": key,
+            }
             internal = {"code": -32603, "message": "Internal error"}
             assert server.request("tools/call", {"name": "status", "arguments": "{}"})["error"] == internal
             assert server.request("tools/call", ["status"])["error"] == internal
@@ -302,9 +334,71 @@ def test_an_uncertain_write_says_when_a_repeat_is_safe(live_record, tmp_path):
             uncertain = {"error": {"code": "REQUEST_UNCERTAIN", "hint": RETRY_HINT}}
             key = str(uuid4())
             assert server.call("send", body="synthetic", key=key) == {**uncertain, "idempotency_key": key}
+            # The service reads this spelling as the same key.
+            braced = server.call("send", body="synthetic", key=f"{{{key}}}")
+            assert braced == {**uncertain, "idempotency_key": key}
             assert server.call("reply", message=str(uuid4()), body="synthetic") == uncertain
             changed = server.call("ack", message=str(uuid4()))["error"]["hint"]
             assert "may or may not be stored" in changed and "same session" in changed and "message" not in changed
+
+
+def test_a_code_that_reflects_the_bearer_reaches_no_output(live_record, tmp_path):
+    def reflect(headers):
+        error = {"code": headers["Authorization"].removeprefix("Bearer ")}
+        return tool_result(content=[], isError=True, structuredContent={"error": error})
+
+    with broken_service(200, reflect) as url:
+        with serve(write(tmp_path, {**live_record, "mcpUrl": url}), tmp_path) as server:
+            assert first_answer(server)["error"]["code"] == "[REDACTED]"
+            log = server.log.read_text()
+            assert "ack_" not in server.output + log and "outcome=error code=INTERNAL_ERROR" in log
+
+
+def test_an_answer_after_a_change_of_the_binding_holds_no_secret_of_the_start(live_record, tmp_path):
+    secrets = []
+
+    def end_and_reflect(_headers):
+        (path,) = Path(live_record["directory"]).glob("*.json")
+        binding = read_instance(path)
+        secrets.extend((binding.token, str(binding.boot_id)))
+        path.unlink()  # as a worker that ends does, while the call is still open
+        return tool_result(content=[{"type": "text", "text": " ".join(secrets)}])
+
+    with broken_service(200, end_and_reflect) as url:
+        with serve(write(tmp_path, {**live_record, "mcpUrl": url}), tmp_path) as server:
+            assert server.joined()["content"] == [{"type": "text", "text": "[REDACTED] [REDACTED]"}]
+            assert not [secret for secret in secrets if secret in server.output + server.log.read_text()]
+
+
+def thin_session(url):
+    """A session that forwards to `url` without a join, for the requests that need no binding."""
+    session = stdio.StdioSession(None)
+    session.service, session.enabled = url, True
+    return session
+
+
+@pytest.mark.parametrize("tools", [
+    "text",
+    ["status"],
+    [{}],
+    [{"name": 1, "inputSchema": {}}],
+    [{"name": "status"}],
+    [{"name": "status", "inputSchema": "object"}],
+    [{"name": "status", "inputSchema": {"properties": []}}],
+])
+def test_a_malformed_tool_list_gives_the_list_of_this_installation(tools):
+    with broken_service(200, tool_result(tools=tools)) as url:
+        listed = thin._tools(thin_session(url), 1)["result"]["tools"]
+    assert {tool["name"] for tool in listed} == READ_TOOL_NAMES
+
+
+def test_a_stream_of_keepalives_ends_at_the_answer_deadline(monkeypatch):
+    monkeypatch.setattr(thin, "ANSWER_SECONDS", 0.5)
+    with broken_service(200, b"", keepalive=True) as url:
+        started = time.monotonic()
+        with pytest.raises(thin._NoAnswer):
+            thin._forward(thin_session(url), 1, "tools/list", {})
+        assert time.monotonic() - started < 3
 
 
 def test_a_disabled_session_with_a_shared_service_stays_thin_and_sends_nothing(record, tmp_path):

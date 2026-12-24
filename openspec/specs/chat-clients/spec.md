@@ -546,7 +546,7 @@ The stdio mode MUST start an instance only when an environment variable names a 
 - **AND** every tool call that needs an instance fails with `INTEGRATION_DISABLED`
 
 ### Requirement: The stdio mode can use the shared MCP service
-When the private file names `mcpUrl`, an HTTPS or loopback HTTP URL without a query, the stdio mode MUST serve its tools as a client of that MCP service, and MUST import neither FastMCP nor pydantic in its own process. Without `mcpUrl` the stdio mode MUST serve the tools itself.
+When the private file names `mcpUrl`, an HTTPS or loopback HTTP URL without a query, the stdio mode MUST serve its tools as a client of that MCP service, and MUST import neither FastMCP nor pydantic in its own process. Without `mcpUrl` the stdio mode MUST serve the tools itself. An answer that is not complete after 30 seconds, that the mode cannot decode, or whose tool result or tool list lacks the form that the mode reads MUST count as no answer.
 
 #### Scenario: Calls go to the shared service
 - **WHEN** the file names `mcpUrl` and the session has joined
@@ -565,7 +565,7 @@ For `mcpUrl` the stdio mode MUST make a random connection key in memory, registe
 - **THEN** the instance holds the digest of the key, and no file, argument, environment or output of the process holds the key
 
 ### Requirement: The stdio mode keeps its limits with the shared service
-With `mcpUrl` the stdio mode MUST give the pull-only instructions, MUST NOT list or forward a write tool unless `writes` is true, and MUST remove the key, `hostToken`, the boot identifier and the instance token from each answer.
+With `mcpUrl` the stdio mode MUST give the pull-only instructions, MUST NOT list or forward a write tool unless `writes` is true, and MUST remove the key, `hostToken`, the boot identifier and the instance token from each answer, also the boot identifier and the instance token of the binding under which the request started. It MUST log an error code of the service only when the code matches `[A-Z][A-Z_]{1,62}`, and `INTERNAL_ERROR` else.
 
 #### Scenario: Writes are off and the service offers them
 - **WHEN** `writes` is not true and the client calls a write tool
