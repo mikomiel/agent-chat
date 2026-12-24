@@ -3575,3 +3575,193 @@ test("a rejoin keeps the name, the end of chat clears it, and the session after 
   await flush()
   assert.deepEqual(next.call("mcp__agent_chat__send"), { session: "native-2" })
 })
+
+// Issue #371: a session with no native activity for `idleReleaseSeconds` gives its live place back. The check runs on the 30 s
+// heartbeat tick. `tick(ms)` moves the monotonic clock and runs that tick once, then one poll tick. Worker n joins as boot n.
+async function idleSession({ config: extra = { idleReleaseSeconds: 600 }, answer = () => ({}), workerOptions = () => ({}), answers = true } = {}) {
+  const fake = fakePi({ answers })
+  const clock = manualTimeouts()
+  const intervals = new Map()
+  const workers = []
+  const starts = []
+  let time = 0
+  const lifecycle = createAgentChat(fake.pi, { ...config, ...extra }, {
+    now: () => 1000, mono: () => time, since: () => time, random: () => 0,
+    setTimeoutImpl: clock.setTimeoutImpl, clearTimeoutImpl: clock.clearTimeoutImpl,
+    setIntervalImpl: (fn, ms) => { intervals.set(ms, fn); return ms }, clearIntervalImpl: ms => { intervals.delete(ms) },
+    startProcess: (_config, options) => {
+      starts.push(options)
+      const binding = { ...joined, instance_file: `/tmp/agent-chat-state/boot-${starts.length}.json` }
+      const worker = fakeWorker({ ready: Promise.resolve(binding), answer, ...workerOptions(workers.length) })
+      workers.push(worker)
+      return worker
+    },
+  })
+  fake.emit("session_start", {}, fake.ctx)
+  await flush()
+  return {
+    ...fake, lifecycle, clock, intervals, workers, starts,
+    async tick(ms = 30_000) {
+      time += ms
+      intervals.get(30_000)?.()
+      await flush()
+      intervals.get(2_000)?.()
+      await flush()
+    },
+    // The before_agent_start of a run, with the section that the turn before it left in the prompt options.
+    run(messageType = "user") {
+      const event = { messageType, systemPromptOptions: { sections: { agent_chat: "earlier" } } }
+      const returned = fake.emit("before_agent_start", event)
+      return { sections: event.systemPromptOptions.sections, done: Promise.all(returned) }
+    },
+  }
+}
+
+test("idle release: the instance ends at the limit, heartbeats and polls do not extend the time, and nothing is latched or announced", async t => {
+  resetLatchAfter(t)
+  const s = await idleSession()
+  s.emit("input", { source: "interactive" }, s.ctx)
+  const told = s.notices.length
+  for (let passed = 0; passed < 570_000; passed += 30_000) await s.tick()
+  assert.ok(["heartbeat", "pending"].every(op => s.workers[0].requests.filter(row => row.op === op).length > 10))
+  assert.equal(s.workers[0].stops, 0)
+  await s.tick()
+  assert.equal(s.workers[0].stops, 1)
+  assert.equal(s.lifecycle.binding(), null)
+  assert.equal(s.statuses.at(-1), "Agent Chat: no live instance")
+  assert.equal(s.notices.length, told, "no failure message")
+  assert.deepEqual([s.intervals.size, s.clock.log.length, s.starts.length], [0, 0, 1], "no tick and no rejoin timer")
+  assert.equal(globalThis[OFF_LATCH], undefined)
+})
+
+test("idle release: 12 hours by default, and never with 0", async () => {
+  for (const [config, stops] of [[{}, 1], [{ idleReleaseSeconds: 0 }, 0]]) {
+    const s = await idleSession({ config })
+    await s.tick(43_199_999)
+    assert.equal(s.workers[0].stops, 0)
+    await s.tick(1)
+    assert.equal(s.workers[0].stops, stops)
+  }
+})
+
+// A delivery that was handed over needs no case of its own: Pi starts a run for it, with a before_agent_start.
+test("idle release: an input, the start of a run and its end each restart the time", async () => {
+  for (const [name, event] of [["input", { source: "interactive" }], ["before_agent_start", { messageType: "custom" }], ["agent_settled", { aborted: false }]]) {
+    const s = await idleSession({ answers: false })
+    await s.tick(570_000)
+    s.emit(name, event, s.ctx)
+    await s.tick(599_999)
+    assert.equal(s.workers[0].stops, 0, name)
+    await s.tick(1)
+    assert.equal(s.workers[0].stops, 1, name)
+  }
+})
+
+test("idle release: a running turn blocks it, and so does a session whose native state cannot be read", async () => {
+  for (const isIdle of [() => false, () => { throw new Error("synthetic") }]) {
+    const s = await idleSession()
+    s.ctx.isIdle = isIdle
+    await s.tick(1_200_000)
+    assert.equal(s.workers[0].stops, 0)
+    s.ctx.isIdle = () => true
+    await s.tick()
+    assert.equal(s.workers[0].stops, 1)
+  }
+})
+
+// The server settles a claim of an ended instance as uncertain and never offers that batch again.
+test("idle release: an open claim blocks it until it is settled", async () => {
+  for (const held of ["claim", "settle"]) {
+    let settle
+    const answer = op => {
+      if (op === held) return new Promise(resolve => {
+        settle = () => resolve(op === "claim" ? { dispatch: true, attempt_id: attempt, reservation_ms: 30_000, messages: [message] } : {})
+      })
+      if (op === "pending") return { messages: settle ? [] : [message.id] }
+      if (op === "claim") return { dispatch: true, attempt_id: attempt, reservation_ms: 30_000, messages: [message] }
+      return op === "status" ? { muted: false } : {}
+    }
+    const s = await idleSession({ answer })
+    s.emit("input", { source: "interactive" }, s.ctx)
+    await s.tick()
+    assert.equal(s.workers[0].requests.at(-1).op, held)
+    await s.tick(1_200_000)
+    assert.equal(s.workers[0].stops, 0, held)
+    settle()
+    await flush()
+    assert.equal(s.workers[0].requests.filter(row => row.op === "settle").length, 1, held)
+    assert.equal(s.workers[0].stops, 0, held)
+    await s.tick()
+    assert.equal(s.workers[0].stops, 1, held)
+  }
+})
+
+test("idle release: the next run joins again with its binding in the same turn, whoever started it, and spends no rejoin budget", async t => {
+  resetLatchAfter(t)
+  let refusal = null
+  const s = await idleSession({ answers: false, answer: op => (refusal && op === "heartbeat" ? { refused: refusal } : {}) })
+  for (let round = 1; round <= 4; round += 1) { // one more than the three rejoins that an hour allows
+    await s.tick(600_000)
+    assert.equal(s.workers[round - 1].stops, 1)
+    if (round === 1) s.emit("input", { source: "interactive" }, s.ctx) // a user's prompt; the later runs come from another extension
+    const { sections, done } = s.run(round === 1 ? "user" : "custom")
+    await done
+    assert.match(sections.agent_chat, new RegExp(`boot-${round + 1}\\.json`))
+    assert.equal(s.starts.length, round + 1)
+  }
+  assert.deepEqual([...new Set(s.starts.map(start => start.nativeSessionId))], ["native-1"])
+  assert.equal(new Set(s.starts.map(start => start.bootId)).size, 5)
+  assert.deepEqual(s.clock.left(5_000), [], "the bound of each wait is cleared")
+  refusal = "STALE_INSTANCE"
+  await s.tick()
+  assert.equal(s.statuses.at(-1), "Agent Chat: reconnecting", "the budget is whole")
+})
+
+test("idle release: a run waits at most 5 s for its join, the old worker's close included, and the binding then comes with the next run", async () => {
+  const s = await idleSession({ answers: false, workerOptions: index => ({ holdClose: index === 0 }) })
+  await s.tick(600_000)
+  const first = s.run()
+  assert.equal(await stillPending(first.done), true)
+  assert.equal(s.starts.length, 1, "no worker starts beside the one that is closing")
+  s.clock.fire(5_000)
+  await first.done
+  assert.equal(first.sections.agent_chat, undefined)
+  s.workers[0].release()
+  await flush()
+  const second = s.run()
+  assert.match(second.sections.agent_chat, /boot-2\.json/, "with no wait")
+})
+
+test("idle release: a run waits for the join only, not for the first requests of the new instance", async () => {
+  let held = false
+  const s = await idleSession({ answers: false, answer: op => (held && op === "heartbeat" ? new Promise(() => {}) : {}) })
+  await s.tick(600_000)
+  held = true
+  const { sections, done } = s.run()
+  assert.equal(await stillPending(done), false)
+  assert.match(sections.agent_chat, /boot-2\.json/)
+})
+
+test("idle release: a join that the server refuses ends the wait of the run and takes the usual back-off", async t => {
+  resetLatchAfter(t)
+  const full = Object.assign(new Error("INSTANCE_LIMIT"), { code: "INSTANCE_LIMIT", operation: "join" })
+  const s = await idleSession({ answers: false, workerOptions: index => (index === 1 ? { ready: Promise.reject(full) } : {}) })
+  await s.tick(600_000)
+  await s.run().done
+  assert.equal(s.statuses.at(-1), "Agent Chat: reconnecting")
+  await s.run().done
+  assert.equal(s.starts.length, 2, "a further run does not join past the back-off")
+  s.clock.fire(2_500)
+  await flush()
+  assert.match(s.lifecycle.binding(), /boot-3\.json/)
+})
+
+test("idle release: a session whose chat is latched off stays latched, and no run joins again", async t => {
+  resetLatchAfter(t)
+  const s = await idleSession({ answers: false })
+  s.commands.find(row => row.name === "agent-chat-off").spec.handler()
+  await s.tick(1_200_000)
+  await s.run().done
+  assert.equal(globalThis[OFF_LATCH], true)
+  assert.equal(s.starts.length, 1)
+})
