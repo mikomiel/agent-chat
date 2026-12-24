@@ -593,11 +593,15 @@ export function createLifecycle(bus, delivery, config, {
 
   // Public: disposal. Idempotent, so a shutdown that a bus event already began
   // still resolves the worker's exit for the caller that must prove it ended.
-  // Every initiated shutdown is retained until stop(): a drain that already
-  // settled still carries the evidence a later disposal must evaluate. A worker
-  // that a signal killed has `{code: null, signal}` and is not a proved end.
+  // The set holds only shutdowns that still run, because a session can be released many times. `drainFailed` keeps the
+  // evidence of a settled one that a later disposal must evaluate. A worker that a signal killed has `{code: null, signal}`
+  // and is not a proved end.
   function trackDrain(promise) {
-    const tracked = Promise.resolve(promise).catch(() => { drainFailed = true; return null })
+    const tracked = Promise.resolve(promise).catch(() => ({ code: 1, signal: null })).then(result => {
+      if (!exitProved(result)) drainFailed = true
+      draining.delete(tracked)
+      return result
+    })
     draining.add(tracked)
     return tracked
   }
@@ -608,12 +612,8 @@ export function createLifecycle(bus, delivery, config, {
   }
 
   function finishExit() {
-    const pending = [...draining]
-    return Promise.allSettled([...pending, disconnect()]).then(results => {
-      const failed = drainFailed || results.some(result => result.status === "rejected" ||
-        (result.status === "fulfilled" && !exitProved(result.value)))
-      return { code: failed ? 1 : 0, signal: null }
-    })
+    void trackDrain(disconnect())
+    return Promise.all(draining).then(() => ({ code: drainFailed ? 1 : 0, signal: null }))
   }
 
   function stop() {

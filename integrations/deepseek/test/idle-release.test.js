@@ -34,7 +34,7 @@ async function session(t, { config = { idleReleaseSeconds: 600 }, answer = () =>
     const number = starts.push(identity)
     const { ready, holdClose = false } = worker(number)
     let release
-    const closed = new Promise(resolve => { release = () => resolve({ code: 0, signal: null }) })
+    const closed = new Promise(resolve => { release = (exit = { code: 0, signal: null }) => resolve(exit) })
     const record = {
       stops: 0, requests: [], closed, release,
       ready: ready ?? Promise.resolve({
@@ -249,4 +249,14 @@ test("idle release: a session whose chat is latched off stays latched, and no tu
   assert.deepEqual((await s.step()).texts, [])
   assert.equal(s.starts.length, 1)
   assert.equal(s.lifecycle().state(), "offline")
+})
+
+test("idle release: disposal still reports a worker of an earlier release that was killed", async t => {
+  const s = await session(t, { worker: number => ({ holdClose: number === 1 }) })
+  await s.tick(600_000)
+  s.workers[0].release({ code: null, signal: "SIGKILL" })
+  s.prompt()
+  await flush()
+  assert.equal(s.starts.length, 2)
+  assert.deepEqual(await s.lifecycle().stop(), { code: 1, signal: null })
 })
