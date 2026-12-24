@@ -65,6 +65,15 @@ groups:
           summary: Agent Chat has new uncertain deliveries
           description: Check first the adapter journal of the recipient session, then ask it whether the message arrived.
 
+      # A daily prune keeps this below 1 day, so 3 days leave room for a missed run.
+      - alert: AgentChatRetentionOverdue
+        expr: agent_chat_retention_overdue_seconds > 3 * 86400
+        labels:
+          severity: ticket
+        annotations:
+          summary: Agent Chat still stores a message body more than 3 days after its retention ended
+          description: Check first that the host schedules prune, then its last run, then whether its batch limit is too small.
+
       - alert: AgentChatPoolTimeouts
         expr: increase(agent_chat_pool_acquire_timeouts_total[15m]) > 0
         labels:

@@ -369,6 +369,24 @@ new settings, including changes to `enable_writes`. Use
 `systemctl --user restart agent-chat-mcp.service` for a rootless unit or
 `sudo systemctl restart agent-chat-mcp.service` for a rootful unit.
 
+## Schedule retention
+
+The units do not schedule retention. The API hides a message body after 30 days,
+but only `prune` removes it from the database, so the host must run it. Run this
+command once a day from the scheduler of the host, for example cron or a systemd
+timer:
+
+```sh
+podman exec agent-chat \
+  python -m agent_chat.admin prune --config /etc/agent-chat/config.json \
+  --limit 100 --max-batches 50
+```
+
+Run it as the user that runs the units, or as root for rootful units. It uses the
+configuration and the DSN of the running server. See
+[Retention](self-hosting.md#retention) for the limits and for the gauge that shows
+overdue bodies.
+
 ## Upgrades
 
 Before upgrading, take a PostgreSQL backup: the migration unit applies the new

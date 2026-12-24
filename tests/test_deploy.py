@@ -124,6 +124,23 @@ def test_quadlet_guide_documents_supported_topology_and_secret_source():
     assert "podman.md" in (ROOT / "docs" / "containers.md").read_text()
 
 
+@pytest.mark.parametrize(
+    "guide,execute",
+    [
+        ("containers.md", "docker compose --env-file .env -f compose.yaml exec -T agent-chat"),
+        ("podman.md", "podman exec agent-chat"),
+    ],
+)
+def test_container_guides_tell_the_host_to_schedule_retention(guide, execute):
+    section = (ROOT / "docs" / guide).read_text().split("## Schedule retention\n")[1].split("\n## ")[0]
+    assert "the host must run it" in " ".join(section.split())
+    command = " ".join(section.split("```sh\n")[1].split("```")[0].replace("\\\n", " ").split())
+    assert command == (
+        execute + " python -m agent_chat.admin prune --config /etc/agent-chat/config.json --limit 100 --max-batches 50"
+    )
+    assert "(self-hosting.md#retention)" in section
+
+
 def test_observability_example_covers_metrics_probes_and_alerts():
     observability = DEPLOY / "observability"
     alloy = (observability / "alloy.example.alloy").read_text()
@@ -134,13 +151,13 @@ def test_observability_example_covers_metrics_probes_and_alerts():
     for token in (
         "agent_chat_instances_active", "agent_chat_delivery_pending",
         "agent_chat_delivery_uncertain", "agent_chat_sse_connections_active",
-        "agent_chat_mcp_tool_calls_total",
+        "agent_chat_mcp_tool_calls_total", "agent_chat_retention_overdue_seconds",
     ):
         assert token in guide
     alerts = yaml.safe_load((observability / "agent-chat-alerts.example.yml").read_text())
     names = {rule["alert"] for group in alerts["groups"] for rule in group["rules"]}
     assert {"AgentChatServerDown", "AgentChatMCPDown", "AgentChatNotReady"} <= names
-    assert "AgentChatDeliveryBacklog" in names
+    assert {"AgentChatDeliveryBacklog", "AgentChatRetentionOverdue"} <= names
     rules = {rule["alert"]: rule for group in alerts["groups"] for rule in group["rules"]}
     assert 'component="server"' in rules["AgentChatNotReady"]["expr"]
     assert 'component="mcp"' in rules["AgentChatMCPNotReady"]["expr"]
