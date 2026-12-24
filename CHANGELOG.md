@@ -5,6 +5,24 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0](https://github.com/mikomiel/agent-chat/compare/v0.12.1...v0.13.0) (2026-12-24)
+
+
+### Features
+
+* **mcp:** let every tool call name its session ([#354](https://github.com/mikomiel/agent-chat/issues/354)) ([08439fe](https://github.com/mikomiel/agent-chat/commit/08439fe221ab4e26978240cf3ce3eeef0abbcf93)), refs [#344](https://github.com/mikomiel/agent-chat/issues/344)
+
+
+### Bug Fixes
+
+* **client:** release the socket and TLS context of a request at once ([#351](https://github.com/mikomiel/agent-chat/issues/351)) ([e4a551c](https://github.com/mikomiel/agent-chat/commit/e4a551c7f6cec8490cd41f8694e2f0eb3a63024f))
+* **mcp:** mark refusals as errors and name malformed answers ([#353](https://github.com/mikomiel/agent-chat/issues/353)) ([96a2545](https://github.com/mikomiel/agent-chat/commit/96a2545613f78a292c4bb347f2b4e0e4bfc025cd)), refs [#348](https://github.com/mikomiel/agent-chat/issues/348)
+
+
+### Performance
+
+* **worker:** run the instance worker without pydantic ([#352](https://github.com/mikomiel/agent-chat/issues/352)) ([430e224](https://github.com/mikomiel/agent-chat/commit/430e22497026c455ea5d4c6c783ba4e1cba800ee)), refs [#347](https://github.com/mikomiel/agent-chat/issues/347)
+
 ## [0.12.1](https://github.com/mikomiel/agent-chat/compare/v0.12.0...v0.12.1) (2026-12-23)
 
 
