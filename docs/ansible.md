@@ -141,6 +141,7 @@ lists all of them.
 | `agent_chat_mcp_public_origin` | none, required with MCP | HTTPS origin of the MCP hostname on your reverse proxy, in the same form as `agent_chat_public_origin`. The MCP service adds this host name to the loopback names it accepts. |
 | `agent_chat_mcp_port` | `8951` | MCP port, 1024-65535. Must differ from `agent_chat_port` when MCP is enabled. |
 | `agent_chat_mcp_enable_writes` | `false` | Adds the coordination write tools to MCP. |
+| `agent_chat_mcp_require_session` | `false` | Refuses an MCP call that has a connection key and names no session. It is a condition for [one key for several processes](self-hosting.md#one-key-for-several-processes). `true` needs release 0.13.0 or newer: the play refuses it for an older `agent_chat_version` before it changes the host. |
 | `agent_chat_migrate_reviewed` | none | The digest of the migration set you reviewed; see below. |
 
 The MCP service reaches the server on `http://127.0.0.1:<agent_chat_port>`.
@@ -335,7 +336,8 @@ when the controller died before its handlers ran and every file already
 matches.
 
 To roll back, set the previous tag and run again. The previous release must be
-one the playbook covers. When `agent_chat_mcp_enabled` has the value that the
+one the playbook covers. Below 0.13.0, set `agent_chat_mcp_require_session` back
+to `false` first. When `agent_chat_mcp_enabled` has the value that the
 older run used, its virtual environment is still on disk, and the run only
 repoints `current` at that directory. With the other value the play installs
 that variant first. The ownership rule above holds for an existing environment
