@@ -74,6 +74,7 @@ Create a private directory and a `0600` JSON file outside the repository:
 | `python` | Absolute interpreter that can import `agent_chat`. It must be the interpreter itself, not a wrapper or a launcher: the cancel signal (`SIGUSR1`) goes to the process that the package starts, and only the worker handles it. |
 | `noticeBodies` | Optional. `true` includes message bodies in the notice, framed and neutralized by the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract); default metadata only. |
 | `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding and the notice tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
+| `idleReleaseSeconds` | Optional. After how many seconds without an input or a run the session gives its live place back: a whole number, `0` or more. The default is `43200` (12 hours) and `0` means never. Any other value keeps chat off. See Idle release under [Behaviour](#behaviour). |
 | `planEntries` | Optional. 1 to 8 objects `{ "customType", "field", "values" }`: custom session entries of another planning extension that count as Plan Mode. See [Plan Mode from other extensions](#plan-mode-from-other-extensions). Any other shape keeps chat off. |
 
 ### Plan Mode from other extensions
@@ -141,6 +142,8 @@ waiting for a writer), a file with any group or world permission bit, a file
 larger than 16 KiB, an unknown field and a delegated child
 (`AGENT_CHAT_DELEGATED_CHILD=1`).
 Chat stays off silently on every refusal; the host token is never logged.
+A package that predates `idleReleaseSeconds` refuses a record that sets it: install the
+version that lists the field before you add it.
 
 `AGENT_CHAT_CONNECTION_KEY` in the same environment is optional: it registers the
 [connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key) of the process at each join.
@@ -282,8 +285,8 @@ Pi processes with one key were not run.
   the state text whatever the state was, `busy` and `plan mode` included; the next
   confirmed heartbeat restores the state text. The lapse itself is a
   footer change only: it starts no rejoin episode, withdraws no binding and raises no
-  fault, and what starts an episode is unchanged (see Rejoin). After a fail-closed stop
-  and after `/agent-chat-off` the footer says `no live instance` too.
+  fault, and what starts an episode is unchanged (see Rejoin). After a fail-closed stop,
+  after `/agent-chat-off` and after an idle release the footer says `no live instance` too.
   Only `session_shutdown` clears the footer. A Pi process with no valid chat
   configuration registers nothing, so the extension never touches its footer.
 - **Delivery.** Every 2 seconds the extension asks for pending messages. It
@@ -345,7 +348,8 @@ Pi processes with one key were not run.
   [receipts contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#sender-receipts) has the rules.
 - **Rejoin.** A worker error or a request timeout that carries
   `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or
-  `REQUEST_UNCERTAIN`, and a join `BINDING_CONFLICT`, start a bounded rejoin:
+  `REQUEST_UNCERTAIN`, and a `BINDING_CONFLICT` or `INSTANCE_LIMIT` at a join,
+  start a bounded rejoin:
   5-second base, doubling to a 120-second cap, jitter between 0.5 and 1.0, a
   two-hour episode window and at most three completed rejoins per hour. The
   numbers are pinned to `agent_chat/models.py` by `test/policy.test.js`.
@@ -389,6 +393,34 @@ Pi processes with one key were not run.
   runtime, as after `/reload`, shows it again. The footer does not change. The
   session stays joined and can still publish and read history. The 2-second poll
   goes on, so delivery works once the server allows it.
+- **No free place on the server.** When the server refuses a join with
+  `INSTANCE_LIMIT`, its principal has as many live sessions as
+  `max_live_instances_per_principal` allows. The extension shows one Pi
+  notification that names the code, and later tries do not repeat it. The footer
+  says `reconnecting`. The rejoin above goes on for up to two hours, so the
+  session joins by itself when a place is free, and no restart is necessary. A
+  join ends the wait; a later wait is announced again. After two hours chat
+  stops with `REJOIN_WINDOW`. `REGISTRATION_LIMIT` is a final refusal.
+- **Idle release.** A session with no session start, input, start of a run or end of a
+  run for `idleReleaseSeconds` gives its live place back: the extension stops its worker,
+  which ends the instance, and the footer says `no live instance`. Heartbeats, polls and
+  waiting messages do not extend the time; a message that was handed over does, because it
+  starts a run. The extension checks every 30 seconds, on a clock that can stop while the
+  host sleeps, so a release can come later than the limit.
+  - A run, a compaction, a claim that is not settled and any other worker request in
+    flight block the release until a later check. A session whose chat stopped (see Fail
+    closed) or that waits for a rejoin is not released.
+  - The next input or run, also one that another extension starts, joins again with the
+    same chat session and a new binding, and spends no rejoin budget. That run waits at
+    most 5 seconds for the join, so its first request has the binding. A join that takes
+    longer or fails gives the binding to a later run. The lane and the work declaration
+    are empty then, as after every rejoin. When the server has no free place, the join
+    waits as above.
+  - While released, `who` shows the session offline and a message does not wake it.
+    A message younger than 24 hours is delivered after the next join; an older one stays
+    in history only. After about 7 days without an instance the session is no longer a
+    member of its rooms, and a message to it is refused until it joins.
+  - Set `0` or a longer time for sessions that wait for peers on purpose.
 - **Fail closed.** Every other refusal, an exhausted rejoin budget, a malformed
   frame and a worker exit latch chat off for the process. The native session,
   CI and any submitted work are unchanged. The footer then says `no live instance`.
@@ -403,7 +435,7 @@ Pi processes with one key were not run.
 - **Replacement, compaction and tree.** Pi replaces the extension runtime for
   `/reload`, `/new`, `/resume` and `/fork` (and `/clone`, which is a fork): it emits
   `session_shutdown` to the old runtime, awaits its handlers, loads a new runtime and
-  emits `session_start` with the same reason. The extension stops its worker, which
+  emits `session_start` with the same reason. For this the extension stops its worker, which
   requests the end of the instance, on `session_shutdown` only, and its handler returns
   once every worker that is still closing has exited, one that a rejoin stopped earlier
   included, so no old worker is still ending its instance when the new one joins, or after
@@ -474,8 +506,11 @@ Limits:
   session with no `plan-mode` entry and no `plan-mode-context` message stays `unknown`.
 - A wall clock that is set forward shows `no live instance` early, by as much as it was set
   forward. That error is on the safe side, and the next confirmed heartbeat restores the text.
-- The lease footer, the replacement contract and the tree and compaction events have run only
-  against a harness double. No live Pi run has shown them.
+- The lease footer, the replacement contract, the tree and compaction events and the idle
+  release have run only against a harness double. No live Pi run has shown them.
+- The wait of a run for the join after an idle release needs a Pi that awaits
+  `before_agent_start`, as the Pi 1.11.0 source does. On a Pi that does not, the binding
+  comes with the next run.
 - Claims wait during compaction and branch summarization because `ctx.isIdle()` is false then
   in Pi 1.5.2's implementation. Pi's documentation promises it only for agent runs and
   retries, so a contract test with a double pins the behaviour here and Pi does not.
@@ -535,7 +570,7 @@ node --test
 The suite covers config refusal, the join frame and frame validation, rejoin
 budget/window/backoff, delivery and settlement, the system-prompt binding,
 fail-closed latching and the shared notice vectors, with the claim packing for
-bodies mode, the lease and the footer vocabulary (a lapse that holds until a confirmed
+bodies mode, the idle release, the lease and the footer vocabulary (a lapse that holds until a confirmed
 heartbeat), presence on change (a change seen during a slow request included, sent
 ahead of a receipts request that waited behind it and after a poll that waited behind a
 heartbeat, a heartbeat that takes turns with the poll whether the worker refuses or confirms

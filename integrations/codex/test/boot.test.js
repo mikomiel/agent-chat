@@ -3,9 +3,14 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { createBoot } from "../lib/boot.js"
 import { createReceiver } from "../lib/receiver.js"
-import { bootRig, runBootSuite, settle } from "../../shared/boot-suite.mjs"
+import { bootRig, lookByHook, runBootSuite, settle } from "../../shared/boot-suite.mjs"
 
-const receiver = { createBoot, createReceiver, harness: "codex" }
+function createLooking(config, session, { notice, ...impls }) {
+  const made = createReceiver(config, session, impls)
+  return { ...made, look: () => lookByHook(made, notice) }
+}
+
+const receiver = { createBoot, createReceiver: createLooking, harness: "codex" }
 runBootSuite("codex", receiver)
 
 test("the thread is checked after the old worker has closed, and a check that finds no loaded thread keeps the boot id", async t => {

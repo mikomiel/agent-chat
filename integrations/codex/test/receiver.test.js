@@ -5,6 +5,7 @@ import { PassThrough } from "node:stream"
 import { existsSync } from "node:fs"
 import { processStartTime } from "../lib/receiver.js"
 import { setupHash } from "../lib/ipc.js"
+import { INSTANCE_LIMIT_NOTICE } from "../lib/notice.js"
 import { startWorker } from "../lib/worker.js"
 import { MAX_BINDING_BYTES, MAX_OUTPUT_BYTES } from "../lib/channel.js"
 import {
@@ -440,6 +441,18 @@ test("a join conflict is the previous lease and rejoins; any other conflict fail
 
   const other = await rig({ handlers: { heartbeat: () => ({ refused: "BINDING_CONFLICT" }) } })
   assert.equal(other.receiver.state(), "offline", "a conflict after the join is not the previous lease")
+})
+
+test("a session start says that the join waits for a free place, and INSTANCE_LIMIT at a claim starts no rejoin", async () => {
+  const r = await rig({ joinErrors: [joinRefusal("INSTANCE_LIMIT")] })
+  assert.deepEqual((await r.op({ op: "start", wait_ms: 5000 })).sent, [{ context: null, message: INSTANCE_LIMIT_NOTICE }], "for the user, not the model")
+  assert.deepEqual((await r.op(turn())).sent, [{ context: null }])
+
+  const other = await rig({ handlers: { pending: () => ({ messages: ["m1"] }), claim: () => ({ refused: "INSTANCE_LIMIT" }) } })
+  await other.begin()
+  await other.op(turn())
+  assert.equal(other.receiver.state(), "offline")
+  assert.equal(other.worker.bootIds.length, 1)
 })
 
 test("a refused join latches chat off, and the session start says so once", async () => {

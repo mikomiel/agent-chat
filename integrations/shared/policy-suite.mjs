@@ -6,10 +6,11 @@ import { readFileSync } from "node:fs"
 
 const models = readFileSync(new URL("../../agent_chat/models.py", import.meta.url), "utf8")
 const constant = name => Number(models.match(new RegExp(`^${name} = ([0-9.]+)$`, "m"))?.[1])
+const codes = name => [...models.match(new RegExp(`^${name} = frozenset\\(\\{(.+)\\}\\)$`, "m"))[1].matchAll(/"([A-Z_]+)"/g)].map(match => match[1])
 
 export function runPolicySuite(label, module) {
   const {
-    REJOIN_BACKOFF_BASE_MS, REJOIN_BACKOFF_CAP_MS, REJOIN_BUDGET_WINDOW_MS, REJOIN_EPISODE_MS,
+    JOIN_REJOIN_CODES, REJOIN_BACKOFF_BASE_MS, REJOIN_BACKOFF_CAP_MS, REJOIN_BUDGET_WINDOW_MS, REJOIN_CODES, REJOIN_EPISODE_MS,
     REJOIN_JITTER_MIN, REJOIN_PER_HOUR, createRejoinPolicy,
   } = module
   if (typeof label !== "string" || !label || typeof createRejoinPolicy !== "function") {
@@ -24,7 +25,20 @@ export function runPolicySuite(label, module) {
     assert.equal(REJOIN_EPISODE_MS, constant("REJOIN_EPISODE_S") * 1000)
     assert.equal(REJOIN_PER_HOUR, constant("REJOIN_PER_HOUR"))
     assert.equal(REJOIN_BUDGET_WINDOW_MS, constant("REJOIN_BUDGET_WINDOW_S") * 1000)
+    assert.deepEqual([...REJOIN_CODES].sort(), codes("REJOIN_CODES").sort())
+    assert.deepEqual([...JOIN_REJOIN_CODES].sort(), codes("JOIN_REJOIN_CODES").sort())
   })
+
+  for (const code of ["BINDING_CONFLICT", "INSTANCE_LIMIT"]) {
+    it(`a join that keeps meeting ${code} is tried again until the last back-off before the end of the window`, () => {
+      let now = 0
+      const policy = createRejoinPolicy({ now: () => now, random: () => 1 })
+      const waits = []
+      assert.throws(() => { for (;;) { waits.push(policy.next(code)); now += waits.at(-1) } }, { code: "REJOIN_WINDOW" })
+      assert.deepEqual(waits.slice(0, 7), [5_000, 10_000, 20_000, 40_000, 80_000, 120_000, 120_000])
+      assert.ok(now >= REJOIN_EPISODE_MS - REJOIN_BACKOFF_CAP_MS, `the last try was after ${now} ms`)
+    })
+  }
 
   it("the wait starts at the base, doubles and stays inside the jitter band", () => {
     let now = 0
@@ -103,6 +117,6 @@ export function runPolicySuite(label, module) {
   it("a non-rejoin refusal fails closed", () => {
     const policy = createRejoinPolicy()
     assert.throws(() => policy.next("DELIVERY_BLOCKED"), { code: "CHAT_LIFECYCLE_FAILED" })
-    assert.ok(policy.next("BINDING_CONFLICT") > 0)
+    assert.throws(() => policy.next("REGISTRATION_LIMIT"), { code: "CHAT_LIFECYCLE_FAILED" })
   })
 }

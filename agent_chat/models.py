@@ -31,6 +31,9 @@ from .contract import Harness as Harness
 
 # The adapter core rejoins a lapsed instance only for these worker codes.
 REJOIN_CODES = frozenset({"STALE_INSTANCE", "SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "REQUEST_UNCERTAIN"})
+# Only a join may retry these: another instance holds the session, or the principal
+# has no free place. Both end by themselves.
+JOIN_REJOIN_CODES = frozenset({"BINDING_CONFLICT", "INSTANCE_LIMIT"})
 REJOIN_BACKOFF_BASE_S = 5.0
 REJOIN_BACKOFF_CAP_S = 120.0
 REJOIN_JITTER_MIN = 0.5

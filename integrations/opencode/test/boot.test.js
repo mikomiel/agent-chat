@@ -13,6 +13,7 @@ function createReceiver(config, { sessionId }, { native = {}, ...impls }) {
   return {
     start: () => handlers.get("session_start")({ nativeSessionId: sessionId }),
     state: () => state,
+    look: async () => lifecycle.context(),
     shutdown: async () => { await lifecycle.stop(); impls.exit(0) },
   }
 }

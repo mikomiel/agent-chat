@@ -1,4 +1,5 @@
 import os
+import secrets
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -8,9 +9,18 @@ import pytest
 
 from agent_chat import instance_client, instance_file
 from agent_chat.adapter import ADAPTER_REQUEST_SECONDS, Adapter, AdapterConfig
+from agent_chat.auth import authenticate
 from agent_chat.instance_client import JoinedInstance
 from agent_chat.instance_file import InstanceSecret, prepare_instance
-from agent_chat.models import ChatError, DeliveryClaim, DeliveryResult, Heartbeat
+from agent_chat.models import (
+    MAX_LIVE_INSTANCES_PER_PRINCIPAL,
+    ChatError,
+    DeliveryClaim,
+    DeliveryResult,
+    Heartbeat,
+    Registration,
+)
+from agent_chat.sessions import register
 
 
 class FixedRandom:
@@ -210,7 +220,8 @@ def _pending_join(tmp_path, code="REQUEST_UNCERTAIN", *, clock=None):
 
 
 @pytest.mark.parametrize("code", [
-    "BINDING_CONFLICT", "REQUEST_UNCERTAIN", "CLI_INTERRUPTED", "TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE",
+    "BINDING_CONFLICT", "INSTANCE_LIMIT", "REQUEST_UNCERTAIN", "CLI_INTERRUPTED", "TRANSPORT_UNAVAILABLE",
+    "SERVICE_UNAVAILABLE",
 ])
 def test_join_retries_the_pending_boot_after_backoff(tmp_path, code):
     adapter, operations, record = _pending_join(tmp_path, code)
@@ -367,6 +378,55 @@ def test_retry_adopts_the_live_instance_after_a_lost_join_reply(tmp_path, proces
     adapter.stop()
 
 
+def test_a_session_that_finds_no_free_place_joins_when_another_instance_ends(tmp_path, process_api, credentials, db):
+    actor = authenticate(db, credentials.agent, registration=True)
+    others = [
+        register(db, actor, Registration(
+            native_session_id=f"other-{n}", boot_id=uuid4(), instance_token_hash=secrets.token_hex(32),
+        ))["instance_id"]
+        for n in range(MAX_LIVE_INSTANCES_PER_PRINCIPAL)
+    ]
+    config = AdapterConfig(
+        directory=tmp_path, server_origin=process_api.origin, host_token=credentials.agent,
+        python="python3", harness="pi", enabled=True,
+    )
+    adapter = Adapter(config, FakeDelivery(), clock=lambda: 0.0, rng=FixedRandom())
+    adapter.start("native-a")
+    assert adapter.binding() is None and adapter.failed is None
+    assert adapter.outage == "INSTANCE_LIMIT"
+    adapter.tick(2.5)
+    assert adapter.binding() is None and adapter.failed is None
+
+    db.execute("UPDATE agent_chat.instances SET ended_at = clock_timestamp() WHERE id = %s", (others[0],))
+    adapter.tick(7.5)
+    assert adapter.available
+    assert list(tmp_path.glob("*.json")) == [Path(adapter.binding()["instance_file"])]
+    adapter.stop()
+
+
+@pytest.mark.parametrize("code", ["BINDING_CONFLICT", "INSTANCE_LIMIT"])
+def test_a_join_keeps_trying_until_the_last_back_off_before_the_end_of_the_window(tmp_path, code):
+    adapter, operations, _delivery = make_adapter(tmp_path)
+    operations.join_errors = [code] * 1000
+    adapter.start("native-a")
+    now = 0.0
+    while (due := adapter.tick(now)) is not None:
+        now = due
+    assert adapter.failed == "REJOIN_WINDOW"
+    assert 7200.0 - 120.0 <= now < 7200.0
+
+
+@pytest.mark.parametrize("operation", ["heartbeat", "claim"])
+def test_an_instance_limit_after_the_join_starts_no_rejoin(tmp_path, operation):
+    adapter, operations, _delivery = make_adapter(tmp_path)
+    adapter.start("native-a")
+    operations.pending_result = {"messages": [str(uuid4())]}
+    setattr(operations, f"{operation}_errors", ["INSTANCE_LIMIT"])
+    assert adapter.tick(30.0) is None
+    assert adapter.failed == "INSTANCE_LIMIT"
+    assert operations.joins == 1
+
+
 @pytest.mark.parametrize("code", ["STALE_INSTANCE", "TRANSPORT_UNAVAILABLE"])
 def test_failed_heartbeat_rejoins_with_a_new_boot_id(tmp_path, code):
     adapter, operations, delivery = make_adapter(tmp_path)
@@ -385,12 +445,13 @@ def test_failed_heartbeat_rejoins_with_a_new_boot_id(tmp_path, code):
     assert "supersedes every earlier Agent Chat binding" in delivery.contexts[-1]
 
 
-def test_an_authority_refusal_fails_closed_without_a_retry(tmp_path):
+@pytest.mark.parametrize("code", ["UNAUTHENTICATED", "REGISTRATION_LIMIT"])
+def test_a_final_join_refusal_fails_closed_without_a_retry(tmp_path, code):
     adapter, operations, _delivery = make_adapter(tmp_path)
-    operations.join_errors = ["UNAUTHENTICATED"]
+    operations.join_errors = [code]
 
     adapter.start("native-a")
-    assert adapter.failed == "UNAUTHENTICATED"
+    assert adapter.failed == code
     assert not adapter.available
     assert adapter.tick(10_000.0) is None
     assert operations.joins == 1

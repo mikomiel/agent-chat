@@ -15,9 +15,10 @@ import os from "node:os"
 import { createBoot } from "./boot.js"
 import { loadConfig, PI_CHAT_CONFIG_ENV } from "./config.js"
 import { CHAT_PREFIX, MAX_CONTEXT_BYTES, NOTICE_BOUND } from "./channel.js"
+import { IDLE_RELEASE_SECONDS } from "./config-core.js"
 import { createLease } from "./lease.js"
-import { bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
-import { createRejoinPolicy } from "./policy.js"
+import { bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
+import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
 import { CLOSE_MS, cancelsReceipts, claimBudget, connectionKey, describeFailure, startWorker } from "./worker.js"
@@ -30,14 +31,16 @@ const HANDOFF_MS = 5_000
 // uninterruptibly. A join that then still meets the old instance gets BINDING_CONFLICT, which a rejoin retries with a
 // back-off.
 const CLOSE_WAIT_MS = CLOSE_MS + 1_000
+// The longest that a run waits for the join after an idle release, so that its first request has the binding.
+const JOIN_WAIT_MS = 5_000
 const DISABLED = Symbol.for("agent-chat.pi.disabled")
 const RECEIPTS_TYPE = "agent-chat-receipts"
 // The custom message that Pi's shipped Plan Mode extension injects before each user prompt while the mode is on.
 const PLAN_CONTEXT_TYPE = "plan-mode-context"
 // How Pi names the tools of the MCP server `agent-chat`: `mcp__<server>__<tool>`, with each hyphen as an underscore.
 const MCP_TOOL_PREFIX = "mcp__agent_chat__"
-// What the footer says while no instance serves: the lease lapsed, chat failed closed or the operator turned it off. A
-// blank footer means that chat was never configured.
+// What the footer says while no instance serves: the lease lapsed, the idle session was released, chat failed closed or the
+// operator turned it off. A blank footer means that chat was never configured.
 const NO_LIVE_INSTANCE = "Agent Chat: no live instance"
 
 const requestFailure = (error, operation) => Object.assign(error ?? new Error("CHAT_LIFECYCLE_FAILED"), { operation })
@@ -86,7 +89,7 @@ export function createAgentChat(pi, config, {
   env = process.env,
   now = Date.now,
   since = sinceReader(process.platform), // the reservation's clock: it counts a suspend, and the wall clock counts nothing of it
-  mono = () => performance.now(), // monotonic: it only checks that `since` runs
+  mono = () => performance.now(), // monotonic: it checks that `since` runs, and counts the idle time
   random = Math.random,
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
@@ -102,6 +105,7 @@ export function createAgentChat(pi, config, {
   let heartbeatTimer = null
   let pollTimer = null
   let offSaid = false // the notice that the server has delivery switched off was given; a rejoin does not repeat it
+  let fullSaid = false // the notice that the join waits for a free place was given; a join ends the wait, and a later one is told again
   let rejoinTimer = null
   let pendingNative = null
   let busy = false
@@ -117,6 +121,9 @@ export function createAgentChat(pi, config, {
   let prompts = 0
   let stopped = true
   let closed = false
+  let active = mono() // the last native activity: a session start, an input, the start of a run or its end
+  let released = false // the instance was ended because the session was idle: the next activity joins again
+  let returning = null // the flight of that join, for the run that waits for it
   let displayedStatus
   let planSnapshot = null
   let planContextSeen = false // this runtime saw a message_start of the shipped Plan Mode extension's context message
@@ -213,6 +220,39 @@ export function createAgentChat(pi, config, {
     if (record?.worker) endWorker(record.worker)
   }
 
+  // Issue #371: a session with no native activity for the whole time gives its live place back. The loop is out (`busy`) from a
+  // claim to its settle, and the server settles a claim of an ended instance as uncertain and never offers that batch again: so
+  // nothing is awaited between this check and the stop. Without a join there is no place to give back. A native state that
+  // cannot be read is not idle.
+  const idleLimit = (config.idleReleaseSeconds ?? IDLE_RELEASE_SECONDS) * 1_000
+  function idleTooLong() {
+    if (idleLimit === 0 || !joined || busy || mono() - active < idleLimit) return false
+    try { return context.isIdle() === true } catch { return false }
+  }
+
+  // The clean stop, and no stop of chat: no latch, no notification and no rejoin timer.
+  function releaseIdle() {
+    released = true
+    stopLive()
+    status(NO_LIVE_INSTANCE)
+  }
+
+  // An input or the start of a run. After a release it joins again: directly, so it opens no episode and spends no budget.
+  function activity() {
+    active = mono()
+    if (!released) return
+    released = false
+    returning = connect().then(() => { returning = null })
+  }
+
+  // Settles when `flight` ends, or after JOIN_WAIT_MS.
+  function joinWait(flight) {
+    return new Promise(resolve => {
+      const timer = setTimeoutImpl(resolve, JOIN_WAIT_MS)
+      void flight.then(() => { clearTimeoutImpl(timer); resolve() })
+    })
+  }
+
   // Ends this instance for good, as a shutdown or the off latch does: it stops the live worker, if there is one, and no
   // connect() starts a worker after it, one whose wait is out included. It returns a promise for the close of every worker
   // still exiting: the one stopped here, and one that an earlier failure stopped, which `live` no longer names. It settles
@@ -230,7 +270,7 @@ export function createAgentChat(pi, config, {
     if (closed || disabled() || !live) return
     const code = typeof error?.workerCode === "string" && error.workerCode ? error.workerCode : error?.code
     const join = error?.operation === "join"
-    const rejoinable = typeof code === "string" && REJOIN_AFTER.has(code) && (code !== "BINDING_CONFLICT" || join)
+    const rejoinable = typeof code === "string" && REJOIN_AFTER.has(code) && (!JOIN_REJOIN_CODES.has(code) || join)
     if (!rejoinable) return failClosed(error)
     status("Agent Chat: reconnecting")
     if (join) boot.failed(code)
@@ -238,7 +278,8 @@ export function createAgentChat(pi, config, {
     let delay
     try { delay = policy.next(code) }
     catch (exhausted) { return failClosed(exhausted) }
-    notify(`Agent Chat reconnecting in ${Math.ceil(delay / 1000)}s (${code}).`)
+    if (code !== "INSTANCE_LIMIT") notify(`Agent Chat reconnecting in ${Math.ceil(delay / 1000)}s (${code}).`)
+    else if (!fullSaid) { fullSaid = true; notify(INSTANCE_LIMIT_NOTICE) }
     rejoinTimer = setTimeoutImpl(() => { void connect() }, delay)
   }
 
@@ -745,11 +786,12 @@ export function createAgentChat(pi, config, {
       registered = nativeSessionId
       lease.confirm({ ...stamp, at: firstJoin.at, wallAt: firstJoin.wallAt })
       policy.succeeded()
+      fullSaid = false
       notify(`Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.`)
       if (key.notice) { notify(key.notice); key.notice = null }
-      heartbeatTimer = setIntervalImpl(() => { void drive({ heartbeat: true }) }, HEARTBEAT_MS)
+      heartbeatTimer = setIntervalImpl(() => { if (idleTooLong()) releaseIdle(); else void drive({ heartbeat: true }) }, HEARTBEAT_MS)
       pollTimer = setIntervalImpl(() => { void drive({ poll: true }) }, POLL_MS)
-      await drive({ heartbeat: true, poll: true })
+      void drive({ heartbeat: true, poll: true }) // not part of the flight: a run that waits for the join must not wait for a delivery
     } catch (error) {
       if (live !== record) return
       joined = null
@@ -772,6 +814,7 @@ export function createAgentChat(pi, config, {
     assistantSeen = false
     userRun = false
     planSnapshot = null
+    active = mono()
     bind(ctx)
     // The off latch outlives the extension instance that set it. A replaced runtime (`/new`, `/resume`, `/fork`,
     // `/reload`) starts a fresh footer, so it says again that chat is off, and starts no worker.
@@ -795,6 +838,7 @@ export function createAgentChat(pi, config, {
   pi.on("input", (event, ctx) => {
     if (closed) return
     if (event?.source === "interactive" && !context) bind(ctx)
+    activity()
     setStopped(event?.source !== "interactive")
   })
   pi.on("agent_start", (_event, ctx) => {
@@ -803,7 +847,10 @@ export function createAgentChat(pi, config, {
     if (signal.aborted) setStopped(true)
     else signal.addEventListener("abort", () => setStopped(true), { once: true })
   })
-  pi.on("agent_settled", event => { if (event?.aborted === true) setStopped(true) })
+  pi.on("agent_settled", event => {
+    active = mono()
+    if (event?.aborted === true) setStopped(true)
+  })
   pi.on("ui_prompt_start", () => { prompts += 1 })
   pi.on("ui_prompt_end", () => { prompts = Math.max(0, prompts - 1) })
   pi.on("session_info_changed", () => { if (live) void drive({ heartbeat: true }) })
@@ -842,14 +889,21 @@ export function createAgentChat(pi, config, {
   pi.on("agent_settled", () => { if (!confirmReceipts()) dropReceipts() })
   // The kind of run is recorded first, so that nothing below can keep it from being recorded (`planMode` reads it). Pi gives a
   // run that a user prompt starts the message type "user", and one that a custom message starts "custom": a missing type is neither.
+  // Pi awaits this handler before it builds the first request of the run (1.11.0), so the run that ends an idle release waits for
+  // the join and has the binding. A join that fails or takes longer gives it to a later run.
   pi.on("before_agent_start", event => {
     userRun = event?.messageType === "user"
+    activity()
+    if (returning) return joinWait(returning).then(() => setBindingSection(event))
+    setBindingSection(event)
+  })
+  function setBindingSection(event) {
     const content = bindingText()
     const sections = event?.systemPromptOptions?.sections
     if (!sections || typeof sections !== "object") return
     if (content === null) { delete sections.agent_chat; return }
     sections.agent_chat = content
-  })
+  }
 
   // The shared MCP service serves many sessions, so each call of its tools names this one (docs/api.md, "Name the session of an
   // MCP call"). Only a tool that declares the argument gets it: an older or a stdio server refuses an unknown argument. A value
@@ -875,10 +929,8 @@ export function createAgentChat(pi, config, {
   }
 }
 
-// A join conflict is the previous instance's lease; the rejoin policy owns the wait.
-const REJOIN_AFTER = new Set([
-  "STALE_INSTANCE", "SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "REQUEST_UNCERTAIN", "BINDING_CONFLICT",
-])
+// The join-only codes are the previous instance's lease and a full server; the rejoin policy owns the wait.
+const REJOIN_AFTER = new Set([...REJOIN_CODES, ...JOIN_REJOIN_CODES])
 
 // The core's worker answers a brief outage on a heartbeat or a pending read with a non-terminal `refused` reply and
 // keeps the binding (`agent_chat/instance_worker.py`). The next tick is the retry, so the reply spends no rejoin

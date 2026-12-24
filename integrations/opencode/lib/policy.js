@@ -4,6 +4,8 @@
 // `agent_chat/models.py`, so drift fails CI instead of changing behaviour
 // silently.
 export const REJOIN_CODES = new Set(["STALE_INSTANCE", "SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "REQUEST_UNCERTAIN"])
+// Only a join may retry these: another instance holds the session, or the principal has no free place. Both end by themselves.
+export const JOIN_REJOIN_CODES = new Set(["BINDING_CONFLICT", "INSTANCE_LIMIT"])
 export const REJOIN_BACKOFF_BASE_MS = 5_000
 export const REJOIN_BACKOFF_CAP_MS = 120_000
 export const REJOIN_JITTER_MIN = 0.5
@@ -19,7 +21,7 @@ export function createRejoinPolicy({ now = Date.now, random = Math.random } = {}
   const completed = []
 
   function next(code) {
-    if (!REJOIN_CODES.has(code) && code !== "BINDING_CONFLICT") throw refusal("CHAT_LIFECYCLE_FAILED")
+    if (!REJOIN_CODES.has(code) && !JOIN_REJOIN_CODES.has(code)) throw refusal("CHAT_LIFECYCLE_FAILED")
     const current = now()
     if (episodeStartedAt === null) episodeStartedAt = current
     while (completed.length && completed[0] < current - REJOIN_BUDGET_WINDOW_MS) completed.shift()

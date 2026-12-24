@@ -10,9 +10,9 @@ import { randomUUID } from "node:crypto"
 import { existsSync, unlinkSync } from "node:fs"
 import { join } from "node:path"
 
-// BINDING_CONFLICT is certain but keeps the id too, as the Python adapter does: another instance still holds the session, this
-// id is not registered, and its file serves the retry.
-const KEEP = new Set(["REQUEST_UNCERTAIN", "TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "BINDING_CONFLICT"])
+// BINDING_CONFLICT and INSTANCE_LIMIT are certain but keep the id too, as the Python adapter does: another instance still holds
+// the session, or the principal has no free place. This id is not registered, and its file serves the retry.
+const KEEP = new Set(["REQUEST_UNCERTAIN", "TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "BINDING_CONFLICT", "INSTANCE_LIMIT"])
 
 export function createBoot(directory) {
   // The newest join attempt. `kept`: its join is unconfirmed, so the next one repeats its id. `open`: its process has not closed.

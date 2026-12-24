@@ -212,7 +212,7 @@ test("a root session is joined and bound, reports the unknown state, and is sent
   assert.deepEqual(ctx.calls.prompt, [])
 })
 
-test("the plugin subscribes to the seven session events only, and reads no state of any session", async () => {
+test("the plugin subscribes to the ten session events only, and reports no state of any session", async () => {
   const { dir, env } = configFile()
   const order = []
   const ctx = liveCtx(id => ({ id, agent: id === "ses_plan" ? "plan" : "build" }), order)
@@ -225,7 +225,7 @@ test("the plugin subscribes to the seven session events only, and reads no state
     ctx.push(ev("session.execution.started", "ses_plan"))
     await flush()
     assert.deepEqual(ctx.calls.options[0].types, [...EVENT_TYPES])
-    assert.equal(EVENT_TYPES.length, 7)
+    assert.equal(EVENT_TYPES.length, 10)
     assert.equal(workers.length, 3)
     // Whatever a session is doing and whichever agent it runs, it is joined alike and reports the same unknown state.
     for (const worker of workers) assert.deepEqual(worker.requests, [{ op: "heartbeat", fields: { state: UNKNOWN } }])

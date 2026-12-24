@@ -24,9 +24,10 @@ import { createThread, monotonic } from "./appserver.js"
 import { createBoot } from "./boot.js"
 import { CHAT_PREFIX, MAX_BINDING_BYTES, MAX_OUTPUT_BYTES, renderWake } from "./channel.js"
 import { appServerPath, CONNECTION_KEY_DIGEST_ENV, HARNESS, loadConfig } from "./config.js"
+import { IDLE_RELEASE_SECONDS } from "./config-core.js"
 import { assertPrivateDirectory, paths, serve, setupHash } from "./ipc.js"
-import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice, WIDEST_METADATA_ROW } from "./notice.js"
-import { createRejoinPolicy } from "./policy.js"
+import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice, WIDEST_METADATA_ROW } from "./notice.js"
+import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import { ownerAlive, processStartTime } from "./process.js"
 import * as receipts from "./receipts.js"
 import { cancelsReceipts, claimBudget, describeFailure, startWorker } from "./worker.js"
@@ -48,10 +49,8 @@ const UNCERTAIN = { outcome: "uncertain", reason: "transport_ambiguous" }
 // The ledger offers the batch again; only a write whose fate is not known is uncertain.
 const NOT_WRITTEN = { outcome: "failed", reason: "native_unavailable" }
 
-// A join conflict is the previous instance's lease; the rejoin policy owns the wait.
-const REJOIN_AFTER = new Set([
-  "STALE_INSTANCE", "SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "REQUEST_UNCERTAIN", "BINDING_CONFLICT",
-])
+// The join-only codes are the previous instance's lease and a full server; the rejoin policy owns the wait.
+const REJOIN_AFTER = new Set([...REJOIN_CODES, ...JOIN_REJOIN_CODES])
 // The core's worker answers a brief outage on a heartbeat or a pending read with a non-terminal `refused` reply and keeps
 // the binding. The next tick is the retry, so that reply retires nothing and spends no rejoin budget (#146). A refusal
 // that proves the lease gone, a worker error and a worker that exits still end the worker; claim, status and settle
@@ -119,12 +118,15 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let failureShown = false
   let deliveryOff = false // the newest pending answer was DELIVERY_DISABLED
   let offShown = false
+  let full = false // the server refused a join of this wait with INSTANCE_LIMIT; only a join ends the wait
+  let fullShown = false // the user was told; a join ends the wait, and a later one is told again
   let closed = false
   let reported = null // the heartbeat state the server confirmed last; null while one is out or after one it did not confirm
   let delivering = false
   let outdated = false // the last hook that was compared runs with another setup: nothing new is claimed until a hook ends this receiver
   let inflight = 0
   let contact = now()
+  let active = now() // the last start, turn, stop or interrupt hook of this session, or the last wake that was handed over
   let owner = ownerPid // the Codex process the owner check follows; a resume replaces it
   let ownerStart = startTime(owner) // its start time, so a later process that reuses the pid is not it
   let replaced = null // the process that the owner watch moved from last
@@ -352,12 +354,13 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     if (closed || failure || !live) return
     const code = typeof error?.workerCode === "string" && error.workerCode ? error.workerCode : error?.code
     const join = error?.operation === "join"
-    const rejoinable = typeof code === "string" && REJOIN_AFTER.has(code) && (code !== "BINDING_CONFLICT" || join)
+    const rejoinable = typeof code === "string" && REJOIN_AFTER.has(code) && (!JOIN_REJOIN_CODES.has(code) || join)
     if (!rejoinable) return disable(describeFailure(error))
     if (join) boot.failed(code)
     stopLive()
     let delay
     try { delay = policy.next(code) } catch (exhausted) { return disable(describeFailure(exhausted)) }
+    if (code === "INSTANCE_LIMIT") full = true
     rejoinTimer = setTimeoutImpl(() => { void connect() }, delay)
   }
 
@@ -469,6 +472,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
       bootId = id
       reported = null
       policy.succeeded()
+      full = fullShown = false
       heartbeatTimer = setIntervalImpl(() => { void guard(tick(record)) }, HEARTBEAT_MS)
       await guard(exclusive(() => beat(record)))
     } catch (error) {
@@ -486,11 +490,24 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // only a positive route wakes. The thread answers through the same trust check as a connection, and connects to nothing.
   const routeReplaced = () => thread.route === false && thread.replaced?.() === true
 
+  // Issue #371: a session with no hook event for the whole time gives its live place back, as at a session end, and the next
+  // prompt starts a new receiver. A turn with no hook event counts too: one that ends in an error (a usage limit, say) runs
+  // neither Stop nor Interrupt, so it looks busy for ever. The tick then reads the thread, and a busy answer blocks. So does a
+  // request in flight (a delivery is one) or a wake poll: the server settles a claim of an ended instance as uncertain, and
+  // never offers that batch again. Only a joined worker has a tick, so a receiver that latched chat off stays, or the next one
+  // would forget the latch. A latched interrupt blocks nothing, or an abandoned interrupted session would keep its place for
+  // ever. The next receiver needs no latch: after a session start no hook claims before a prompt, and a wake reads the thread
+  // first, whose newest turn is still the interrupted one.
+  const idleLimit = (config.idleReleaseSeconds ?? IDLE_RELEASE_SECONDS) * 1_000
+  const idleTooLong = () => idleLimit > 0 && now() - active >= idleLimit
+  const releasable = () => idleTooLong() && !inflight && !waking && !receiptsReading && observed?.status !== "busy"
+
   // One heartbeat tick: bind the thread again when the newest bind left it unbound, or when the route is off and its probe
   // was taken on a socket that is not the one at the path now (the bind probes the socket that is there); read the thread
-  // while nothing is known to run, then report. The read runs outside the worker queue so a slow app-server never holds up
-  // a delivery. A tick belongs to the worker `record` that started it. The reads outlive a retirement, so after each one a
-  // tick whose worker is gone drops what it learned and sends nothing; the replacement binds and reads for itself.
+  // while nothing is known to run, then release an idle session or report. The read runs outside the worker queue so a slow
+  // app-server never holds up a delivery. A tick belongs to the worker `record` that started it. The reads outlive a
+  // retirement, so after each one a tick whose worker is gone drops what it learned and sends nothing; the replacement binds
+  // and reads for itself.
   async function tick(record) {
     if (thread && (!threadBound || routeReplaced())) {
       // As with a read, a bind that a hook event overtook (a session start, say) commits nothing and is dropped: it never
@@ -504,10 +521,11 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
         setBound(check.bound)
       }
     }
-    if (thread && threadBound && !stopped && native !== "busy") {
+    if (thread && threadBound && !stopped && (native !== "busy" || idleTooLong())) {
       // A child found by a read that a hook event or a newer read overtook says nothing about the thread now: the next read decides.
       if (!settleRead(record, await refine(record))) return
     }
+    if (releasable()) return void shutdown() // nothing is awaited between this check and the stop
     return exclusive(() => beat(record))
   }
 
@@ -743,6 +761,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
               // state stays. Otherwise the wake is the latest word: busy until the next Stop reports idle.
               if (result.outcome === "handed" && live === record && epoch === cleared.epoch) {
                 native = "busy"
+                active = now()
                 planHint = false
                 observed = null
                 epoch += 1
@@ -811,6 +830,13 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     if (!deliveryOff || offShown || link.closed) return undefined
     offShown = true
     return DELIVERY_OFF_NOTICE
+  }
+
+  // The join waits for a free place on the server. Said to the user only, once for each wait.
+  function limitMessage(link) {
+    if (!full || fullShown || link.closed) return undefined
+    fullShown = true
+    return INSTANCE_LIMIT_NOTICE
   }
 
   async function announceOnly(link, announce, message) {
@@ -961,7 +987,10 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     // A start event always announces, whatever was confirmed meanwhile.
     const announce = announcement({ always: true, from })
     const message = announce ? `Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.` : undefined
-    if (!announce) return link.send({ context: null })
+    if (!announce) {
+      const waiting = limitMessage(link)
+      return link.send({ context: null, ...(waiting ? { message: waiting } : {}) })
+    }
     await link.send({ context: announce.text, ack: true, message })
     if (isDone(await link.next(2_000), "written")) confirm(announce)
   }
@@ -969,6 +998,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // A hook event is newer than any app-server read, so it discards the read; the heartbeat's reading stays (reportedPlan).
   // Only a prompt clears a local stop.
   function setNative(request, running, event) {
+    active = now()
     const mode = request.permission_mode
     planHint = mode === "plan"
     native = typeof mode === "string" && mode ? running : "unknown"
@@ -1013,7 +1043,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     // The state report and the delivery can each end the binding this turn began with,
     // so announce the binding that is current now, never one read before them.
     const current = announcement({ from })
-    const message = offMessage(link)
+    const message = limitMessage(link) ?? offMessage(link)
     return current ? announceOnly(link, current, message) : receiptsReply(link, deadline, from, message)
   }
 
@@ -1025,6 +1055,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   }
 
   async function onInterrupt(_request, link) {
+    active = now()
     stopped = true
     observed = null
     epoch += 1

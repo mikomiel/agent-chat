@@ -498,7 +498,7 @@ An opt-in stdio mode in `agent_chat.mcp` MUST run one instance through `agent_ch
 - **THEN** it fails at once with `NOT_JOINED`
 
 #### Scenario: Outage and refusal
-- **WHEN** a join or request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`
+- **WHEN** a join or request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, or a join with `BINDING_CONFLICT` or `INSTANCE_LIMIT`
 - **THEN** the adapter rejoins after its jittered back-off, and until a join succeeds a tool call that needs an instance fails with the code of that failure
 - **AND** while the failed worker still ends and its binding file is already gone, that code can be `STALE_INSTANCE`
 - **AND** after `UNAUTHENTICATED` the adapter does not rejoin, and every such tool call fails with `UNAUTHENTICATED` for the life of the process
@@ -767,12 +767,20 @@ Each start and turn hook of `claude-code` and `codex` MUST send one digest of it
 - **THEN** the receiver stays stopped and shows that hook nothing, and the next prompt hook replaces it
 
 ### Requirement: The adapter rejoins after a jittered back-off
-When a request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, when it runs past the adapter's own 20-second request deadline, or when a join meets `BINDING_CONFLICT`, the adapter MUST rejoin after a back-off.
+When a request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, when it runs past the adapter's own 20-second request deadline, or when a join meets `BINDING_CONFLICT` or `INSTANCE_LIMIT`, the adapter MUST rejoin after a back-off. The back-off, the window and the budget MUST be the same for each code. `BINDING_CONFLICT` and `INSTANCE_LIMIT` in the answer to any other request MUST NOT start a rejoin.
 
 #### Scenario: Request deadline
 - **WHEN** a join or heartbeat request runs past the adapter's 20-second request deadline
 - **THEN** the adapter treats it as `REQUEST_UNCERTAIN`, withdraws its context and rejoins after the back-off
 - **AND** it does not fail with `CLI_INTERRUPTED`
+
+#### Scenario: Principal at its live limit
+- **WHEN** a join is refused with `INSTANCE_LIMIT`, and a place becomes free before the episode ends
+- **THEN** the adapter publishes no binding context while it waits, and a later join of the same session succeeds without a restart
+
+#### Scenario: Live limit named after the join
+- **WHEN** a heartbeat or a claim is answered with `INSTANCE_LIMIT`
+- **THEN** the adapter fails with that code and does not rejoin
 
 ### Requirement: The rejoin back-off doubles to 120 seconds with jitter
 The nominal wait before a rejoin of the adapter MUST start at 5 seconds and double to at most 120 seconds, and each wait MUST be multiplied by a random factor from 0.5 to 1, so the first wait lasts 2.5 to 5 seconds.
@@ -791,7 +799,7 @@ A rejoin of the adapter after the loss of a joined instance MUST use a new boot 
 - **AND** it publishes the new binding context
 
 #### Scenario: Join response lost
-- **WHEN** a join ends without a definitive answer, or meets `BINDING_CONFLICT` from the earlier instance that is still live
+- **WHEN** a join ends without a definitive answer, meets `BINDING_CONFLICT` from the earlier instance that is still live, or meets `INSTANCE_LIMIT`
 - **THEN** the adapter publishes no binding context and, after the back-off, joins again with the same boot identifier and the same binding file
 - **AND** when the lost join did register, the retry adopts that instance while its lease is live
 - **AND** a retry that meets another instance of the session succeeds once the lease of that instance has lapsed
@@ -824,7 +832,7 @@ An episode begins at the first failure that calls for a rejoin and ends at the n
 - **THEN** the adapter fails with `REJOIN_WINDOW` and withdraws its context
 
 #### Scenario: Authorization refusal
-- **WHEN** a join or heartbeat request fails with `UNAUTHENTICATED` or `INVALID_REQUEST`
+- **WHEN** a join or heartbeat request fails with `UNAUTHENTICATED` or `INVALID_REQUEST`, or a join with `REGISTRATION_LIMIT`
 - **THEN** the adapter fails with that code and does not rejoin
 
 ### Requirement: A heartbeat reply confirms the stored state or it is invalid
@@ -1091,7 +1099,7 @@ In one instance, a heartbeat and a delivery poll MUST take turns, whether the wo
 - **AND** no request is sent twice for one due flag
 
 ### Requirement: `pi` asks for the end of its instance at `session_shutdown` and starts a replacing runtime stopped
-`session_shutdown` MUST stop the `pi` worker, which requests the instance's end, and return a promise that Pi awaits before a replacing runtime starts. The promise MUST settle when every worker that the package stopped has closed, a rejoin's included, or after 6 seconds. Neither the request nor the close proves that the server accepted the end. No other event MAY end an instance. A replacing runtime MUST start stopped, join with its own native session id and start no worker once chat is off.
+`session_shutdown` MUST stop the `pi` worker, which requests the instance's end, and return a promise that Pi awaits before a replacing runtime starts. The promise MUST settle when every worker that the package stopped has closed, a rejoin's included, or after 6 seconds. Neither the request nor the close proves that the server accepted the end. No other Pi event MAY end an instance; an idle release ends one without an event. A replacing runtime MUST start stopped, join with its own native session id and start no worker once chat is off.
 
 #### Scenario: A runtime is replaced
 - **WHEN** Pi emits `session_shutdown` to the old runtime and then `session_start` to a new one, with the reason `reload`, `new`, `resume` or `fork`
@@ -1152,7 +1160,7 @@ In one instance, a heartbeat and a delivery poll MUST take turns, whether the wo
 - **THEN** it starts no second worker and stops none
 
 ### Requirement: A `pi` disconnect ends the instance for good
-`disconnect` MUST end the instance as `session_shutdown` and the off latch do: it MUST stop the live worker, and no `connect` after it MAY start a worker, nor MAY the `connect` call that is out, whether it waits for a close, joins or waits for the answer to its first heartbeat.
+`disconnect` MUST end the instance as `session_shutdown` and the off latch do: it MUST stop the live worker, and no `connect` after it MAY start a worker, nor MAY the `connect` call that is out, whether it waits for a close or joins.
 
 #### Scenario: A disconnect during a wait
 - **WHEN** `connect` waits for a worker that has not closed, `disconnect` is called, and that worker then closes
@@ -1719,7 +1727,7 @@ The OpenCode plugin MUST read an optional boolean config key `delivery` that def
 
 #### Scenario: Delivery is off
 - **WHEN** the config file has no `delivery` key, or `delivery` is `false`
-- **THEN** the plugin registers no hook and subscribes to the seven session events only
+- **THEN** the plugin registers no hook and subscribes to the ten session events only
 - **AND** it sends no `pending`, `claim` or `settle` request and makes no `synthetic` or `prompt` call
 
 #### Scenario: A value that is not a boolean
@@ -1728,7 +1736,7 @@ The OpenCode plugin MUST read an optional boolean config key `delivery` that def
 
 #### Scenario: Delivery is on
 - **WHEN** `delivery` is `true` and the host has a `ctx.session.hook` function
-- **THEN** the plugin registers one `experimental.idle` hook and subscribes to `session.inbox.delivered` in addition to the seven session events
+- **THEN** the plugin registers one `experimental.idle` hook and subscribes to `session.inbox.delivered` in addition to the ten session events
 - **AND** it disposes the hook when its instance ends, including a registration that the host answers after the instance ended
 
 #### Scenario: A host with no hook
@@ -1736,7 +1744,7 @@ The OpenCode plugin MUST read an optional boolean config key `delivery` that def
 - **THEN** the plugin registers nothing, delivers nothing, and joins and keeps the binding as with `delivery` off
 
 ### Requirement: Only the idle hook claims, and no event does
-With `delivery` set to `true`, the OpenCode plugin MUST claim a message and MUST send input to a session only inside the host's `experimental.idle` hook. It MUST NOT build any state of a session from events, and no event MAY cause a claim or an input.
+With `delivery` set to `true`, the OpenCode plugin MUST claim a message and MUST send input to a session only inside the host's `experimental.idle` hook. The only session state that it builds from events is whether a run goes on, and only the idle release MAY read it. No event MAY cause a claim or an input.
 
 #### Scenario: Events alone never deliver
 - **WHEN** any sequence of events arrives and the hook is never called, including bad envelopes, replays, compaction events, execution starts and `session.inbox.delivered` events
@@ -1887,7 +1895,7 @@ The plugin MUST keep at most one open attempt for a session, and MUST settle eac
 - **THEN** the plugin sends no request and makes no host call
 
 ### Requirement: The hook delivers at most three inputs for each execution
-The plugin MUST admit at most 3 inputs for one execution of a session, and MUST count an input when it opens the attempt, whatever becomes of the input. `session.execution.started` for the session MUST clear the count. A start that the plugin never saw MUST leave the count where it was, so a missed start only reduces delivery.
+The plugin MUST admit at most 3 inputs for one execution of a session, and MUST count an input when it opens the attempt, whatever becomes of the input. `session.execution.started` for the session and a deletion of the session MUST clear the count. The end of a run, an idle release and the rejoin after it MUST keep the count. A start that the plugin never saw MUST leave the count where it was, so a missed start only reduces delivery. A start whose `durable.seq` is not higher than one the joined record already read MUST NOT clear the count.
 
 #### Scenario: The fourth delivery
 - **WHEN** the hook has admitted 3 inputs for a session and no execution has started since
@@ -1896,6 +1904,10 @@ The plugin MUST admit at most 3 inputs for one execution of a session, and MUST 
 #### Scenario: A new execution
 - **WHEN** `session.execution.started` arrives for the session
 - **THEN** the next hook call for that session may admit an input again
+
+#### Scenario: Release and rejoin inside one execution
+- **WHEN** the hook has admitted 3 inputs, the session is released as idle and joins again, and no execution start of the session has arrived
+- **THEN** the next hook call admits no input
 
 #### Scenario: Another session starts
 - **WHEN** `session.execution.started` arrives for another session
@@ -1913,7 +1925,7 @@ The README of the OpenCode package MUST state each limit named in the scenario b
 - **AND** that the hook is experimental and the plugin is pinned to OpenCode `2.3.2`
 - **AND** that an admitted input cannot be withdrawn
 - **AND** that a session whose hook runs in an instance that does not own the joins gets no delivery
-- **AND** that a repeated `session.execution.started` clears the count early
+- **AND** that a late `session.execution.started` can clear the count early after a lost event, an idle release or a change of owner
 
 #### Scenario: A live run
 - **WHEN** the compatibility matrix is to record idle delivery as run
@@ -1937,6 +1949,109 @@ When the worker answers a pending read `refused` with `DELIVERY_DISABLED`, `clau
 - **WHEN** the worker first answers a pending read `refused` with `DELIVERY_DISABLED`
 - **THEN** `claude-code` and `codex` give the notice in the `systemMessage` of a prompt or tool hook, `pi` in a notification and `deepseek` in a log line
 - **AND** `opencode` shows none
+
+### Requirement: A package says once that a join waits for a free place
+When the server refuses a join with `INSTANCE_LIMIT`, a package MUST give one fixed notice that holds that code and says that chat waits for a free place. It MUST NOT repeat the notice at the later tries of the same wait. A successful join ends the wait, and a later wait MUST be announced again.
+
+#### Scenario: No free place at a session start
+- **WHEN** a session starts, the server refuses its first two joins with `INSTANCE_LIMIT`, and then an instance of the same principal ends
+- **THEN** the session gets the notice once and has no binding while it waits
+- **AND** its next join succeeds without a restart, and it gets its binding
+
+#### Scenario: No free place after a lost lease
+- **WHEN** a joined session loses its lease and its next join is refused with `INSTANCE_LIMIT`
+- **THEN** it gets the notice once more
+
+### Requirement: The free-place notice is for the user only
+The notice that a join waits for a free place MUST hold no peer or server text, MUST NOT enter the model context and MUST NOT start a model turn. The README of a package whose host has no place for the notice MUST say so.
+
+#### Scenario: Notice in each package
+- **WHEN** a package gives the notice
+- **THEN** `claude-code` and `codex` give it in the `systemMessage` of the next session start, prompt or tool hook, `pi` in a notification and `deepseek` in a log line
+- **AND** `opencode` shows none
+
+### Requirement: Every package releases the instance of an idle session
+When a joined session has no native activity for `idleReleaseSeconds`, the package MUST end its instance through the clean stop. The setting is a whole number of seconds, the default is 43,200 (12 hours), and `0` disables the release. A session start, a prompt, a tool event, the end or a reported interrupt of a turn and a message that woke the session are native activity. Heartbeats, polls, the idle-wake waiter, messages that wait and events of a subagent MUST NOT count. `pi` and `deepseek` do not count a tool event, because a running turn already blocks their release. `opencode` sees no tool events: for it, only the session events that it subscribes to are native activity.
+
+#### Scenario: Limit reached
+- **WHEN** an idle session has had no native activity for the set time, while heartbeats and the polls of a waiter went on
+- **THEN** its instance and its worker end, its binding file is gone and participants see the session offline
+
+#### Scenario: Release disabled
+- **WHEN** `idleReleaseSeconds` is `0`
+- **THEN** the session keeps its instance however long it is idle
+
+### Requirement: An open claim blocks the idle release
+A package MUST NOT release a session while a worker request is in flight or a claim is not settled, and MUST NOT wait between that check and the stop. In `claude-code` and `codex`, a turn with no main-session event for the whole time MUST count as inactive: an interrupt in `claude-code` and a turn error in `codex` give no event. `codex` MUST NOT release a session that its app-server reads as busy. `pi` MUST NOT release a session while Pi reports it as not idle, and `deepseek` MUST NOT release one while DSH does not report its agent as `idle`.
+
+#### Scenario: Claim open at the limit
+- **WHEN** the set time ends while a claimed batch is not settled
+- **THEN** the session is not released before the settlement, and a later check releases it
+
+#### Scenario: Turn that still gives events
+- **WHEN** a turn runs longer than the set time, and no two of its tool events are that far apart
+- **THEN** the session is not released
+
+#### Scenario: Long tool call with an app-server
+- **WHEN** a `codex` turn gives no event for the set time, and the app-server read shows the thread busy
+- **THEN** the session is not released, and a later read that does not show it busy releases it
+
+#### Scenario: Interrupted `codex` session
+- **WHEN** a `codex` session with a latched `Interrupt` is released, and a session start without a prompt joins it again
+- **THEN** no hook and no wake delivers a message before the next prompt, although the new receiver holds no latch
+
+#### Scenario: Abandoned turn
+- **WHEN** the operator interrupts a `claude-code` turn, and no main-session event follows for the set time
+- **THEN** the session is released
+
+#### Scenario: Long `opencode` run
+- **WHEN** the set time ends between the start event and the end event of an `opencode` run
+- **THEN** the session is not released, and the set time starts again at the end event
+
+#### Scenario: Promoted input in `opencode`
+- **WHEN** `delivery` is `true` and `session.inbox.delivered` arrives for a session
+- **THEN** the set time of a joined session starts again
+- **AND** the event opens no session
+
+#### Scenario: Late `opencode` run event
+- **WHEN** a joined record has read an execution event, and a start or an end whose `durable.seq` is not higher arrives for the session
+- **THEN** whether a run goes on and the count of hook deliveries do not change
+- **AND** a record that was made after a release or by a new owner has read no execution event, so a late event applies there as read
+
+#### Scenario: `opencode` run that the plugin does not see
+- **WHEN** the event stream is lost while an `opencode` run goes on, or the plugin did not see the run start, and no subscribed event of the session follows for the set time
+- **THEN** the session is released
+
+### Requirement: The next prompt of a released session joins again
+The next prompt or session start of a released `claude-code`, `codex`, `pi` or `deepseek` session MUST join with a new boot identifier for the same native session, and MUST spend no rejoin budget. A tool event alone MUST NOT join. In `pi` and `deepseek`, the start of every run MUST join too, and that run MUST wait for the join for at most 5 seconds. In `opencode`, the next subscribed event of the session MUST join in this way, after the old worker has ended, and no run waits for the join.
+
+#### Scenario: Prompt after a release
+- **WHEN** the user sends a prompt in a released session
+- **THEN** the same chat session gets a new instance, and its new binding is announced
+- **AND** a question that was sent while the session was released, less than 24 hours ago, is offered to that instance
+
+#### Scenario: Slow join at the return in `pi`
+- **WHEN** the join takes longer than 5 seconds
+- **THEN** the run starts without a binding, and the next run after the join has it
+
+#### Scenario: Slow join at the return in `deepseek`
+- **WHEN** the join takes longer than 5 seconds
+- **THEN** the first model step has no binding, and the next step after the join has it
+
+#### Scenario: No free place at the return
+- **WHEN** the server refuses that join with `INSTANCE_LIMIT`
+- **THEN** the session waits for a free place as at any other join
+
+### Requirement: An idle release is not a stop of chat
+An idle release MUST NOT latch chat off, give a failure message or start a rejoin timer. A package MUST NOT release a session whose chat is latched off. After a release, the `pi` footer MUST read `Agent Chat: no live instance`.
+
+#### Scenario: Waiter at the release
+- **WHEN** a session with an idle-wake waiter is released
+- **THEN** the waiter ends without output and does not wake the session
+
+#### Scenario: Latched session
+- **WHEN** chat was latched off by a refusal, and the session then has no native activity for the set time
+- **THEN** it is not released, and chat stays latched off
 
 ### Requirement: A package keeps its delivery rules beside another wake producer
 Another extension, plugin or hook may wake or steer the same session. The producers are independent: they have no priority, no shared protocol and no coordination file, and a package has no configuration for wake producers. A package MUST NOT give an attempt more than one outcome, MUST report `handed` only for its own proof, and MUST deliver nothing while it reports Plan Mode.

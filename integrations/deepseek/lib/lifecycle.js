@@ -13,6 +13,8 @@
 //                             pass and a notice's output read it, with `running`:
 //                             busy only while a turn runs, never for an idle agent
 //                             with a parked inbox item. Without it, receipts are held.
+//   delivery.running()        false when no turn runs, also for a stopped agent. Anything
+//                             else blocks the idle release.
 //   delivery.heartbeatState() the Heartbeat object published every 30 seconds.
 //   delivery.deliver(batch, deadline, left)
 //                             hands one rendered notice to the model and
@@ -47,8 +49,9 @@ import { randomUUID } from "node:crypto"
 import os from "node:os"
 import { createBoot } from "./boot.js"
 import { MAX_CONTEXT_BYTES, NOTICE_BOUND } from "./channel.js"
-import { bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
-import { createRejoinPolicy } from "./policy.js"
+import { IDLE_RELEASE_SECONDS } from "./config-core.js"
+import { bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
+import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
 import { cancelsReceipts, claimBudget, connectionKey, describeFailure, startWorker } from "./worker.js"
@@ -56,6 +59,8 @@ import { cancelsReceipts, claimBudget, connectionKey, describeFailure, startWork
 const HEARTBEAT_MS = 30_000
 const POLL_MS = 2_000
 const MIN_RESERVATION_MS = 500
+// The longest that a turn waits for the join after an idle release, so that its first step has the binding.
+const JOIN_WAIT_MS = 5_000
 
 // Every outcome and the reasons it may carry, from `agent_chat/models.py`.
 // Anything else is uncertain; the server never receives an invented pair.
@@ -86,7 +91,7 @@ export function createLifecycle(bus, delivery, config, {
   env = process.env,
   now = Date.now,
   since = sinceReader(process.platform), // the reservation's clock: it counts a suspend, and the wall clock counts nothing of it
-  mono = () => performance.now(), // monotonic: it only checks that `since` runs
+  mono = () => performance.now(), // monotonic: it checks that `since` runs, and counts the idle time
   random = Math.random,
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
@@ -100,6 +105,7 @@ export function createLifecycle(bus, delivery, config, {
   let heartbeatTimer = null
   let pollTimer = null
   let offSaid = false // the notice that the server has delivery switched off was given; a rejoin does not repeat it
+  let fullSaid = false // the notice that the join waits for a free place was given; a join ends the wait, and a later one is told again
   let rejoinTimer = null
   let ending = null
   let drainFailed = false
@@ -114,6 +120,9 @@ export function createLifecycle(bus, delivery, config, {
   let stopped = true
   let closed = false
   let disabled = false
+  let active = mono() // the last native activity: a session start, an input, the start of a turn or its end
+  let released = false // the instance was ended because the session was idle: the next activity joins again
+  let returning = null // the bounded wait for that join
   const policy = createRejoinPolicy({ now, random })
   const boot = createBoot(config.directory) // the boot id of each join, and its binding file
   const key = connectionKey(env) // read once: a repeated boot id must bring the same digest
@@ -170,6 +179,30 @@ export function createLifecycle(bus, delivery, config, {
     return stopLive()
   }
 
+  // Issue #371: a session with no native activity for the whole time gives its live place back. The loop is out (`busy`) from a
+  // claim to its settle, and the server settles a claim of an ended instance as uncertain and never offers that batch again: so
+  // nothing is awaited between this check and the stop. Without a join there is no place to give back.
+  const idleLimit = (config.idleReleaseSeconds ?? IDLE_RELEASE_SECONDS) * 1_000
+  const idleTooLong = () => idleLimit > 0 && joined && !busy && mono() - active >= idleLimit && delivery.running?.() === false
+
+  // The clean stop, and no stop of chat: no latch, no notice and no rejoin timer.
+  function releaseIdle() {
+    released = true
+    void trackDrain(disconnect())
+  }
+
+  // An input or the start of a turn. After a release it joins again, once the old worker has closed: directly, so it opens no
+  // episode and spends no budget.
+  function activity() {
+    active = mono()
+    if (!released) return
+    released = false
+    returning = new Promise(resolve => {
+      const timer = setTimeoutImpl(resolve, JOIN_WAIT_MS)
+      void Promise.all(draining).then(connect).then(() => { clearTimeoutImpl(timer); resolve() })
+    }).then(() => { returning = null })
+  }
+
   function disableChat(reason) {
     if (closed || disabled) return Promise.resolve(null)
     disabled = true
@@ -186,17 +219,19 @@ export function createLifecycle(bus, delivery, config, {
     if (closed || disabled || !live) return
     const code = typeof error?.workerCode === "string" && error.workerCode ? error.workerCode : error?.code
     const joining = error?.operation === "join"
-    const rejoinable = typeof code === "string" && REJOIN_AFTER.has(code) && (code !== "BINDING_CONFLICT" || joining)
+    const rejoinable = typeof code === "string" && REJOIN_AFTER.has(code) && (!JOIN_REJOIN_CODES.has(code) || joining)
     if (!rejoinable) return failClosed(error)
     if (joining) boot.failed(code)
-    notify(`Agent Chat reconnecting (${code}).`)
+    const full = code === "INSTANCE_LIMIT" // one notice for the whole wait, not one for each try
+    if (!full) notify(`Agent Chat reconnecting (${code}).`)
     // Keep the draining worker's exit proof: disposal during the backoff must
     // still be able to prove that the previous instance ended.
     trackDrain(stopLive())
     let delay
     try { delay = policy.next(code) }
     catch (exhausted) { return failClosed(exhausted) }
-    notify(`Agent Chat reconnecting in ${Math.ceil(delay / 1000)}s (${code}).`)
+    if (!full) notify(`Agent Chat reconnecting in ${Math.ceil(delay / 1000)}s (${code}).`)
+    else if (!fullSaid) { fullSaid = true; notify(INSTANCE_LIMIT_NOTICE) }
     // A repeated boot id waits for the worker that used it.
     rejoinTimer = setTimeoutImpl(() => { void boot.ready().then(() => connect()) }, delay)
   }
@@ -493,12 +528,13 @@ export function createLifecycle(bus, delivery, config, {
       if (live !== record || closed || disabled) { void worker.stop(); return }
       joined = result
       policy.succeeded()
+      fullSaid = false
       notify(`Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.`)
       if (key.notice) { notify(key.notice); key.notice = null }
       publishContext()
-      heartbeatTimer = setIntervalImpl(() => { void drive({ heartbeat: true }) }, HEARTBEAT_MS)
+      heartbeatTimer = setIntervalImpl(() => { if (idleTooLong()) releaseIdle(); else void drive({ heartbeat: true }) }, HEARTBEAT_MS)
       pollTimer = setIntervalImpl(() => { void drive({ poll: true }) }, POLL_MS)
-      await drive({ heartbeat: true, poll: true })
+      void drive({ heartbeat: true, poll: true }) // not awaited: a turn that waits for the join must not wait for these requests
     } catch (error) {
       if (live !== record) return
       joined = null
@@ -514,16 +550,19 @@ export function createLifecycle(bus, delivery, config, {
   bus.on("session_start", event => {
     if (closed || disabled) return
     stopped = true
+    active = mono()
     nativeSessionId = typeof event?.nativeSessionId === "string" && event.nativeSessionId ? event.nativeSessionId : null
     if (nativeSessionId) void connect()
   })
   bus.on("input", event => {
     if (closed || disabled) return
+    activity()
     if (event?.source !== "local") { stopped = true; return }
     stopped = false
   })
   bus.on("agent_start", event => {
     if (closed || disabled) return
+    activity()
     // A running agent is a state change worth publishing now, not at the next
     // scheduled heartbeat.
     if (live) void drive({ heartbeat: true })
@@ -534,6 +573,7 @@ export function createLifecycle(bus, delivery, config, {
   })
   bus.on("agent_settled", event => {
     if (closed || disabled) return
+    active = mono()
     if (event?.aborted === true) stopped = true
     if (live) void drive({ heartbeat: true })
   })
@@ -553,11 +593,15 @@ export function createLifecycle(bus, delivery, config, {
 
   // Public: disposal. Idempotent, so a shutdown that a bus event already began
   // still resolves the worker's exit for the caller that must prove it ended.
-  // Every initiated shutdown is retained until stop(): a drain that already
-  // settled still carries the evidence a later disposal must evaluate. A worker
-  // that a signal killed has `{code: null, signal}` and is not a proved end.
+  // The set holds only shutdowns that still run, because a session can be released many times. `drainFailed` keeps the
+  // evidence of a settled one that a later disposal must evaluate. A worker that a signal killed has `{code: null, signal}`
+  // and is not a proved end.
   function trackDrain(promise) {
-    const tracked = Promise.resolve(promise).catch(() => { drainFailed = true; return null })
+    const tracked = Promise.resolve(promise).catch(() => ({ code: 1, signal: null })).then(result => {
+      if (!exitProved(result)) drainFailed = true
+      draining.delete(tracked)
+      return result
+    })
     draining.add(tracked)
     return tracked
   }
@@ -568,12 +612,8 @@ export function createLifecycle(bus, delivery, config, {
   }
 
   function finishExit() {
-    const pending = [...draining]
-    return Promise.allSettled([...pending, disconnect()]).then(results => {
-      const failed = drainFailed || results.some(result => result.status === "rejected" ||
-        (result.status === "fulfilled" && !exitProved(result.value)))
-      return { code: failed ? 1 : 0, signal: null }
-    })
+    void trackDrain(disconnect())
+    return Promise.all(draining).then(() => ({ code: drainFailed ? 1 : 0, signal: null }))
   }
 
   function stop() {
@@ -588,16 +628,15 @@ export function createLifecycle(bus, delivery, config, {
   return {
     connect, disconnect, disable: disableChat, stop, state, context: bindingText, heartbeatState,
     receiptsNotice, receiptsConfirmed,
+    returning: () => returning, // the wait for the join after an idle release, or null
     // Contract-test hooks. A DSH process drives these through the timers only.
     poll: () => drive({ poll: true }),
     heartbeat: () => drive({ heartbeat: true }),
   }
 }
 
-// A join conflict is the previous instance's lease; the rejoin policy owns the wait.
-const REJOIN_AFTER = new Set([
-  "STALE_INSTANCE", "SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "REQUEST_UNCERTAIN", "BINDING_CONFLICT",
-])
+// The join-only codes are the previous instance's lease and a full server; the rejoin policy owns the wait.
+const REJOIN_AFTER = new Set([...REJOIN_CODES, ...JOIN_REJOIN_CODES])
 
 // The core's worker answers a brief outage on a heartbeat or a pending read with a non-terminal `refused` reply and
 // keeps the binding (`agent_chat/instance_worker.py`). The next tick is the retry, so the reply spends no rejoin
