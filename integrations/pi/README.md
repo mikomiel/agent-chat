@@ -227,7 +227,7 @@ fits on `cli` fits on every route.
 - **Footer and lease.** The footer shows one of `Agent Chat: ready`, `busy`,
   `plan mode`, `paused`, `stopped (type to resume)`, `reconnecting` (while a rejoin
   episode runs) and `no live instance`. The extension mirrors the core's instance lease:
-  an instance is live for `LEASE_SECONDS` (90, pinned to `agent_chat/models.py` by
+  an instance is live for `LEASE_SECONDS` (90, pinned to `agent_chat/contract.py` by
   `test/lease.test.js`) after the join or heartbeat that the worker answered without
   `refused`, counted from the moment the request was sent, on a monotonic clock and on the
   wall clock: the core counts on wall time and a monotonic clock stops while the host is

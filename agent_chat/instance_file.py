@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import BinaryIO
 from uuid import UUID
 
-from .models import ChatError, Registration
+from .contract import ChatError, check_native_session_id, check_uuid
 from .protocol import token_digest, validate_origin
 
 # Housekeeping bounds: a record untouched this long (far beyond the 90 s lease; a live worker touches it at
@@ -61,17 +61,12 @@ def _read(stream: BinaryIO, name: str) -> InstanceSecret:
             or not all(isinstance(value, str) for value in data.values())
         ):
             raise ValueError("invalid binding record")
-        registration = Registration(
-            native_session_id=data["native_session_id"],
-            boot_id=data["boot_id"],
-            instance_token_hash=token_digest(data["token"]),
-        )
-        if name != f"{registration.boot_id}.json":
+        token_digest(data["token"])  # refuses a malformed token
+        native_session_id, boot_id = check_native_session_id(data["native_session_id"]), check_uuid(data["boot_id"])
+        if name != f"{boot_id}.json":
             raise ChatError("BINDING_FILE_CONFLICT")
         validate_origin(data["server_origin"])
-        return InstanceSecret(
-            registration.native_session_id, registration.boot_id, data["token"], data["server_origin"]
-        )
+        return InstanceSecret(native_session_id, boot_id, data["token"], data["server_origin"])
     except (ValueError, UnicodeError):
         raise ChatError("BINDING_FILE_INVALID") from None
 
@@ -147,11 +142,10 @@ def prepare_instance(directory: Path, native_session_id: str, boot_id: UUID, *, 
     ``STALE_INSTANCE``: the caller must mint a new boot, because this one cannot get its secret back.
     """
     validate_origin(server_origin)
+    check_native_session_id(native_session_id)
+    boot_id = check_uuid(boot_id)
     token = secrets.token_hex(32)
-    registration = Registration(
-        native_session_id=native_session_id, boot_id=boot_id, instance_token_hash=token_digest(token)
-    )
-    name = f"{registration.boot_id}.json"
+    name = f"{boot_id}.json"
     directory_fd = _directory(directory)
     try:
         try:
@@ -173,7 +167,7 @@ def prepare_instance(directory: Path, native_session_id: str, boot_id: UUID, *, 
             json.dump(
                 {
                     "native_session_id": native_session_id,
-                    "boot_id": str(registration.boot_id),
+                    "boot_id": str(boot_id),
                     "token": token,
                     "server_origin": server_origin,
                 },
@@ -182,7 +176,7 @@ def prepare_instance(directory: Path, native_session_id: str, boot_id: UUID, *, 
             stream.flush()
             os.fsync(stream.fileno())
         os.fsync(directory_fd)
-        return InstanceSecret(native_session_id, registration.boot_id, token, server_origin)
+        return InstanceSecret(native_session_id, boot_id, token, server_origin)
     finally:
         os.close(directory_fd)
 

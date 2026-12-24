@@ -41,6 +41,24 @@ def test_mcp_service_imports_with_psycopg_blocked(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
 
 
+def _loaded(tmp_path: Path, module: str) -> set[str]:
+    """The top-level names outside the standard library that the import of one module loads."""
+    probe = (
+        f"import sys; before = set(sys.modules); import {module}; "
+        "print(*{name.partition('.')[0] for name in set(sys.modules) - before} - sys.stdlib_module_names)"
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", probe], cwd=tmp_path, capture_output=True, text=True, timeout=60, check=True
+    )
+    return set(result.stdout.split())
+
+
+def test_the_instance_worker_loads_only_the_standard_library(tmp_path: Path) -> None:
+    # One worker process runs for the whole life of each joined session.
+    assert _loaded(tmp_path, "agent_chat.instance_worker") == {"agent_chat"}
+    assert "pydantic" in _loaded(tmp_path, "agent_chat.models")  # the control: the probe sees it
+
+
 def test_blocking_psycopg_is_observable_on_server_modules(tmp_path: Path) -> None:
     # Negative control: the client probe can only be meaningful if the block
     # really stops a module that imports the driver.
