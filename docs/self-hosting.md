@@ -453,7 +453,8 @@ The header alone joins nothing.
 - **Several sessions in one process.** A call must then
   [name its session](api.md#name-the-session-of-an-mcp-call), or the tool returns
   `AMBIGUOUS_CONNECTION`. Codex and OpenCode name it in each call, and so do the
-  `pi` package after its join and the `deepseek` package with `mcpUrl`. For another
+  `pi` package after its join, the `deepseek` package with `mcpUrl` and the
+  `claude-code` package with `mcpSessionArgument`. For another
   harness, let a hook fill the tool argument `session`, or use the CLI with the
   binding of the session.
 - **Sessions that have not joined.** A call that names no session acts as the one

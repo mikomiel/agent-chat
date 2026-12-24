@@ -1,6 +1,6 @@
 // Hook commands. Claude Code runs one short-lived process per hook event. Each
 // asks the session's receiver (lib/receiver.js) over its private socket and
-// prints at most one documented output.
+// prints at most one documented output. Only `mcp-call` needs no receiver.
 //
 // Every refusal is silent and exits 0: a hook must never block a prompt, a tool
 // result or a stop. Only the idle-wake waiter exits 2, and only after the
@@ -35,7 +35,7 @@ export const effectiveHoldMs = seconds => (
   Number.isInteger(seconds) && seconds > 0 ? Math.min(Math.max(seconds * 1000, MIN_HOLD_MS), MAX_HOLD_MS) : HOLD_MS
 )
 
-export const LIMITS_MS = { "session-start": 13_000, prompt: 9_000, tool: 9_000, stop: 4_000, "session-end": 1_000 }
+export const LIMITS_MS = { "session-start": 13_000, prompt: 9_000, "mcp-call": 4_000, tool: 9_000, stop: 4_000, "session-end": 1_000 }
 const PATIENCE_MS = 6_000
 // A turn hook's reply comes within its own limit: what the connect (and a receiver start) took comes off the REPLY_MS it waits,
 // EXIT_MS stays for the write, the receipt and the exit, and the receiver's patience ends REPLY_MARGIN_MS before that wait.
@@ -131,7 +131,22 @@ async function waitForWake(link, io, config, setup) {
   }
 }
 
+// With `mcpSessionArgument`, a call to the agent-chat MCP server names this session. `updatedInput` replaces the whole input, so
+// it repeats what the model sent. There is no `permissionDecision`: the hook must not grant the call. A `session` that the
+// model passed stays as it is.
+const MCP_TOOLS = "mcp__agent-chat__"
+
+async function nameSession(payload, config, io) {
+  const { tool_name: tool, tool_input: input } = payload
+  if (config.mcpSessionArgument !== true || typeof tool !== "string" || !tool.startsWith(MCP_TOOLS)) return 0
+  if (input === null || typeof input !== "object" || Array.isArray(input) || "session" in input) return 0
+  const output = { hookEventName: "PreToolUse", updatedInput: { ...input, session: payload.session_id } }
+  await io.write("stdout", `${JSON.stringify({ hookSpecificOutput: output })}\n`)
+  return 0
+}
+
 async function dispatch(name, { payload, config, where, io }) {
+  if (name === "mcp-call") return nameSession(payload, config, io)
   const mode = typeof payload.permission_mode === "string" ? payload.permission_mode : undefined
   // Only a session start, a prompt and a repeated request (`again`) start a missing
   // receiver; tool, stop and end events just connect, so a receiver that cannot start costs one refused
