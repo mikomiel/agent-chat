@@ -665,6 +665,10 @@ sends its request: it does not wait for the worker to end its instance.
     or waits for an approval for longer than the limit loses chat until the next
     prompt. With `appServer` the receiver reads the thread first, and one that
     reads as busy is not released. A read that fails blocks nothing.
+  - An interrupted session is released too, and the new receiver does not know the
+    interrupt. After a session start it still delivers nothing before a prompt: no
+    hook claims then, and a wake is not tried while the app-server reads the newest
+    turn as interrupted.
   - The next prompt or session start joins again, with the same chat session and a
     new binding, and spends no rejoin budget. A tool hook does not. The lane and
     the work declaration are empty then, as after every rejoin. When the server has

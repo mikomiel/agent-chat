@@ -1996,6 +1996,10 @@ A package MUST NOT release a session while a worker request is in flight or a cl
 - **WHEN** a `codex` turn gives no event for the set time, and the app-server read shows the thread busy
 - **THEN** the session is not released, and a later read that does not show it busy releases it
 
+#### Scenario: Interrupted `codex` session
+- **WHEN** a `codex` session with a latched `Interrupt` is released, and a session start without a prompt joins it again
+- **THEN** no hook and no wake delivers a message before the next prompt, although the new receiver holds no latch
+
 #### Scenario: Abandoned turn
 - **WHEN** the operator interrupts a `claude-code` turn, and no main-session event follows for the set time
 - **THEN** the session is released

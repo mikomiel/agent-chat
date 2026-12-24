@@ -102,3 +102,22 @@ test("a session whose chat is latched off is not released: a new receiver would 
   assert.equal(r.exitCode, undefined)
   assert.match((await r.op(turn())).sent[0].message, /^Agent Chat stopped/)
 })
+
+// The new receiver holds no latch. Without a control socket only a running turn is delivered to; with one, the read shows the
+// interrupted newest turn.
+test("a session start after the release of an interrupted session delivers nothing before a prompt", async () => {
+  const interrupted = reading("stopped", { stopped: true })
+  for (const thread of [undefined, wakeDouble({ observation: () => interrupted })]) {
+    const released = await rig({ config, thread })
+    await released.op(turn())
+    await released.op({ op: "interrupt" })
+    await released.clock.advance(600_000)
+    assert.equal(released.exitCode, 0)
+    const next = await rig({ config, thread, handlers: deliverable() })
+    await next.op({ op: "start", wait_ms: 5000 })
+    await next.clock.advance(120_000)
+    assert.equal(next.worker.ops("claim").length, 0)
+    await next.op(turn())
+    assert.equal(next.worker.ops("claim").length, 1, "a prompt delivers again")
+  }
+})

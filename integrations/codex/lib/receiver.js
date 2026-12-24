@@ -495,7 +495,9 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // neither Stop nor Interrupt, so it looks busy for ever. The tick then reads the thread, and a busy answer blocks. So does a
   // request in flight (a delivery is one) or a wake poll: the server settles a claim of an ended instance as uncertain, and
   // never offers that batch again. Only a joined worker has a tick, so a receiver that latched chat off stays, or the next one
-  // would forget the latch.
+  // would forget the latch. A latched interrupt blocks nothing, or an abandoned interrupted session would keep its place for
+  // ever. The next receiver needs no latch: after a session start no hook claims before a prompt, and a wake reads the thread
+  // first, whose newest turn is still the interrupted one.
   const idleLimit = (config.idleReleaseSeconds ?? IDLE_RELEASE_SECONDS) * 1_000
   const idleTooLong = () => idleLimit > 0 && now() - active >= idleLimit
   const releasable = () => idleTooLong() && !inflight && !waking && !receiptsReading && observed?.status !== "busy"
