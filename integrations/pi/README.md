@@ -194,14 +194,20 @@ it to look. By default Pi offers them only to `codemode` scripts.
 
 - **Session.** Give each Pi process its own key. A process has one active session,
   and after `/new` the key finds the new session when it has joined.
-- **One key for several processes.** Each call must then pass the session ID in
-  the `session` argument. This extension does not fill it, so the model must copy
-  `native_session_id` from its binding. Read the
+- **The `session` argument.** After the join the extension adds the native session
+  ID to each call of a tool of the server `agent-chat`. It does so only when the
+  tool declares the argument, and it keeps a value that the model passed. An older
+  service or a stdio server does not declare it, so its calls stay unchanged.
+- **One key for several processes.** The added name tells the sessions apart. Read the
   [conditions](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md#one-key-for-several-processes) first.
+- **Limit.** A call before the join has no name, and then the key alone selects the
+  session.
 
 This entry comes from the
 [MCP page](https://github.com/earendil-works/pi/blob/v1.5.2/packages/coding-agent/docs/mcp.md)
-of Pi 1.5.2. It was not run live.
+of Pi 1.5.2. Pi 1.11.0 ran against a fake local MCP server with a test extension that
+sets the argument in the same way, and the server received it. This extension with a
+real service was not run live.
 
 ## Behaviour
 

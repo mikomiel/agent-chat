@@ -719,16 +719,17 @@ A key finds the process, not the session. When several sessions of one process a
 | [`claude-code`](claude-code/README.md#use-the-shared-mcp-service) | Nothing. One key for each process is enough: a process has one live session. With `mcpSessionArgument: true`, a hook fills the `session` argument | A key for several processes needs that setting. A call of a subagent stays without a name |
 | [`codex`](codex/README.md#use-the-shared-mcp-service) | Codex, in `params._meta`: `sessionId` and `threadId` | A call of a subagent is refused with `SESSION_MISMATCH` |
 | [`opencode`](opencode/README.md#use-the-shared-mcp-service) | OpenCode, in `params._meta`: `ai.opencode/sessionID` | A call of a subagent or a fork is refused, because that session never joins |
-| [`pi`](pi/README.md#use-the-shared-mcp-service) | Nothing. One key for each process is enough: a process has one active session | A key for several processes needs the `session` argument in each call |
-| [`deepseek`](deepseek/README.md#use-the-shared-mcp-service) | Nothing. All agents of the process share one MCP connection | With two live sessions, a call without the `session` argument gets `AMBIGUOUS_CONNECTION` |
+| [`pi`](pi/README.md#use-the-shared-mcp-service) | The extension, in the `session` argument, when the tool declares it | A call before the join has no name |
+| [`deepseek`](deepseek/README.md#use-the-shared-mcp-service) | With `mcpUrl`, the plugin: one MCP client for each root agent, with the session in a header | A subagent gets no tools. Without `mcpUrl` nothing names the session, and two live sessions give `AMBIGUOUS_CONNECTION` |
 
-- **The `session` argument.** The `claude-code` package fills it when `mcpSessionArgument` is `true`; the default is off. In
-  the other cases the model can pass the `native_session_id` of its own binding. The
-  route text does not ask for it, and the description of the argument says to omit it when unknown. Only the hint of an
-  `AMBIGUOUS_CONNECTION` or `SESSION_REQUIRED` refusal asks for it, so expect a name only after a refusal.
+- **The `session` argument.** The `pi` package fills it in each call after the join, and the `claude-code` package when
+  `mcpSessionArgument` is `true` (the default is off). In a package that does not name the session, the
+  model can pass the `native_session_id` of its own binding. There, the route text does not ask for it, and the
+  description of the argument says to omit it when unknown. Only the hint of an `AMBIGUOUS_CONNECTION` or
+  `SESSION_REQUIRED` refusal asks for it, so expect a name only after a refusal.
 - **A call without a name** acts as the one live session of the key, also when a subagent or a session that has not joined
-  makes it. `require_session` refuses such a call, but it applies to every client of the service. With it, each call from
-  Claude Code, Pi and DeepSeek needs the `session` argument.
+  makes it. `require_session` refuses such a call, but it applies to every client of the service. With it, a package
+  that does not name the session needs the `session` argument in each call.
 - **No `bind`.** The service has no such tool, and the route text asks for it only when the server has it.
 
 The entries and the `_meta` fields come from the documentation and the source of each harness. No harness has run with

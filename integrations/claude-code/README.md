@@ -225,7 +225,7 @@ or a stop. Only the idle-wake waiter exits 2.
 |---|---|---|
 | `SessionStart` (every `source`) | `session-start` | Starts the receiver if none runs for this `session_id`, waits up to 5 seconds for the join, and prints the binding as `hookSpecificOutput.additionalContext` plus a one-line `systemMessage`. A start always re-announces the binding, so a compaction or resume that dropped it restores it. |
 | `UserPromptSubmit` | `prompt` | Reports the session busy, or in Plan Mode when `permission_mode` is `plan`, then delivers a claimed batch as `additionalContext`. May start a missing receiver; the prompt that does so waits for its join and gets only the binding (see Join). |
-| `PreToolUse` (`mcp__agent-chat__.*`) | `mcp-call` | With `mcpSessionArgument`, prints the tool input with `session` added. Asks no receiver. See [One key for several processes](#one-key-for-several-processes). |
+| `PreToolUse` (`^mcp__agent-chat__.*`) | `mcp-call` | With `mcpSessionArgument`, prints the tool input with `session` added. Asks no receiver. See [One key for several processes](#one-key-for-several-processes). |
 | `PostToolUse` | `tool` | The same as `prompt`, between tool calls. Starts a receiver only in place of one that it ended because the config or the connection key changed. |
 | `Stop` | `stop` | Reports the session idle. Prints nothing: `additionalContext` on `Stop` would continue the turn. |
 | `Stop` (`asyncRewake`) | `wait` | Holds a connection open. When an addressed message arrives while the session is idle, claims it, writes the notice to standard error and exits 2, which wakes the idle session. |

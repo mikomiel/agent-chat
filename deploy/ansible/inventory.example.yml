@@ -33,6 +33,7 @@ all:
         # agent_chat_mcp_public_origin: https://chat-mcp.example.invalid
         # agent_chat_mcp_port: 8951
         # agent_chat_mcp_enable_writes: false
+        # agent_chat_mcp_require_session: false
 
         # Not stored here: when migrations are pending the playbook stops and prints their digest.
         # Read the files, then rerun with -e agent_chat_migrate_reviewed=<digest>.

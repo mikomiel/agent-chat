@@ -59,10 +59,10 @@ test("every hook runs the packaged script in exec form from the plugin root", ()
 
 // Claude Code reads a matcher with a character such as `.` as an unanchored regular expression, and a plain one as an exact name.
 test("the hook before a tool runs only for the tools of the agent-chat MCP server", () => {
-  assert.deepEqual(hooks.PreToolUse.map(group => group.matcher), ["mcp__agent-chat__.*"])
+  assert.deepEqual(hooks.PreToolUse.map(group => group.matcher), ["^mcp__agent-chat__.*"])
   const matcher = new RegExp(hooks.PreToolUse[0].matcher)
   for (const tool of ["mcp__agent-chat__send", "mcp__agent-chat__status"]) assert.equal(matcher.test(tool), true, tool)
-  for (const tool of ["Bash", "mcp__github__send", "mcp__agent-chat-other__send"]) assert.equal(matcher.test(tool), false, tool)
+  for (const tool of ["Bash", "mcp__github__send", "mcp__agent-chat-other__send", "mcp__other__mcp__agent-chat__send"]) assert.equal(matcher.test(tool), false, tool)
 })
 
 test("only the idle-wake waiter is asynchronous, and it is the one that may wake the session", () => {

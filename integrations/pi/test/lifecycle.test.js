@@ -3519,3 +3519,59 @@ test("a join carries the digest of the process's connection key, and a malformed
     assert.equal(notices.includes(key.notice), !valid)
   }
 })
+
+// Issue #345: Pi 1.11.0 names the tool `mcp__agent_chat__send`, and what a `tool_call` handler sets in `event.input` reaches the server.
+const mcpTool = (name, properties) => ({ name, parameters: { type: "object", properties } })
+function mcpPi(options) {
+  const fake = fakePi(options)
+  fake.pi.getAllTools = () => [
+    mcpTool("mcp__agent_chat__send", { body: { type: "string" }, session: { type: "string" } }),
+    mcpTool("mcp__agent_chat__who", {}),
+    mcpTool("mcp__other__send", { session: { type: "string" } }),
+  ]
+  const call = (toolName, input = {}) => {
+    assert.deepEqual(fake.emit("tool_call", { type: "tool_call", toolName, input }).filter(result => result !== undefined), [])
+    return input
+  }
+  return { ...fake, call }
+}
+
+test("a call of an Agent Chat tool names the registered session, and only where the tool declares the argument", async () => {
+  const { pi, emit, ctx, call } = mcpPi()
+  let join
+  const ready = new Promise(resolve => { join = resolve })
+  createAgentChat(pi, config, { ...timers, startProcess: () => fakeWorker({ ready }), now: () => 1000 })
+  emit("session_start", {}, ctx)
+  assert.deepEqual(call("mcp__agent_chat__send"), {}, "before the join")
+  join(joined)
+  await flush()
+  assert.deepEqual(call("mcp__agent_chat__send", { body: "hello" }), { body: "hello", session: "native-1" })
+  assert.deepEqual(call("mcp__agent_chat__send", { session: "given" }), { session: "given" }, "the model's own value")
+  assert.deepEqual(call("mcp__agent_chat__who"), {}, "a tool without the argument")
+  assert.deepEqual(call("mcp__other__send"), {}, "another server")
+  assert.deepEqual(call("bash"), {})
+  pi.getAllTools = () => { throw new Error("synthetic") }
+  assert.deepEqual(call("mcp__agent_chat__send"), {}, "an error does not leave the handler, which would block the tool")
+})
+
+test("a rejoin keeps the name, the end of chat clears it, and the session after /new gets its own", async () => {
+  const { pi, emit, ctx, call } = mcpPi()
+  let answer = {}
+  const lifecycle = createAgentChat(pi, config, { ...timers, startProcess: () => fakeWorker({ answer: () => answer }), now: () => 1000 })
+  emit("session_start", {}, ctx)
+  await flush()
+  answer = { refused: "STALE_INSTANCE" }
+  await lifecycle.poll()
+  assert.equal(lifecycle.binding(), null, "the control: no instance is joined")
+  assert.deepEqual(call("mcp__agent_chat__send"), { session: "native-1" })
+  emit("session_shutdown")
+  assert.deepEqual(call("mcp__agent_chat__send"), {})
+
+  const next = mcpPi()
+  next.ctx.sessionManager.getSessionId = () => "native-2"
+  createAgentChat(next.pi, config, { ...timers, startProcess: () => fakeWorker(), now: () => 1000 })
+  next.emit("session_start", { reason: "new" }, next.ctx)
+  assert.deepEqual(next.call("mcp__agent_chat__send"), {})
+  await flush()
+  assert.deepEqual(next.call("mcp__agent_chat__send"), { session: "native-2" })
+})
