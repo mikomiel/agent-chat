@@ -69,7 +69,7 @@ _REAP_SECONDS = 1.0
 
 
 def _resolve(hostname: str, port: int, *, deadline: float) -> list[Address]:
-    """Resolve in a private stdlib-only child that is killed at the deadline.
+    """Resolve in a private stdlib-only child that is killed at the deadline; an IP literal needs none.
 
     getaddrinfo has no cancellation API. A child can be killed; abandoning a resolver thread would leave expired work
     behind. The child receives only the destination, never the credential. The kill is followed by a wait of at most
@@ -83,6 +83,14 @@ def _resolve(hostname: str, port: int, *, deadline: float) -> list[Address]:
     in a read that its alarm interrupts. Only a caller with such an alarm, as the worker has, is bounded there. That
     child is left behind, and it ends by the rules above when the stall is over.
     """
+    try:
+        literal = ipaddress.ip_address(hostname)
+    except ValueError:
+        literal = None
+    if isinstance(literal, ipaddress.IPv4Address):
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, (hostname, port))]
+    if isinstance(literal, ipaddress.IPv6Address) and literal.scope_id is None:
+        return [(socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, (hostname, port, 0, 0))]
     left = _time_left(deadline)
     source = (
         (_OWN_DEADLINE if os.name == "posix" else "")
@@ -189,23 +197,14 @@ def _connect_pinned(
 def resolve_origin(server_origin: str, *, deadline: float) -> tuple[Address, ...]:
     """The stream addresses of a validated origin's host, resolved once, in getaddrinfo order.
 
-    An IP literal is not resolved. A name is resolved in the bounded child of `_resolve`. A lookup that fails,
-    lists nothing or does not end before `deadline` is `TRANSPORT_UNAVAILABLE`, the code of any other failed
-    connection, so a caller's rejoin policy treats it like one.
+    `_resolve` does the lookup. One that fails, lists nothing or does not end before `deadline` is
+    `TRANSPORT_UNAVAILABLE`, the code of any other failed connection, so a caller's rejoin policy treats it like one.
     """
     validate_origin(server_origin)
     origin = urlsplit(server_origin)
     hostname = origin.hostname
     assert hostname is not None
     port = origin.port or (443 if origin.scheme == "https" else 80)
-    try:
-        literal = ipaddress.ip_address(hostname)
-    except ValueError:
-        literal = None
-    if isinstance(literal, ipaddress.IPv4Address):
-        return ((socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, (hostname, port)),)
-    if isinstance(literal, ipaddress.IPv6Address) and literal.scope_id is None:
-        return ((socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, (hostname, port, 0, 0)),)
     try:
         addresses = tuple(_resolve(hostname, port, deadline=deadline))
     except (ChatError, OSError, ValueError, TypeError):
@@ -214,6 +213,79 @@ def resolve_origin(server_origin: str, *, deadline: float) -> tuple[Address, ...
     if not addresses:
         raise ChatError("TRANSPORT_UNAVAILABLE")
     return addresses
+
+
+def _tls_context() -> ssl.SSLContext:
+    # Unlike create_default_context, this does not enable SSLKEYLOGFILE.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_default_certs()
+    return context
+
+
+#: How long `Upstream` uses the addresses of one lookup for HTTPS. A failed connection, which includes a host with the
+#: wrong certificate, ends that time early. One lookup in 30 seconds costs next to nothing, so a longer time would gain
+#: nothing.
+ADDRESS_SECONDS = 30.0
+
+
+class _Lookup:
+    """One name lookup. A caller that finds it running keeps this object, so a later one cannot change its result."""
+
+    def __init__(self) -> None:
+        self.ended = threading.Event()
+        #: None: the caller that ran the lookup came to its deadline. Empty: the lookup failed.
+        self.addresses: tuple[Address, ...] | None = None
+        #: The monotonic time from which a new caller resolves again. A failed connection sets it back to zero.
+        self.until = 0.0
+
+
+class Upstream:
+    """What the clients of one long-lived process share: the addresses of a recent lookup, and one TLS context.
+
+    Without it a client starts a resolver child for each request with a deadline, and loads the CA certificates for
+    each HTTPS request. Threads can share it. Callers that come together start one lookup and share its result, also a
+    failure, and each waits no longer than its own deadline. A later caller uses the addresses again only when `keep`
+    allows it. The certificates are read once: a changed CA bundle needs a new process.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()  # never held during a lookup
+        self._context: ssl.SSLContext | None = None
+        self._lookups: dict[tuple[str, int], _Lookup] = {}
+
+    def context(self) -> ssl.SSLContext:
+        with self._lock:
+            if self._context is None:
+                self._context = _tls_context()
+            return self._context
+
+    def resolve(self, hostname: str, port: int, deadline: float, *, keep: bool) -> tuple[_Lookup, tuple[Address, ...]]:
+        """The lookup of `hostname` and its addresses. `keep` them for later callers only when TLS proves who answers
+        there: over plain HTTP a service that took over an old address would get the token."""
+        while True:
+            with self._lock:
+                lookup = self._lookups.get((hostname, port))
+                running = lookup is not None and not lookup.ended.is_set()
+                if lookup is None or not (running or time.monotonic() < lookup.until):
+                    lookup = self._lookups[hostname, port] = _Lookup()
+                    own = True
+                else:
+                    own = False
+            if own:
+                try:
+                    lookup.addresses = tuple(_resolve(hostname, port, deadline=deadline))
+                    lookup.until = time.monotonic() + ADDRESS_SECONDS if keep else 0.0
+                except (OSError, ValueError):
+                    lookup.addresses = ()
+                finally:
+                    lookup.ended.set()
+            elif not lookup.ended.wait(_time_left(deadline)):
+                raise ChatError("CLI_INTERRUPTED")
+            if lookup.addresses is None:
+                continue  # the deadline of the other caller; this one can have more time
+            if not lookup.addresses:
+                raise OSError("hostname resolution failed")
+            return lookup, lookup.addresses
 
 
 #: The signals that handlers gave to `defer_signal` while `_deferring_signals` ran: each once, in the order it came.
@@ -353,6 +425,7 @@ class Client:
         submit_seconds: float = 0.0,
         allow_service_http: bool = False,
         addresses: Sequence[Address] = (),
+        upstream: Upstream | None = None,
         native_session: str | None = None,
         hidden: Sequence[str] = (),
     ):
@@ -368,6 +441,8 @@ class Client:
         # Addresses `resolve_origin` returned earlier. When set, a request connects only to these and resolves
         # nothing; TLS still verifies the origin's host name and the Host header still carries it.
         self._addresses = tuple(addresses)
+        # Shared with the other clients of the process, and used only with a deadline.
+        self._upstream = upstream
         # The percent-encoded native session ID that names one live instance under a connection key.
         self._native_session = native_session
         # Strings that this client never sends and that `redact` removes beside the token.
@@ -396,6 +471,7 @@ class Client:
         assert origin.hostname is not None
         connection: http.client.HTTPConnection | None = None
         watchdog: _DeadlineWatchdog | None = None
+        lookup: _Lookup | None = None
         submitted = False
         status: int | None = None
 
@@ -413,9 +489,10 @@ class Client:
             left = check()
             timeout = 3.0 if left is None else max(0.001, min(3.0, left))
             if origin.scheme == "https":
-                # Unlike create_default_context, this does not enable SSLKEYLOGFILE.
-                context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-                context.load_default_certs()
+                if self._upstream is not None and self._deadline is not None:
+                    context = self._upstream.context()
+                else:
+                    context = _tls_context()
                 connection = http.client.HTTPSConnection(origin.hostname, port, timeout=timeout, context=context)
             else:
                 connection = http.client.HTTPConnection(origin.hostname, port, timeout=timeout)
@@ -425,8 +502,18 @@ class Client:
                 factory = partial(_connect_pinned, self._addresses, deadline=self._deadline)
                 setattr(connection, "_create_connection", factory)
             elif self._deadline is not None:
-                setattr(connection, "_create_connection", partial(_connect_before_deadline, deadline=self._deadline))
-            connection.connect()
+                factory = partial(_connect_before_deadline, deadline=self._deadline)
+                if self._upstream is not None:
+                    keep = origin.scheme == "https"
+                    lookup, found = self._upstream.resolve(origin.hostname, port, self._deadline, keep=keep)
+                    factory = partial(_connect_pinned, found, deadline=self._deadline)
+                setattr(connection, "_create_connection", factory)
+            try:
+                connection.connect()
+            except Exception:
+                if lookup is not None:
+                    lookup.until = 0.0  # no address accepts a connection, or another host answers there
+                raise
             check()
             # From here on every transport phase is under the absolute deadline,
             # including the blocking header and chunk-framing reads below. Hold
