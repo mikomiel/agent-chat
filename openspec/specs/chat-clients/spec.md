@@ -588,6 +588,17 @@ The instance client MUST treat a heartbeat reply as `INVALID_RESPONSE`, never as
 - **WHEN** a heartbeat reply carries only the instance, lacks `heartbeat_at`, or echoes a `native_state`, `stopped` or `plan_mode` other than the one sent
 - **THEN** the call fails with `INVALID_RESPONSE`, so the sender does not treat the reply as a lease renewal or as publication of the state
 
+### Requirement: The instance worker loads the standard library only
+Every joined session runs one instance worker for its whole life, so the process `python -I -m agent_chat.instance_worker` MUST load no third-party module. It MUST apply the same rules to a value in a request frame as the server's request models do, except that it accepts a message or receipt ID only as a UUID with or without its hyphens. The server stays the authority for validation.
+
+#### Scenario: Import of the worker
+- **WHEN** a client install imports `agent_chat.instance_worker`
+- **THEN** pydantic is not loaded, and no other module from outside the standard library and `agent_chat` is
+
+#### Scenario: A value that the server refuses
+- **WHEN** a request frame carries a heartbeat state, a settlement, a message ID or a receipt ID that the server's request model refuses
+- **THEN** the worker answers `INVALID_REQUEST` and ends, and sends no request with that value
+
 ### Requirement: The instance worker sends a settlement again until its request deadline
 Only a `settle` try that gets no status, because the connection fails before the status line and headers are read or ends before a three-digit status code, or that gets a 5xx reply, MUST be sent again by the instance worker, with the same attempt and result, until 1 second before its 20-second request deadline, when the last failure MUST end the worker. A try the deadline cuts MUST report `REQUEST_UNCERTAIN`. A definite delivery refusal MUST be answered as refused. Any other failure MUST end the worker at once.
 

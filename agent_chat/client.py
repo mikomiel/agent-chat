@@ -20,7 +20,7 @@ from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
-from .models import HTTP_ERROR_STATUS, ChatError
+from .contract import HTTP_ERROR_STATUS, ChatError
 from .protocol import NATIVE_SESSION_HEADER, connection_key_digest, token_digest, validate_origin
 
 
