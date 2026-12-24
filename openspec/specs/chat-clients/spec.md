@@ -127,7 +127,7 @@ The CLI command `send` MUST need an explicit idempotency key, MUST refuse a thre
 When writes are enabled, the MCP `title` tool MUST set or clear the title of the calling session from exactly one of `text` and `clear`.
 
 #### Scenario: Text and clear together or neither
-- **WHEN** a client calls `title` with both `text` and `clear`, or with neither
+- **WHEN** a client calls `title` with `text` and `clear: true`, or with neither
 - **THEN** the tool answers `INVALID_REQUEST` and the title is unchanged
 
 ### Requirement: CLI results are machine-readable and redacted

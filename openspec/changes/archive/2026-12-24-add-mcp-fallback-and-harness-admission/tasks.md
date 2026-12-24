@@ -25,9 +25,10 @@
 - PR #335 added the stdio mode. The independent approval was on
   `52f171721494a659a1e74dc46939190cc0de89bb`. Its required checks passed and it
   merged as `f5af59ee222f41e350bb451cde0f954c4e9ae747`.
-- Task 3.2: before the merges, the complete suite and the scan of the diffs and
-  commit messages are proven by the CI checks `checks` and `public-content` on
-  those heads. No complete local run is recorded for them. At the archive, the
+- Task 3.2: before the merges, the complete suite is proven by the CI check `checks`,
+  and the secret scan of the diffs and commit messages and the identifier scan of
+  the diffs by `public-content`, on those heads. No complete local run and no
+  identifier scan of the original commit messages is recorded. At the archive, the
   test suite, the lock check, `ruff check`, `ty check`, the strict validation of
   this change and the identifier scan of both merge commits passed on `3070f7a`.
   The pinned secret scan was not run locally; `public-content` ran it on both
