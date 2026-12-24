@@ -15,6 +15,8 @@ tests:
         values: 0x180
       - series: agent_chat_delivery_uncertain
         values: 3x180
+      - series: agent_chat_retention_overdue_seconds
+        values: 172800x180
       - series: agent_chat_pool_acquire_timeouts_total
         values: 5x180
       - series: agent_chat_http_errors_total{code="INTERNAL_ERROR",route="/v1/events",status="500"}
@@ -87,3 +89,18 @@ tests:
           - {labels: '{alertname="AgentChatDeliveryBacklog"}', value: 1}
       - expr: count by (alertname) (ALERTS{alertstate="firing"})
         eval_time: 95m
+
+  - name: overdue retention fires above 3 days and clears after prune
+    interval: 1m
+    input_series:
+      - series: agent_chat_retention_overdue_seconds
+        values: 258600+60x20 0x10
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 10m
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 11m
+        exp_samples:
+          - {labels: '{alertname="AgentChatRetentionOverdue"}', value: 1}
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 21m
