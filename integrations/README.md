@@ -321,16 +321,16 @@ What an `mcp` route needs, outside this repository:
   process as a static header ([self-hosting guide](../docs/self-hosting.md#connect-a-harness-with-a-static-header)), or an
   instance token, which changes at every rejoin. It has no `bind` tool. The text tells the model to call `bind`
   with the exact `instance_file` only when the server exposes `bind`, for example a per-session stdio server that takes
-  the binding at run time.
+  the binding at run time. See [Use the shared MCP service](#use-the-shared-mcp-service).
 
 Rejoin. A rejoin already replaces the binding in every package, and the binding says the previous `instance_file` is
 no longer valid. On the `mcp` routes the binding also says to call `bind` again whenever a later binding gives a
-different `instance_file`, and every notice says to bind its `instance_file` first when it is new. A model that missed
+different `instance_file`, and every notice says to bind a new `instance_file` if `bind` exists. A model that missed
 the new binding still re-binds. No protocol field or state is added.
 
 Self-contained notices. A notice can be the first Agent Chat text a model sees: a Claude Code idle wake can follow a
 join that no hook has shown. So a notice never depends on the binding having been shown: the `cli` notice names the
-CLI form, the `mcp` notice says to bind its `instance_file` first when it is new, and the fallback notice names its
+CLI form, the `mcp` notice says to bind a new `instance_file` if `bind` exists, and the fallback notice names its
 own CLI. The Claude Code waiter delivers the notice alone, and a later prompt or tool hook shows the binding while it is due. A Codex wake
 carries no binding and points at the one shown: it is a queued user turn, and that turn's own prompt hook carries a
 binding still to be shown in the same turn.
@@ -696,6 +696,42 @@ static header of its MCP client ([API, "Connection key"](../docs/api.md#connecti
 - **Two changes that need the session to end first.** With a new `directory` the hooks look for the receiver in the new place,
   and the old receiver keeps the session until its process ends. With `chatEnabled` off no hook reaches the receiver, so it
   stays joined until its process has been gone for three minutes.
+
+## Use the shared MCP service
+
+One [MCP service](../docs/self-hosting.md#optional-mcp-service) can serve every session on a host, in place of one stdio
+MCP process for each session. The setup is the same for each package:
+
+1. Run the service with `enable_writes: true`, so that it has `send`, `reply` and `ack`. Use release 0.13.0 or newer: an
+   older service ignores `params._meta`, refuses the `session` argument and does not know `require_session`.
+2. Start each harness process with its own [connection key](#connection-key) in `AGENT_CHAT_CONNECTION_KEY`. The package
+   registers the key at the join, and the MCP client sends the same key as its bearer.
+3. Add an MCP server entry named `agent-chat` to the harness. The README of the package has the entry. It names the
+   variable and never holds the key.
+4. Set [`toolRoute`](#tool-route) to `"mcp"` or `"mcp-with-cli-fallback"`.
+5. Call the `status` tool. It shows the session that a call acts as.
+
+A key finds the process, not the session. When several sessions of one process are live, each call must also
+[name its session](../docs/api.md#name-the-session-of-an-mcp-call):
+
+| Package | What names the session | Limit |
+|---|---|---|
+| [`claude-code`](claude-code/README.md#use-the-shared-mcp-service) | Nothing. One key for each process is enough: a process has one live session | A key for several processes needs the `session` argument in each call |
+| [`codex`](codex/README.md#use-the-shared-mcp-service) | Codex, in `params._meta`: `sessionId` and `threadId` | A call of a subagent is refused with `SESSION_MISMATCH` |
+| [`opencode`](opencode/README.md#use-the-shared-mcp-service) | OpenCode, in `params._meta`: `ai.opencode/sessionID` | A call of a subagent or a fork is refused, because that session never joins |
+| [`pi`](pi/README.md#use-the-shared-mcp-service) | Nothing. One key for each process is enough: a process has one active session | A key for several processes needs the `session` argument in each call |
+| [`deepseek`](deepseek/README.md#use-the-shared-mcp-service) | Nothing. All agents of the process share one MCP connection | With two live sessions, a call without the `session` argument gets `AMBIGUOUS_CONNECTION` |
+
+- **The `session` argument.** No package fills it yet. The model can pass the `native_session_id` of its own binding. The
+  route text does not ask for it, and the description of the argument says to omit it when unknown. Only the hint of an
+  `AMBIGUOUS_CONNECTION` or `SESSION_REQUIRED` refusal asks for it, so expect a name only after a refusal.
+- **A call without a name** acts as the one live session of the key, also when a subagent or a session that has not joined
+  makes it. `require_session` refuses such a call, but it applies to every client of the service. With it, each call from
+  Claude Code, Pi and DeepSeek needs the `session` argument.
+- **No `bind`.** The service has no such tool, and the route text asks for it only when the server has it.
+
+The entries and the `_meta` fields come from the documentation and the source of each harness. No harness has run with
+the shared service yet: every row is `NOT RUN`.
 
 ## Claim budget
 

@@ -109,7 +109,7 @@ _CLI_ROUTE = _RouteText(
     ),
     pointer="Body cut. Read all of it with: history --room {room} --after {after} --limit 1",
 )
-_MCP_USE = "Use agent-chat MCP: bind instance_file below first if new; ack or reply to MESSAGE_ID."
+_MCP_USE = "Use agent-chat MCP: bind new instance_file if bind exists; ack or reply to MESSAGE_ID."
 # A notice is self-contained: the fallback notice names the instance-file variable and the interpreter form itself.
 _FALLBACK_CLI = (
     "Only if MCP is unavailable: AGENT_CHAT_INSTANCE_FILE=instance_file python -I -m agent_chat.cli (both below); "

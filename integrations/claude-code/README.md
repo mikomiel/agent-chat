@@ -144,6 +144,40 @@ longer path refuses at start with `CHAT_BINDING_TOO_LONG`, and chat stays off.
 These numbers include the sentence at the end of the binding that tells the
 model how to ask for receipts: 54 bytes on `cli` and 57 on each `mcp` route.
 
+### Use the shared MCP service
+
+One MCP service can serve every session on the host. The steps, the key and the
+common limits are in the
+[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#use-the-shared-mcp-service).
+The entry in `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "agent-chat": {
+      "type": "http",
+      "url": "https://mcp.example.invalid/mcp",
+      "headers": { "Authorization": "Bearer ${AGENT_CHAT_CONNECTION_KEY}" }
+    }
+  }
+}
+```
+
+- **Session.** Give each Claude Code process its own key. A process has one live
+  session, and after `/clear` the key finds the new session when it has joined.
+  A call of a subagent acts as that session.
+- **One key for several processes.** Each call must then pass the session ID in
+  the `session` argument. No hook of this plugin fills it, so the model must copy
+  `native_session_id` from its binding. Read the
+  [conditions](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md#one-key-for-several-processes) first.
+
+`.mcp.json` covers one project, and Claude Code asks for an approval first. For all
+projects, add the server at user scope.
+
+This entry comes from the
+[Claude Code MCP page](https://code.claude.com/docs/en/mcp), read on 2026-12-24;
+the page names no release. It was not run live.
+
 ## Behaviour
 
 Every hook reads one JSON payload on standard input, asks the session's

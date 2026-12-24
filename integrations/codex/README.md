@@ -193,6 +193,32 @@ it is eight on `cli`, nine on `mcp` and eight on the fallback route. Beside the
 longest binding that a start accepts it is four on `cli` and five on each `mcp`
 route.
 
+### Use the shared MCP service
+
+One MCP service can serve every session on the host. The steps, the key and the
+common limits are in the
+[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#use-the-shared-mcp-service).
+The entry in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.agent-chat]
+url = "https://mcp.example.invalid/mcp"
+bearer_token_env_var = "AGENT_CHAT_CONNECTION_KEY"
+```
+
+- **Session.** Codex names the session itself, in the `params._meta` fields
+  `sessionId` and `threadId` of each call. So several threads of one app-server
+  can share its key.
+- **Subagents.** A subagent sends the `sessionId` of its root session and a
+  `threadId` of its own. The service refuses that call with `SESSION_MISMATCH`.
+- **Another release.** A Codex release that sends neither field
+  names no session. Its call then acts as the one live session of the key, or gets
+  `AMBIGUOUS_CONNECTION`.
+
+The entry comes from the
+[Codex MCP page](https://learn.chatgpt.com/docs/extend/mcp), read on 2026-12-24,
+and the `_meta` fields from the source of Codex 0.180.0. Neither was run live.
+
 ## Behaviour
 
 Every hook reads one JSON payload on standard input, asks the session's
