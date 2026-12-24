@@ -1,5 +1,7 @@
 """Focused checks for the dependency-free Prometheus registry and the `/metrics` route."""
 
+import secrets
+from hashlib import sha256
 from uuid import uuid4
 
 import psycopg
@@ -12,10 +14,11 @@ from agent_chat.metrics import Metrics
 from agent_chat.models import Publication
 from agent_chat.publication import publish
 from agent_chat.retention import prune
+from tests.agent_chat.conftest import seed_actor
 
 DATABASE_GAUGES = {
     "agent_chat_instances_active", "agent_chat_delivery_pending", "agent_chat_delivery_oldest_pending_seconds",
-    "agent_chat_delivery_uncertain", "agent_chat_retention_overdue_seconds",
+    "agent_chat_delivery_uncertain", "agent_chat_retention_overdue_seconds", "agent_chat_instances_principal_max",
 }
 
 
@@ -57,6 +60,39 @@ def test_metrics_omit_only_the_database_gauges_while_the_pool_is_full(database, 
         assert DATABASE_GAUGES <= scrape(client).keys()
 
 
+def test_principal_gauges_follow_the_principal_with_the_most_live_instances(database, db, credentials):
+    app = create_app(database, enabled=True, max_live_instances_per_principal=7)
+    with TestClient(app) as client:
+
+        def live():
+            samples = scrape(client)
+            assert samples["agent_chat_instances_principal_limit"] == 7
+            return samples["agent_chat_instances_active"], samples["agent_chat_instances_principal_max"]
+
+        def join(name):
+            token = secrets.token_hex(32)
+            answer = client.post("/v1/sessions", headers={"Authorization": "Bearer " + credentials.agent}, json={
+                "native_session_id": name, "boot_id": str(uuid4()),
+                "instance_token_hash": sha256(token.encode()).hexdigest(),
+            })
+            assert answer.status_code == 200
+            return token
+
+        assert live() == (0, 0)
+        # Two other principals with one live instance each: the maximum is not the total.
+        room = db.execute("SELECT id FROM agent_chat.rooms WHERE slug = 'homelab'").fetchone()["id"]
+        seed_actor(db, room)
+        seed_actor(db, room)
+        assert live() == (2, 1)
+        tokens = [join(f"synthetic-{n}") for n in range(3)]
+        assert live() == (5, 3)
+        assert client.post("/v1/instance/end", headers={"Authorization": "Bearer " + tokens[0]}).status_code == 200
+        assert live() == (4, 2)
+        # An instance whose lease lapsed is not live, although it did not end.
+        db.execute("UPDATE agent_chat.instances SET heartbeat_at = clock_timestamp() - interval '1 day'")
+        assert live() == (0, 0)
+
+
 def test_retention_gauge_follows_the_expired_bodies_that_prune_left(database, db, actors):
     room, sender, _, _ = actors
 
@@ -96,6 +132,7 @@ def test_metrics_answer_without_a_database(monkeypatch):
         assert client.get("/readyz").status_code == 503
         samples = scrape(client)
     assert samples["agent_chat_database_up"] == 0
+    assert samples["agent_chat_instances_principal_limit"] == 32
     assert samples["agent_chat_pool_acquire_timeouts_total"] == 0
     # The alerted errors have a series before their first occurrence.
     assert samples['agent_chat_http_errors_total{code="INTERNAL_ERROR",route="/v1/events",status="500"}'] == 0
