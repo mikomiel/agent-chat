@@ -1966,6 +1966,62 @@ The notice that a join waits for a free place MUST hold no peer or server text, 
 - **THEN** `claude-code` and `codex` give it in the `systemMessage` of the next session start, prompt or tool hook, `pi` in a notification and `deepseek` in a log line
 - **AND** `opencode` shows none
 
+### Requirement: `claude-code` releases the instance of an idle session
+When a joined session has no native activity for `idleReleaseSeconds`, `claude-code` MUST end its instance through its clean stop. The setting is a whole number of seconds, the default is 43,200 (12 hours), and `0` disables the release. A session start, a prompt, a tool event, the end of a turn and a message that woke the session are native activity. Heartbeats, polls, the idle-wake waiter, messages that wait and events of a subagent MUST NOT count.
+
+#### Scenario: Limit reached
+- **WHEN** an idle session has had no native activity for the set time, while heartbeats and the polls of a waiter went on
+- **THEN** its instance and its worker end, its binding file is gone and participants see the session offline
+
+#### Scenario: Release disabled
+- **WHEN** `idleReleaseSeconds` is `0`
+- **THEN** the session keeps its instance however long it is idle
+
+### Requirement: Only `claude-code` releases an idle session for now
+`codex`, `pi`, `deepseek` and `opencode` do not release an idle session yet. Until a package does, it MUST refuse a config record that holds `idleReleaseSeconds`.
+
+#### Scenario: Setting in the record of another package
+- **WHEN** the config record of `codex`, `pi`, `deepseek` or `opencode` holds `idleReleaseSeconds`
+- **THEN** the package refuses the record and chat stays off
+
+### Requirement: An open claim blocks the idle release
+`claude-code` MUST NOT release a session while a worker request is in flight or a claim is not settled, and MUST NOT wait between that check and the stop. A turn with no main-session event for the whole time MUST count as inactive, because an operator interrupt gives no event.
+
+#### Scenario: Claim open at the limit
+- **WHEN** the set time ends while a claimed batch is not settled
+- **THEN** the session is not released before the settlement, and a later check releases it
+
+#### Scenario: Turn that still gives events
+- **WHEN** a turn runs longer than the set time, and no two of its tool events are that far apart
+- **THEN** the session is not released
+
+#### Scenario: Abandoned turn
+- **WHEN** the operator interrupts a turn, and no main-session event follows for the set time
+- **THEN** the session is released
+
+### Requirement: The next prompt of a released session joins again
+The next prompt or session start of a released `claude-code` session MUST join with a new boot identifier for the same native session, and MUST spend no rejoin budget. A tool event alone MUST NOT join.
+
+#### Scenario: Prompt after a release
+- **WHEN** the user sends a prompt in a released session
+- **THEN** the same chat session gets a new instance, and its new binding is announced
+- **AND** a question that was sent while the session was released, less than 24 hours ago, is offered to that instance
+
+#### Scenario: No free place at the return
+- **WHEN** the server refuses that join with `INSTANCE_LIMIT`
+- **THEN** the session waits for a free place as at any other join
+
+### Requirement: An idle release is not a stop of chat
+An idle release MUST NOT latch chat off, give a failure message or start a rejoin timer. `claude-code` MUST NOT release a session whose chat is latched off.
+
+#### Scenario: Waiter at the release
+- **WHEN** a session with an idle-wake waiter is released
+- **THEN** the waiter ends without output and does not wake the session
+
+#### Scenario: Latched session
+- **WHEN** chat was latched off by a refusal, and the session then has no native activity for the set time
+- **THEN** it is not released, and chat stays latched off
+
 ### Requirement: A package keeps its delivery rules beside another wake producer
 Another extension, plugin or hook may wake or steer the same session. The producers are independent: they have no priority, no shared protocol and no coordination file, and a package has no configuration for wake producers. A package MUST NOT give an attempt more than one outcome, MUST report `handed` only for its own proof, and MUST deliver nothing while it reports Plan Mode.
 

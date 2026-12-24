@@ -182,7 +182,7 @@ run, above.
 
 ## Lifecycle transitions
 
-A package meets the same five classes of lifecycle transition, whatever its harness calls them. The table says what a
+A package meets the same six classes of lifecycle transition, whatever its harness calls them. The table says what a
 package must do for each class. Only the `pi` column is filled in: another package adds its own column when its
 lifecycle is checked against the rows, so an empty cell makes no claim about that package.
 
@@ -193,6 +193,7 @@ lifecycle is checked against the rows, so an empty cell makes no claim about tha
 | Lease lapsed: the last confirmed join or heartbeat is `LEASE_SECONDS` old | Change the footer or status line only, to say that no instance is live. Start no rejoin episode, withdraw no binding and raise no fault because of the lapse: what starts an episode is unchanged, a refusal or an error of the worker. Keep the text until a confirmed heartbeat restores the normal text: a clock that is set back after the lapse does not. | `ctx.ui.setStatus` with `Agent Chat: no live instance`, set by a timer on the monotonic deadline, or by the next poll tick when only the wall clock shows the lapse, as after a suspend. The lapse is latched until a heartbeat is answered without `refused`. |
 | Operator abort | Clear delivery eligibility until local input. | `agent_start` with an aborted signal, `agent_settled` with `aborted`, and `input` from a non-interactive source stop it; `input` from the interactive source restores it. |
 | Tolerated outage: the worker answers a heartbeat or a pending read with `refused` and keeps the binding | Take it as no renewal, not as a failure: keep the worker and the binding, start no episode and spend no rejoin budget. The next heartbeat or poll is the retry. A `refused` that proves the lease gone, and a worker error, still rejoin. | `refused` with `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN` on `heartbeat` or `pending`. |
+| Idle release: no native activity for `idleReleaseSeconds` (default 12 hours, `0` for never) | End the instance through the clean stop, without a latch, a failure message or a rejoin timer, and join again at the next prompt or session start. Do not count heartbeats, polls and waiting messages as activity; a message that wakes the session is activity. Do not release while a claim is open or while chat is latched off. Only [`claude-code`](claude-code/README.md#behaviour) does this now: the other packages refuse the setting and hold their instance until the session ends. | Not done yet. |
 
 ## Notice contract
 
@@ -222,9 +223,9 @@ whether its worker serves the receipts mark and cancel; `opencode`'s does not. I
 variable its loader reads and the optional keys its record takes, and the suite checks that the record takes exactly
 those. In every package, `lib/config.js` names the variable, keeps the
 `AGENT_CHAT_DELEGATED_CHILD` opt-out, and passes `readerFor` from its copy of `config-core.js` the shared optional
-keys it takes (`noticeBodies`, `toolRoute`) and a test for each key that only it takes. `codex` also passes its check
-of the directories on the way to the file (`lib/trust.js`), which the core runs before the open; the core then
-refuses a file whose identity is not the one that was checked.
+keys it takes (`idleReleaseSeconds`, `noticeBodies`, `toolRoute`) and a test for each key that only it takes.
+`codex` also passes its check of the directories on the way to the file (`lib/trust.js`), which the core runs before
+the open; the core then refuses a file whose identity is not the one that was checked.
 `tests/test_shared_copies.py` also fails on a file in `shared/` that it does not list, on an import in a shared
 module that is neither a `node:` module nor a relative file, on a `package.json` that declares a dependency, is not an
 ES module package or does not test with `node --test`, and on a `lib/` file name that two packages ship without sharing

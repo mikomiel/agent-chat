@@ -14,7 +14,7 @@ runConfigSuite("claude-code", {
   loadConfig,
   env: ENV,
   url: new URL("../lib/config.js", import.meta.url),
-  optional: ["noticeBodies", "toolRoute", "idleWakeHoldSeconds"],
+  optional: ["noticeBodies", "toolRoute", "idleReleaseSeconds", "idleWakeHoldSeconds"],
 })
 
 const base = {
