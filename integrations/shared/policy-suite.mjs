@@ -4,9 +4,9 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
-const models = readFileSync(new URL("../../agent_chat/models.py", import.meta.url), "utf8")
-const constant = name => Number(models.match(new RegExp(`^${name} = ([0-9.]+)$`, "m"))?.[1])
-const codes = name => [...models.match(new RegExp(`^${name} = frozenset\\(\\{(.+)\\}\\)$`, "m"))[1].matchAll(/"([A-Z_]+)"/g)].map(match => match[1])
+const contract = readFileSync(new URL("../../agent_chat/contract.py", import.meta.url), "utf8")
+const constant = name => Number(contract.match(new RegExp(`^${name} = ([0-9.]+)$`, "m"))?.[1])
+const codes = name => [...contract.match(new RegExp(`^${name} = frozenset\\(\\{(.+)\\}\\)$`, "m"))[1].matchAll(/"([A-Z_]+)"/g)].map(match => match[1])
 
 export function runPolicySuite(label, module) {
   const {

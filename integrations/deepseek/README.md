@@ -349,7 +349,7 @@ as the calling agent, and a subagent saw no tool. That run had no model. The way
   start a bounded rejoin:
   5-second base, doubling to a 120-second cap, jitter between 0.5 and 1.0, a
   two-hour episode window and at most three completed rejoins per hour. The
-  numbers are pinned to `agent_chat/models.py` by `test/policy.test.js`.
+  numbers are pinned to `agent_chat/contract.py` by `test/policy.test.js`.
   A `refused` reply on a heartbeat or a pending read that carries
   `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN` is the
   core's brief-outage answer: the worker and the binding stay, no rejoin budget
@@ -515,7 +515,7 @@ node --test
 ```
 
 The suite covers config refusal, the worker join frame and frame validation,
-the rejoin policy pinned to `agent_chat/models.py`, lifecycle delivery and
+the rejoin policy pinned to `agent_chat/contract.py`, lifecycle delivery and
 settlement with doubles, the shared notice vectors, the claim packing for bodies
 mode, and the delivery fence
 (claim, steer throw, retraction, discard, Plan Mode, DSH's parked Plan Mode

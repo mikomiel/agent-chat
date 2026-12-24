@@ -182,7 +182,7 @@ rather than replay it.
 Harness packages live in `integrations/`. The Pi package runs
 `agent_chat.instance_worker` as a child process and supplies the native state,
 delivery, binding context and rejoin schedule; its test pins the policy
-constants to `agent_chat/models.py`. See [`integrations/pi/`](integrations/pi/).
+constants to `agent_chat/contract.py`. See [`integrations/pi/`](integrations/pi/).
 
 The worker resolves the server host name once, at join, after the binding
 record is written. The lookup runs in a child process that the join's time

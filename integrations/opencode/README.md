@@ -387,7 +387,7 @@ of OpenCode 2.6.7; the page of 2.3.2 has the same fields. Neither was run live.
   choices".
 - **Rejoin.** A lapsed instance rejoins only for the codes the core names. A
   join that meets `BINDING_CONFLICT` or `INSTANCE_LIMIT` is tried again too. The
-  wait, jitter, episode length and hourly budget mirror `agent_chat/models.py`,
+  wait, jitter, episode length and hourly budget mirror `agent_chat/contract.py`,
   and `test/policy.test.js` pins the copy. Each confirmed join
   replaces the old binding. A join that failed with one of these codes, except
   `STALE_INSTANCE`, is repeated with the same boot id and binding file, after its
