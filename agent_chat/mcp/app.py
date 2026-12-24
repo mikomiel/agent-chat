@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import re
 import sys
 import time
 from collections.abc import Callable
@@ -61,12 +60,12 @@ def _argument_hint(error: BaseException | None, declared: list[str]) -> str:
 
 
 def _error_code(result: ToolResult) -> str | None:
-    """The code of a failed result. An answer of the service could hold any text there, so only a code passes."""
+    """The code of a failed result. It is a fixed code of this process or of the service: `tools._read` and
+    `tools._write` refuse an answer of the service that holds `error` itself."""
     payload = result.structured_content
-    if not isinstance(payload, dict) or "error" not in payload:
-        return "INTERNAL_ERROR" if result.is_error else None
-    code = payload["error"].get("code") if isinstance(payload["error"], dict) else None
-    return code if isinstance(code, str) and re.fullmatch(r"[A-Z_]{1,64}", code) else "INVALID_RESPONSE"
+    if isinstance(payload, dict) and "error" in payload:
+        return payload["error"]["code"]
+    return "INTERNAL_ERROR" if result.is_error else None
 
 
 class SafeToolErrors(Middleware):
@@ -82,8 +81,9 @@ class SafeToolErrors(Middleware):
 
     async def on_call_tool(self, context, call_next):
         requested = context.message.name
-        tool = requested if requested in self.tools else "unknown"
-        code: str | None = "INTERNAL_ERROR" if tool == requested else "UNKNOWN_TOOL"
+        known = requested in self.tools
+        tool = requested if known else "unknown"
+        code: str | None = "INTERNAL_ERROR" if known else "UNKNOWN_TOOL"
         started = time.monotonic()
         try:
             result = await call_next(context)

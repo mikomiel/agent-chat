@@ -251,9 +251,10 @@ def _keyed(key: str, publish: Callable[[], dict[str, Any]]) -> dict[str, Any]:
 
 
 def _read(client: Client, path: str, field: str, kind: type = list) -> dict[str, Any]:
-    """The answer to a read. `field` is one that every answer of this route has."""
+    """The answer to a read. `field` is one that every answer of this route has. Only a refusal holds `error`, so the
+    `error` of a result always comes from this process, with a code of a closed set."""
     answer = client.request("GET", path)
-    if not isinstance(answer.get(field), kind):
+    if "error" in answer or not isinstance(answer.get(field), kind):
         raise ChatError("INVALID_RESPONSE")
     return answer
 
@@ -263,7 +264,7 @@ def _write(
 ) -> dict[str, Any]:
     """The answer to a write, checked as `_read` does. Without `field` it does not show whether anything was stored."""
     answer = client.request("POST", path, payload, key)
-    if not isinstance(answer.get(field), kind):
+    if "error" in answer or not isinstance(answer.get(field), kind):
         raise ChatError("REQUEST_UNCERTAIN")
     return answer
 

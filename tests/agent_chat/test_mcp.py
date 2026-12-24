@@ -13,7 +13,7 @@ import socket
 import ssl
 import subprocess
 import time
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager
 from hashlib import sha256
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,7 +29,6 @@ from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
 from fastmcp.server import auth as fastmcp_auth
 from fastmcp.server.middleware import MiddlewareContext
-from fastmcp.tools.base import ToolResult
 from mcp.types import CallToolRequestParams
 from psycopg import sql
 
@@ -1342,12 +1341,13 @@ def test_each_call_leaves_one_record_without_text_of_the_caller(process_api, cre
         call(origin, token, "send", SEND | {"body": marker, "room": marker})
         refusal(origin, token, "who", {"limit": marker})
         refusal(origin, token, marker, {})
+        refusal(origin, token, "unknown", {})
         call(origin, token, "status", {"session": marker})
     assert call_records(caplog) == [
         "tool=send outcome=ok code=none",
         "tool=send outcome=error code=ROOM_FORBIDDEN",
         "tool=who outcome=error code=INVALID_REQUEST",
-        "tool=unknown outcome=error code=UNKNOWN_TOOL",
+        *["tool=unknown outcome=error code=UNKNOWN_TOOL"] * 2,
         "tool=status outcome=error code=AMBIGUOUS_CONNECTION",
     ]
     for private in (marker, token, SEND["key"], sent["id"], binding["session_id"]):
@@ -1356,17 +1356,14 @@ def test_each_call_leaves_one_record_without_text_of_the_caller(process_api, cre
 
 @pytest.mark.parametrize(("failure", "code"), [
     (asyncio.CancelledError(), "CANCELLED"), (RuntimeError("SYNTHETIC_PRIVATE"), "INTERNAL_ERROR"),
-    ({"error": {"code": "synthetic text\nof an answer"}}, "INVALID_RESPONSE"),
 ])
 def test_a_call_that_does_not_end_normally_leaves_a_record_too(caplog, failure, code):
     async def call_next(_context):
-        if isinstance(failure, BaseException):
-            raise failure
-        return ToolResult(structured_content=failure)
+        raise failure
 
     caplog.set_level(logging.INFO, logger="agent_chat.mcp")
     context = MiddlewareContext(message=CallToolRequestParams(name="status"))
-    with nullcontext() if isinstance(failure, dict) else pytest.raises(type(failure)):
+    with pytest.raises(type(failure)):
         asyncio.run(SafeToolErrors(Metrics(), frozenset({"status"})).on_call_tool(context, call_next))
     assert call_records(caplog) == [f"tool=status outcome=error code={code}"]
 
@@ -1596,6 +1593,12 @@ WRONG_FIELDS = json.dumps(
         "instance_id",
     ), 7)
 ).encode()
+# Every field has its type, but only a refusal can hold `error`: the call log would take its text for a code.
+UNEXPECTED_ERROR = json.dumps(
+    dict.fromkeys(("rooms", "participants", "messages", "items", "entries"), [])
+    | dict.fromkeys(("session_id", "id", "message_id", "thread_id", "instance_id"), MESSAGE_ID)
+    | {"error": {"code": "SYNTHETIC_PRIVATE"}}
+).encode()
 
 
 @pytest.mark.parametrize(("status", "content_type", "body"), [
@@ -1604,6 +1607,7 @@ WRONG_FIELDS = json.dumps(
     (200, "application/json", b"[]"),
     (200, "application/json", b"{}"),
     (200, "application/json", WRONG_FIELDS),
+    (200, "application/json", UNEXPECTED_ERROR),
     (403, "text/html", b"<h1>synthetic</h1>"),
 ])
 def test_a_malformed_answer_is_invalid_for_a_read_and_uncertain_for_a_write(
