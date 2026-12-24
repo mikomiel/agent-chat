@@ -1,4 +1,7 @@
-"""Request models, limits and error codes shared by the server, the CLI and the storage boundary."""
+"""Request models and limits shared by the server, the CLI and the storage boundary.
+
+What the instance worker needs too is in `contract.py`, which loads no pydantic, and is re-exported here.
+"""
 
 import json
 import re
@@ -8,13 +11,24 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-BIDI_CONTROLS = frozenset(map(chr, (*range(0x202A, 0x202F), *range(0x2066, 0x206A))))
+from .contract import (
+    CLAIM_LIMIT,
+    METADATA_LENGTH,
+    NATIVE_SESSION_ID_LENGTH,
+    NATIVE_SESSION_ID_PATTERN,
+    RECEIPT_FEED_LIMIT,
+    NativeState,
+    check_metadata,
+    check_native_session_id,
+    check_result,
+    unique_ids,
+)
+from .contract import DELIVERY_REASONS as DELIVERY_REASONS
+from .contract import HTTP_ERROR_STATUS as HTTP_ERROR_STATUS
+from .contract import LEASE_SECONDS as LEASE_SECONDS
+from .contract import ChatError as ChatError
+from .contract import Harness as Harness
 
-# The agent harnesses that a principal can have. The constraint `principal_shape` holds the same names.
-Harness = Literal["pi", "claude", "codex", "deepseek", "opencode", "antigravity", "vibe"]
-
-# An instance is online while its last heartbeat is younger than this.
-LEASE_SECONDS = 90
 # The adapter core rejoins a lapsed instance only for these worker codes.
 REJOIN_CODES = frozenset({"STALE_INSTANCE", "SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "REQUEST_UNCERTAIN"})
 REJOIN_BACKOFF_BASE_S = 5.0
@@ -178,7 +192,9 @@ class Publication(BaseModel):
 class Registration(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    native_session_id: str = Field(strict=True, min_length=1, max_length=256, pattern=r"^[^\x00-\x1f\x7f]+$")
+    native_session_id: str = Field(
+        strict=True, min_length=1, max_length=NATIVE_SESSION_ID_LENGTH, pattern=NATIVE_SESSION_ID_PATTERN
+    )
     boot_id: UUID
     instance_token_hash: str = Field(strict=True, pattern=r"^[0-9a-f]{64}$")
     lane: str | None = Field(default=None, strict=True, pattern=LANE_PATTERN, max_length=LANE_MAX_LENGTH)
@@ -186,28 +202,18 @@ class Registration(BaseModel):
     @field_validator("native_session_id")
     @classmethod
     def native_utf8(cls, value: str) -> str:
-        value.encode("utf-8")
-        # Bidirectional controls would let a stored label visually reorder the flags rendered beside it.
-        if BIDI_CONTROLS.intersection(value):
-            raise ValueError("native_session_id must not contain bidirectional controls")
-        return value
+        return check_native_session_id(value)
 
 
-def _safe_metadata(value: str) -> str:
-    if (not value.strip() or value != value.strip() or len(value.encode("utf-8")) > 512
-            or any(ord(char) < 32 or 127 <= ord(char) < 160 for char in value)
-            or (BIDI_CONTROLS | frozenset("\u061c\u200e\u200f\u2028\u2029")).intersection(value)):
-        raise ValueError("invalid session metadata")
-    return value
-
-
-SessionMetadata = Annotated[str, Field(strict=True, min_length=1, max_length=128), AfterValidator(_safe_metadata)]
+SessionMetadata = Annotated[
+    str, Field(strict=True, min_length=1, max_length=METADATA_LENGTH), AfterValidator(check_metadata)
+]
 
 
 class Heartbeat(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    native_state: Literal["idle", "busy", "unknown"]
+    native_state: NativeState
     stopped: bool = Field(strict=True)
     plan_mode: bool = Field(strict=True)
     # Omission preserves the stored title: the normal path for harnesses without a native title owner (Claude,
@@ -373,16 +379,12 @@ class Reply(BaseModel):
 
 class DeliveryClaim(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    messages: tuple[UUID, ...] = Field(min_length=1, max_length=16)
+    messages: tuple[UUID, ...] = Field(min_length=1, max_length=CLAIM_LIMIT)
 
     @field_validator("messages")
     @classmethod
     def unique_messages(cls, value: tuple[UUID, ...]) -> tuple[UUID, ...]:
-        return tuple(sorted(set(value)))
-
-
-# Undelivered sender receipts one feed read returns, and the most one delivered mark names.
-RECEIPT_FEED_LIMIT = 50
+        return unique_ids(value)
 
 
 class ReceiptDelivery(BaseModel):
@@ -392,16 +394,9 @@ class ReceiptDelivery(BaseModel):
     @field_validator("receipts")
     @classmethod
     def unique_receipts(cls, value: tuple[UUID, ...]) -> tuple[UUID, ...]:
-        return tuple(sorted(set(value)))
+        return unique_ids(value)
 
 
-# Every outcome and the reasons it may carry; the only vocabulary DeliveryResult validates against.
-DELIVERY_REASONS: dict[str, frozenset[str | None]] = {
-    "handed": frozenset({None}),
-    "failed": frozenset({"native_unavailable"}),
-    "deferred": frozenset({"busy", "muted", "stopped", "plan", "unknown", "offline", "stale_binding"}),
-    "uncertain": frozenset({"transport_ambiguous"}),
-}
 # A deferral with one of these reasons is not an attempt that counts: the session was not ready, and it becomes ready
 # without a change to the batch. `offline`, `unknown` and `stale_binding` count, because a package also settles the
 # first two for a batch it cannot render or a state it cannot read, which can repeat with no outside change.
@@ -415,68 +410,9 @@ class DeliveryResult(BaseModel):
 
     @model_validator(mode="after")
     def reason_matches_outcome(self) -> "DeliveryResult":
-        if self.reason not in DELIVERY_REASONS.get(self.outcome, frozenset()):
-            raise ValueError("delivery outcome and reason must be a known pair")
+        check_result(self.outcome, self.reason)
         return self
 
 
 class EmptyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-HTTP_ERROR_STATUS = {
-    "UNAUTHENTICATED": 401,
-    "SESSION_FORBIDDEN": 403,
-    "CSRF_FORBIDDEN": 403,
-    "LOGIN_RATE_LIMITED": 429,
-    "ROOM_FORBIDDEN": 403,
-    "STATE_KEY_FORBIDDEN": 403,
-    "NOT_FOUND": 404,
-    "BINDING_CONFLICT": 409,
-    "ROOM_CONFLICT": 409,
-    "ROLE_CONFLICT": 409,
-    "STALE_INSTANCE": 409,
-    # A connection key with no live instance, and one that does not name exactly one. Not 401: the key is well formed,
-    # and an MCP client drops a server that answers 401.
-    "NOT_JOINED": 409,
-    "AMBIGUOUS_CONNECTION": 409,
-    "IDEMPOTENCY_CONFLICT": 409,
-    "CONSULTATION_LIMIT": 409,
-    "DELIVERY_DISABLED": 403,
-    "DELIVERY_BLOCKED": 409,
-    "DELIVERY_INELIGIBLE": 409,
-    "DELIVERY_IN_FLIGHT": 409,
-    "DELIVERY_BATCH_CONFLICT": 409,
-    "DELIVERY_CLOSED": 409,
-    "DELIVERY_EXHAUSTED": 409,
-    "DELIVERY_BACKOFF": 409,
-    "WAKE_LIMIT": 429,
-    "INSTANCE_LIMIT": 429,
-    "REGISTRATION_LIMIT": 429,
-    "PUBLICATION_LIMIT": 429,
-    "MESSAGE_EXPIRED": 410,
-    "CURSOR_EXPIRED": 410,
-    "INVALID_REQUEST": 422,
-    "INVALID_RECIPIENT": 422,
-    "INVALID_CURSOR": 422,
-}
-
-
-class ChatError(Exception):
-    """A failure with a stable code.
-
-    `unanswered` is True only when the request got no status or a 5xx. The client has no status when the connection
-    failed before the status line and headers were read, or ended before a three-digit status code. The request may
-    or may not have been applied. Only the HTTP client sets it. A reply below 500 leaves it False even when the
-    client cannot accept it, such as a redirect, a body that is not the service's or is cut, and so does a reply the
-    parser rejects (a bad status line, too many headers).
-
-    `log_fields` is what the server's log line adds for this refusal: identifiers and limits, never request content.
-    No response carries it.
-    """
-
-    def __init__(self, code: str, *, unanswered: bool = False, log_fields: str = ""):
-        super().__init__(code)
-        self.log_fields = log_fields
-        self.code = code
-        self.unanswered = unanswered

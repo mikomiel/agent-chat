@@ -9,15 +9,20 @@ only interrupting the socket bounds them.
 
 from __future__ import annotations
 
+import gc
+import http.client
 import json
 import os
 import signal
 import socket
+import ssl
 import subprocess
 import threading
 import time
+import weakref
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from threading import Event, Thread
 from typing import Any, cast
 
@@ -26,6 +31,8 @@ import pytest
 from agent_chat import client as client_module
 from agent_chat.client import Client
 from agent_chat.models import ChatError
+
+from .test_ui import tls_cert as tls_cert
 
 BINDING_VALUE = "0123456789abcdef" * 4
 
@@ -578,3 +585,126 @@ def test_nothing_is_deferred_off_the_main_thread() -> None:
     thread.start()
     thread.join(timeout=5)
     assert answers == [False]
+
+
+class _JsonHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):  # noqa: A002 - the stdlib signature
+        pass
+
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+
+class _QuietServer(HTTPServer):
+    def handle_error(self, request, client_address):
+        pass  # a cancelled client leaves without a request
+
+
+@pytest.fixture
+def tls_port(tls_cert: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
+    """A TLS server on 127.0.0.1 whose certificate the client trusts."""
+    cert, key = tls_cert
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(cert, key)
+    monkeypatch.setenv("SSL_CERT_FILE", str(cert))
+    server = _QuietServer(("127.0.0.1", 0), _JsonHandler)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_port
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
+@pytest.mark.parametrize("case", ["answered", "second-address", "refused", "signal-in-start"])
+def test_a_request_releases_its_socket_and_tls_context_without_the_collector(
+    case: str, tls_port: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A worker with little other work rarely runs the cyclic collector, so a cycle keeps one TLS context per request.
+    kept: list[weakref.ref[Any]] = []
+    make, connect = http.client.HTTPSConnection.__init__, http.client.HTTPSConnection.connect
+
+    def recorded_make(self: Any, *args: Any, context: ssl.SSLContext, **kwargs: Any) -> None:
+        kept.append(weakref.ref(context))
+        make(self, *args, context=context, **kwargs)
+
+    def recorded_connect(self: Any) -> None:
+        connect(self)
+        kept.append(weakref.ref(self.sock))
+
+    def handler(signum: int, _frame: Any) -> None:
+        if not client_module.defer_signal(signum):
+            raise _Cancelled
+
+    monkeypatch.setattr(http.client.HTTPSConnection, "__init__", recorded_make)
+    monkeypatch.setattr(http.client.HTTPSConnection, "connect", recorded_connect)
+    if case == "signal-in-start":
+        timer = _timer_signalling_in_start([], {}, lambda: signal.raise_signal(signal.SIGINT))
+        monkeypatch.setattr(client_module.threading, "Timer", timer)
+    previous = signal.signal(signal.SIGINT, handler)
+    collecting = gc.isenabled()
+    gc.disable()
+    try:
+        with socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))  # bound and not listening: it refuses every connection
+            ports = {"second-address": [closed.getsockname()[1], tls_port], "refused": [closed.getsockname()[1]]}
+            client = Client(
+                f"https://127.0.0.1:{tls_port}",
+                BINDING_VALUE,
+                deadline=time.monotonic() + 30,
+                addresses=[
+                    (socket.AF_INET, socket.SOCK_STREAM, 6, ("127.0.0.1", port))
+                    for port in ports.get(case, [tls_port])
+                ],
+            )
+            try:
+                outcome = client.request("GET", "/v1/rooms")
+            except (ChatError, _Cancelled) as error:
+                outcome = getattr(error, "code", "cancelled")
+        assert outcome == {"refused": "TRANSPORT_UNAVAILABLE", "signal-in-start": "cancelled"}.get(case, {})
+        assert len(kept) == (1 if case == "refused" else 2)
+        assert [ref() for ref in kept] == [None] * len(kept)
+    finally:
+        if collecting:
+            gc.enable()
+        signal.signal(signal.SIGINT, previous)
+
+
+def test_a_cancel_while_the_timer_expires_neither_interrupts_nor_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Timer.run reads `finished`, then calls its function. Hold it between the two while the watchdog is cancelled.
+    checked, cancelled = Event(), Event()
+    failures: list[Any] = []
+    timers: list[threading.Timer] = []
+
+    class Finished(Event):
+        def is_set(self) -> bool:
+            answer = super().is_set()
+            checked.set()
+            cancelled.wait(timeout=5)
+            return answer
+
+    class ExpiringTimer(threading.Timer):
+        def __init__(self, *args: Any) -> None:
+            super().__init__(*args)
+            self.finished = Finished()
+            timers.append(self)
+
+    monkeypatch.setattr(client_module.threading, "Timer", ExpiringTimer)
+    monkeypatch.setattr(threading, "excepthook", failures.append)
+    with socket.socket() as transport:
+        watchdog = client_module._DeadlineWatchdog(time.monotonic(), transport)
+        assert checked.wait(timeout=5)
+        watchdog.cancel()
+        cancelled.set()
+        timers[0].join(timeout=5)
+        assert not timers[0].is_alive()
+    assert failures == []
+    assert not watchdog.expired

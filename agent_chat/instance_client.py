@@ -3,6 +3,9 @@
 The native adapter owns eligibility, a fresh boot UUID, context fencing and the
 outer process/request deadline. These synchronous calls perform no retry,
 credential discovery, automatic join or model work.
+
+A claim, a settlement and a receipt mark take the value of `contract` or the
+model of the same name in `models`; only its attributes are read.
 """
 
 import json
@@ -15,8 +18,16 @@ from typing import Any, get_args
 from uuid import UUID
 
 from .client import Address, Client, resolve_origin
+from .contract import (
+    RECEIPT_FEED_LIMIT,
+    ChatError,
+    DeliveryClaim,
+    DeliveryResult,
+    Harness,
+    ReceiptDelivery,
+    check_heartbeat,
+)
 from .instance_file import InstanceSecret, prepare_instance
-from .models import RECEIPT_FEED_LIMIT, ChatError, DeliveryClaim, DeliveryResult, Harness, Heartbeat, ReceiptDelivery
 from .protocol import CONNECTION_KEY_DIGEST_HEADER, cursor, token_digest
 
 
@@ -173,15 +184,20 @@ def _request(
     return result
 
 
-def heartbeat(instance: JoinedInstance, state: Heartbeat, *, deadline: float | None = None) -> dict[str, Any]:
-    """Only publish the owner's explicit observation; never clear stop implicitly."""
-    if not isinstance(state, Heartbeat):
-        raise ChatError("INVALID_REQUEST")
+def heartbeat(instance: JoinedInstance, state: Any, *, deadline: float | None = None) -> dict[str, Any]:
+    """Only publish the owner's explicit observation; never clear stop implicitly.
+
+    `state` is the JSON object of a heartbeat or a `models.Heartbeat`.
+    """
+    try:
+        sent = check_heartbeat(state if isinstance(state, dict) else state.model_dump(exclude_unset=True))
+    except (AttributeError, TypeError, ValueError):
+        raise ChatError("INVALID_REQUEST") from None
     result = _request(
         instance,
         "POST",
         "/v1/instance/heartbeat",
-        state.model_dump(mode="json", exclude_unset=True),
+        sent,
         invalid="INVALID_RESPONSE",
         deadline=deadline,
     )
@@ -191,9 +207,9 @@ def heartbeat(instance: JoinedInstance, state: Heartbeat, *, deadline: float | N
     if (
         not isinstance(heartbeat_at, str)
         or not heartbeat_at
-        or result.get("native_state") != state.native_state
-        or result.get("stopped") is not state.stopped
-        or result.get("plan_mode") is not state.plan_mode
+        or result.get("native_state") != sent["native_state"]
+        or result.get("stopped") is not sent["stopped"]
+        or result.get("plan_mode") is not sent["plan_mode"]
     ):
         raise ChatError("INVALID_RESPONSE")
     return result
@@ -284,7 +300,7 @@ def claim(
     result = _client(instance, deadline, submit_seconds).request(
         "POST",
         "/v1/instance/deliveries/claim",
-        request.model_dump(mode="json"),
+        {"messages": [str(message) for message in request.messages]},
         str(key),
     )
     try:
@@ -404,17 +420,19 @@ def receipts_delivered(
     release has no such route and answers NOT_FOUND at once, before it reads the database or takes the event clock, so
     a mark kept until after a rollback of the server takes no clock either. There is no fallback to the released route.
     """
-    if not isinstance(request, ReceiptDelivery):
-        raise ChatError("INVALID_REQUEST")
+    try:
+        asked = [str(value) for value in ReceiptDelivery(receipts=request.receipts).receipts]
+    except (AttributeError, ValueError):
+        raise ChatError("INVALID_REQUEST") from None
     result = _request(
-        instance, "POST", "/v1/instance/receipts/feed/delivered", request.model_dump(mode="json"), deadline=deadline
+        instance, "POST", "/v1/instance/receipts/feed/delivered", {"receipts": asked}, deadline=deadline
     )
     try:
         delivered = result["delivered"]
         if not isinstance(delivered, list):
             raise ValueError("invalid delivered list")
         ids = [str(_uuid(value)) for value in delivered]
-        if len(set(ids)) != len(ids) or not set(ids) <= {str(value) for value in request.receipts}:
+        if len(set(ids)) != len(ids) or not set(ids) <= set(asked):
             raise ValueError("delivered receipts were not requested")
     except (ValueError, TypeError, KeyError):
         raise ChatError("REQUEST_UNCERTAIN") from None
@@ -427,7 +445,7 @@ def settle(
     result = _client(instance, deadline).request(
         "POST",
         f"/v1/instance/deliveries/{attempt}/result",
-        request.model_dump(mode="json"),
+        {"outcome": request.outcome, "reason": request.reason},
     )
     try:
         _not_refused(result)
