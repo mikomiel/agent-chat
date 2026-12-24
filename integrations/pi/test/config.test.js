@@ -13,7 +13,7 @@ runConfigSuite("pi", {
   loadConfig,
   env: "AGENT_CHAT_PI_CONFIG",
   url: new URL("../lib/config.js", import.meta.url),
-  optional: ["noticeBodies", "harness", "toolRoute", "planEntries"],
+  optional: ["idleReleaseSeconds", "noticeBodies", "harness", "toolRoute", "planEntries"],
 })
 
 const base = {

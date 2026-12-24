@@ -1099,7 +1099,7 @@ In one instance, a heartbeat and a delivery poll MUST take turns, whether the wo
 - **AND** no request is sent twice for one due flag
 
 ### Requirement: `pi` asks for the end of its instance at `session_shutdown` and starts a replacing runtime stopped
-`session_shutdown` MUST stop the `pi` worker, which requests the instance's end, and return a promise that Pi awaits before a replacing runtime starts. The promise MUST settle when every worker that the package stopped has closed, a rejoin's included, or after 6 seconds. Neither the request nor the close proves that the server accepted the end. No other event MAY end an instance. A replacing runtime MUST start stopped, join with its own native session id and start no worker once chat is off.
+`session_shutdown` MUST stop the `pi` worker, which requests the instance's end, and return a promise that Pi awaits before a replacing runtime starts. The promise MUST settle when every worker that the package stopped has closed, a rejoin's included, or after 6 seconds. Neither the request nor the close proves that the server accepted the end. No other Pi event MAY end an instance; an idle release ends one without an event. A replacing runtime MUST start stopped, join with its own native session id and start no worker once chat is off.
 
 #### Scenario: A runtime is replaced
 - **WHEN** Pi emits `session_shutdown` to the old runtime and then `session_start` to a new one, with the reason `reload`, `new`, `resume` or `fork`
@@ -1160,7 +1160,7 @@ In one instance, a heartbeat and a delivery poll MUST take turns, whether the wo
 - **THEN** it starts no second worker and stops none
 
 ### Requirement: A `pi` disconnect ends the instance for good
-`disconnect` MUST end the instance as `session_shutdown` and the off latch do: it MUST stop the live worker, and no `connect` after it MAY start a worker, nor MAY the `connect` call that is out, whether it waits for a close, joins or waits for the answer to its first heartbeat.
+`disconnect` MUST end the instance as `session_shutdown` and the off latch do: it MUST stop the live worker, and no `connect` after it MAY start a worker, nor MAY the `connect` call that is out, whether it waits for a close or joins.
 
 #### Scenario: A disconnect during a wait
 - **WHEN** `connect` waits for a worker that has not closed, `disconnect` is called, and that worker then closes
@@ -1966,8 +1966,8 @@ The notice that a join waits for a free place MUST hold no peer or server text, 
 - **THEN** `claude-code` and `codex` give it in the `systemMessage` of the next session start, prompt or tool hook, `pi` in a notification and `deepseek` in a log line
 - **AND** `opencode` shows none
 
-### Requirement: `claude-code` releases the instance of an idle session
-When a joined session has no native activity for `idleReleaseSeconds`, `claude-code` MUST end its instance through its clean stop. The setting is a whole number of seconds, the default is 43,200 (12 hours), and `0` disables the release. A session start, a prompt, a tool event, the end of a turn and a message that woke the session are native activity. Heartbeats, polls, the idle-wake waiter, messages that wait and events of a subagent MUST NOT count.
+### Requirement: `claude-code` and `pi` release the instance of an idle session
+When a joined session has no native activity for `idleReleaseSeconds`, `claude-code` and `pi` MUST end its instance through their clean stop. The setting is a whole number of seconds, the default is 43,200 (12 hours), and `0` disables the release. A session start, a prompt, a tool event, the end of a turn and a message that woke the session are native activity. Heartbeats, polls, the idle-wake waiter, messages that wait and events of a subagent MUST NOT count.
 
 #### Scenario: Limit reached
 - **WHEN** an idle session has had no native activity for the set time, while heartbeats and the polls of a waiter went on
@@ -1977,15 +1977,15 @@ When a joined session has no native activity for `idleReleaseSeconds`, `claude-c
 - **WHEN** `idleReleaseSeconds` is `0`
 - **THEN** the session keeps its instance however long it is idle
 
-### Requirement: Only `claude-code` releases an idle session for now
-`codex`, `pi`, `deepseek` and `opencode` do not release an idle session yet. Until a package does, it MUST refuse a config record that holds `idleReleaseSeconds`.
+### Requirement: Only `claude-code` and `pi` release an idle session for now
+`codex`, `deepseek` and `opencode` do not release an idle session yet. Until a package does, it MUST refuse a config record that holds `idleReleaseSeconds`.
 
 #### Scenario: Setting in the record of another package
-- **WHEN** the config record of `codex`, `pi`, `deepseek` or `opencode` holds `idleReleaseSeconds`
+- **WHEN** the config record of `codex`, `deepseek` or `opencode` holds `idleReleaseSeconds`
 - **THEN** the package refuses the record and chat stays off
 
 ### Requirement: An open claim blocks the idle release
-`claude-code` MUST NOT release a session while a worker request is in flight or a claim is not settled, and MUST NOT wait between that check and the stop. A turn with no main-session event for the whole time MUST count as inactive, because an operator interrupt gives no event.
+`claude-code` and `pi` MUST NOT release a session while a worker request is in flight or a claim is not settled, and MUST NOT wait between that check and the stop. In `claude-code`, a turn with no main-session event for the whole time MUST count as inactive, because an operator interrupt gives no event. `pi` MUST NOT release a session while Pi reports it as not idle.
 
 #### Scenario: Claim open at the limit
 - **WHEN** the set time ends while a claimed batch is not settled
@@ -1996,23 +1996,27 @@ When a joined session has no native activity for `idleReleaseSeconds`, `claude-c
 - **THEN** the session is not released
 
 #### Scenario: Abandoned turn
-- **WHEN** the operator interrupts a turn, and no main-session event follows for the set time
+- **WHEN** the operator interrupts a `claude-code` turn, and no main-session event follows for the set time
 - **THEN** the session is released
 
 ### Requirement: The next prompt of a released session joins again
-The next prompt or session start of a released `claude-code` session MUST join with a new boot identifier for the same native session, and MUST spend no rejoin budget. A tool event alone MUST NOT join.
+The next prompt or session start of a released `claude-code` or `pi` session MUST join with a new boot identifier for the same native session, and MUST spend no rejoin budget. A tool event alone MUST NOT join. In `pi`, the start of every run MUST join too, and that run MUST wait for the join for at most 5 seconds.
 
 #### Scenario: Prompt after a release
 - **WHEN** the user sends a prompt in a released session
 - **THEN** the same chat session gets a new instance, and its new binding is announced
 - **AND** a question that was sent while the session was released, less than 24 hours ago, is offered to that instance
 
+#### Scenario: Slow join at the return in `pi`
+- **WHEN** the join takes longer than 5 seconds
+- **THEN** the run starts without a binding, and the next run after the join has it
+
 #### Scenario: No free place at the return
 - **WHEN** the server refuses that join with `INSTANCE_LIMIT`
 - **THEN** the session waits for a free place as at any other join
 
 ### Requirement: An idle release is not a stop of chat
-An idle release MUST NOT latch chat off, give a failure message or start a rejoin timer. `claude-code` MUST NOT release a session whose chat is latched off.
+An idle release MUST NOT latch chat off, give a failure message or start a rejoin timer. `claude-code` and `pi` MUST NOT release a session whose chat is latched off. After a release, the `pi` footer MUST read `Agent Chat: no live instance`.
 
 #### Scenario: Waiter at the release
 - **WHEN** a session with an idle-wake waiter is released
