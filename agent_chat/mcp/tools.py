@@ -52,18 +52,14 @@ from ..models import (
     WorkDeclaration,
 )
 from ..protocol import MAX_CURSOR, cursor
+from . import CONNECTION_HINTS
+from . import READ_TOOL_NAMES as READ_TOOL_NAMES
+from . import WRITE_TOOL_NAMES as WRITE_TOOL_NAMES
+from . import registered_tool_names as registered_tool_names
 from .config import Config
 from .session import native_session
 
 REQUEST_SECONDS = 20.0
-READ_TOOL_NAMES = frozenset({"rooms", "who", "history", "attention", "state", "status"})
-WRITE_TOOL_NAMES = frozenset({
-    "send", "reply", "ack", "mute", "unmute", "resolve", "unresolve", "lane", "title", "work",
-})
-
-
-def registered_tool_names(enable_writes: bool) -> frozenset[str]:
-    return READ_TOOL_NAMES | (WRITE_TOOL_NAMES if enable_writes else frozenset())
 
 
 class ToolClient(Client):
@@ -121,15 +117,6 @@ RETRY_HINT = (
     "the message may or may not be stored; repeating the same call with the same arguments is safe while the status "
     "tool still names the same session, because the idempotency key of that session prevents a second message"
 )
-# The service's refusals of the session that a call would act as.
-CONNECTION_HINTS = {
-    "NOT_JOINED": "this session has not joined chat yet, or chat is off for it; continue without chat and try again "
-    "later",
-    "AMBIGUOUS_CONNECTION": "the call does not name exactly one live session of this connection; pass the "
-    "native_session_id of this session's own binding as session, or use the agent-chat CLI with that binding",
-}
-
-
 def _details(error: ChatError) -> dict[str, Any]:
     hint = CONNECTION_HINTS.get(error.code)
     return error_details(error if hint is None else HintedError(error.code, hint))

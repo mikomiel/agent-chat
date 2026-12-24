@@ -521,7 +521,7 @@ The stdio mode MUST wait, with a time limit, until a worker process has exited b
 - **THEN** the old worker process has exited, or was killed after the time limit, before the next one starts
 
 ### Requirement: Fallback tool calls use the binding that the worker wrote
-The stdio mode MUST read the instance token of a tool call from the binding file that the worker wrote, never from the worker protocol, and MUST apply the client's origin rules without the internal-service HTTP allowance.
+When it serves the tools itself, the stdio mode MUST read the instance token of a tool call from the binding file that the worker wrote, never from the worker protocol. In both forms its join and lifecycle requests MUST apply the client's origin rules without the internal-service HTTP allowance.
 
 #### Scenario: Internal service origin over HTTP
 - **WHEN** `serverOrigin` is an HTTP origin that is not on a loopback address
@@ -544,6 +544,32 @@ The stdio mode MUST start an instance only when an environment variable names a 
 - **WHEN** the named file is valid and `chatEnabled` is not `true`
 - **THEN** the server sends no request
 - **AND** every tool call that needs an instance fails with `INTEGRATION_DISABLED`
+
+### Requirement: The stdio mode can use the shared MCP service
+When the private file names `mcpUrl`, an HTTPS or loopback HTTP URL without a query, the stdio mode MUST serve its tools as a client of that MCP service, and MUST import neither FastMCP nor pydantic in its own process. Without `mcpUrl` the stdio mode MUST serve the tools itself.
+
+#### Scenario: Calls go to the shared service
+- **WHEN** the file names `mcpUrl` and the session has joined
+- **THEN** a tool call acts as that session, also on a service with `require_session`, and also when the client names another session
+
+#### Scenario: The shared service is down
+- **WHEN** no answer comes from `mcpUrl`
+- **THEN** the handshake and the tool list still succeed, and a tool call returns `TRANSPORT_UNAVAILABLE`, or `REQUEST_UNCERTAIN` for a write that was sent
+- **AND** once the service answers, the next call works in the same process
+
+### Requirement: The connection key of the stdio mode stays in its process
+For `mcpUrl` the stdio mode MUST make a random connection key in memory, register only the digest at the join, and send the key only as the bearer of its requests to that URL. It MUST NOT put the key in a file, a process argument, an environment or a log.
+
+#### Scenario: A joined session
+- **WHEN** the session has joined and called a tool
+- **THEN** the instance holds the digest of the key, and no file, argument, environment or output of the process holds the key
+
+### Requirement: The stdio mode keeps its limits with the shared service
+With `mcpUrl` the stdio mode MUST give the pull-only instructions, MUST NOT list or forward a write tool unless `writes` is true, and MUST remove the key, `hostToken`, the boot identifier and the instance token from each answer.
+
+#### Scenario: Writes are off and the service offers them
+- **WHEN** `writes` is not true and the client calls a write tool
+- **THEN** the call is refused and nothing is sent to the service
 
 ### Requirement: The stdio mode ends when its client hangs up
 The stdio mode of the MCP service MUST end its session and exit with 0 when the client closes the server's stdin, its stdout or both, also while a call is open. It MUST NOT print a traceback for that. Any other failure of the server MUST stay visible and exit with a code other than 0.

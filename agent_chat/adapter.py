@@ -20,12 +20,11 @@ from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 from uuid import UUID, uuid4
 
 from . import instance_client, instance_file
-from .instance_client import JoinedInstance
-from .models import (
+from .contract import (
     JOIN_REJOIN_CODES,
     REJOIN_BACKOFF_BASE_S,
     REJOIN_BACKOFF_CAP_S,
@@ -35,10 +34,11 @@ from .models import (
     REJOIN_JITTER_MIN,
     REJOIN_PER_HOUR,
     ChatError,
-    DeliveryClaim,
-    DeliveryResult,
-    Heartbeat,
 )
+from .instance_client import JoinedInstance
+
+if TYPE_CHECKING:  # pydantic stays out of a process that only keeps a session
+    from .models import DeliveryClaim, DeliveryResult, Heartbeat
 
 #: A settlement refusal is the ledger's answer, not a transport failure.
 _DELIVERY_REFUSALS = frozenset({
@@ -87,7 +87,7 @@ class AdapterConfig:
 class NativeDelivery(Protocol):
     """The harness-specific half: observe native state and hand a batch to the model."""
 
-    def heartbeat_state(self) -> Heartbeat:
+    def heartbeat_state(self) -> Heartbeat | dict[str, Any]:
         """The current native observation; a repeated heartbeat is safe."""
         ...
 
@@ -111,7 +111,7 @@ class AdapterOperations(Protocol):
                       server_origin: str, host_token: str, harness: str, enabled: bool,
                       connection_key_hash: str | None = None, deadline: float | None = None) -> JoinedInstance: ...
 
-    def heartbeat(self, instance: JoinedInstance, state: Heartbeat, *,
+    def heartbeat(self, instance: JoinedInstance, state: Heartbeat | dict[str, Any], *,
                   deadline: float | None = None) -> dict[str, Any]: ...
 
     def pending(self, instance: JoinedInstance, sizing: bool = False, *,
@@ -350,6 +350,9 @@ class Adapter:
         self._next_heartbeat = now + self.config.heartbeat_seconds
 
     def _poll(self, now: float) -> None:
+        # Only a poll needs the pydantic models, so a process without one never loads them.
+        from .models import DeliveryClaim, DeliveryResult
+
         assert self.joined is not None
         try:
             pending = self.operations.pending(self.joined, sizing=True, deadline=self._request_deadline())

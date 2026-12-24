@@ -23,6 +23,18 @@ LEASE_SECONDS = 90
 NATIVE_SESSION_ID_LENGTH = 256
 NATIVE_SESSION_ID_PATTERN = r"^[^\x00-\x1f\x7f]+$"
 METADATA_LENGTH = 128
+# The adapter core rejoins a lapsed instance only for these worker codes.
+REJOIN_CODES = frozenset({"STALE_INSTANCE", "SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "REQUEST_UNCERTAIN"})
+# Only a join may retry these: another instance holds the session, or the principal
+# has no free place. Both end by themselves.
+JOIN_REJOIN_CODES = frozenset({"BINDING_CONFLICT", "INSTANCE_LIMIT"})
+REJOIN_BACKOFF_BASE_S = 5.0
+REJOIN_BACKOFF_CAP_S = 120.0
+REJOIN_JITTER_MIN = 0.5
+# One episode may run this long, and a session may complete this many rejoins in the budget window.
+REJOIN_EPISODE_S = 7200.0
+REJOIN_PER_HOUR = 3
+REJOIN_BUDGET_WINDOW_S = 3600.0
 # The most messages one claim names.
 CLAIM_LIMIT = 16
 # Undelivered sender receipts one feed read returns, and the most one delivered mark names.

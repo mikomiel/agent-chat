@@ -6,10 +6,7 @@ import argparse
 import logging
 import sys
 
-import uvicorn
-
-from .app import CALL_LOG, create_app
-from .config import load_config
+from . import CALL_LOG
 from .stdio import CONFIG_VARIABLE, serve
 
 
@@ -32,6 +29,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.stdio:
         serve()
         return 0
+    # Only here: the stdio mode may run as a thin client, which loads none of these.
+    import uvicorn
+
+    from .app import create_app
+    from .config import load_config
+
     try:
         config = load_config(args.config)
     except (OSError, ValueError):
