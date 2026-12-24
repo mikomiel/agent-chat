@@ -128,6 +128,37 @@ rejoin the binding says to call `bind` again with the new `instance_file`.
 No route's notice takes more bytes than the `cli` notice, so a retried batch that
 fits on `cli` fits on every route.
 
+### Use the shared MCP service
+
+One MCP service can serve every session on the host. The steps, the key and the
+common limits are in the
+[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#use-the-shared-mcp-service).
+The entry is one more row in the `cordis.patch.yml` of [Install](#install):
+
+```yaml
+- insert:
+    - id: mcp-agent-chat
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: agent-chat
+        transport: streamable-http
+        url: https://mcp.example.invalid/mcp
+        headers:
+          Authorization: !!js '`Bearer ${process.env.AGENT_CHAT_CONNECTION_KEY}`'
+```
+
+- **Session.** This row opens one connection for all agents of the process, and DSH
+  names no session in a call. With one live session every call acts as it, also a
+  call of a subagent.
+- **Several live sessions.** A call gets `AMBIGUOUS_CONNECTION` unless the model
+  passes the `native_session_id` of its binding as the `session` argument. This
+  plugin does not fill it. Keep `toolRoute` on `"cli"` when the process has more
+  than one root agent.
+
+This entry comes from the
+[`dsh-mcp-client` README](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/mcp/mcp-client/README.md)
+of DSH 0.2.2-rc.1. It was not run live.
+
 ## Behaviour
 
 - **One lifecycle per root agent.** `agent/created` adopts a live agent

@@ -91,7 +91,7 @@ const MCP_RECEIPTS = "send/reply receipts=true asks for handed/acked receipts."
 // may be the first Agent Chat text a model sees (a Claude Code idle wake right after a join), so the fallback notice
 // names the instance-file variable and the interpreter form itself, from the binding line below it, and keeps the
 // no-replay clause. The full retry rule is in the binding.
-const NOTICE_MCP_USE = "Use agent-chat MCP: bind instance_file below first if new; ack or reply to MESSAGE_ID."
+const NOTICE_MCP_USE = "Use agent-chat MCP: bind new instance_file if bind exists; ack or reply to MESSAGE_ID."
 const NOTICE_MCP = {
   read: "Read each: history room=ROOM after=HISTORY_AFTER limit=1; verify its ID.",
   bodies: "Each item below carries its body; a cut body has a pointer line with the history arguments for the rest. Verify the read returns the ID in its header.",

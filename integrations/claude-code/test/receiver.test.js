@@ -872,7 +872,7 @@ test("an idle waiter wakes the session with an addressed batch, then settles han
 
 // A first join fails, the turn ends and the waiter registers, then the join succeeds: no hook has shown the binding yet.
 // The waiter hands a notice and no binding, as before #131. Every notice is self-contained, so the model can read and
-// ack from the notice alone: the cli notice names the CLI form, the mcp notice says to bind its instance_file first,
+// ack from the notice alone: the cli notice names the CLI form, the mcp notice says to bind a new instance_file,
 // and the fallback notice names its own CLI. The next hook shows the pending binding (review of #165).
 const FALLBACK_NOTICE_CLI = "Only if MCP is unavailable: AGENT_CHAT_INSTANCE_FILE=instance_file python -I -m agent_chat.cli (both below); never auto-replay an uncertain send or reply across transports."
 // The waiter's output for that sequence on ff095e0, before #131, with the boot id as BOOT.
@@ -914,7 +914,7 @@ for (const toolRoute of ["cli", "mcp", "mcp-with-cli-fallback"]) {
     assert.ok(context.includes(`"instance_file":"/tmp/agent-chat-state/${r.worker.bootIds[1]}.json"`))
     assert.ok(context.includes(`"python":"${baseConfig.python}"`))
     assert.match(context, /"id":"m1"/)
-    if (toolRoute === "mcp") assert.ok(context.includes("bind instance_file below first if new"), "the mcp notice says to bind first")
+    if (toolRoute === "mcp") assert.ok(context.includes("bind new instance_file if bind exists"), "the mcp notice says to bind a new instance_file")
     if (toolRoute === "mcp-with-cli-fallback") assert.ok(context.includes(FALLBACK_NOTICE_CLI), "the fallback notice names its own CLI")
     assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), [{ outcome: "handed", reason: null }])
     wake.close()
@@ -1944,7 +1944,7 @@ for (const toolRoute of ["mcp", "mcp-with-cli-fallback"]) {
       const context = (await r.op(turn())).sent[0].context
       assert.ok(context.startsWith(CHAT_PREFIX), "the binding was announced already")
       const notice = context.slice(CHAT_PREFIX.length)
-      assert.match(notice, /Use agent-chat MCP: bind instance_file below first if new; ack or reply to MESSAGE_ID\./)
+      assert.match(notice, /Use agent-chat MCP: bind new instance_file if bind exists; ack or reply to MESSAGE_ID\./)
       const cli = notice.split("\n").filter(line => /--room|--key|--after|--limit|stdin/.test(line))
       assert.deepEqual(cli, [], "the notice names no CLI argument")
       // The fallback notice names its own CLI, so it does not depend on a binding the model may not have seen.
