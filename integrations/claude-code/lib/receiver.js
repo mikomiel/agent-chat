@@ -20,6 +20,7 @@
 import { randomUUID } from "node:crypto"
 import { createBoot } from "./boot.js"
 import { CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
+import { IDLE_RELEASE_SECONDS } from "./config-core.js"
 import { assertPrivateDirectory, paths, serve, setupHash, sinceReader } from "./ipc.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "./channel.js"
 import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
@@ -123,6 +124,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let outdated = false // the last hook that was compared runs with another setup: nothing new is claimed until a hook ends this receiver
   let inflight = 0
   let contact = now()
+  let active = mono() // the last start, turn or stop hook of this session, or the last wake it was handed; `contact` also follows the waiter
   let owner = ownerPid // the Claude Code process the owner check follows; a resume replaces it
   let ownerStart = startTime(owner) // its start time, so a later process that reuses the pid is not it
   let heartbeatTimer = null
@@ -366,7 +368,10 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     const done = sent ? await link.next(Math.max(0, Math.min(HANDOFF_MS, left()))) : null
     if (isDone(done, "written")) {
       if (announce) confirm(announce)
-      if (wake) native = "busy" // the notice starts a turn; the next Stop reports idle
+      if (wake) { // the notice starts a turn; the next Stop reports idle
+        native = "busy"
+        active = mono()
+      }
       return { result: { outcome: "handed", reason: null }, replied: true }
     }
     if (isDone(done, "refused")) return { result: NOT_WRITTEN, replied: true }
@@ -616,6 +621,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   }
 
   async function onStart(request, link) {
+    active = mono()
     // The earlier receipt is for text this start may have dropped (a compaction or resume), and so is one still on its way:
     // until a write is confirmed, the next hook announces again. The generation changes as the start arrives, before any wait:
     // a turn that arrives while the start waits for the join is newer than it, and its receipt counts.
@@ -636,6 +642,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   }
 
   function setNative(request, running) {
+    active = mono()
     const mode = request.permission_mode
     native = mode === "plan" ? "plan" : typeof mode === "string" && mode ? running : "unknown"
     stopped = false
@@ -795,10 +802,19 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     }
   }
 
+  // Issue #371: a session with no start, turn or stop hook for the whole time gives its live place back, as at a session end, and
+  // the next prompt starts a new receiver. A turn counts too: an interrupt (Esc) fires no hook, so an abandoned turn looks busy
+  // for ever. A request in flight blocks, and nothing is awaited between this check and the stop: the server settles a claim of an
+  // ended instance as uncertain, and never offers that batch again. Without a join there is no place to give back, and a
+  // receiver that latched chat off stays, or the next one would forget the latch.
+  const idleLimit = (config.idleReleaseSeconds ?? IDLE_RELEASE_SECONDS) * 1_000
+  const idleTooLong = () => idleLimit > 0 && joined !== null && !inflight && !receiptsReading && mono() - active >= idleLimit
+
   // A crashed Claude Code process sends no SessionEnd. The owner check ends a
   // receiver whose owner process is dead and that no hook has contacted for a while.
   function start() {
     watchTimer = setIntervalImpl(() => {
+      if (idleTooLong()) return void shutdown()
       if (waiter) contact = now()
       if (!ownerRunning() && now() - contact > QUIET_MS) void shutdown()
     }, OWNER_CHECK_MS)

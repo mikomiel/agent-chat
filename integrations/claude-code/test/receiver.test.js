@@ -119,8 +119,9 @@ function hookDouble({ events, receipt = "written", answer = true, sendOk = true 
 }
 
 // `sessionId` is the native session id the binding names. `start` replaces the worker double's `startProcess`. `skew` returns
-// milliseconds added to the receiver's clock, so a test can let time pass inside a request.
-async function rig({ handlers, gate, joinErrors, alive = () => true, startTime = () => null, config = {}, sessionId = "session-1", start, skew = () => 0, capabilities } = {}) {
+// milliseconds added to the receiver's clock, so a test can let time pass inside a request. `idleClock` lets the manual clock drive
+// the receiver's monotonic clock too, which counts the idle time.
+async function rig({ handlers, gate, joinErrors, alive = () => true, startTime = () => null, config = {}, sessionId = "session-1", start, skew = () => 0, capabilities, idleClock = false } = {}) {
   const clock = scheduler()
   const events = []
   const worker = workerDouble({ events, handlers, gate, joinErrors, capabilities })
@@ -128,6 +129,7 @@ async function rig({ handlers, gate, joinErrors, alive = () => true, startTime =
   const receiver = createReceiver({ ...baseConfig, ...config }, { sessionId, ownerPid: 4242 }, {
     startProcess: start ?? worker.startProcess,
     now: () => clock.now() + skew(),
+    mono: idleClock ? clock.now : undefined, // undefined: the receiver's own default
     random: () => 0.5,
     setTimeoutImpl: clock.setTimeoutImpl,
     clearTimeoutImpl: clock.clearTimeoutImpl,
@@ -1271,6 +1273,93 @@ test("a registered waiter counts as contact", async () => {
   await settle()
   await r.clock.advance(240_000)
   assert.equal(r.exitCode, 0)
+})
+
+// Issue #371: a session without a start, turn or stop hook for `idleReleaseSeconds` gives its live place back. The check runs
+// on the 30 s owner watch.
+test("an idle session ends its instance at the limit, and heartbeats and waiter polls do not extend the time", async () => {
+  const r = await rig({ idleClock: true, config: { idleReleaseSeconds: 600 } })
+  await idle(r)
+  const wake = hookDouble()
+  void r.receiver.handle({ op: "wait" }, wake)
+  await r.clock.advance(570_000)
+  assert.ok(r.worker.ops("heartbeat").length > 0 && r.worker.ops("pending").length > 0)
+  assert.equal(r.exitCode, undefined)
+  await r.clock.advance(30_000)
+  assert.deepEqual(r.events.slice(-3), ["release", "stop", "exit:0"])
+  assert.deepEqual(wake.sent, [{ cancelled: true }], "no failure message")
+  assert.equal(r.clock.count(), 0, "no rejoin timer")
+  assert.equal(r.worker.bootIds.length, 1)
+})
+
+test("an idle wake that was handed over restarts the idle time, because it starts a turn", async () => {
+  let queued = []
+  const r = await rig({ idleClock: true, config: { idleReleaseSeconds: 600 }, handlers: { pending: () => ({ messages: queued }) } })
+  await idle(r)
+  const wake = hookDouble()
+  void r.receiver.handle({ op: "wait" }, wake)
+  await r.clock.advance(570_000)
+  queued = ["m7"]
+  await r.clock.advance(20_000)
+  assert.match(wake.sent[0].context, /"id":"m7"/)
+  await r.clock.advance(570_000)
+  assert.equal(r.exitCode, undefined)
+  await r.clock.advance(60_000)
+  assert.equal(r.exitCode, 0)
+})
+
+test("a session is released after 12 hours by default, and never with 0", async () => {
+  for (const [config, exitCode] of [[{}, 0], [{ idleReleaseSeconds: 0 }, undefined]]) {
+    const r = await rig({ idleClock: true, config })
+    await r.clock.advance(43_170_000)
+    assert.equal(r.exitCode, undefined)
+    await r.clock.advance(30_000)
+    assert.equal(r.exitCode, exitCode)
+  }
+})
+
+// The turn case is also the abandoned one: Esc fires no hook, so a turn with no hook event for the whole time is inactive.
+test("a start, a turn and a stop each restart the idle time, and a turn that sends no more events is released", async () => {
+  for (const request of [{ op: "start", wait_ms: 0 }, turn({ event: "tool" }), { op: "stop", permission_mode: "default" }]) {
+    const r = await rig({ idleClock: true, config: { idleReleaseSeconds: 600 } })
+    await r.op(turn())
+    await r.clock.advance(570_000)
+    await r.op(request)
+    await r.clock.advance(570_000)
+    assert.equal(r.exitCode, undefined, request.op)
+    await r.clock.advance(30_000)
+    assert.equal(r.exitCode, 0, request.op)
+  }
+})
+
+// The server settles a claim of an ended instance as uncertain and never offers that batch again.
+test("an open claim blocks the release until it is settled", async () => {
+  for (const held of ["claim", "settle"]) {
+    let answer
+    const r = await rig({ idleClock: true, config: { idleReleaseSeconds: 600 }, handlers: {
+      pending: () => ({ messages: ["m1"] }),
+      [held]: () => new Promise(resolve => {
+        answer = () => resolve(held === "claim" ? { dispatch: true, attempt_id: "attempt-1", reservation_ms: 30_000, messages: [row("m1")] } : {})
+      }),
+    } })
+    await r.begin()
+    const delivery = r.op(turn())
+    await r.clock.advance(660_000)
+    assert.equal(r.exitCode, undefined, held)
+    answer()
+    await delivery
+    assert.equal(r.worker.ops("settle").length, 1, held)
+    assert.equal(r.exitCode, undefined, held)
+    await r.clock.advance(30_000)
+    assert.equal(r.exitCode, 0, held)
+  }
+})
+
+test("a session whose chat is latched off is not released: a new receiver would forget the latch", async () => {
+  const r = await rig({ idleClock: true, config: { idleReleaseSeconds: 600 }, joinErrors: [joinRefusal("UNAUTHENTICATED")] })
+  await r.clock.advance(1_200_000)
+  assert.equal(r.exitCode, undefined)
+  assert.match((await r.op(turn())).sent[0].message, /^Agent Chat stopped/)
 })
 
 test("a session resumed by a new Claude Code process hands the owner watch to it", async () => {

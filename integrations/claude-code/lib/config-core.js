@@ -9,10 +9,14 @@ import { isAbsolute } from "node:path"
 import { TOOL_ROUTES } from "./notice.js"
 
 const MAX_BYTES = 16 * 1024
+// How long a session has no native activity before its package ends the instance, for a record without idleReleaseSeconds:
+// 12 hours. 0 in the record means never.
+export const IDLE_RELEASE_SECONDS = 43_200
 const REQUIRED = ["chatEnabled", "directory", "serverOrigin", "hostToken", "python"]
 // The optional keys that more than one package takes, each with the test of its value. A key that only one package
 // takes is tested in that package's lib/config.js.
 const SHARED = new Map([
+  ["idleReleaseSeconds", value => Number.isInteger(value) && value >= 0],
   ["noticeBodies", value => typeof value === "boolean"],
   ["toolRoute", value => TOOL_ROUTES.includes(value)],
 ])
