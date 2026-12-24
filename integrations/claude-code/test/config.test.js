@@ -1,6 +1,6 @@
 // The loader tests that every package shares are in integrations/shared/config-suite.mjs, which runs them
-// against this package's lib/config.js. This file adds the key only Claude Code takes,
-// idleWakeHoldSeconds.
+// against this package's lib/config.js. This file adds the keys that only this package takes,
+// idleWakeHoldSeconds and mcpSessionArgument.
 import test from "node:test"
 import assert from "node:assert/strict"
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
@@ -75,4 +75,15 @@ test("a literal that JSON parses to a whole number is accepted as that number", 
 test("a valid idleWakeHoldSeconds does not open the key set: a misspelled sibling still keeps chat off", () => {
   assert.equal(withConfig({ ...base, idleWakeHoldSeconds: 60, idleWakeHoldSecond: 60 }), null)
   assert.equal(withConfig({ ...base, idleWakeHold: 60 }), null)
+})
+
+// Issue #345: off unless the record says true.
+test("mcpSessionArgument is optional and takes a boolean, and any other value keeps chat off", () => {
+  assert.equal(withConfig(base).mcpSessionArgument, undefined)
+  for (const mcpSessionArgument of [true, false]) {
+    assert.deepEqual(withConfig({ ...base, mcpSessionArgument }), { ...base, mcpSessionArgument })
+  }
+  for (const mcpSessionArgument of ["true", "", 1, 0, null, [], {}]) {
+    assert.equal(withConfig({ ...base, mcpSessionArgument }), null, JSON.stringify(mcpSessionArgument))
+  }
 })

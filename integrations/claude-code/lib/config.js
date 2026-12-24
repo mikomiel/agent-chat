@@ -13,6 +13,7 @@ export const CONNECTION_KEY_DIGEST_ENV = "AGENT_CHAT_CONNECTION_KEY_DIGEST"
 // never refused here.
 const readConfig = readerFor(["noticeBodies", "toolRoute"], {
   idleWakeHoldSeconds: value => Number.isInteger(value) && value > 0,
+  mcpSessionArgument: value => typeof value === "boolean",
 })
 
 export function loadConfig(env = process.env, name = CLAUDE_CHAT_CONFIG_ENV) {

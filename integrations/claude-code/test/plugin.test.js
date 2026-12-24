@@ -28,10 +28,10 @@ test("the manifest names the plugin and holds nothing else Claude Code would loa
 })
 
 test("hooks cover exactly the lifecycle events the receiver protocol uses", () => {
-  assert.deepEqual(Object.keys(hooks).sort(), ["PostToolUse", "SessionEnd", "SessionStart", "Stop", "UserPromptSubmit"])
+  assert.deepEqual(Object.keys(hooks).sort(), ["PostToolUse", "PreToolUse", "SessionEnd", "SessionStart", "Stop", "UserPromptSubmit"])
   assert.deepEqual(
     entries.map(entry => `${entry.event}:${entry.command}`),
-    ["SessionStart:session-start", "UserPromptSubmit:prompt", "PostToolUse:tool", "Stop:stop", "Stop:wait", "SessionEnd:session-end"],
+    ["SessionStart:session-start", "UserPromptSubmit:prompt", "PreToolUse:mcp-call", "PostToolUse:tool", "Stop:stop", "Stop:wait", "SessionEnd:session-end"],
   )
   assert.deepEqual(
     entries.map(entry => entry.command).filter(command => command !== "wait").sort(),
@@ -52,7 +52,17 @@ test("every hook runs the packaged script in exec form from the plugin root", ()
   }
   assert.equal(existsSync(`${root}scripts/hook.js`), true)
   assert.equal(existsSync(`${root}scripts/receiver.js`), true)
-  for (const group of Object.values(hooks).flat()) assert.equal("matcher" in group, false, "no matcher: every event fires")
+  for (const [event, groups] of Object.entries(hooks)) {
+    if (event !== "PreToolUse") for (const group of groups) assert.equal("matcher" in group, false, "no matcher: every event fires")
+  }
+})
+
+// Claude Code reads a matcher with a character such as `.` as an unanchored regular expression, and a plain one as an exact name.
+test("the hook before a tool runs only for the tools of the agent-chat MCP server", () => {
+  assert.deepEqual(hooks.PreToolUse.map(group => group.matcher), ["mcp__agent-chat__.*"])
+  const matcher = new RegExp(hooks.PreToolUse[0].matcher)
+  for (const tool of ["mcp__agent-chat__send", "mcp__agent-chat__status"]) assert.equal(matcher.test(tool), true, tool)
+  for (const tool of ["Bash", "mcp__github__send", "mcp__agent-chat-other__send"]) assert.equal(matcher.test(tool), false, tool)
 })
 
 test("only the idle-wake waiter is asynchronous, and it is the one that may wake the session", () => {
@@ -90,7 +100,7 @@ test("the shortest hold is at least two receiver poll intervals, so a queued mes
 })
 
 test("every in-process time limit ends before the hook's own timeout", () => {
-  const events = { "session-start": "SessionStart", prompt: "UserPromptSubmit", tool: "PostToolUse", stop: "Stop", "session-end": "SessionEnd" }
+  const events = { "session-start": "SessionStart", prompt: "UserPromptSubmit", "mcp-call": "PreToolUse", tool: "PostToolUse", stop: "Stop", "session-end": "SessionEnd" }
   for (const [command, limit] of Object.entries(LIMITS_MS)) assert.ok(limit < timeoutMs(events[command], command), command)
   assert.ok(LIMITS_MS["session-end"] <= 1500, "SessionEnd has a 1.5 s budget that a plugin timeout does not raise")
 })

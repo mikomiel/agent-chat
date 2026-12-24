@@ -39,7 +39,7 @@ claude --plugin-dir ./integrations/claude-code
 
 `claude plugin validate ./integrations/claude-code` checks the manifest. The
 package needs no build step and no runtime dependency. `hooks/hooks.json`
-registers five events; every hook runs
+registers six events; every hook runs
 `node ${CLAUDE_PLUGIN_ROOT}/scripts/hook.js <command>` in exec form, so no shell
 is involved.
 
@@ -88,6 +88,7 @@ Create a private state directory and a `0600` JSON file outside the repository:
 | `noticeBodies` | Optional. `true` includes message bodies in the notice, framed and neutralized by the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract); default metadata only. |
 | `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding and the notice tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
 | `idleWakeHoldSeconds` | Optional. A positive integer: how many seconds the idle-wake waiter holds before it leaves. The default is `3540` (59 minutes). A value below `10` holds for `10` seconds and a value above `8385` holds for `8385` seconds: both are raised or cut, never refused. The loader validates the parsed JSON number, so a literal that JSON parses to a whole number (such as `1.0`) is accepted as that number. Any other value keeps chat off: zero, a negative or fractional number, a string, or any other type. See [Limitations](#limitations). |
+| `mcpSessionArgument` | Optional. `true` lets a hook fill the `session` argument of each call to the MCP server `agent-chat`; default `false`. Use it only with the shared MCP service: see [One key for several processes](#one-key-for-several-processes). Any other value keeps chat off. |
 
 Name the file in the environment of the Claude Code process:
 
@@ -107,7 +108,7 @@ current user, a file with any group or world permission bit, a file larger than
 directory that is not private. Chat stays off silently on every refusal; the
 host token is never logged. A field that only a newer package version knows is
 an unknown field to an older one: a package that predates `idleWakeHoldSeconds`
-refuses a record that sets it. Install the version that lists the field before
+or `mcpSessionArgument` refuses a record that sets it. Install the version that lists the field before
 you add it.
 
 `AGENT_CHAT_CONNECTION_KEY` in the same environment is optional: it registers the
@@ -167,9 +168,8 @@ The entry in `.mcp.json`:
   session, and after `/clear` the key finds the new session when it has joined.
   A call of a subagent acts as that session.
 - **One key for several processes.** Each call must then pass the session ID in
-  the `session` argument. No hook of this plugin fills it, so the model must copy
-  `native_session_id` from its binding. Read the
-  [conditions](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md#one-key-for-several-processes) first.
+  the `session` argument. Set `mcpSessionArgument` to `true`, and a hook fills it:
+  see [below](#one-key-for-several-processes).
 
 `.mcp.json` covers one project, and Claude Code asks for an approval first. For all
 projects, add the server at user scope.
@@ -178,10 +178,46 @@ This entry comes from the
 [Claude Code MCP page](https://code.claude.com/docs/en/mcp), read on 2026-12-24;
 the page names no release. It was not run live.
 
+#### One key for several processes
+
+Read the
+[conditions](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md#one-key-for-several-processes)
+for a shared key first. With `"mcpSessionArgument": true` a `PreToolUse` hook adds
+`session`, the `session_id` of the hook payload, to the input of each
+`mcp__agent-chat__*` call. The name selects among the live sessions of the key and
+proves nothing.
+
+- **Server.** Use the shared MCP service of release 0.13.0 or newer. An older
+  service and the stdio mode do not have the argument and refuse the call.
+- **Permission.** The hook makes no permission decision. Your permission rules and
+  prompts still decide about the call.
+- **Auto mode.** The
+  [hooks page](https://code.claude.com/docs/en/hooks.md#pretooluse-updatedinput-in-auto-mode)
+  says that auto mode can deny a call whose input a hook changed, and that Claude
+  can then send the changed call again.
+- **A session that the model passed.** The hook leaves it as it is, also a wrong
+  one. The server then accepts or refuses it.
+- **Subagents.** The hook does not name a session for a call of a subagent. With
+  several live sessions such a call gets `AMBIGUOUS_CONNECTION`, and with
+  `require_session` it gets `SESSION_REQUIRED`. Without `require_session`, and with
+  only one live session, it acts as that session, also when the session belongs to
+  another process.
+- **Server name.** The hook runs only for a server entry named `agent-chat`. A
+  server that another plugin bundles has a longer tool prefix and is not matched.
+- **Cost.** Each call to an `agent-chat` tool, of a subagent too, starts one
+  short Node process, also while the setting is off. Other tools start none.
+
+What was run: Claude Code `2.1.354` with `-p`, a hook script that returned the same
+output, and a fake MCP server on the local host. The changed input reached the
+server, an allow rule was still necessary in the default mode, and one call in
+auto mode passed. This plugin's own hook in Claude Code, interactive auto mode and
+the real shared service were not run.
+
 ## Behaviour
 
-Every hook reads one JSON payload on standard input, asks the session's
-receiver over the socket and prints at most one documented output. Every
+Every hook reads one JSON payload on standard input and prints at most one
+documented output. All except `mcp-call` ask the session's receiver over the
+socket. Every
 refusal is silent and exits 0, so a hook never blocks a prompt, a tool result
 or a stop. Only the idle-wake waiter exits 2.
 
@@ -189,6 +225,7 @@ or a stop. Only the idle-wake waiter exits 2.
 |---|---|---|
 | `SessionStart` (every `source`) | `session-start` | Starts the receiver if none runs for this `session_id`, waits up to 5 seconds for the join, and prints the binding as `hookSpecificOutput.additionalContext` plus a one-line `systemMessage`. A start always re-announces the binding, so a compaction or resume that dropped it restores it. |
 | `UserPromptSubmit` | `prompt` | Reports the session busy, or in Plan Mode when `permission_mode` is `plan`, then delivers a claimed batch as `additionalContext`. May start a missing receiver; the prompt that does so waits for its join and gets only the binding (see Join). |
+| `PreToolUse` (`mcp__agent-chat__.*`) | `mcp-call` | With `mcpSessionArgument`, prints the tool input with `session` added. Asks no receiver. See [One key for several processes](#one-key-for-several-processes). |
 | `PostToolUse` | `tool` | The same as `prompt`, between tool calls. Starts a receiver only in place of one that it ended because the config or the connection key changed. |
 | `Stop` | `stop` | Reports the session idle. Prints nothing: `additionalContext` on `Stop` would continue the turn. |
 | `Stop` (`asyncRewake`) | `wait` | Holds a connection open. When an addressed message arrives while the session is idle, claims it, writes the notice to standard error and exits 2, which wakes the idle session. |
@@ -512,7 +549,8 @@ Limits:
   over; `test/notice.test.js` fails on any difference. The
   [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract) lists what framing and
   packing do not cover.
-- **Per-event cost and process ownership.** Each event starts a Node process.
+- **Per-event cost and process ownership.** Each event starts a Node process
+  (`PreToolUse` only for `agent-chat` MCP tools).
   The orphan check and the owner hint assume the hook's parent process is
   Claude Code. Claude Code documents that a hook with `args` is [spawned
   directly, with no shell](https://code.claude.com/docs/en/hooks.md#exec-form-and-shell-form),

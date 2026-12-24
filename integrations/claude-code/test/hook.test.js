@@ -464,3 +464,27 @@ test("a bad idleWakeHoldSeconds keeps the waiter silent: no connection, no wait,
     }))
   }
 })
+
+// Issue #345: a call to the shared MCP service names the session of this hook's payload.
+const mcpCall = { ...base, hook_event_name: "PreToolUse", tool_name: "mcp__agent-chat__send", tool_input: { room: "r", body: "synthetic body" } }
+const naming = { config: { mcpSessionArgument: true } }
+
+test("an agent-chat MCP call gets the session beside its whole input, with no permission decision and no receiver", async () => {
+  const result = await run("mcp-call", mcpCall, naming)
+  assert.equal(result.code, 0)
+  assert.deepEqual(json(result.stdout), {
+    hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { room: "r", body: "synthetic body", session: "session-1" } },
+  })
+  assert.equal(result.connects, 0)
+  assert.deepEqual(result.started, [])
+})
+
+test("an MCP call keeps its input when the setting is off, the tool is another one, a session is named or an agent calls", async () => {
+  for (const config of [{}, { mcpSessionArgument: false }]) silent(await run("mcp-call", mcpCall, { config }))
+  silent(await run("mcp-call", mcpCall, { ...naming, env: {} }))
+  for (const change of [
+    { tool_name: "mcp__other__send" }, { tool_name: "mcp__agent-chat-other__send" }, { tool_name: "Bash" }, { tool_name: undefined },
+    { tool_input: { session: "session-1" } }, { tool_input: { session: "another" } }, { tool_input: null }, { tool_input: undefined },
+    { agent_id: "agent-7" }, { session_id: "" },
+  ]) silent(await run("mcp-call", { ...mcpCall, ...change }, naming))
+})
