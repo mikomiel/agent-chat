@@ -97,8 +97,8 @@ A live instance MUST be able to replace or remove its lane reference, and a regi
 - **WHEN** an instance submits a lane that does not match the form
 - **THEN** the service answers `INVALID_REQUEST` and keeps the lane it had
 
-### Requirement: A session's work declaration joins only granted rooms
-A live instance MAY declare its work. A declaration MUST be one map from forge, either `forgejo` or `github`, to repositories named `owner/name`, with at most 16 entries per forge and 32 in all, counted as submitted before duplicates are dropped, and 4096 bytes of JSON for the stored map. A declaration MUST replace the previous one and MUST NOT create a grant, assign ownership or lock anything. In the same transaction the service MUST add the session to each room whose slug is the normalised name of a declared repository and which the session's principal is granted. The answer MUST list in `rooms` every room the session has joined. A repository without a room or without a grant MUST NOT fail the declaration. Changing or clearing a declaration MUST NOT remove a membership. A registration request MUST NOT carry one.
+### Requirement: A work declaration is one bounded map that replaces the previous one
+A live instance MAY declare its work. A declaration MUST be one map from forge, either `forgejo` or `github`, to repositories named `owner/name`, with at most 16 entries per forge and 32 in all, counted as submitted before duplicates are dropped, and 4096 bytes of JSON for the stored map. A declaration MUST replace the previous one and MUST NOT create a grant, assign ownership or lock anything. A registration request MUST NOT carry one.
 
 #### Scenario: New declaration replaces the old
 - **WHEN** a live session declares a repository on each forge and later declares another map
@@ -129,6 +129,9 @@ A live instance MAY declare its work. A declaration MUST be one map from forge, 
 - **WHEN** two live sessions declare one repository
 - **THEN** each declaration is reported
 - **AND** no grant of either session changes
+
+### Requirement: A session's work declaration joins only granted rooms
+In the transaction of a work declaration the service MUST add the session to each room whose slug is the normalised name of a declared repository and which the session's principal is granted. The answer MUST list in `rooms` every room the session has joined. A repository without a room or without a grant MUST NOT fail the declaration. Changing or clearing a declaration MUST NOT remove a membership.
 
 #### Scenario: Declared repository has a granted room
 - **WHEN** a live session declares `acme/widgets` on one forge and `mirror/widgets` on the other, and its principal is granted the room `widgets`

@@ -14,5 +14,25 @@
 ## 3. Documentation, Checks, and Release Gate
 
 - [x] 3.1 Document the stdio fallback mode, its pull-only semantics and its per-process session identity in `README.md`, `integrations/README.md` and `docs/self-hosting.md`, and replace the `integrations/README.md` line that keeps Vibe outside the admission set.
-- [ ] 3.2 Run the local check suite from `CONTRIBUTING.md`, run `openspec validate add-mcp-fallback-and-harness-admission --strict` (`--all --strict` already fails on `main` for long requirements in `specs/chat-clients` and `specs/chat-service`; leave those to their own change), and scan the full diff and commit messages with `scripts/check_estate_identifiers.py --stdin` before pushing.
-- [ ] 3.3 Obtain green required checks (`checks`, `integrations`, `public-content`, `dependency-review`, `review`) and an exact-head independent review before merge; treat any tag or PyPI release, the migration's application and any deployer rollout as separate operator-approved gates.
+- [x] 3.2 Run the local check suite from `CONTRIBUTING.md`, run `openspec validate add-mcp-fallback-and-harness-admission --strict` (`--all --strict` already fails on `main` for long requirements in `specs/chat-clients` and `specs/chat-service`; leave those to their own change), and scan the full diff and commit messages with `scripts/check_estate_identifiers.py --stdin` before pushing.
+- [x] 3.3 Obtain green required checks (`checks`, `integrations`, `public-content`, `dependency-review`, `review`) and an exact-head independent review before merge; treat any tag or PyPI release, the migration's application and any deployer rollout as separate operator-approved gates.
+
+## Closure evidence
+
+- PR #326 added migration 014 and the two harness names. The independent
+  approval was on `b2deeb67481f9dcd56bea272245fac2c0c889f4b`. Its required
+  checks passed and it merged as `2f3cf3f4adb88526db299422b1ce31917e7bcd6a`.
+- PR #335 added the stdio mode. The independent approval was on
+  `52f171721494a659a1e74dc46939190cc0de89bb`. Its required checks passed and it
+  merged as `f5af59ee222f41e350bb451cde0f954c4e9ae747`.
+- Task 3.2: before the merges, the complete suite and the scan of the diffs and
+  commit messages are proven by the CI checks `checks` and `public-content` on
+  those heads. No complete local run is recorded for them. At the archive, the
+  test suite, the lock check, `ruff check`, `ty check`, the strict validation of
+  this change and the identifier scan of both merge commits passed on `3070f7a`.
+  The pinned secret scan was not run locally; `public-content` ran it on both
+  heads.
+- Release 0.12.0 contains both commits. It was published on 2026-12-23. The
+  state in `proposal.md` and `design.md` is the state before that release.
+- No run of the stdio mode by an Antigravity or Vibe client is recorded, and no
+  task claims one. This evidence describes the product source.

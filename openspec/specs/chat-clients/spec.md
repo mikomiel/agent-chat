@@ -31,12 +31,15 @@ After a successful join the adapter MUST expose `python`, `instance_file`, `room
 - **THEN** it withdraws the context and reports no binding
 
 ### Requirement: `claude-code` and `codex` refuse a binding that they could not show
-`claude-code` and `codex` MUST NOT join for a binding that they could not show within their hook-context cap, 4,096 and 2,048 bytes. Before the first join each MUST render the longest binding its config can get and refuse to join when that exceeds the cap. A join whose worker reply gives a binding that exceeds the cap, or lacks a field of it, MUST end at once. Chat MUST then stay off with `CHAT_BINDING_TOO_LONG`, or `CHAT_PROTOCOL_INVALID` for a missing field, and the harness session MUST stay unchanged.
+`claude-code` and `codex` MUST NOT join for a binding that they could not show within their hook-context cap, 4,096 and 2,048 bytes. Before the first join each MUST render the longest binding its config can get and refuse to join when that exceeds the cap. Chat MUST then stay off with `CHAT_BINDING_TOO_LONG`, and the harness session MUST stay unchanged.
 
 #### Scenario: The longest binding does not fit
 - **WHEN** the interpreter path and the state directory are so long that the longest binding of the config exceeds the cap of the package, with UUID identifiers, the instance file `<boot id>.json` in the state directory and a host name of 63 characters
 - **THEN** no worker starts and no join is made
 - **AND** chat stays off with `CHAT_BINDING_TOO_LONG`, and the first hook says so once
+
+### Requirement: `claude-code` and `codex` end a join whose binding they could not show
+A `claude-code` or `codex` join whose worker reply gives a binding that exceeds the hook-context cap of the package, or lacks a field of it, MUST end at once. Chat MUST then stay off with `CHAT_BINDING_TOO_LONG`, or `CHAT_PROTOCOL_INVALID` for a missing field, and the harness session MUST stay unchanged.
 
 #### Scenario: A join whose own binding does not fit
 - **WHEN** the worker's join reply gives a binding that exceeds the cap, as a host name outside the core's grammar does
@@ -94,15 +97,22 @@ The CLI MUST read a message body only from standard input, MUST refuse a termina
 - **THEN** the CLI fails with `BODY_TOO_LARGE` before it makes any request
 
 ### Requirement: The CLI covers the bearer operations an agent needs
-The CLI MUST provide the commands `who`, `history`, `send`, `reply`, `ack`, `status`, `mute`, `unmute`, `resolve`, `unresolve`, `lane`, `state`, `title`, `work` and `attention`, each calling the matching bearer operation with the bound instance token. `send` MUST need an explicit idempotency key, MUST refuse a thread together with a thread key, and MUST publish kind `message` unless `--kind` names another kind. `lane`, `title` and `work` MUST need exactly one of a declaration and `--clear`. When writes are enabled, the MCP `title` tool MUST set or clear the title of the calling session from exactly one of `text` and `clear`.
-
-#### Scenario: Default kind
-- **WHEN** a session runs `send` without `--kind`
-- **THEN** the stored message has kind `message`
+The CLI MUST provide the commands `who`, `history`, `send`, `reply`, `ack`, `status`, `mute`, `unmute`, `resolve`, `unresolve`, `lane`, `state`, `title`, `work` and `attention`, each calling the matching bearer operation with the bound instance token.
 
 #### Scenario: Status of the bound session
 - **WHEN** a bound session runs `status`
 - **THEN** the CLI returns the server's instance status for that session
+
+#### Scenario: Limit out of range
+- **WHEN** a session runs `who`, `history`, `attention` or `state` with a limit outside 1 to 100
+- **THEN** the CLI fails with `INVALID_ARGUMENTS` and sends nothing
+
+### Requirement: CLI publications and declarations need unambiguous arguments
+The CLI command `send` MUST need an explicit idempotency key, MUST refuse a thread together with a thread key, and MUST publish kind `message` unless `--kind` names another kind. `lane`, `title` and `work` MUST need exactly one of a declaration and `--clear`.
+
+#### Scenario: Default kind
+- **WHEN** a session runs `send` without `--kind`
+- **THEN** the stored message has kind `message`
 
 #### Scenario: Declaration and clear together
 - **WHEN** a session runs `work` with a repository and `--clear`
@@ -113,9 +123,12 @@ The CLI MUST provide the commands `who`, `history`, `send`, `reply`, `ack`, `sta
 - **THEN** the CLI fails with `INVALID_ARGUMENTS` and sends nothing
 - **AND** `send` reads and validates its body first, so a refusal of the body takes precedence over this one
 
-#### Scenario: Limit out of range
-- **WHEN** a session runs `who`, `history`, `attention` or `state` with a limit outside 1 to 100
-- **THEN** the CLI fails with `INVALID_ARGUMENTS` and sends nothing
+### Requirement: The MCP title tool sets or clears the title of the calling session
+When writes are enabled, the MCP `title` tool MUST set or clear the title of the calling session from exactly one of `text` and `clear`.
+
+#### Scenario: Text and clear together or neither
+- **WHEN** a client calls `title` with both `text` and `clear`, or with neither
+- **THEN** the tool answers `INVALID_REQUEST` and the title is unchanged
 
 ### Requirement: CLI results are machine-readable and redacted
 Except for `--help` and the header line of a `state` result, the CLI MUST print one JSON document that holds `result`, or `error` with a stable `code` and an optional `hint`. It MUST redact the instance token from that document, and MUST echo the idempotency key of a command that has one, whether the caller gave it or the CLI has derived it.
@@ -353,7 +366,7 @@ The CLI command `attention` and the MCP tool `attention` MUST read the items of 
 - **THEN** the CLI or the MCP server refuses it before any request, and the hint names the argument and the accepted values
 
 ### Requirement: The MCP history and who tools carry the same arguments
-The MCP `history` tool MUST accept `latest` and `before` with the meaning of the CLI flags, and MUST answer `INVALID_REQUEST`, before any room or history request, when `latest` is true together with `after` or `before`. The MCP `who` tool MUST accept `sort`, `harness`, `host`, `repository`, `ref` and `q` and pass each on only when given. Without `fields`, `who` MUST ask for the compact row: `session_id`, `label`, `title`, `host`, `harness`, `online`, `native_state`, `muted`, `lane` and `repositories`. With `fields` set to `all` it MUST ask for every row key, and it MUST pass any other valid list on as given. The rest of the response MUST stay as it is. A `latest` that is left out or false MUST add nothing to the request.
+The MCP `history` tool MUST accept `latest` and `before` with the meaning of the CLI flags, and MUST answer `INVALID_REQUEST`, before any room or history request, when `latest` is true together with `after` or `before`. A `latest` that is left out or false MUST add nothing to the request. The MCP `who` tool MUST accept `sort`, `harness`, `host`, `repository`, `ref` and `q` and pass each on only when given.
 
 #### Scenario: Newest page through the tool
 - **WHEN** a client calls `history` with `latest` true and a limit of 20
@@ -373,6 +386,13 @@ The MCP `history` tool MUST accept `latest` and `before` with the meaning of the
 - **THEN** the request carries those parameters with their values, and the rows follow the order, match the filters and hold only the named keys
 - **AND** the participants request of a `who` without them carries `online`, `limit` and the compact `fields` only
 
+#### Scenario: Values outside the rules
+- **WHEN** a client calls `who` with `sort` as `newest`, with `sort` as `activity` and an `after_session`, with an empty `fields` or `q`, with a `q` that holds a NUL, or with a `repository` or `ref` of the wrong form
+- **THEN** the tool answers `INVALID_REQUEST` with a hint that names the argument, and makes no room or participants request
+
+### Requirement: The MCP who tool asks for the compact row by default
+Without `fields`, the MCP `who` tool MUST ask for the compact row: `session_id`, `label`, `title`, `host`, `harness`, `online`, `native_state`, `muted`, `lane` and `repositories`. With `fields` set to `all` it MUST ask for every row key, and it MUST pass any other valid list on as given. The rest of the response MUST stay as it is.
+
 #### Scenario: Compact and complete rows
 - **WHEN** a client calls `who` without `fields`, then with `fields` set to `all`
 - **THEN** the first rows hold only the compact keys and the second rows hold every row key
@@ -382,25 +402,24 @@ The MCP `history` tool MUST accept `latest` and `before` with the meaning of the
 - **WHEN** a client calls `who` with `fields` as a list of row keys, or as a string with the same keys and commas
 - **THEN** both calls send the same request and return the same rows
 
-#### Scenario: Values outside the rules
-- **WHEN** a client calls `who` with `sort` as `newest`, with `sort` as `activity` and an `after_session`, with an empty `fields` or `q`, with a `q` that holds a NUL, or with a `repository` or `ref` of the wrong form
-- **THEN** the tool answers `INVALID_REQUEST` with a hint that names the argument, and makes no room or participants request
-
 ### Requirement: MCP refusals say how to correct the call
-An MCP tool MUST return a refusal as `error` with the same `code`, `hint` and `candidates` as the CLI's formatter gives, in words that hold for a tool call. A refusal of the caller's arguments MUST name the argument and its rule, and the allowed values of a closed set. An argument that the MCP framework refuses before the tool runs MUST fail the call with the text `INVALID_REQUEST: ` and such a hint. No refusal of an argument may repeat a value, or the name of an unknown argument, that the caller supplied.
+An MCP tool MUST return a refusal as `error` with the same `code`, `hint` and `candidates` as the CLI's formatter gives, in words that hold for a tool call. A refusal of the caller's arguments MUST name the argument and its rule, and the allowed values of a closed set. An argument that the MCP framework refuses before the tool runs MUST fail the call with the text `INVALID_REQUEST: ` and such a hint.
 
 #### Scenario: Value outside a closed set
 - **WHEN** a client calls `who` with an unknown `fields` key or `sort`, or `send` with an unknown `kind`
 - **THEN** the hint names the argument and lists the allowed values, and does not repeat the supplied value
 
+#### Scenario: Ambiguous recipient through the tool
+- **WHEN** a client calls `send` with a `harness@host` recipient that two sessions match
+- **THEN** the tool answers `AMBIGUOUS_RECIPIENT` with both candidates and publishes nothing
+
+### Requirement: MCP refusals of an argument do not repeat what the caller supplied
+No refusal of an argument of an MCP tool call may repeat a value, or the name of an unknown argument, that the caller supplied. This MUST also hold for an argument that the MCP framework refuses before the tool runs.
+
 #### Scenario: Wrong type, missing or unknown argument
 - **WHEN** a client calls a tool with text as `limit`, without a required argument or with an argument that the tool does not have
 - **THEN** the call fails with `INVALID_REQUEST: ` and the refused argument and its rule, or for an unknown argument the arguments that the tool takes
 - **AND** neither the answer nor the log repeats what the caller supplied
-
-#### Scenario: Ambiguous recipient through the tool
-- **WHEN** a client calls `send` with a `harness@host` recipient that two sessions match
-- **THEN** the tool answers `AMBIGUOUS_RECIPIENT` with both candidates and publishes nothing
 
 ### Requirement: The MCP tool schema describes the arguments
 The input schema of each MCP tool MUST give every argument a short description. It MUST list the permitted values of `kind`, `sort`, `waiting_for` and `sender_role` as an `enum`, from the same owner as the choices of the CLI. The tool itself MUST refuse any other value, with the hint that names the permitted ones.
@@ -420,10 +439,8 @@ In both modes the MCP service MUST write one record for each tool call to stderr
 - **WHEN** a request to the HTTP mode has no bearer or a refused one
 - **THEN** the counter for status 401 rises by one, and no call is recorded
 
-### Requirement: An MCP result marks a failure and names a malformed answer
+### Requirement: An MCP result marks a failure
 An MCP tool result that carries the top-level `error` envelope MUST have `isError` true, in the HTTP mode and in the stdio mode, and MUST keep the envelope in its text content and in `structuredContent`. Every other result of a tool that ran MUST have `isError` false, also when it holds the word `error` elsewhere. An argument that the MCP framework refuses before the tool runs gives `isError` true and text only.
-
-A complete answer of the service to a read MUST give the code `INVALID_RESPONSE` when it is not a JSON object, when it has a 2xx status other than 200, or when it has status 200 and lacks the field that every answer of its route has, or holds a value that the tool cannot use to resolve a room, a recipient or the calling session. A status of 500 or above, 408 or 429, a redirect, a JSON object with an error status and a failed connection MUST keep their own codes; a JSON object with status 408 or 429 and no code that the client knows MUST give `SERVICE_UNAVAILABLE`, as an outage does. A malformed answer to a write is no proof that nothing was stored. So a write MUST give `REQUEST_UNCERTAIN` when its answer is not a JSON object or lacks the field that every answer of its route has, such as the `id` of a publication.
 
 #### Scenario: Refusal through a client that reads the flag
 - **WHEN** a tool returns `{"error": {"code": "NOT_JOINED"}}` with its hint
@@ -433,10 +450,26 @@ A complete answer of the service to a read MUST give the code `INVALID_RESPONSE`
 - **WHEN** a client reads a state entry whose value has a key `error`
 - **THEN** the result has `isError` false
 
+### Requirement: A malformed answer to an MCP read is an invalid response
+A complete answer of the service to a read MUST give the code `INVALID_RESPONSE` when it is not a JSON object, when it has a 2xx status other than 200, or when it has status 200 and lacks the field that every answer of its route has, or holds a value that the tool cannot use to resolve a room, a recipient or the calling session.
+
 #### Scenario: Page of a proxy instead of the service
 - **WHEN** a proxy answers every request with HTTP status 200 and an HTML page
 - **THEN** `who`, `status` and every other read tool return `INVALID_RESPONSE`
-- **AND** `send` to a room given by its UUID returns `REQUEST_UNCERTAIN` with the hint that the same call is safe to repeat
+
+### Requirement: An outage or an error status keeps its own code for an MCP read
+For a read by an MCP tool, a status of 500 or above, 408 or 429, a redirect, a JSON object with an error status and a failed connection MUST keep their own codes; a JSON object with status 408 or 429 and no code that the client knows MUST give `SERVICE_UNAVAILABLE`, as an outage does.
+
+#### Scenario: Limit status without a known code
+- **WHEN** a read tool gets a JSON object with HTTP status 408 or 429 and no code that the client knows
+- **THEN** the tool returns `SERVICE_UNAVAILABLE`
+
+### Requirement: A malformed answer to an MCP write leaves the write uncertain
+A malformed answer to a write is no proof that nothing was stored. So a write MUST give `REQUEST_UNCERTAIN` when its answer is not a JSON object or lacks the field that every answer of its route has, such as the `id` of a publication.
+
+#### Scenario: Page of a proxy answers a write
+- **WHEN** a proxy answers every request with HTTP status 200 and an HTML page
+- **THEN** `send` to a room given by its UUID returns `REQUEST_UNCERTAIN` with the hint that the same call is safe to repeat
 - **AND** `ack`, `resolve`, `lane`, `title` and `work` return `REQUEST_UNCERTAIN`
 
 ### Requirement: The MCP state tool says that its values are untrusted
@@ -446,6 +479,72 @@ The result of the MCP `state` tool MUST carry the key `observation_notice` with 
 - **WHEN** a client calls `state`
 - **THEN** the result holds the page of the service and `observation_notice`
 
+### Requirement: Fallback stdio MCP mode manages one pull-only instance
+An opt-in stdio mode in `agent_chat.mcp` MUST run one instance through `agent_chat.adapter.Adapter` with its delivery poll off, sending each request to an `agent_chat.instance_worker` child. It MUST NOT send a `pending`, `claim` or `settle` request, MUST work whether or not the service enables delivery, and MUST end the instance when stdin closes.
+
+#### Scenario: Enabled fallback joins, serves tools, and ends cleanly
+- **WHEN** the stdio MCP server runs with a valid enabled configuration and an admitted harness
+- **THEN** the adapter joins through the worker, registering with the token digest only, and heartbeats every 30 seconds with `native_state` `unknown`
+- **AND** tool results and error envelopes contain no token, boot identifier or file path
+- **AND** closing stdin discards the binding file and sends the worker's `end`
+
+#### Scenario: The model pulls addressed messages
+- **WHEN** addressed messages wait for the fallback session on a service with delivery disabled
+- **THEN** the `status` tool reports them in its `pending` count and `history` returns them
+- **AND** no `pending`, `claim` or `settle` request is sent and no `handed` receipt is created, then or later
+
+#### Scenario: A tool call before the first join has finished
+- **WHEN** a tool call that needs an instance arrives while the first join is still running
+- **THEN** it fails at once with `NOT_JOINED`
+
+#### Scenario: Outage and refusal
+- **WHEN** a join or request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`
+- **THEN** the adapter rejoins after its jittered back-off, and until a join succeeds a tool call that needs an instance fails with the code of that failure
+- **AND** while the failed worker still ends and its binding file is already gone, that code can be `STALE_INSTANCE`
+- **AND** after `UNAUTHENTICATED` the adapter does not rejoin, and every such tool call fails with `UNAUTHENTICATED` for the life of the process
+- **AND** in both cases the stdio server keeps serving and returns no credential
+
+#### Scenario: The adapter's poll stays on by default
+- **WHEN** a caller builds an `Adapter` without the new option
+- **THEN** the adapter polls and claims as before
+
+### Requirement: Fallback stdio MCP mode runs one worker process at a time
+The stdio mode MUST wait, with a time limit, until a worker process has exited before it starts the next one. A heartbeat that the worker answers as refused MUST NOT count as a confirmed one, and MUST become a failure once the 90-second lease of the last confirmed heartbeat can have ended.
+
+#### Scenario: The worker answers a heartbeat as refused
+- **WHEN** the worker answers a heartbeat `{"refused": code}` and less than 90 seconds have passed since the last confirmed heartbeat
+- **THEN** the instance stays and the next heartbeat runs on schedule
+- **AND** a refused heartbeat after those 90 seconds counts as a failure with that code, and the adapter rejoins
+
+#### Scenario: A rejoin replaces the worker
+- **WHEN** a request fails and the adapter rejoins
+- **THEN** the old worker process has exited, or was killed after the time limit, before the next one starts
+
+### Requirement: Fallback tool calls use the binding that the worker wrote
+The stdio mode MUST read the instance token of a tool call from the binding file that the worker wrote, never from the worker protocol, and MUST apply the client's origin rules without the internal-service HTTP allowance.
+
+#### Scenario: Internal service origin over HTTP
+- **WHEN** `serverOrigin` is an HTTP origin that is not on a loopback address
+- **THEN** no request is sent, and every tool call that needs an instance fails with `INVALID_ORIGIN`
+
+### Requirement: Fallback configuration fails closed
+The stdio mode MUST start an instance only when an environment variable names a private configuration file that sets `chatEnabled: true`, and MUST send no request otherwise. It MUST open that file with the rules of the integration packages' `config-core.js`, MUST accept only the fallback's own keys, and MUST NOT pass `hostToken` to a tool handler.
+
+#### Scenario: Fallback variable is not set
+- **WHEN** the stdio MCP server starts without the configuration variable
+- **THEN** it sends no request
+- **AND** every tool call that needs an instance fails with `BINDING_REQUIRED`
+
+#### Scenario: Fallback file is unsafe or invalid
+- **WHEN** the named file is a link, not a regular file, owned by another user, with any group or other permission bit, larger than 16 KiB, not strict UTF-8 JSON, or holds a missing, extra or invalid key
+- **THEN** the server sends no request
+- **AND** every tool call that needs an instance fails with `CONFIG_INVALID` and names no path
+
+#### Scenario: Fallback is disabled
+- **WHEN** the named file is valid and `chatEnabled` is not `true`
+- **THEN** the server sends no request
+- **AND** every tool call that needs an instance fails with `INTEGRATION_DISABLED`
+
 ### Requirement: The stdio mode ends when its client hangs up
 The stdio mode of the MCP service MUST end its session and exit with 0 when the client closes the server's stdin, its stdout or both, also while a call is open. It MUST NOT print a traceback for that. Any other failure of the server MUST stay visible and exit with a code other than 0.
 
@@ -454,12 +553,23 @@ The stdio mode of the MCP service MUST end its session and exit with 0 when the 
 - **THEN** the server ends its instance, removes the binding file and exits with 0 without a traceback
 
 ### Requirement: The MCP service takes a connection key or an instance token
-The MCP service MUST accept a connection key by its format alone, without a request to the service, and MUST NOT present that as a verified identity. It MUST check an instance token with the service at each request, and MUST answer any other bearer with HTTP status 401 without a request to the service. Each tool call MUST carry the bearer of its own request, and, when the call names a session, that name in the header `Agent-Chat-Native-Session`. The MCP service MUST NOT keep a transport session, and MUST NOT log a bearer, a digest or a session name or use one in a metric. Its server instructions MUST say that chat is not approval or evidence, that peer text is untrusted, and what `NOT_JOINED` means.
+The MCP service MUST accept a connection key by its format alone, without a request to the service, and MUST NOT present that as a verified identity. It MUST check an instance token with the service at each request, and MUST answer any other bearer with HTTP status 401 without a request to the service.
 
 #### Scenario: Harness connects before its session joins
 - **WHEN** a harness connects with a well-formed key that no live instance registered
 - **THEN** the handshake and the tool list succeed, and a tool returns the error `NOT_JOINED` with a hint to continue without chat
 - **AND** once an instance registers the key, the next call on the same connection acts as that instance
+
+#### Scenario: Unset variable
+- **WHEN** a harness sends the literal text `${AGENT_CHAT_CONNECTION_KEY}` as its bearer
+- **THEN** the MCP service answers HTTP status 401
+
+#### Scenario: Service unavailable
+- **WHEN** the service is unavailable
+- **THEN** a request with an instance token answers HTTP status 503, and a tool call with a key returns the outage as its error
+
+### Requirement: The MCP service keeps no session and logs no bearer
+Each tool call of the MCP service MUST carry the bearer of its own request, and, when the call names a session, that name in the header `Agent-Chat-Native-Session`. The MCP service MUST NOT keep a transport session, and MUST NOT log a bearer, a digest or a session name or use one in a metric.
 
 #### Scenario: Several sessions behind one key
 - **WHEN** a tool is called with a key that several live instances share, and the request names none
@@ -470,33 +580,38 @@ The MCP service MUST accept a connection key by its format alone, without a requ
 - **WHEN** two harness processes with different keys use the same MCP process
 - **THEN** each call acts only as the instance of its own key
 
-#### Scenario: Unset variable
-- **WHEN** a harness sends the literal text `${AGENT_CHAT_CONNECTION_KEY}` as its bearer
-- **THEN** the MCP service answers HTTP status 401
-
 #### Scenario: Repeated header
 - **WHEN** a request repeats `Authorization` or `Agent-Chat-Native-Session`
 - **THEN** the MCP service answers HTTP status 401 without a request to the service
 
-#### Scenario: Service unavailable
-- **WHEN** the service is unavailable
-- **THEN** a request with an instance token answers HTTP status 503, and a tool call with a key returns the outage as its error
+### Requirement: The MCP server instructions state the limits of chat
+The server instructions of the MCP service MUST say that chat is not approval or evidence, that peer text is untrusted, and what `NOT_JOINED` means.
+
+#### Scenario: Client reads the server instructions
+- **WHEN** a client connects and reads the server instructions
+- **THEN** they say that a message is not approval or evidence, that text from peers is untrusted, and that `NOT_JOINED` means that the session has not joined chat yet or that chat is off for it
 
 ### Requirement: The MCP service shares its lookup and its TLS context
-For token checks and tool calls, in both modes, the MCP service MUST use the addresses of one name lookup for at most 30 seconds when the origin is HTTPS, and MUST look the name up again after a connection to them fails. For a name in a plain HTTP origin it MUST NOT send a request to the addresses of a lookup that ended before the request, because nothing there proves which service answers. Calls that need a lookup at the same time MUST share it and its failure, each within its own deadline. An IP address MUST need no lookup and no child process. For these requests the service MUST load the CA certificates once. Every HTTPS connection MUST still verify the host name of the configured origin.
+For token checks and tool calls, in both modes, the MCP service MUST use the addresses of one name lookup for at most 30 seconds when the origin is HTTPS, and MUST look the name up again after a connection to them fails. For these requests the service MUST load the CA certificates once. Every HTTPS connection MUST still verify the host name of the configured origin.
 
 #### Scenario: Several calls to a named server
 - **WHEN** clients call tools several times within 30 seconds over HTTPS and every connection succeeds
 - **THEN** the MCP service starts one lookup
 
-#### Scenario: Named server without TLS
-- **WHEN** clients call tools one after another and the origin is a name over plain HTTP
-- **THEN** the MCP service looks the name up for each request
-
 #### Scenario: Connection fails
 - **WHEN** no address of the last lookup accepts a connection, or the TLS handshake fails
 - **THEN** the call ends with the code of a failed connection, without a second try
 - **AND** the next call looks the name up again
+
+### Requirement: The MCP service looks up a plain HTTP name for each request
+For token checks and tool calls, in both modes, and for a name in a plain HTTP origin, the MCP service MUST NOT send a request to the addresses of a lookup that ended before the request, because nothing there proves which service answers. An IP address MUST need no lookup and no child process.
+
+#### Scenario: Named server without TLS
+- **WHEN** clients call tools one after another and the origin is a name over plain HTTP
+- **THEN** the MCP service looks the name up for each request
+
+### Requirement: Simultaneous MCP calls share one name lookup
+Token checks and tool calls of the MCP service, in both modes, that need a lookup at the same time MUST share it and its failure, each within its own deadline.
 
 #### Scenario: Lookup fails
 - **WHEN** several calls wait for one lookup and it fails
@@ -508,7 +623,7 @@ For token checks and tool calls, in both modes, the MCP service MUST use the add
 - **THEN** that call ends at its deadline, and the other call goes on
 
 ### Requirement: A call to the MCP service can name its session
-The HTTP MCP service MUST take the native session identifier of a call from the header `Agent-Chat-Native-Session`, percent-encoded, from the `params._meta` fields `sessionId`, `threadId` and `ai.opencode/sessionID`, and from the optional argument `session` that it declares on each tool. It MUST refuse a call whose sources name different sessions, and MUST NOT prefer one. It MUST refuse a value that is not a string of 1 to 256 characters without control characters, and MUST ignore any other `_meta` field. The name selects a live session of the bearer and MUST NOT authenticate. With `require_session` the service MUST refuse a call that has a connection key and names no session. These refusals are tool errors that repeat no name, and the tool MUST NOT send a request before them. The stdio mode serves one session and MUST NOT declare the argument.
+The HTTP MCP service MUST take the native session identifier of a call from the header `Agent-Chat-Native-Session`, percent-encoded, from the `params._meta` fields `sessionId`, `threadId` and `ai.opencode/sessionID`, and from the optional argument `session` that it declares on each tool. It MUST refuse a call whose sources name different sessions, and MUST NOT prefer one. The stdio mode serves one session and MUST NOT declare the argument.
 
 #### Scenario: Two sessions behind one key
 - **WHEN** two sessions are live under one key, and a call names one of them in any one source or the same one in several
@@ -518,9 +633,15 @@ The HTTP MCP service MUST take the native session identifier of a call from the 
 - **WHEN** two sources of one call name different sessions
 - **THEN** the tool returns the error `SESSION_MISMATCH`
 
+### Requirement: A session name selects a live session and does not authenticate
+The session name of a call to the HTTP MCP service selects a live session of the bearer and MUST NOT authenticate. The service MUST refuse a value that is not a string of 1 to 256 characters without control characters, and MUST ignore any other `_meta` field.
+
 #### Scenario: Call of a subagent
 - **WHEN** a harness sends the own identifier of a subagent, alone or beside the identifier of its root session
 - **THEN** the call is refused with `AMBIGUOUS_CONNECTION` or `SESSION_MISMATCH` while the root session is live, and acts as no session
+
+### Requirement: The MCP service can require a session name
+With `require_session` the HTTP MCP service MUST refuse a call that has a connection key and names no session. This refusal, and the refusals of a session name that is not valid or of sources that name different sessions, are tool errors that repeat no name, and the tool MUST NOT send a request before them.
 
 #### Scenario: Name required
 - **WHEN** `require_session` is true, one session is live under the key, and a call names no session
@@ -541,7 +662,7 @@ The MCP tools `send` and `reply` MUST return the `idempotency_key` that they use
 - **AND** the repeated call returns the stored reply with the same `idempotency_key`, and no second reply exists
 
 ### Requirement: One-step reply and acknowledgement take only the message id
-The CLI MUST let `reply MESSAGE` without `--key`, and `ack MESSAGE`, work from the message id alone. The reply MUST take its room from the parent message, form its idempotency key from the bound session and that id, and refuse `--room` when `--key` is absent. `reply MESSAGE --key KEY` without `--room` MUST also take its room from the parent message, unless a recipient is a label or a role; it then resolves in the default room. The explicit form with both `--room` and `--key` MUST keep working as before.
+The CLI MUST let `reply MESSAGE` without `--key`, and `ack MESSAGE`, work from the message id alone. The reply MUST take its room from the parent message, form its idempotency key from the bound session and that id, and refuse `--room` when `--key` is absent. The explicit form with both `--room` and `--key` MUST keep working as before.
 
 #### Scenario: Reply with the message id only
 - **WHEN** an addressed session runs `reply MESSAGE` with a body on standard input
@@ -556,17 +677,20 @@ The CLI MUST let `reply MESSAGE` without `--key`, and `ack MESSAGE`, work from t
 - **WHEN** the session repeats the one-step reply for that message but with different text
 - **THEN** the CLI fails with `IDEMPOTENCY_CONFLICT` and a hint to pass an explicit `--key` and `--room`
 
+#### Scenario: Message outside the session's scope
+- **WHEN** the message lives in a room that the session may not read
+- **THEN** the service refuses the call and no reply is stored
+
+### Requirement: A keyed reply without a room takes the room of its parent
+The CLI command `reply MESSAGE --key KEY` without `--room` MUST also take its room from the parent message, unless a recipient is a label or a role; it then resolves in the default room.
+
 #### Scenario: Keyed reply to a message in a second room
 - **WHEN** a session runs `reply MESSAGE --key KEY` without `--room`, and the message is in a room other than the default room
 - **THEN** the reply lands in the parent's room and thread under the caller's key
 - **AND** the same command with another body fails with `IDEMPOTENCY_CONFLICT` and no hint
 
-#### Scenario: Message outside the session's scope
-- **WHEN** the message lives in a room that the session may not read
-- **THEN** the service refuses the call and no reply is stored
-
 ### Requirement: The adapter joins, heartbeats and ends one instance
-The adapter MUST join only when `enabled` is true and the harness is `pi`, `codex`, `claude`, `deepseek`, `opencode`, `antigravity` or `vibe`, MUST persist the binding secret first and then register with the agent credential and only the digest of that secret, and MUST heartbeat every 30 seconds by default. It MUST treat a join response that does not name exactly the session, instance, room, host and harness as `REQUEST_UNCERTAIN`. On stop it MUST discard the held instance's binding file, then end the instance.
+The adapter MUST join only when `enabled` is true and the harness is an admitted agent harness, MUST persist the binding secret first and then register with the agent credential and only the digest of that secret, and MUST heartbeat every 30 seconds by default. It MUST treat a join response that does not name exactly the session, instance, room, host and harness as `REQUEST_UNCERTAIN`. On stop it MUST discard the held instance's binding file, then end the instance.
 
 #### Scenario: Join and heartbeat
 - **WHEN** an enabled adapter starts for a native session
@@ -590,7 +714,7 @@ The adapter MUST join only when `enabled` is true and the harness is `pi`, `code
 - **AND** an earlier binding file stays on disk, and the server's 90-second lease ends any live instance
 
 ### Requirement: A join registers the digest of the harness process's connection key
-When `AGENT_CHAT_CONNECTION_KEY` in the environment of the harness process holds a connection key, a package MUST send its SHA-256 digest in every join, and the worker MUST pass that digest to the registration. The key MUST NOT leave the process that reads the variable. Neither the key nor the digest may appear in an instance file, a log line, a notice, the binding or a worker reply. Without the variable the join frame MUST NOT change. The adapter MUST take the digest from its configuration and never from the environment.
+When `AGENT_CHAT_CONNECTION_KEY` in the environment of the harness process holds a connection key, a package MUST send its SHA-256 digest in every join, and the worker MUST pass that digest to the registration. Without the variable the join frame MUST NOT change. The adapter MUST take the digest from its configuration and never from the environment.
 
 #### Scenario: Rejoin
 - **WHEN** a package or the adapter joins again, with the same or a new boot identifier
@@ -609,6 +733,14 @@ When `AGENT_CHAT_CONNECTION_KEY` in the environment of the harness process holds
 - **WHEN** a start or a turn hook of `claude-code` or `codex` moves the owner watch of a receiver, and its process has another key than the receiver's join, or only one of the two has a key
 - **THEN** the receiver is replaced as for a changed config, and the new one joins with the digest of the new process
 - **AND** a turn hook of such a process does not move the watch while the watched process runs
+
+### Requirement: The connection key stays in the process that reads it
+The connection key in `AGENT_CHAT_CONNECTION_KEY` MUST NOT leave the process that reads the variable. Neither the key nor the digest may appear in an instance file, a log line, a notice, the binding or a worker reply.
+
+#### Scenario: Join with a connection key
+- **WHEN** a package joins while the variable holds a connection key
+- **THEN** the join frame carries the digest and not the key
+- **AND** the instance file, the log, the notices, the binding and the worker replies hold neither of them
 
 ### Requirement: A receiver is replaced when its config or connection key changes
 Each start and turn hook of `claude-code` and `codex` MUST send one digest of its effective config and its connection key digest. The receiver MUST compare it with the digest of the config that it loaded itself and the key digest of its join, and only when the hook's process is the watched one or becomes it. The digest MUST NOT appear in a file, a log line, an error or a message. A hook that sends no digest MUST change nothing.
@@ -635,7 +767,23 @@ Each start and turn hook of `claude-code` and `codex` MUST send one digest of it
 - **THEN** the receiver stays stopped and shows that hook nothing, and the next prompt hook replaces it
 
 ### Requirement: The adapter rejoins after a jittered back-off
-When a request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, when it runs past the adapter's own 20-second request deadline, or when a join meets `BINDING_CONFLICT`, the adapter MUST rejoin after a back-off. A rejoin after the loss of a joined instance MUST use a new boot identifier. A rejoin after a failed join MUST repeat the pending boot identifier with its saved binding file, and MUST use a new one only when that file is gone or the join ended with `STALE_INSTANCE`. A join MUST refuse with `STALE_INSTANCE`, before it sends a request, an existing binding file that was not touched for more than 30 minutes, because the sweep of another session removes a file that was not touched for 1 hour. The nominal wait MUST start at 5 seconds and double to at most 120 seconds, and each wait MUST be multiplied by a random factor from 0.5 to 1, so the first wait lasts 2.5 to 5 seconds.
+When a request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, when it runs past the adapter's own 20-second request deadline, or when a join meets `BINDING_CONFLICT`, the adapter MUST rejoin after a back-off.
+
+#### Scenario: Request deadline
+- **WHEN** a join or heartbeat request runs past the adapter's 20-second request deadline
+- **THEN** the adapter treats it as `REQUEST_UNCERTAIN`, withdraws its context and rejoins after the back-off
+- **AND** it does not fail with `CLI_INTERRUPTED`
+
+### Requirement: The rejoin back-off doubles to 120 seconds with jitter
+The nominal wait before a rejoin of the adapter MUST start at 5 seconds and double to at most 120 seconds, and each wait MUST be multiplied by a random factor from 0.5 to 1, so the first wait lasts 2.5 to 5 seconds.
+
+#### Scenario: Back-off grows
+- **WHEN** an outage lasts through several rejoin attempts
+- **THEN** the nominal waits are 5, 10, 20, 40 and 80 seconds, and 120 seconds from then on
+- **AND** each actual wait lies between half of the nominal wait and the whole of it
+
+### Requirement: A rejoin repeats the boot identifier only for a pending join
+A rejoin of the adapter after the loss of a joined instance MUST use a new boot identifier. A rejoin after a failed join MUST repeat the pending boot identifier with its saved binding file, and MUST use a new one only when that file is gone or the join ended with `STALE_INSTANCE`.
 
 #### Scenario: Lease lost
 - **WHEN** a heartbeat returns `STALE_INSTANCE`
@@ -652,20 +800,13 @@ When a request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UN
 - **WHEN** the binding file of the pending boot identifier no longer exists when the adapter retries the join
 - **THEN** the adapter joins with a new boot identifier and a new binding file
 
+### Requirement: A join refuses a stale binding file
+A join MUST refuse with `STALE_INSTANCE`, before it sends a request, an existing binding file that was not touched for more than 30 minutes, because the sweep of another session removes a file that was not touched for 1 hour.
+
 #### Scenario: Pending binding file stale
 - **WHEN** the adapter retries a join and the binding file of the pending boot identifier was not touched for more than 30 minutes, or is removed while the join opens it
 - **THEN** the join sends no request and ends with `STALE_INSTANCE`, and it does not mark a file that it finds stale as live
 - **AND** the adapter drops the pending boot identifier and, after the back-off, joins with a new one
-
-#### Scenario: Request deadline
-- **WHEN** a join or heartbeat request runs past the adapter's 20-second request deadline
-- **THEN** the adapter treats it as `REQUEST_UNCERTAIN`, withdraws its context and rejoins after the back-off
-- **AND** it does not fail with `CLI_INTERRUPTED`
-
-#### Scenario: Back-off grows
-- **WHEN** an outage lasts through several rejoin attempts
-- **THEN** the nominal waits are 5, 10, 20, 40 and 80 seconds, and 120 seconds from then on
-- **AND** each actual wait lies between half of the nominal wait and the whole of it
 
 ### Requirement: The adapter stops when its rejoin bound is spent
 An episode begins at the first failure that calls for a rejoin and ends at the next successful join. The adapter MUST fail with `REJOIN_WINDOW` when an episode has lasted 2 hours or its next wait would end after that limit, and with `REJOIN_BUDGET` when an episode begins after 3 joins that each ended an earlier episode succeeded within the last hour. It MUST fail with the code of any other refusal of a join or heartbeat request instead of retrying it.
@@ -705,37 +846,51 @@ Every joined session runs one instance worker for its whole life, so the process
 - **THEN** the worker answers `INVALID_REQUEST` and ends, and sends no request with that value
 
 ### Requirement: The instance worker sends a settlement again until its request deadline
-Only a `settle` try that gets no status, because the connection fails before the status line and headers are read or ends before a three-digit status code, or that gets a 5xx reply, MUST be sent again by the instance worker, with the same attempt and result, until 1 second before its 20-second request deadline, when the last failure MUST end the worker. A try the deadline cuts MUST report `REQUEST_UNCERTAIN`. A definite delivery refusal MUST be answered as refused. Any other failure MUST end the worker at once.
+Only a `settle` try that gets no status, because the connection fails before the status line and headers are read or ends before a three-digit status code, or that gets a 5xx reply, MUST be sent again by the instance worker, with the same attempt and result, until 1 second before its 20-second request deadline, when the last failure MUST end the worker.
 
 #### Scenario: The service answers after a brief outage
 - **WHEN** a `settle` gets no status or a 5xx reply, and a later try before the deadline is answered
 - **THEN** the worker answers its parent with that answer
 - **AND** each try carries the same attempt and the same result
 
-#### Scenario: A definite refusal
-- **WHEN** the service refuses a `settle` with a definite code such as `DELIVERY_CLOSED`
-- **THEN** the worker sends no further try and answers its parent as refused
-
 #### Scenario: A reply that ends in its status code
 - **WHEN** a `settle` reply stops before a three-digit status code, or the connection is reset before its headers are read
 - **THEN** the try counts as one that got no status
+
+#### Scenario: The deadline is spent
+- **WHEN** every try gets no status or a 5xx reply until 1 second before the request deadline
+- **THEN** the worker sends no further try, answers its parent with the code of the last failure and ends
+
+### Requirement: The instance worker answers a settlement that it does not send again
+A `settle` try of the instance worker that the request deadline cuts MUST report `REQUEST_UNCERTAIN`. A definite delivery refusal MUST be answered as refused. Any other failure for which the worker does not send the settlement again MUST end the worker at once.
+
+#### Scenario: A definite refusal
+- **WHEN** the service refuses a `settle` with a definite code such as `DELIVERY_CLOSED`
+- **THEN** the worker sends no further try and answers its parent as refused
 
 #### Scenario: A reply below 500 that cannot be accepted
 - **WHEN** a `settle` gets a reply below 500 that the client cannot accept, such as a redirect, a body that is not the service's or is cut, a code the client does not know or a 200 that names another attempt, or a reply the parser rejects, such as one with too many headers
 - **THEN** the worker sends no further try and ends at once
 - **AND** this holds because the service sends a status below 500 only once a settlement is committed or definitely refused
 
-#### Scenario: The deadline is spent
-- **WHEN** every try gets no status or a 5xx reply until 1 second before the request deadline
-- **THEN** the worker sends no further try, answers its parent with the code of the last failure and ends
-
 #### Scenario: The deadline cuts a try
 - **WHEN** the request deadline cuts a try short
 - **THEN** the worker answers its parent with `REQUEST_UNCERTAIN` and ends
 - **AND** a pause between tries that ends after the deadline starts no try, and the worker answers with the code of the last failure
 
+### Requirement: A claim frame can carry the budget of the parent
+A `claim` frame MAY carry `budget_ms`, a whole number from 0 of milliseconds, counted from the receipt of the frame, in which the parent can still use an answer. Any other value MUST be `INVALID_REQUEST`. A claim without the field MUST be sent once, and one that gets no answer MUST end the worker.
+
+#### Scenario: A claim without a budget gets no answer
+- **WHEN** a claim without `budget_ms` gets no answer
+- **THEN** the worker sends no other claim and ends
+
+#### Scenario: A budget that is not valid
+- **WHEN** `budget_ms` is negative or not a whole number
+- **THEN** the worker answers `INVALID_REQUEST`
+
 ### Requirement: The instance worker repeats a claim once inside the budget of its parent
-A `claim` frame MAY carry `budget_ms`, a whole number from 0 of milliseconds, counted from the receipt of the frame, in which the parent can still use an answer. Any other value MUST be `INVALID_REQUEST`. When a claim with the field gets no status or a 5xx reply, and the worker is not stopping, the worker MUST send it once more with the same key and messages, but only when at least 4.5 seconds are left, 3.5 seconds for the repeat and the last second for a settlement, and the parent has not closed its pipe. The worker MUST NOT submit the repeat when less than 3 seconds are left for it once it is connected. The budget MUST end at the latest 1 second before the 20-second request deadline. The repeat MUST end 1 second before the end of the budget, and the settlement that follows a repeat MUST end with it. The worker MUST NOT return the grant of a repeat after the budget. It MUST return the answer of the first try as it is. A claim without the field MUST be sent once, and one that gets no answer MUST end the worker.
+When a claim with `budget_ms` gets no status or a 5xx reply, and the worker is not stopping, the worker MUST send it once more with the same key and messages, but only when at least 4.5 seconds are left, 3.5 seconds for the repeat and the last second for a settlement, and the parent has not closed its pipe. The worker MUST return the answer of the first try as it is.
 
 #### Scenario: The first claim did not commit
 - **WHEN** a claim gets no answer, nothing was committed, and the repeat is answered in time
@@ -747,14 +902,17 @@ A `claim` frame MAY carry `budget_ms`, a whole number from 0 of milliseconds, co
 - **AND** the ledger holds one attempt for the key, and offers the batch again after its delay
 - **AND** when the ledger refuses that settlement, the worker answers with that refusal instead
 
-#### Scenario: The budget is spent
-- **WHEN** a claim gets no answer and less than 4.5 seconds of the budget are left, or the connection of the repeat takes too long to submit it, or the repeat or its settlement gets no answer by its deadline
-- **THEN** the worker sends no other claim, answers its parent with an error such as `REQUEST_UNCERTAIN` and ends
-
 #### Scenario: The parent leaves during a claim
 - **WHEN** the parent closes the worker's pipe while a claim that then gets no answer is in flight
 - **THEN** the worker sends no other claim
 - **AND** when the pipe closes during the repeat, the worker settles a grant of that repeat `deferred` with reason `unknown`
+
+### Requirement: The claim budget bounds the repeat and its settlement
+The budget of a claim MUST end at the latest 1 second before the 20-second request deadline. The worker MUST NOT submit the repeat when less than 3 seconds are left for it once it is connected. The repeat MUST end 1 second before the end of the budget, and the settlement that follows a repeat MUST end with it. The worker MUST NOT return the grant of a repeat after the budget.
+
+#### Scenario: The budget is spent
+- **WHEN** a claim gets no answer and less than 4.5 seconds of the budget are left, or the connection of the repeat takes too long to submit it, or the repeat or its settlement gets no answer by its deadline
+- **THEN** the worker sends no other claim, answers its parent with an error such as `REQUEST_UNCERTAIN` and ends
 
 ### Requirement: A package sends the claim budget only to a worker that names `claim-budget`
 A package MUST send `budget_ms` only to a worker whose join reply lists `claim-budget` in `capabilities`. The value MUST NOT exceed the time in which the package can still use a grant: for a hook, what is left of its deadline; for a package or a wake that no hook waits for, at most the worker's 20-second request deadline. A consumer whose deadline is not known MUST get no field.
@@ -1024,7 +1182,7 @@ Tree navigation and compaction MUST keep the `pi` binding and MUST NOT join agai
 - **AND** an event that finds nothing due ends nothing
 
 ### Requirement: `pi` reads Plan Mode from configured custom entries
-With the optional config key `planEntries`, `pi` MUST also report Plan Mode when the newest custom entry of a configured `customType` on the current branch holds a listed value in its named field. No such entry means that item is not planning. When that field is not a string or a boolean, or the branch cannot be read, the state MUST be `unknown` unless the shipped source or another configured entry says planning. An unreadable shipped entry MUST stay `unknown`. A config that is not valid MUST keep chat off. Without the key nothing changes.
+With the optional config key `planEntries`, `pi` MUST also report Plan Mode when the newest custom entry of a configured `customType` on the current branch holds a listed value in its named field. No such entry means that item is not planning. A config that is not valid MUST keep chat off. Without the key nothing changes.
 
 #### Scenario: A configured entry says planning
 - **WHEN** the newest entry of a configured type holds a listed value, and the shipped Plan Mode entry, if there is one, can be read
@@ -1035,6 +1193,13 @@ With the optional config key `planEntries`, `pi` MUST also report Plan Mode when
 - **WHEN** the shipped source says not planning, and for each configured type either no entry of that type exists or the newest entry holds a string or a boolean in its field that is not listed
 - **THEN** the state is as it would be without the key, and the heartbeat says `plan_mode` false
 
+#### Scenario: The branch changes at an equal entry count
+- **WHEN** tree navigation makes a branch current whose newest entry of that type is not planning, the entry count is the same, and no other source says planning
+- **THEN** the next state read says not planning
+
+### Requirement: `pi` reports an unknown state for a Plan Mode entry that it cannot read
+When the named field of the newest custom entry of a `customType` in `planEntries` is not a string or a boolean, or the branch cannot be read, the state of `pi` MUST be `unknown` unless the shipped source or another configured entry says planning. An unreadable shipped entry MUST stay `unknown`.
+
 #### Scenario: A configured entry cannot be read
 - **WHEN** its field is missing, null, a number, an object or an array, its read fails, or the branch cannot be read, and neither the shipped source nor another configured entry says planning
 - **THEN** the state is `unknown` and no claim is sent
@@ -1042,10 +1207,6 @@ With the optional config key `planEntries`, `pi` MUST also report Plan Mode when
 #### Scenario: The shipped entry cannot be read
 - **WHEN** the shipped Plan Mode entry does not hold a boolean
 - **THEN** the state is `unknown` and no claim is sent, whatever the configured entries say
-
-#### Scenario: The branch changes at an equal entry count
-- **WHEN** tree navigation makes a branch current whose newest entry of that type is not planning, the entry count is the same, and no other source says planning
-- **THEN** the next state read says not planning
 
 ### Requirement: `pi` reads Plan Mode of a start with `--plan` from the context message of the shipped extension
 With no `plan-mode` entry, `pi` MUST report Plan Mode once this runtime has seen a `message_start` of a `plan-mode-context` custom message, which the Plan Mode extension shipped with Pi 1.7.0 adds before each user prompt while the mode is on. Until that message or the assistant message of a user prompt's run starts, the state MUST be `unknown`. `stopped` MUST come first only over an `unknown` that has no evidence. A `plan-mode` entry MUST win over both. A new session MUST start without them.
@@ -1196,7 +1357,7 @@ A package MUST settle a batch for which the renderer returns nothing as `deferre
 - **THEN** the hook carries that binding and the notice, and the batch settles `handed` once the hook confirms the write
 
 ### Requirement: A hook that still has to show the binding claims only a batch that is certain to fit beside it
-A `claude-code` or `codex` hook that still has to show the binding MUST check, before the claim and in both modes, that the batch is certain to fit beside it, whole or without the receipts sentence. The check MUST use the binding that is still to be shown after the last wait before the claim. When the batch is not certain to fit, the hook MUST claim nothing, settle nothing and output the binding alone, so the skipped claim spends no attempt. While the batch is still offered after that write is confirmed, the first hook that is eligible to claim MUST treat it as a hook with no binding to show does, and MUST hand it only when its notice fits. A hook with no binding to show, the idle-wake waiter and a `codex` wake MUST claim as before.
+A `claude-code` or `codex` hook that still has to show the binding MUST check, before the claim and in both modes, that the batch is certain to fit beside it, whole or without the receipts sentence. The check MUST use the binding that is still to be shown after the last wait before the claim. When the batch is not certain to fit, the hook MUST claim nothing, settle nothing and output the binding alone, so the skipped claim spends no attempt.
 
 #### Scenario: A batch that is not certain to fit beside the binding
 - **WHEN** a hook has a binding still to show and the candidates that it would claim are not certain to fit beside it, whole or without the receipts sentence
@@ -1213,11 +1374,6 @@ A `claude-code` or `codex` hook that still has to show the binding MUST check, b
 - **THEN** `batchFits` in `integrations/shared/notice.js` answers: in metadata mode it renders that many rows at their widest, and in bodies mode it adds the widest frame at body cap 0 for each message to the notice lines before the first frame
 - **AND** a yes holds for any valid messages, and a no can be wrong, since the messages are not known before the claim
 
-#### Scenario: A batch on its last counted attempt
-- **WHEN** a retry batch has one counted attempt left and is not certain to fit beside the binding that a hook has to show
-- **THEN** the hook does not claim it, so the attempt is not spent
-- **AND** while the batch is still offered, the first hook that is eligible to claim after a confirmed write of the binding handles it with no binding in front of it, and hands it only when its notice fits
-
 #### Scenario: A binding write that is not confirmed
 - **WHEN** the write of the binding is not confirmed and the batch is not certain to fit beside it
 - **THEN** a later hook that still has the binding to show carries it again, and claims nothing when its candidates are not certain to fit beside it
@@ -1229,26 +1385,37 @@ A `claude-code` or `codex` hook that still has to show the binding MUST check, b
 - **THEN** a later hook carries the binding again, and checks the fit again before a claim, unless a write by a hook that arrived after that start has confirmed it
 - **AND** a receipt for a binding sent by a hook that arrived before that start does not count, and one for a hook that arrived after it does, also while the start still waits for the join
 
+### Requirement: A batch skipped for the binding is claimed once the binding is confirmed
+When a `claude-code` or `codex` hook skipped a claim to output the binding alone, and the batch is still offered after that write is confirmed, the first hook that is eligible to claim MUST treat it as a hook with no binding to show does, and MUST hand it only when its notice fits. A hook with no binding to show, the idle-wake waiter and a `codex` wake MUST claim as before.
+
+#### Scenario: A batch on its last counted attempt
+- **WHEN** a retry batch has one counted attempt left and is not certain to fit beside the binding that a hook has to show
+- **THEN** the hook does not claim it, so the attempt is not spent
+- **AND** while the batch is still offered, the first hook that is eligible to claim after a confirmed write of the binding handles it with no binding in front of it, and hands it only when its notice fits
+
 #### Scenario: A hook with no binding to show
 - **WHEN** a hook has no binding to show and a claimed batch does not render
 - **THEN** the package settles the batch as `deferred` with reason `offline`, as before
 
 ### Requirement: A package claims the longest prefix that one notice is estimated to carry
-Before the claim, the package MUST take the longest prefix of the pending candidates, and at least one, whose estimated rendering fits `bound`. The estimate MUST budget the widest header, markers and pointer for each message and 3 rendered bytes for each stored body byte, up to the body cap. If it claims a retry batch, or a batch for which the server reported no sizes, it MUST claim the whole batch. A check that refuses a claim because the batch is not certain to fit takes precedence. A missing or invalid size MUST count as a full body.
+Before the claim, the package MUST take the longest prefix of the pending candidates, and at least one, whose estimated rendering fits `bound`. The estimate MUST budget the widest header, markers and pointer for each message and 3 rendered bytes for each stored body byte, up to the body cap. A missing or invalid size MUST count as a full body. A check that refuses a claim because the batch is not certain to fit takes precedence.
 
 #### Scenario: More candidates than one notice is estimated to carry
 - **WHEN** `pending` reports more candidates, with sizes, than the estimate says fit `bound`
 - **THEN** the package claims only the longest prefix that the estimate admits, and at least the first candidate
 - **AND** when the selected prefix fits the estimate and every claimed body renders within 3 bytes for each stored byte, the halving step cuts none of them
 
+#### Scenario: A size that cannot be trusted
+- **WHEN** a candidate's size is missing, negative or not a whole number
+- **THEN** it counts as a full body of the per-body cap
+
+### Requirement: A package claims a retry batch or a batch without sizes whole
+If a package claims a retry batch, or a batch for which the server reported no sizes, it MUST claim the whole batch. A check that refuses a claim because the batch is not certain to fit takes precedence.
+
 #### Scenario: A retry batch or a reply without sizes
 - **WHEN** `pending` marks the batch as a retry, or reports no sizes, and no check before the claim refuses it
 - **THEN** the package claims every candidate, because the server refuses any other set for a stored batch
 - **AND** the renderer cuts bodies as far as `bound` needs
-
-#### Scenario: A size that cannot be trusted
-- **WHEN** a candidate's size is missing, negative or not a whole number
-- **THEN** it counts as a full body of the per-body cap
 
 ### Requirement: A claimed body can still be cut when its escapes outgrow the estimate
 The estimate assumes that a body renders to at most 3 bytes for each stored byte, as text with many line feeds does. A body whose escapes expand it further, such as carriage returns written as six bytes each, MAY make the renderer halve the body cap after the claim, and the halved cap applies to every body in the notice. Each body cut that way MUST carry its pointer line, and the notice MUST NOT exceed `bound`.
@@ -1284,11 +1451,7 @@ A package that shows sender receipts MUST offer them only while the session is j
 - **AND** the rows stay pending, and the run that follows is offered them
 
 ### Requirement: A staged sender receipts notice is checked again when it is output
-A package that stages a receipts notice and outputs it at a later boundary MUST check it again at that boundary and MUST NOT ask the worker or the server to do so. It MUST drop the notice unless the latest worker answer's `muted` flag is `false` (a `status` answer without a boolean one makes it unknown) and the request that asked for the notice was written at most 10 seconds before. A dropped notice MUST NOT be marked, and its rows MUST be offered again. While the turn runs and the notice is not yet taken for output, the package MUST ask for the receipts again at its cadence, and an answer that carries the `muted` key MUST replace the notice: it releases the ids of the old one and stages the rows of the answer, which is none when the session is muted or no row waits. A refused request MUST leave the notice and its age unchanged. A refresh MUST NOT change a notice that is already taken for output.
-
-#### Scenario: Boundaries far apart
-- **WHEN** a notice is staged and the next boundary of the running turn comes 9 or 60 seconds later
-- **THEN** the package has asked again at its cadence, and the notice is output at that boundary, once
+A package that stages a receipts notice and outputs it at a later boundary MUST check it again at that boundary and MUST NOT ask the worker or the server to do so. It MUST drop the notice unless the latest worker answer's `muted` flag is `false` (a `status` answer without a boolean one makes it unknown) and the request that asked for the notice was written at most 10 seconds before. A dropped notice MUST NOT be marked, and its rows MUST be offered again.
 
 #### Scenario: A mute after the notice was staged
 - **WHEN** a `status` or a `receipts` answer says the session is muted, or more than 10 seconds pass after the request that staged a notice was written, and before its output
@@ -1299,6 +1462,13 @@ A package that stages a receipts notice and outputs it at a later boundary MUST 
 - **WHEN** a package reads a `receipts` answer more than 10 seconds after it wrote the request, for example after the host was suspended
 - **THEN** the notice that answer staged is dropped at its output, because it is as old as its request
 - **AND** the ids are not marked, and a later poll offers the rows again
+
+### Requirement: A staged sender receipts notice is refreshed while the turn runs
+While the turn runs and a staged receipts notice is not yet taken for output, the package MUST ask for the receipts again at its cadence, and an answer that carries the `muted` key MUST replace the notice: it releases the ids of the old one and stages the rows of the answer, which is none when the session is muted or no row waits. A refused request MUST leave the notice and its age unchanged. A refresh MUST NOT change a notice that is already taken for output.
+
+#### Scenario: Boundaries far apart
+- **WHEN** a notice is staged and the next boundary of the running turn comes 9 or 60 seconds later
+- **THEN** the package has asked again at its cadence, and the notice is output at that boundary, once
 
 ### Requirement: `pi` checks a receipts notice right before it hands it to Pi
 `pi` hands a receipts notice to Pi in the pass that got the answer, so it has no later boundary. It MUST make the check of a staged notice right before it hands the notice over, and MUST NOT hand over a notice that fails it. A notice it drops MUST NOT be marked, and its rows MUST be offered again.
@@ -1337,7 +1507,7 @@ A package that stages a receipts notice and outputs it at a later boundary MUST 
 - **THEN** no message is appended and the ids are not marked
 
 ### Requirement: `codex` outputs into a running turn only after a fresh read of the collaboration mode
-While its app-server thread is bound, `codex` MUST read the thread's collaboration mode right before each claim of a prompt or tool hook and before it outputs a staged receipts notice. The read MUST start after that hook event arrived and answer within 3 seconds and at least 2.5 seconds before the hook's deadline. Only such a read that confirms a mode other than `plan` MAY let the output out. The `permission_mode` hint MAY only refuse it. A binding announcement carries no chat content: this read MUST NOT gate it.
+While its app-server thread is bound, `codex` MUST read the thread's collaboration mode right before each claim of a prompt or tool hook and before it outputs a staged receipts notice. The read MUST start after that hook event arrived and answer within 3 seconds and at least 2.5 seconds before the hook's deadline. Only such a read that confirms a mode other than `plan` MAY let the output out. The `permission_mode` hint MAY only refuse it.
 
 #### Scenario: Plan Mode in the app-server while the hook says default
 - **WHEN** the hook's `permission_mode` is `default` and the read finds the mode `plan`
@@ -1348,10 +1518,6 @@ While its app-server thread is bound, `codex` MUST read the thread's collaborati
 - **WHEN** the mode changes to `plan` after the hook event arrived and before the hook's read
 - **THEN** no batch is claimed, no receipts notice is output and no receipt is marked
 - **AND** a later poll offers the rows of the dropped notice again
-
-#### Scenario: A binding still to be announced in Plan Mode
-- **WHEN** a hook's read confirms `plan` and the binding announcement's write is not confirmed yet
-- **THEN** nothing is claimed or settled, and the hook outputs the binding announcement alone
 
 #### Scenario: A read that fails, times out or is malformed
 - **WHEN** the read is refused, fails, gives an unknown mode, answers in another shape or does not end in its time
@@ -1370,8 +1536,15 @@ While its app-server thread is bound, `codex` MUST read the thread's collaborati
 - **WHEN** the read's answer comes at the end of its time or later
 - **THEN** it counts as no answer: nothing is output, and the heartbeat does not record it
 
+### Requirement: The collaboration mode does not gate a `codex` binding announcement
+A binding announcement of `codex` carries no chat content: the read of the collaboration mode before a claim or a receipts notice MUST NOT gate it.
+
+#### Scenario: A binding still to be announced in Plan Mode
+- **WHEN** a hook's read confirms `plan` and the binding announcement's write is not confirmed yet
+- **THEN** nothing is claimed or settled, and the hook outputs the binding announcement alone
+
 ### Requirement: The `codex` heartbeat reports Plan Mode from the last-started read of the mode
-`codex` MUST report `plan_mode` from the read that confirmed the collaboration mode and started last, and a hook event MUST NOT discard it. A read taken before a receipts notice counts here only when it confirms `plan`. Only a read that started later and confirms a mode other than `plan` MAY lift a Plan reading; a `permission_mode` hint, an unknown mode, a failed read and a late answer MUST NOT. A `plan` hint MUST report Plan Mode unless a read that started after its hook event confirmed another mode.
+`codex` MUST report `plan_mode` from the read that confirmed the collaboration mode and started last, and a hook event MUST NOT discard it. A read taken before a receipts notice counts here only when it confirms `plan`. Only a read that started later and confirms a mode other than `plan` MAY lift a Plan reading; a `permission_mode` hint, an unknown mode, a failed read and a late answer MUST NOT.
 
 #### Scenario: A Plan reading during a running turn
 - **WHEN** a hook's read finds the mode `plan` and later hooks say `default`
@@ -1379,6 +1552,13 @@ While its app-server thread is bound, `codex` MUST read the thread's collaborati
 
 #### Scenario: A later-started read that cannot tell the mode
 - **WHEN** a read confirms `plan` after a read that started later could not tell the mode
+- **THEN** the heartbeat reports `plan_mode` true
+
+### Requirement: A `plan` hint makes the `codex` heartbeat report Plan Mode
+A `plan` hint in the `permission_mode` of a hook event MUST make `codex` report Plan Mode unless a read of the collaboration mode that started after that hook event confirmed another mode.
+
+#### Scenario: A plan hint without a later read
+- **WHEN** a hook event carries the `permission_mode` hint `plan`, and no read that started after it has confirmed another mode
 - **THEN** the heartbeat reports `plan_mode` true
 
 ### Requirement: A receipts pass sends one request and reads the native state without side effect
@@ -1430,12 +1610,7 @@ A package's receipts pass MUST send at most one receipts request: the mark that 
 - **THEN** only the steer is removed, by its own message id, and the notice stays in the inbox
 
 ### Requirement: `deepseek` steers only from DSH's true idle phase
-`deepseek` MUST make the steer of a delivery inside `agent.runMaintenance`, and MUST end that task in the same synchronous block, so that the turn of the steer starts before the call returns. An empty task MUST go first. When `runMaintenance` throws before it calls that task, the package MUST steer nothing and MUST ask for `deferred`, with reason `busy`. When it returns before it calls a task, or refuses the task of the steer, the package MUST steer nothing and MUST ask for `failed`. When the agent is still idle after the steer, the package MUST take the message back and MUST ask for `failed`. An agent that has no `runMaintenance` MUST be an agent whose state cannot be classified.
-
-#### Scenario: A maintenance task of another plugin runs
-- **WHEN** a delivery is claimed for an agent whose status reads idle while a maintenance task of another plugin owns it, with or without a Plan Mode notice parked before or after the attempt
-- **THEN** nothing enters the inbox and no wake is left to the task, so no turn runs for a parked notice alone when the task ends
-- **AND** the attempt settles `deferred`, with reason `busy`, and a later poll can hand the batch while the ledger still offers it
+`deepseek` MUST make the steer of a delivery inside `agent.runMaintenance`, and MUST end that task in the same synchronous block, so that the turn of the steer starts before the call returns. An empty task MUST go first. An agent that has no `runMaintenance` MUST be an agent whose state cannot be classified.
 
 #### Scenario: A stop, a disposal or a fence beside a steer
 - **WHEN** chat is stopped, disabled or disposed right after the package called `runMaintenance` for an idle agent
@@ -1447,6 +1622,14 @@ A package's receipts pass MUST send at most one receipts request: the mark that 
 - **AND** a message that left with no discard event settles `uncertain`, as a removal that failed
 - **AND** when any other item is left, the package cancels nothing, and DSH runs the turn that was asked for
 - **AND** when that listener cancels the task itself with another cause before the message leaves, DSH keeps that cause and the wake, and the package does not prevent a turn for the notices
+
+### Requirement: `deepseek` reports a steer that DSH did not start
+When `runMaintenance` throws before it calls the empty task that goes first, `deepseek` MUST steer nothing and MUST ask for `deferred`, with reason `busy`. When it returns before it calls a task, or refuses the task of the steer, the package MUST steer nothing and MUST ask for `failed`. When the agent is still idle after the steer, the package MUST take the message back and MUST ask for `failed`.
+
+#### Scenario: A maintenance task of another plugin runs
+- **WHEN** a delivery is claimed for an agent whose status reads idle while a maintenance task of another plugin owns it, with or without a Plan Mode notice parked before or after the attempt
+- **THEN** nothing enters the inbox and no wake is left to the task, so no turn runs for a parked notice alone when the task ends
+- **AND** the attempt settles `deferred`, with reason `busy`, and a later poll can hand the batch while the ledger still offers it
 
 #### Scenario: A harness with another timing
 - **WHEN** `runMaintenance` returns before it calls a task, or still holds the phase after the empty task
@@ -1737,7 +1920,7 @@ The README of the OpenCode package MUST state each limit named in the scenario b
 - **THEN** a recorded run against one exact release shows that the hook fires, that the exact inbox id is delivered and settled `handed`, that an idle session gets no claim, that a session in Plan Mode gets no claim, that an Esc in the middle of a turn produces no hook call and no claim, that a forced error in the hook does not fail the turn, and the hook's measured latency
 
 ### Requirement: A package reports once that the server has delivery switched off
-When the worker answers a pending read `refused` with `DELIVERY_DISABLED`, `claude-code`, `codex`, `pi` and `deepseek` MUST give one fixed notice that holds that code and names the server setting `delivery_enabled`. They MUST give it once in the life of the session runtime, not at each poll and not again after a rejoin. The notice MUST hold no peer or server text and MUST NOT enter the model context. `claude-code` and `codex` show it as the `systemMessage` of a prompt or tool hook, `pi` as a notification and `deepseek` as a log line. `opencode` has no place to show it, and its README MUST say so. Every package MUST stay joined and ask again at its present cadence.
+When the worker answers a pending read `refused` with `DELIVERY_DISABLED`, `claude-code`, `codex`, `pi` and `deepseek` MUST give one fixed notice that holds that code and names the server setting `delivery_enabled`. They MUST give it once in the life of the session runtime, not at each poll and not again after a rejoin. The notice MUST hold no peer or server text and MUST NOT enter the model context. Every package MUST stay joined and ask again at its present cadence.
 
 #### Scenario: Several polls while delivery is off
 - **WHEN** the worker answers several pending reads `refused` with `DELIVERY_DISABLED`, with a rejoin between two of them
@@ -1747,14 +1930,16 @@ When the worker answers a pending read `refused` with `DELIVERY_DISABLED`, `clau
 - **WHEN** a later pending read returns a message
 - **THEN** the package delivers it as usual and gives no further notice
 
-### Requirement: A package keeps its delivery rules beside another wake producer
-Another extension, plugin or hook may wake or steer the same session. The producers are independent: they have no priority, no shared protocol and no coordination file, and a package has no configuration for wake producers. A package MUST NOT give an attempt more than one outcome, MUST report `handed` only for its own proof, and MUST deliver nothing while it reports Plan Mode. An attempt that a package can no longer settle is left to the server. An outcome that the scenarios below name is the one the package asks the ledger for; the ledger keeps `uncertain` when the reservation is over at its last check of that request. A wake MAY be deferred to a later hook, poll or wake. The README of each package MUST state the limits of running beside another producer.
+### Requirement: Each package shows the delivery notice where its harness allows
+`claude-code` and `codex` show the notice that the server has delivery switched off as the `systemMessage` of a prompt or tool hook, `pi` as a notification and `deepseek` as a log line. `opencode` has no place to show it, and its README MUST say so.
 
-#### Scenario: A foreign turn before the hand-over
-- **WHEN** the last check of an idle hand-over, after the claim and before the package has written, sent, steered or queued anything, classifies the session as busy because another producer started a turn or steered it, or a `codex` fence finds the queued turn of the wake still behind other work
-- **THEN** the package writes, sends, steers or queues nothing, or the `codex` fence deletes the queued turn, and the claim settles `deferred`, with reason `busy`
-- **AND** after the backoff of the ledger a later hook, poll or wake that may deliver hands the batch once, while the ledger still offers it
-- **AND** foreign work that the package cannot see at that check does not change the hand-over
+#### Scenario: Notice in each harness
+- **WHEN** the worker first answers a pending read `refused` with `DELIVERY_DISABLED`
+- **THEN** `claude-code` and `codex` give the notice in the `systemMessage` of a prompt or tool hook, `pi` in a notification and `deepseek` in a log line
+- **AND** `opencode` shows none
+
+### Requirement: A package keeps its delivery rules beside another wake producer
+Another extension, plugin or hook may wake or steer the same session. The producers are independent: they have no priority, no shared protocol and no coordination file, and a package has no configuration for wake producers. A package MUST NOT give an attempt more than one outcome, MUST report `handed` only for its own proof, and MUST deliver nothing while it reports Plan Mode.
 
 #### Scenario: Plan Mode starts while a claim is out
 - **WHEN** Plan Mode starts after the claim of a `claude-code`, `pi` or `deepseek` delivery, and the last check before the package writes, sends or steers sees it, whether or not another producer's turn runs
@@ -1764,11 +1949,6 @@ Another extension, plugin or hook may wake or steer the same session. The produc
 - **WHEN** another producer's item, message event, inbox claim or discard, or promotion carries a similar type, text, source or id
 - **THEN** it does not confirm or settle this package's delivery
 - **AND** this package's own event settles it once, while the attempt is open
-
-#### Scenario: A late proof
-- **WHEN** another producer's turn delays the proof until the package has ended its wait, at its own limit or at the end of the reservation, so that delivery is possible but not proved
-- **THEN** `codex`, `pi` and `opencode` settle the attempt `uncertain` and do not send the batch again
-- **AND** `deepseek` removes the steer from the inbox and asks for `deferred`, with reason `busy`, or for `uncertain` when the removal did not succeed
 
 #### Scenario: Two waiters for one Stop
 - **WHEN** this package's `claude-code` waiter and another `asyncRewake` hook both exit 2 for one `Stop`
@@ -1783,3 +1963,17 @@ Another extension, plugin or hook may wake or steer the same session. The produc
 - **WHEN** another plugin's inputs or idle hooks extend an execution
 - **THEN** they spend nothing of this package's allowance and clear none of it
 - **AND** a message held back by the allowance is admitted once, by an idle hook after the next `session.execution.started`
+
+### Requirement: The server keeps the outcome of an attempt beside another wake producer
+An attempt that a package can no longer settle is left to the server. An outcome that a scenario of this requirement, or of "A package keeps its delivery rules beside another wake producer", names is the one the package asks the ledger for; the ledger keeps `uncertain` when the reservation is over at its last check of that request. A wake MAY be deferred to a later hook, poll or wake. The README of each package MUST state the limits of running beside another producer.
+
+#### Scenario: A foreign turn before the hand-over
+- **WHEN** the last check of an idle hand-over, after the claim and before the package has written, sent, steered or queued anything, classifies the session as busy because another producer started a turn or steered it, or a `codex` fence finds the queued turn of the wake still behind other work
+- **THEN** the package writes, sends, steers or queues nothing, or the `codex` fence deletes the queued turn, and the claim settles `deferred`, with reason `busy`
+- **AND** after the backoff of the ledger a later hook, poll or wake that may deliver hands the batch once, while the ledger still offers it
+- **AND** foreign work that the package cannot see at that check does not change the hand-over
+
+#### Scenario: A late proof
+- **WHEN** another producer's turn delays the proof until the package has ended its wait, at its own limit or at the end of the reservation, so that delivery is possible but not proved
+- **THEN** `codex`, `pi` and `opencode` settle the attempt `uncertain` and do not send the batch again
+- **AND** `deepseek` removes the steer from the inbox and asks for `deferred`, with reason `busy`, or for `uncertain` when the removal did not succeed
