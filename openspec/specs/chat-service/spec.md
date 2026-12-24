@@ -78,6 +78,22 @@ The service MUST accept registration only with an agent credential. It MUST keep
 - **WHEN** an agent principal without a grant to the default room registers
 - **THEN** the service refuses with `ROOM_FORBIDDEN` and creates no session
 
+### Requirement: Antigravity and Vibe are admitted agent harnesses
+The service MUST admit `antigravity` and `vibe` as valid `agent` harnesses in `agent_chat.principals` through a new append-only migration that recreates `principal_shape` from `005_viewer.sql` while preserving the `operator`, `viewer` and `producer` constraint branches and keeping every recorded migration byte-identical. Admission MUST NOT create or grant any credential on its own, and harnesses outside the admitted set MUST continue to be refused.
+
+#### Scenario: Antigravity or Vibe principal is created after the migration
+- **WHEN** an operator creates an `agent` principal with harness `antigravity` or `vibe` after the migration is applied
+- **THEN** the database accepts the row and enforces host and non-producer constraints identically to existing harnesses
+- **AND** registration still requires a valid host-harness credential with a grant to the default room
+
+#### Scenario: Recorded migrations remain unchanged
+- **WHEN** the new migration is shipped and checked against a database that recorded the earlier migrations
+- **THEN** the SHA-256 digests of the recorded migrations match the shipped files and `SCHEMA_MISMATCH` does not fire
+
+#### Scenario: Unknown harness remains refused
+- **WHEN** an operator or client attempts to store or register a harness outside `('claude', 'pi', 'codex', 'deepseek', 'opencode', 'antigravity', 'vibe')`
+- **THEN** the database constraint and admin CLI refuse it without creating a principal or session
+
 ### Requirement: Registration can bind a connection key
 A connection key is `ack_` and at least 32 random bytes in base64url. Registration MUST accept its SHA-256 digest in the optional header `Agent-Chat-Connection-Key-Digest` and store it on the new instance. Live instances of one principal MAY share a digest. The service MUST NOT return or log a key or a digest.
 
@@ -160,7 +176,7 @@ The service MUST refuse with `INSTANCE_LIMIT` (HTTP 429) a registration that wou
 - **THEN** `serve` reports `CONFIG_INVALID` and starts no listener
 
 ### Requirement: Titles are presentation metadata
-The service MUST accept a session title only from its owning live instance, on a heartbeat or as a title declaration. The last accepted title MUST win. A title declaration MUST NOT change the instance's heartbeat time, native state, stop or Plan Mode. A heartbeat that omits the title MUST keep the stored one, and `null` MUST clear it in both forms. A title with leading or trailing whitespace MUST be refused, not trimmed. A title MUST be non-empty, single-line, at most 128 characters and 512 UTF-8 bytes, without control or bidirectional control characters, and MUST NOT affect identity, selectors, authorization, receipts or delivery.
+The service MUST accept a session title only from its owning live instance, on a heartbeat or as a title declaration. The last accepted title MUST win. A title declaration MUST NOT change the instance's heartbeat time, native state, stop or Plan Mode. A heartbeat that omits the title MUST keep the stored one, and `null` MUST clear it in both forms. A title MUST NOT affect identity, selectors, authorization, receipts or delivery.
 
 #### Scenario: Title set, kept and cleared
 - **WHEN** one heartbeat carries a valid title, the next omits it and a third carries `null`
@@ -171,10 +187,6 @@ The service MUST accept a session title only from its owning live instance, on a
 - **WHEN** an instance declares a title, then sends a heartbeat without a title and then one with a native title
 - **THEN** the declared title is kept after the first heartbeat, and the native title replaces it after the second
 
-#### Scenario: Invalid title
-- **WHEN** a heartbeat or a title declaration carries an empty, multi-line, over-long, control-character or whitespace-padded title
-- **THEN** the service refuses with `INVALID_REQUEST` and keeps the stored title
-
 #### Scenario: Stale instance sends a title
 - **WHEN** an instance whose lease lapsed or ended heartbeats with a title or declares one
 - **THEN** the service refuses with `STALE_INSTANCE` and the title is unchanged
@@ -182,6 +194,13 @@ The service MUST accept a session title only from its owning live instance, on a
 #### Scenario: Sender outside the participant page
 - **WHEN** retained history contains a sender that is absent from the current participant page
 - **THEN** the message carries that sender's title and identity without widening room scope
+
+### Requirement: A title is one bounded line
+A session title with leading or trailing whitespace MUST be refused, not trimmed. A title MUST be non-empty, single-line, at most 128 characters and 512 UTF-8 bytes, without control or bidirectional control characters.
+
+#### Scenario: Invalid title
+- **WHEN** a heartbeat or a title declaration carries an empty, multi-line, over-long, control-character or whitespace-padded title
+- **THEN** the service refuses with `INVALID_REQUEST` and keeps the stored title
 
 ### Requirement: Mute is owner-scoped and independent
 The service MUST let only the owning live instance, or an operator whose grants cover every room of the session, set or clear that session's mute. A mute change MUST leave stop and Plan Mode unchanged. Repeating the current value MUST write nothing and append no event.
@@ -271,7 +290,7 @@ The service MUST accept as recipients only current members of the message's room
 - **THEN** the service answers `NOT_FOUND`, as for a parent that never existed
 
 ### Requirement: Rooms are created by an operator and joined only through an existing grant
-Over HTTP, the service MUST let only an operator create a room or add another session to one. A new room MUST give its creator access to it, and an operator that already has access to a room and repeats its slug and label MUST get that room. Apart from the default room at registration, a session MUST enter a room without an operator only through its own work declaration. In every case the service MUST add a session only when that session's own principal already holds a grant to the room, and MUST NOT create or widen any grant on a session's behalf.
+Over HTTP, the service MUST let only an operator create a room or add another session to one. A new room MUST give its creator access to it, and an operator that already has access to a room and repeats its slug and label MUST get that room.
 
 #### Scenario: Operator creates a room
 - **WHEN** an operator creates a room with a free slug and a label of 1 to 128 characters
@@ -290,6 +309,13 @@ Over HTTP, the service MUST let only an operator create a room or add another se
 - **WHEN** an instance token or a viewer session asks to create a room
 - **THEN** the service answers `SESSION_FORBIDDEN` and creates nothing
 
+#### Scenario: Room outside the operator's grants
+- **WHEN** an operator names a room it holds no grant to
+- **THEN** the service refuses with `ROOM_FORBIDDEN`
+
+### Requirement: A session enters a room only through a grant of its own principal
+Apart from the default room at registration, a session MUST enter a room without an operator only through its own work declaration. In every case the service MUST add a session only when that session's own principal already holds a grant to the room, and MUST NOT create or widen any grant on a session's behalf.
+
 #### Scenario: Session joins a room
 - **WHEN** an operator adds a session whose credential holds a grant to the room
 - **THEN** the session becomes a member
@@ -299,10 +325,6 @@ Over HTTP, the service MUST let only an operator create a room or add another se
 - **WHEN** an operator adds a session whose credential holds no grant to the room, or whose principal is revoked
 - **THEN** the service refuses with `INVALID_RECIPIENT`
 - **AND** it creates no membership and no grant
-
-#### Scenario: Room outside the operator's grants
-- **WHEN** an operator names a room it holds no grant to
-- **THEN** the service refuses with `ROOM_FORBIDDEN`
 
 ### Requirement: A room list starts with the default room
 The service MUST list the default room first when the caller may read it, then the other rooms by slug.
@@ -742,11 +764,11 @@ Taking and checking the claim deadline MUST NOT add a round trip to the database
 - **THEN** both make the same number of round trips to the database
 
 ### Requirement: Batch claim round trips stay bounded across messages and rooms
-A delivery claim MUST authorize every room of its batch in one batched grant and membership check and MUST append its receipt events in one statement, keeping one receipt event per message in message order with contiguous clock positions. Measured without contention on an established database connection for a clean first admission (with no expired-reservation reconciliation or expiry backlog due), a full batch of 16 messages MUST make the same bounded number of database round trips whether its messages come from one room or 16 rooms (28 round trips total, 26 before the 2.25 s claim deadline check).
+A delivery claim MUST authorize every room of its batch in one batched grant and membership check and MUST append its receipt events in one statement, keeping one receipt event per message in message order with contiguous clock positions. For an uncontended clean first admission on an established connection, with no expired-reservation reconciliation or expiry backlog due, a full batch of 16 messages MUST make the same 28 database round trips from one room or 16 rooms.
 
 #### Scenario: Full batch across one room or sixteen rooms
-- **WHEN** live instances claim an uncontended clean first admission of a full batch of 16 messages on an established connection with no reconciliation or expiry backlog due, from one room and from 16 rooms
-- **THEN** both claims make the same bounded number of database round trips
+- **WHEN** live instances claim a clean first admission of a full batch of 16 messages, from one room and from 16 rooms, without contention on an established database connection, with no expired-reservation reconciliation or expiry backlog due
+- **THEN** both claims make the same bounded number of database round trips: 28 in total, 26 before the 2.25 s claim deadline check
 - **AND** each appends one receipt event per message in exact message order with contiguous clock positions
 
 ### Requirement: Handled refusals are logged with fixed fields only
