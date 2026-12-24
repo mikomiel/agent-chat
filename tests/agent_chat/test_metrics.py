@@ -1,5 +1,7 @@
 """Focused checks for the dependency-free Prometheus registry and the `/metrics` route."""
 
+from uuid import uuid4
+
 import psycopg
 import pytest
 from starlette.testclient import TestClient
@@ -7,10 +9,13 @@ from starlette.testclient import TestClient
 from agent_chat import api, feed
 from agent_chat.api import create_app
 from agent_chat.metrics import Metrics
+from agent_chat.models import Publication
+from agent_chat.publication import publish
+from agent_chat.retention import prune
 
 DATABASE_GAUGES = {
     "agent_chat_instances_active", "agent_chat_delivery_pending", "agent_chat_delivery_oldest_pending_seconds",
-    "agent_chat_delivery_uncertain",
+    "agent_chat_delivery_uncertain", "agent_chat_retention_overdue_seconds",
 }
 
 
@@ -50,6 +55,36 @@ def test_metrics_omit_only_the_database_gauges_while_the_pool_is_full(database, 
         assert full["agent_chat_pool_acquire_timeouts_total"] == 1
         assert full["agent_chat_sse_connections_active"] == 0
         assert DATABASE_GAUGES <= scrape(client).keys()
+
+
+def test_retention_gauge_follows_the_expired_bodies_that_prune_left(database, db, actors):
+    room, sender, _, _ = actors
+
+    def overdue():
+        return scrape(client)["agent_chat_retention_overdue_seconds"]
+
+    with TestClient(create_app(database, enabled=True)) as client:
+        assert overdue() == 0
+        oldest, later, _retained = (
+            publish(db, sender, room, uuid4(), Publication(kind="message", body=body))["id"] for body in "abc"
+        )
+        assert overdue() == 0
+        for message_id, hours in ((oldest, 96), (later, 1)):
+            db.execute(
+                "UPDATE agent_chat.messages SET expires_at = clock_timestamp() - make_interval(hours => %s)"
+                " WHERE id = %s",
+                (hours, message_id),
+            )
+        first = overdue()
+        assert 96 * 3600 <= first < 97 * 3600
+        assert overdue() > first
+        # The batch limit ends this run with one expired body left.
+        assert prune(db, limit=1)["redacted"] == 1
+        assert 3600 <= overdue() < 2 * 3600
+        assert prune(db)["redacted"] == 1
+        # The events keep both redacted rows, which are not overdue.
+        assert db.execute("SELECT count(*) AS n FROM agent_chat.messages WHERE body IS NULL").fetchone()["n"] == 2
+        assert overdue() == 0
 
 
 def test_metrics_answer_without_a_database(monkeypatch):

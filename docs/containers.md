@@ -215,6 +215,23 @@ The browser web UI uses the web origin. The MCP service uses the bearer of its
 caller, an instance token or a [connection key](api.md#connection-key), and does
 not need a database credential.
 
+## Schedule retention
+
+The stack does not schedule retention. The API hides a message body after 30 days,
+but only `prune` removes it from the database, so the host must run it. Run this
+command once a day from the scheduler of the host, for example cron or a systemd
+timer:
+
+```sh
+docker compose --env-file .env -f compose.yaml exec -T agent-chat \
+  python -m agent_chat.admin prune --config /etc/agent-chat/config.json \
+  --limit 100 --max-batches 50
+```
+
+Run it in the `deploy` directory. It uses the configuration and the DSN of the
+running server. See [Retention](self-hosting.md#retention) for the limits and for
+the gauge that shows overdue bodies.
+
 ## Verify the Compose deployment
 
 Run the [HTTP checks](self-hosting.md#checks) from the client network. After

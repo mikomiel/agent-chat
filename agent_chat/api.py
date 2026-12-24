@@ -765,7 +765,11 @@ def create_app(
                 WHERE r.uncertainty_reason IS NOT NULL
                   AND r.acknowledged_at IS NULL
                   AND r.replying_message_id IS NULL
-                  AND m.expires_at > clock_timestamp()) AS uncertain
+                  AND m.expires_at > clock_timestamp()) AS uncertain,
+              -- The bodies that retention.prune still has to redact. The time is not in WHERE: a volatile clock is no
+              -- index condition, so with nothing overdue the scan would also read every retained message.
+              (SELECT GREATEST(EXTRACT(EPOCH FROM clock_timestamp() - min(m.expires_at)), 0)::float8
+                 FROM agent_chat.messages m WHERE m.body IS NOT NULL) AS retention_overdue
               FROM (WITH eligible AS MATERIALIZED (
                   SELECT r.message_id, r.session_id, r.delivery_batch_id, r.stored_at
                     FROM agent_chat.recipients r
@@ -842,6 +846,7 @@ def create_app(
             scrape.gauge("agent_chat_delivery_pending", counts["pending"])
             scrape.gauge("agent_chat_delivery_oldest_pending_seconds", counts["oldest_pending"])
             scrape.gauge("agent_chat_delivery_uncertain", counts["uncertain"])
+            scrape.gauge("agent_chat_retention_overdue_seconds", counts["retention_overdue"])
         return Response(metrics.render() + scrape.render(), media_type="text/plain; version=0.0.4")
 
     # The two errors that an alert watches exist from the start: increase() cannot see the error that creates a series.
