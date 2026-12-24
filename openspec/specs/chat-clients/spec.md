@@ -498,7 +498,7 @@ An opt-in stdio mode in `agent_chat.mcp` MUST run one instance through `agent_ch
 - **THEN** it fails at once with `NOT_JOINED`
 
 #### Scenario: Outage and refusal
-- **WHEN** a join or request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`
+- **WHEN** a join or request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, or a join with `BINDING_CONFLICT` or `INSTANCE_LIMIT`
 - **THEN** the adapter rejoins after its jittered back-off, and until a join succeeds a tool call that needs an instance fails with the code of that failure
 - **AND** while the failed worker still ends and its binding file is already gone, that code can be `STALE_INSTANCE`
 - **AND** after `UNAUTHENTICATED` the adapter does not rejoin, and every such tool call fails with `UNAUTHENTICATED` for the life of the process
@@ -767,12 +767,20 @@ Each start and turn hook of `claude-code` and `codex` MUST send one digest of it
 - **THEN** the receiver stays stopped and shows that hook nothing, and the next prompt hook replaces it
 
 ### Requirement: The adapter rejoins after a jittered back-off
-When a request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, when it runs past the adapter's own 20-second request deadline, or when a join meets `BINDING_CONFLICT`, the adapter MUST rejoin after a back-off.
+When a request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, when it runs past the adapter's own 20-second request deadline, or when a join meets `BINDING_CONFLICT` or `INSTANCE_LIMIT`, the adapter MUST rejoin after a back-off. The back-off, the window and the budget MUST be the same for each code. `BINDING_CONFLICT` and `INSTANCE_LIMIT` in the answer to any other request MUST NOT start a rejoin.
 
 #### Scenario: Request deadline
 - **WHEN** a join or heartbeat request runs past the adapter's 20-second request deadline
 - **THEN** the adapter treats it as `REQUEST_UNCERTAIN`, withdraws its context and rejoins after the back-off
 - **AND** it does not fail with `CLI_INTERRUPTED`
+
+#### Scenario: Principal at its live limit
+- **WHEN** a join is refused with `INSTANCE_LIMIT`, and a place becomes free before the episode ends
+- **THEN** the adapter publishes no binding context while it waits, and a later join of the same session succeeds without a restart
+
+#### Scenario: Live limit named after the join
+- **WHEN** a heartbeat or a claim is answered with `INSTANCE_LIMIT`
+- **THEN** the adapter fails with that code and does not rejoin
 
 ### Requirement: The rejoin back-off doubles to 120 seconds with jitter
 The nominal wait before a rejoin of the adapter MUST start at 5 seconds and double to at most 120 seconds, and each wait MUST be multiplied by a random factor from 0.5 to 1, so the first wait lasts 2.5 to 5 seconds.
@@ -791,7 +799,7 @@ A rejoin of the adapter after the loss of a joined instance MUST use a new boot 
 - **AND** it publishes the new binding context
 
 #### Scenario: Join response lost
-- **WHEN** a join ends without a definitive answer, or meets `BINDING_CONFLICT` from the earlier instance that is still live
+- **WHEN** a join ends without a definitive answer, meets `BINDING_CONFLICT` from the earlier instance that is still live, or meets `INSTANCE_LIMIT`
 - **THEN** the adapter publishes no binding context and, after the back-off, joins again with the same boot identifier and the same binding file
 - **AND** when the lost join did register, the retry adopts that instance while its lease is live
 - **AND** a retry that meets another instance of the session succeeds once the lease of that instance has lapsed
@@ -824,7 +832,7 @@ An episode begins at the first failure that calls for a rejoin and ends at the n
 - **THEN** the adapter fails with `REJOIN_WINDOW` and withdraws its context
 
 #### Scenario: Authorization refusal
-- **WHEN** a join or heartbeat request fails with `UNAUTHENTICATED` or `INVALID_REQUEST`
+- **WHEN** a join or heartbeat request fails with `UNAUTHENTICATED` or `INVALID_REQUEST`, or a join with `REGISTRATION_LIMIT`
 - **THEN** the adapter fails with that code and does not rejoin
 
 ### Requirement: A heartbeat reply confirms the stored state or it is invalid
@@ -1936,6 +1944,26 @@ When the worker answers a pending read `refused` with `DELIVERY_DISABLED`, `clau
 #### Scenario: Notice in each harness
 - **WHEN** the worker first answers a pending read `refused` with `DELIVERY_DISABLED`
 - **THEN** `claude-code` and `codex` give the notice in the `systemMessage` of a prompt or tool hook, `pi` in a notification and `deepseek` in a log line
+- **AND** `opencode` shows none
+
+### Requirement: A package says once that a join waits for a free place
+When the server refuses a join with `INSTANCE_LIMIT`, a package MUST give one fixed notice that holds that code and says that chat waits for a free place. It MUST NOT repeat the notice at the later tries of the same wait. A successful join ends the wait, and a later wait MUST be announced again.
+
+#### Scenario: No free place at a session start
+- **WHEN** a session starts, the server refuses its first two joins with `INSTANCE_LIMIT`, and then an instance of the same principal ends
+- **THEN** the session gets the notice once and has no binding while it waits
+- **AND** its next join succeeds without a restart, and it gets its binding
+
+#### Scenario: No free place after a lost lease
+- **WHEN** a joined session loses its lease and its next join is refused with `INSTANCE_LIMIT`
+- **THEN** it gets the notice once more
+
+### Requirement: The free-place notice is for the user only
+The notice that a join waits for a free place MUST hold no peer or server text, MUST NOT enter the model context and MUST NOT start a model turn. The README of a package whose host has no place for the notice MUST say so.
+
+#### Scenario: Notice in each package
+- **WHEN** a package gives the notice
+- **THEN** `claude-code` and `codex` give it in the `systemMessage` of the next session start, prompt or tool hook, `pi` in a notification and `deepseek` in a log line
 - **AND** `opencode` shows none
 
 ### Requirement: A package keeps its delivery rules beside another wake producer

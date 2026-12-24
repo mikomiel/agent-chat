@@ -16,8 +16,8 @@ import { createBoot } from "./boot.js"
 import { loadConfig, PI_CHAT_CONFIG_ENV } from "./config.js"
 import { CHAT_PREFIX, MAX_CONTEXT_BYTES, NOTICE_BOUND } from "./channel.js"
 import { createLease } from "./lease.js"
-import { bindingRouteLines, DELIVERY_OFF_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
-import { createRejoinPolicy } from "./policy.js"
+import { bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
+import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
 import { CLOSE_MS, cancelsReceipts, claimBudget, connectionKey, describeFailure, startWorker } from "./worker.js"
@@ -102,6 +102,7 @@ export function createAgentChat(pi, config, {
   let heartbeatTimer = null
   let pollTimer = null
   let offSaid = false // the notice that the server has delivery switched off was given; a rejoin does not repeat it
+  let fullSaid = false // the notice that the join waits for a free place was given; a join ends the wait, and a later one is told again
   let rejoinTimer = null
   let pendingNative = null
   let busy = false
@@ -230,7 +231,7 @@ export function createAgentChat(pi, config, {
     if (closed || disabled() || !live) return
     const code = typeof error?.workerCode === "string" && error.workerCode ? error.workerCode : error?.code
     const join = error?.operation === "join"
-    const rejoinable = typeof code === "string" && REJOIN_AFTER.has(code) && (code !== "BINDING_CONFLICT" || join)
+    const rejoinable = typeof code === "string" && REJOIN_AFTER.has(code) && (!JOIN_REJOIN_CODES.has(code) || join)
     if (!rejoinable) return failClosed(error)
     status("Agent Chat: reconnecting")
     if (join) boot.failed(code)
@@ -238,7 +239,8 @@ export function createAgentChat(pi, config, {
     let delay
     try { delay = policy.next(code) }
     catch (exhausted) { return failClosed(exhausted) }
-    notify(`Agent Chat reconnecting in ${Math.ceil(delay / 1000)}s (${code}).`)
+    if (code !== "INSTANCE_LIMIT") notify(`Agent Chat reconnecting in ${Math.ceil(delay / 1000)}s (${code}).`)
+    else if (!fullSaid) { fullSaid = true; notify(INSTANCE_LIMIT_NOTICE) }
     rejoinTimer = setTimeoutImpl(() => { void connect() }, delay)
   }
 
@@ -745,6 +747,7 @@ export function createAgentChat(pi, config, {
       registered = nativeSessionId
       lease.confirm({ ...stamp, at: firstJoin.at, wallAt: firstJoin.wallAt })
       policy.succeeded()
+      fullSaid = false
       notify(`Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.`)
       if (key.notice) { notify(key.notice); key.notice = null }
       heartbeatTimer = setIntervalImpl(() => { void drive({ heartbeat: true }) }, HEARTBEAT_MS)
@@ -875,10 +878,8 @@ export function createAgentChat(pi, config, {
   }
 }
 
-// A join conflict is the previous instance's lease; the rejoin policy owns the wait.
-const REJOIN_AFTER = new Set([
-  "STALE_INSTANCE", "SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "REQUEST_UNCERTAIN", "BINDING_CONFLICT",
-])
+// The join-only codes are the previous instance's lease and a full server; the rejoin policy owns the wait.
+const REJOIN_AFTER = new Set([...REJOIN_CODES, ...JOIN_REJOIN_CODES])
 
 // The core's worker answers a brief outage on a heartbeat or a pending read with a non-terminal `refused` reply and
 // keeps the binding (`agent_chat/instance_worker.py`). The next tick is the retry, so the reply spends no rejoin

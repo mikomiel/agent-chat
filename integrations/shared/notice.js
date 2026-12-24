@@ -25,6 +25,9 @@ export const NOTICE_BODY_BYTES = 4096
 /** What a package tells the user, once and never the model, when the server answers `pending` with DELIVERY_DISABLED. */
 export const DELIVERY_OFF_NOTICE = "Agent Chat: the server has delivery switched off (DELIVERY_DISABLED), so this session receives no messages. The operator must set delivery_enabled to true in the server configuration and restart the server."
 
+/** What a package tells the user, never the model, when the server refuses a join with INSTANCE_LIMIT: once for each wait. */
+export const INSTANCE_LIMIT_NOTICE = "Agent Chat: the server has no free place for this session (INSTANCE_LIMIT). Chat waits and joins by itself when a place is free. It tries for up to two hours, and no restart is necessary."
+
 /**
  * Code points a body never carries as themselves, as inclusive [first, last] pairs in ascending order. The table is
  * numeric on purpose: a Unicode database differs between runtimes, this list does not. notice-vectors.json holds

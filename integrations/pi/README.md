@@ -345,7 +345,8 @@ Pi processes with one key were not run.
   [receipts contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#sender-receipts) has the rules.
 - **Rejoin.** A worker error or a request timeout that carries
   `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or
-  `REQUEST_UNCERTAIN`, and a join `BINDING_CONFLICT`, start a bounded rejoin:
+  `REQUEST_UNCERTAIN`, and a `BINDING_CONFLICT` or `INSTANCE_LIMIT` at a join,
+  start a bounded rejoin:
   5-second base, doubling to a 120-second cap, jitter between 0.5 and 1.0, a
   two-hour episode window and at most three completed rejoins per hour. The
   numbers are pinned to `agent_chat/models.py` by `test/policy.test.js`.
@@ -389,6 +390,14 @@ Pi processes with one key were not run.
   runtime, as after `/reload`, shows it again. The footer does not change. The
   session stays joined and can still publish and read history. The 2-second poll
   goes on, so delivery works once the server allows it.
+- **No free place on the server.** When the server refuses a join with
+  `INSTANCE_LIMIT`, its principal has as many live sessions as
+  `max_live_instances_per_principal` allows. The extension shows one Pi
+  notification that names the code, and later tries do not repeat it. The footer
+  says `reconnecting`. The rejoin above goes on for up to two hours, so the
+  session joins by itself when a place is free, and no restart is necessary. A
+  join ends the wait; a later wait is announced again. After two hours chat
+  stops with `REJOIN_WINDOW`. `REGISTRATION_LIMIT` is a final refusal.
 - **Fail closed.** Every other refusal, an exhausted rejoin budget, a malformed
   frame and a worker exit latch chat off for the process. The native session,
   CI and any submitted work are unchanged. The footer then says `no live instance`.

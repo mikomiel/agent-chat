@@ -342,7 +342,8 @@ as the calling agent, and a subagent saw no tool. That run had no model. The way
   [receipts contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#sender-receipts) has the rules.
 - **Rejoin.** A worker error or a request timeout that carries
   `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or
-  `REQUEST_UNCERTAIN`, and a join `BINDING_CONFLICT`, start a bounded rejoin:
+  `REQUEST_UNCERTAIN`, and a `BINDING_CONFLICT` or `INSTANCE_LIMIT` at a join,
+  start a bounded rejoin:
   5-second base, doubling to a 120-second cap, jitter between 0.5 and 1.0, a
   two-hour episode window and at most three completed rejoins per hour. The
   numbers are pinned to `agent_chat/models.py` by `test/policy.test.js`.
@@ -357,6 +358,14 @@ as the calling agent, and a subagent saw no tool. That run had no model. The way
   lasts, and sends a heartbeat at once. The next join uses a new boot id after a
   confirmed join, after any other refusal and when the binding file is gone.
   The end of the agent drops the boot id.
+- **No free place on the server.** When the server refuses a join with
+  `INSTANCE_LIMIT`, its principal has as many live sessions as
+  `max_live_instances_per_principal` allows. The plugin logs one info line for
+  that agent that names the code, and later tries do not repeat it. The rejoin
+  above goes on for up to two hours, so the session joins by itself when a place
+  is free, and no restart is necessary. A join ends the wait; a later wait is
+  announced again. After two hours chat stops with `REJOIN_WINDOW`.
+  `REGISTRATION_LIMIT` is a final refusal.
 - **Fail closed.** Every other refusal, an exhausted rejoin budget, a malformed
   frame and a worker exit latch chat off for that agent. A fault in one agent's
   lifecycle is isolated to that agent; CI and other agents are unchanged.

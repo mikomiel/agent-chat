@@ -6,18 +6,19 @@ import { LEASE_SECONDS } from "../lib/lease.js"
 import { createAgentChat } from "../lib/lifecycle.js"
 import { bootRig, runBootSuite } from "../../shared/boot-suite.mjs"
 
-function createReceiver(config, { sessionId }, impls) {
+function createReceiver(config, { sessionId }, { notice, ...impls }) {
   delete globalThis[Symbol.for("agent-chat.pi.disabled")] // the off latch of the test before this one
   const handlers = new Map()
   let footer
   const chat = createAgentChat({ on: (name, fn) => handlers.set(name, fn), registerCommand() {} }, config, impls)
   const context = {
-    mode: "tui", ui: { notify() {}, setStatus: (_key, text) => { footer = text } }, isIdle: () => true,
+    mode: "tui", ui: { notify: notice, setStatus: (_key, text) => { footer = text } }, isIdle: () => true,
     sessionManager: { getSessionId: () => sessionId, getEntries: () => [] },
   }
   return {
     start: () => handlers.get("session_start")({}, context),
     state: chat.state,
+    look: async () => chat.binding(),
     shutdown: async () => { await handlers.get("session_shutdown")(); impls.exit(0) },
     poll: chat.poll,
     footer: () => footer,

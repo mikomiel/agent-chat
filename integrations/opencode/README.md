@@ -377,7 +377,8 @@ of OpenCode 2.6.7; the page of 2.3.2 has the same fields. Neither was run live.
   session's chat is open, the read-back is owed again. Once the session's chat
   has ended, see "A late removal or put after the end" under "Heuristics and
   choices".
-- **Rejoin.** A lapsed instance rejoins only for the codes the core names. The
+- **Rejoin.** A lapsed instance rejoins only for the codes the core names. A
+  join that meets `BINDING_CONFLICT` or `INSTANCE_LIMIT` is tried again too. The
   wait, jitter, episode length and hourly budget mirror `agent_chat/models.py`,
   and `test/policy.test.js` pins the copy. Each confirmed join
   replaces the old binding. A join that failed with one of these codes, except
@@ -413,6 +414,15 @@ of OpenCode 2.6.7; the page of 2.3.2 has the same fields. Neither was run live.
   binding stay, no rejoin budget is spent and the next heartbeat is the retry.
   The worker ends itself with an error once an outage lasts as long as the
   server lease, and that error rejoins as above.
+- **No free place on the server.** When the server refuses a join with
+  `INSTANCE_LIMIT`, its principal has as many live sessions as
+  `max_live_instances_per_principal` allows. The plugin makes one internal
+  notice that names the code, but the host has no place to show it (see "No
+  logger"). If a session does not come online, look for the code in the server
+  log. The rejoin above goes on for up to two hours, so the session joins by
+  itself when a place is free, and no restart is necessary. A join ends the
+  wait; a later wait is announced again. After two hours chat stops with
+  `REJOIN_WINDOW`. `REGISTRATION_LIMIT` is a final refusal.
 - **No title.** Heartbeats carry no session title.
 
 ## Delivery

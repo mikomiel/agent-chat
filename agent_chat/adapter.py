@@ -26,6 +26,7 @@ from uuid import UUID, uuid4
 from . import instance_client, instance_file
 from .instance_client import JoinedInstance
 from .models import (
+    JOIN_REJOIN_CODES,
     REJOIN_BACKOFF_BASE_S,
     REJOIN_BACKOFF_CAP_S,
     REJOIN_BUDGET_WINDOW_S,
@@ -55,8 +56,6 @@ _DELIVERY_REFUSALS = frozenset({
     "MESSAGE_EXPIRED",
 })
 
-#: A join may meet the previous instance while its lease has not lapsed yet.
-_JOIN_CONFLICT = "BINDING_CONFLICT"
 #: The whole-operation budget for one lifecycle request; the Client enforces it.
 ADAPTER_REQUEST_SECONDS = 20.0
 
@@ -426,7 +425,7 @@ class Adapter:
     def _failed_operation(self, code: str, now: float, *, joining: bool = False) -> None:
         if code == "CLI_INTERRUPTED":
             code = "REQUEST_UNCERTAIN"
-        if code in REJOIN_CODES or (joining and code == _JOIN_CONFLICT):
+        if code in REJOIN_CODES or (joining and code in JOIN_REJOIN_CODES):
             self.outage = code
             self._begin_episode(now)
             return
