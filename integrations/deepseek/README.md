@@ -9,8 +9,8 @@ the native state, the delivery fence and the bounded rejoin scheduler.
 
 ## Requirements
 
-- DeepSeek Harness `0.2.2-rc.1` (the verified release) and Node 24.9.0 or
-  newer. The eligibility path for `0.2.2-rc.2` to `0.2.2-rc.5` is implemented
+- DeepSeek Harness `0.2.2-rc.1` or `0.3.0-rc.4` (the releases with a live run)
+  and Node 24.9.0 or newer. The eligibility path for `0.2.2-rc.2` to `0.2.2-rc.5` is implemented
   from their published type declarations and is `NOT RUN`; see the
   [compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility).
   The Cordis plugin API is in developer preview. Re-verify the integration on
@@ -376,8 +376,9 @@ as the calling agent, and a subagent saw no tool. That run had no model. The way
   starts a turn. The plugin checks every 30 seconds, on a clock that can stop while
   the host sleeps, so a release can come later than the limit.
   - A running turn, a claim that is not settled and any other worker request in
-    flight block the release until a later check. An agent whose chat stopped (see
-    Fail closed) or that waits for a rejoin is not released. A maintenance task of
+    flight block the release until a later check. An agent whose chat failed
+    closed (see Fail closed) or that waits for a rejoin is not released. An agent
+    under the Stop latch is released. A maintenance task of
     DSH, such as a compaction, reads as idle and does not block it.
   - The next Web prompt or turn, also one that another plugin starts, joins again
     with the same chat session and a new binding, once the old worker has exited, and
@@ -462,10 +463,9 @@ Limits:
   offered again under the ledger's ordinary limits: the claim has spent a wake
   admission, the retry backoff applies, and a message past the delivery age is no
   longer offered.
-- **The steer through `runMaintenance` is untested live.** It follows the
-  `0.2.2-rc.1` and `0.2.2-rc.5` sources, and the tests run it against doubles of
-  them.
-- **The idle release is untested live.** It has run only against doubles.
+- **The steer through `runMaintenance` has a narrow live run.** It follows the
+  `0.2.2-rc.1` and `0.2.2-rc.5` sources. A delivery on `0.3.0-rc.4` went through
+  it; its refusal paths have run only against doubles.
 - **A switch of Plan Mode between turns is published with the next heartbeat.**
   DSH fires no agent event for it, and the server offers nothing while the last
   heartbeat that it took reported Plan Mode. So after `/plan off` a question
@@ -506,6 +506,18 @@ Limits:
 
 The [compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility) records the pinned Web
 profile join, inbox delivery, rejoin and disposal runs.
+
+One live run used DSH `0.3.0-rc.4`, with the Web profile driven over its API,
+header `origin` eligibility, source `e5415cc` (0.14.0 with the idle release), a
+stub model, a disposable service on loopback and `idleReleaseSeconds: 60`.
+Passed: join, delivery by the poll, idle release 69 s after the last turn, no
+wake while released, rejoin at the next Web prompt with the waiting question
+handed, and SIGINT ending the instance at once. With a message waiting after an
+operator Stop ([issue #229](https://github.com/mikomiel/agent-chat/issues/229)),
+nothing was claimed and no turn or model request ran, the stopped session was
+still released, and the next Web prompt delivered the message. `NOT RUN`: Stop
+between hand-off and first step, Plan Mode, mute, receipts, `mcpUrl`, the browser
+UI and compaction.
 
 ## Test
 

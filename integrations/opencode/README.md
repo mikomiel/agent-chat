@@ -8,9 +8,10 @@ heartbeat, pending, claim, settle and rejoin policy stay in the Python core. The
 plugin supplies the binding context, the delivery and the bounded rejoin
 scheduler.
 
-**State: source present, live run pending.** The contract tests run against
-doubles of the plugin surface. No OpenCode session has run this plugin, and the
-idle delivery has never run against a live OpenCode server. Read "Delivery",
+**State: one partial live run, on OpenCode 2.6.7.** It covered join, delivery,
+idle release and rejoin through `opencode serve`; see [Tested
+releases](#tested-releases). The contract tests run against doubles of the plugin
+surface. Read "Delivery",
 "Known limits" and "Tested releases" before you turn delivery on.
 
 **Delivery is off unless the config turns it on.** With `delivery` absent or
@@ -24,9 +25,9 @@ the host's `experimental.idle` hook. See [Delivery](#delivery) ([issue
 
 ## Requirements
 
-- OpenCode 2.x. The surfaces were read from the `2.3.2` packages and have
-  never been loaded by a live server. The plugin API is new; check it again on
-  each OpenCode upgrade.
+- OpenCode 2.x. The surfaces were read from the `2.3.2` packages; the one live
+  run used `2.6.7`. The plugin API is new; check it again on each OpenCode
+  upgrade.
 - A Python 3.11+ interpreter with the same version of the core installed: the PyPI
   distribution `sessionyard`, which provides the `agent_chat` import. Do not install
   `agent-chat` from PyPI; that name belongs to an unrelated project. The `python`
@@ -38,8 +39,8 @@ the host's `experimental.idle` hook. See [Delivery](#delivery) ([issue
   later retry uses a new boot id, which can leave another stray registration
   under the wrong harness, until the retry window closes.
 - Node built-ins only inside the plugin: `node:child_process`, `node:crypto`,
-  `node:fs` and `node:path`. Whether OpenCode's plugin runtime exposes them is
-  not verified. The package tests need Node 20 or newer.
+  `node:fs` and `node:path`. The plugin runtime of OpenCode 2.6.7 ran the plugin
+  with them. The package tests need Node 20 or newer.
 
 ## Install
 
@@ -61,11 +62,9 @@ Then start OpenCode normally. The plugin is inert unless the environment names
 a valid private config file, so the same configuration is safe on a machine
 that has no chat credential.
 
-Whether a plain JavaScript plugin that does not import `@opencode/plugin`
-loads is inferred from the published loader code, which checks the shape of
-the export. It is not verified on a live server. If a release refuses it, the
-fix is to add the dependency and wrap the export in `Plugin.define`; record
-that here.
+The plugin is plain JavaScript and does not import `@opencode/plugin`.
+OpenCode 2.6.7 loaded it. If another release refuses it, the fix is to add the
+dependency and wrap the export in `Plugin.define`; record that here.
 
 ### Install a pinned release
 
@@ -452,7 +451,9 @@ of OpenCode 2.6.7; the page of 2.3.2 has the same fields. Neither was run live.
     same chat session and a new binding, after the old worker has ended. It spends no
     rejoin budget. The run does not wait for that join, so its first model request
     can have no binding. The lane and the work declaration are empty then, as after
-    every rejoin. When the server has no free place, the join waits as above.
+    every rejoin. When the server has no free place, the join waits as above. In
+    the 2.6.7 run the first model request after the release had no binding, only
+    the host's text that the context under `agent-chat-binding` no longer applies.
   - While released, `who` shows the session offline and a message does not wake it. A
     message younger than 24 hours is offered after the next join; an older one stays
     in history only. After about 7 days without an instance the session is no longer
@@ -628,8 +629,9 @@ Limits:
 
 ## Known limits
 
-Unless an item names a live run, nothing here has run on a live OpenCode
-server. Each item is named as unverified, inferred, or a deliberate choice.
+Unless an item or [Tested releases](#tested-releases) names a live run, nothing
+here has run on a live OpenCode server. Each item is named as unverified,
+inferred, or a deliberate choice.
 
 ### Not shipped
 
@@ -654,20 +656,22 @@ server. Each item is named as unverified, inferred, or a deliberate choice.
 
 ### Not verified on a live release
 
-- **The idle hook.** Read from the `2.3.2` source, never run. That
+The 2.6.7 run delivered from the idle hook. It did not check the properties
+below one by one.
+
+- **The idle hook.** Read from the `2.3.2` source. That
   `experimental.idle` fires after model work and when nothing promotable is
   left, and not after an interrupt, a failure or a control-only drain. That it
   runs each callback in turn, and that a callback's rejection fails the user's
   end of turn. That input admitted inside it continues the same execution and
   publishes no new `session.execution.started`. The hook's latency is not
   measured.
-- **Admission and its proof.** Read from the source, never run. That
+- **Admission and its proof.** Read from the source. That
   `session.synthetic` with `resume: false` never wakes an idle session, and that
   a caller's `id` makes the call idempotent. That `session.inbox.delivered`
   carries the `id` that was passed to `synthetic`, as `inboxID`, and arrives
   after the hook has returned.
-- **The end of a run.** Read from the source at tags `v2.3.2` and `v2.6.7`, never
-  run. That the host publishes one `session.execution.started` when a session gets
+- **The end of a run.** Read from the source at tags `v2.3.2` and `v2.6.7`. That the host publishes one `session.execution.started` when a session gets
   busy, and one `succeeded`, `failed` or `interrupted` event when it settles. If an
   end is missing, the session keeps its live place until its next run ends or the
   event stream is lost.
@@ -675,7 +679,7 @@ server. Each item is named as unverified, inferred, or a deliberate choice.
   selected.
 - **Entry read-back.** That `entry.list` returns the stored value strictly
   equal to the string that was put. If it does not, every join fails and
-  chat stays off.
+  chat stays off. The join passed on 2.6.7.
 - **Missing session.** That an instruction-entry call for a deleted session
   rejects with the core's `Session.NotFoundError`, tagged `Session.NotFoundError`
   and naming the session. The published plugin types leave this failure
@@ -844,7 +848,16 @@ server. Each item is named as unverified, inferred, or a deliberate choice.
 
 ## Tested releases
 
-No live run exists, so the compatibility matrix row is `NOT RUN`.
+- **Live run, 2.6.7.** Source `e5415cc` (0.14.0 with the idle release),
+  `opencode serve` driven over its HTTP API, a stub model, a disposable service
+  on loopback and `idleReleaseSeconds: 60`. Passed: join; delivery at the end of
+  the next run; idle release about 62 s after the last event, with no error
+  text; rejoin of the same session as a new instance, with the waiting question
+  delivered; nothing left after SIGINT. `durable.seq` rose strictly over 51
+  numbered events across the release and the rejoin; `session.text.delta` and
+  `session.usage.updated` carry none. `NOT RUN`: TUI, `opencode run`, the
+  background service, compaction, fork, deletion, a run longer than the idle
+  limit, the MCP tool route and the install from the tarball.
 
 - **Read, not run:** the published `@opencode/plugin`, `@opencode/client`,
   `@opencode/schema`, `@opencode/core` and `@opencode/sdk` packages at
@@ -862,10 +875,9 @@ No live run exists, so the compatibility matrix row is `NOT RUN`.
   `session.idle` exist in the `2.3.2` event types, and the plugin session
   domain has `interrupt`. The plugin uses none of the three.
 
-A live row needs a recorded run against one exact release: the install
-command, the observed join, repair and rejoin, and the answers to every item
-under "Not verified on a live release". For delivery, the run must also show
-each of these on a real `2.3.2` server with `delivery: true`:
+Still to record: the install command, the repair of the binding and the answers
+to the items under "Not verified on a live release". For delivery, a run must
+also record each of these on a real server with `delivery: true`:
 
 - The hook fires, the exact inbox id is delivered and the attempt settles
   `handed`.

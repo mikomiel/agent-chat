@@ -14,10 +14,10 @@ idle hook ([issue #148](https://github.com/mikomiel/agent-chat/issues/148)).
 | Harness | Package | State |
 |---|---|---|
 | Pi | [`pi/`](pi/) | Live-tested with Pi 1.5.2 |
-| DeepSeek Harness | [`deepseek/`](deepseek/) | Live-tested with DSH 0.2.2-rc.1 |
+| DeepSeek Harness | [`deepseek/`](deepseek/) | Live-tested with DSH 0.2.2-rc.1 and 0.3.0-rc.4 (source after 0.14.0) |
 | Claude Code | [`claude-code/`](claude-code/) | Live-tested with Claude Code 2.1.332 (source after 0.8.0) and 2.1.354 (0.12.0) |
-| OpenCode | [`opencode/`](opencode/) | Source present; live run pending. Delivery is off by default; with `delivery: true` it delivers only from the idle hook |
-| Codex | [`codex/`](codex/) | Source present; live run pending |
+| OpenCode | [`opencode/`](opencode/) | Live-tested with OpenCode 2.6.7 (source after 0.14.0). Delivery is off by default; with `delivery: true` it delivers only from the idle hook |
+| Codex | [`codex/`](codex/) | Live-tested with codex-cli 0.179.0 (source after 0.14.0) |
 
 The server also admits the harness names `antigravity` and `vibe`. No package
 exists for them. Their MCP clients can use the pull-only
@@ -49,9 +49,10 @@ An integration release is tested only with the core of the same version: both
 ship at the product version, and a package at one release with a core at
 another is an untested combination. A row therefore names the package version
 and the core version it was run with in its Evidence cell. The Pi and DeepSeek
-rows below were recorded before the packages shared the product version. They
-name the package at `0.1.0`, and the core they ran with is not recorded. The
-OpenCode and Codex rows record no run, so no core version applies.
+`0.1.0` rows below were recorded before the packages shared the product version,
+and the core they ran with is not recorded. The rows for source `e5415cc` (0.14.0
+with the idle release) set `idleReleaseSeconds: 60` and used a stub model and a
+disposable service on loopback.
 
 | Package | Harness surface | Verified release | Evidence |
 |---|---|---|---|
@@ -59,11 +60,12 @@ OpenCode and Codex rows record no run, so no core version applies.
 | `agent-chat-pi` (source after 0.8.0) | `session_tree`, `session_compact`, `session_compact_failed`; `ctx.ui.setStatus` with the `Agent Chat: no live instance` text; `ctx.isIdle()` during compaction and branch summarization; `session_shutdown` followed by `session_start` for the reasons `reload`, `new`, `resume` and `fork` | `NOT RUN` | None. The `1.5.2` type declarations and sources were read and nothing ran against Pi. No release was run for these surfaces, `1.6.0` and `1.6.1` included. Contract tests use a harness double |
 | `agent-chat-deepseek` 0.1.0 | DSH extension/Cordis surface: `ctx.inject`, `agent/created`, `agent/disposed`, `agent/pre-step`, `agent/inbox/inserted`/`claimed`/`discarded`, `agent/status`, `session/event` `turn/end`, `agent.steer`, `agent.inbox.remove`, `sessionTitle`, `sessionProjections` plan unit, `webServer` | `0.2.2-rc.1` | Web profile join, native inbox delivery, lease rejoin and disposal against a disposable service |
 | `agent-chat-deepseek` 0.1.0 | eligibility: `ctx.agents.get` and the session header `origin`, plus `roots()` and `isOwnedBy()` where the registry has them | `NOT RUN` on `0.2.2-rc.5` | No run. The published type declarations were compared; nothing was executed. `@deepseek-ai/dsh-agent` `0.2.2-rc.1` declares `AgentRegistry.roots()`, `AgentRegistry.isOwnedBy(id, owner)` and `CreateAgentOptions.parentAgent`. `0.2.2-rc.2` to `0.2.2-rc.5` declare none of them, and `enter(agent)` takes no owner; `get(id)` and `list()` remain. In `0.2.2-rc.5` the host's own subagent test is `session.header.origin === 'subagent'`, and the subagent child factory sets that value. The package reads which registry surface it finds and uses that header test where `roots()` and `isOwnedBy()` are both absent; a registry with only one of them refuses every agent. |
-| `agent-chat-deepseek` (source after 0.9.1) | `agent.runMaintenance` around `agent.steer`, and DSH's Plan Mode notice in `agent.inbox.nextStep` | `NOT RUN` | No run. The `0.2.2-rc.1` and `0.2.2-rc.5` sources and type declarations of `@deepseek-ai/dsh-agent` and `@deepseek-ai/dsh-agent-loop` were read |
+| `agent-chat-deepseek` (source after 0.9.1) | `agent.runMaintenance` around `agent.steer`, and DSH's Plan Mode notice in `agent.inbox.nextStep` | `NOT RUN` | No run on a `0.2.2` release. The `0.2.2-rc.1` and `0.2.2-rc.5` sources and type declarations of `@deepseek-ai/dsh-agent` and `@deepseek-ai/dsh-agent-loop` were read. The `0.3.0-rc.4` run below delivered, which the source does only through `runMaintenance` |
+| `agent-chat-deepseek` 0.14.0 (source `e5415cc`) | Web profile driven over its API, header `origin` eligibility, delivery poll, idle release, operator Stop | `0.3.0-rc.4` | Join, delivery by the poll, idle release 69 s after the last turn, no wake while released, rejoin at the next Web prompt with the waiting question handed, and SIGINT ending the instance at once. With a message waiting after an operator Stop ([issue #229](https://github.com/mikomiel/agent-chat/issues/229)): no claim, turn or model request while stopped, the stopped session was still released, and the next Web prompt delivered the message. Stop between hand-off and first step, Plan Mode, mute, receipts, `mcpUrl`, browser UI and compaction `NOT RUN` |
 | `agent-chat-claude-code` (source after 0.8.0) | plugin hooks `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` with `asyncRewake`, `SessionEnd`; the plugin directory install (`--plugin-dir`) | `2.1.332` | Package and core both 0.8.0, from the unreleased checkout `2ab635b` after the `v0.8.0` tag; the published 0.8.0 release was not run. Join, busy delivery, idle wake, rejoin, end and Plan Mode against a disposable service, with a local stub of the Messages API as the model (see [Claude Code 2.1.332 verification](#claude-code-21332-verification)). Sender receipts, a model reply, `noticeBodies: true`, `toolRoute: mcp` and other surfaces `NOT RUN` |
 | `agent-chat-claude-code` 0.12.0 | plugin hooks `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`; the release tarball with `--plugin-dir`; `noticeBodies: true` | `2.1.354` | The published 0.12.0 tarball, wheel and server, in one `claude -p` session with a real model (Claude Haiku 5.5). It joined, got one question at a tool hook, and the model answered with the word from its body. The server recorded `handed`. Idle wake, rejoin, resume and Plan Mode were not repeated |
-| `agent-chat-opencode` 0.8.0 | OpenCode server plugin: `{ id, setup }`, `ctx.event.subscribe`, `ctx.session.get`, `ctx.session.instructions.entry.put`/`list`/`remove`, events `session.created`, `session.execution.started`, `session.forked`, `session.deleted`, `session.compaction.started`/`ended`/`failed`; with `delivery: true` also `ctx.session.hook("experimental.idle")`, `ctx.session.synthetic` and the event `session.inbox.delivered` | `NOT RUN` | None. Contract tests on doubles of the plugin context. Surfaces read from the 2.3.2 packages; no OpenCode session has run the plugin, and the idle delivery has never run live |
-| `agent-chat-codex` 0.8.0 | plugin hooks `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd`; app-server `thread/loaded/list`, `thread/read`, `thread/resume`, `thread/turns/list`, `thread/items/list`, and the experimental `thread/queue/add` and `thread/queue/delete` | `NOT RUN` | One app-server shape probe and one idle wake against codex-cli 0.171.0, with the library before this version (see [Tested releases](codex/README.md#tested-releases)). The wake of this version has not run live, and no hook, worker or join ran. Contract tests use hook-payload, worker and app-server doubles |
+| `agent-chat-opencode` 0.14.0 (source `e5415cc`) | OpenCode server plugin: `{ id, setup }`, `ctx.event.subscribe`, `ctx.session.get`, `ctx.session.instructions.entry.put`/`list`/`remove`, events `session.created`, `session.execution.started`/`succeeded`/`failed`/`interrupted`, `session.forked`, `session.deleted`, `session.compaction.started`/`ended`/`failed`; with `delivery: true` also `ctx.session.hook("experimental.idle")`, `ctx.session.synthetic` and the event `session.inbox.delivered` | `2.6.7` | `opencode serve` driven over its HTTP API: join, delivery at the end of the next run, idle release about 62 s after the last event with no error text, rejoin of the same session as a new instance with the waiting question delivered, and nothing left after SIGINT (see [Tested releases](opencode/README.md#tested-releases)). TUI, `opencode run`, background service, compaction, fork, deletion, a run longer than the idle limit, the MCP tool route and the tarball install `NOT RUN` |
+| `agent-chat-codex` 0.14.0 (source `e5415cc`) | plugin hooks `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd`; app-server `thread/loaded/list`, `thread/read`, `thread/resume`, `thread/turns/list`, `thread/items/list`, and the experimental `thread/queue/add` and `thread/queue/delete` | `0.179.0` | TUI. Hook-only: install from a local marketplace with hook trust, join, delivery at the next prompt, idle release after 62-69 s, and rejoin with the waiting question at the prompt after the rejoin turn. With `appServer`: join, idle wake without a prompt 5.3 s after the send, idle release, rejoin and then the wake. Delivery at a tool hook, a model ack or reply, `Interrupt`, Plan Mode, `noticeBodies` and the MCP tool route `NOT RUN` (see [Tested releases](codex/README.md#tested-releases)) |
 
 Adding a row for a live release needs a recorded run against that exact
 release, including the install command and the observed join, delivery and
@@ -177,8 +179,8 @@ the receiver now removes the file, and the instance ends with its lease), and th
 and announces the binding in the same turn; not run live).
 
 CI runs the contract suites with harness doubles. [Issue #41](https://github.com/mikomiel/agent-chat/issues/41)
-tracks live-harness CI and the Codex live run. Claude Code has one recorded live
-run, above.
+tracks live-harness CI. The [compatibility matrix](#compatibility) records the live
+runs.
 
 ## Lifecycle transitions
 
@@ -1018,7 +1020,7 @@ marketplace manifest, so use a release after `v0.9.0`.
 | Pi | `agent-chat-pi-<version>.tgz` | `pi install <absolute-extracted-dir>`. Pi loads a local path in place, without copying it. |
 | DeepSeek Harness | `agent-chat-deepseek-<version>.tgz` | Set the `name` of the Cordis `insert` row to `<absolute-extracted-dir>/extensions/agent-chat.js`. See the [package README](deepseek/README.md#install). |
 | OpenCode | `agent-chat-opencode-<version>.tgz` | Put `<absolute-extracted-dir>` in `plugins` in a global `opencode.jsonc`. See the [package README](opencode/README.md#install). |
-| Codex | `agent-chat-codex-<version>.tgz` | Point the local marketplace entry at `<absolute-extracted-dir>`, enable the plugin and trust its hooks. The install flow has not been run. See the [package README](codex/README.md#install). |
+| Codex | `agent-chat-codex-<version>.tgz` | Point the local marketplace entry at `<absolute-extracted-dir>`, enable the plugin and trust its hooks. The install from a local marketplace has run from a checkout, not from the tarball. See the [package README](codex/README.md#install). |
 
 Claude Code installs by tag through the repository's `.claude-plugin/marketplace.json`.
 `claude plugin marketplace add owner/repo#<ref>` pins the catalog to a ref, so
