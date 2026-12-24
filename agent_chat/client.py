@@ -16,7 +16,6 @@ import threading
 import time
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
 from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
@@ -229,26 +228,15 @@ def _tls_context() -> ssl.SSLContext:
 ADDRESS_SECONDS = 30.0
 
 
-@dataclass
-class _Route:
-    """What one lookup found. No addresses: it failed."""
+class _Lookup:
+    """One name lookup. A caller that finds it running keeps this object, so a later one cannot change its result."""
 
-    addresses: tuple[Address, ...]
-    #: The monotonic time at which the lookup ended. A caller that asked before then shares the result.
-    ended: float
-    #: The monotonic time from which a later caller resolves again. A failed connection sets it to zero, so it can only
-    #: end the route that failed, and never a newer one of another thread.
-    until: float
-
-
-@contextmanager
-def _locked(lock: threading.Lock, deadline: float) -> Generator[None]:
-    if not lock.acquire(timeout=_time_left(deadline)):
-        raise ChatError("CLI_INTERRUPTED")
-    try:
-        yield
-    finally:
-        lock.release()
+    def __init__(self) -> None:
+        self.ended = threading.Event()
+        #: None: the caller that ran the lookup came to its deadline. Empty: the lookup failed.
+        self.addresses: tuple[Address, ...] | None = None
+        #: The monotonic time from which a new caller resolves again. A failed connection sets it back to zero.
+        self.until = 0.0
 
 
 class Upstream:
@@ -261,36 +249,43 @@ class Upstream:
     """
 
     def __init__(self) -> None:
-        # Two locks: a caller that waited for the certificates behind a lookup would come too late to share it.
-        self._context_lock = threading.Lock()
-        self._route_lock = threading.Lock()
+        self._lock = threading.Lock()  # never held during a lookup
         self._context: ssl.SSLContext | None = None
-        self._routes: dict[tuple[str, int], _Route] = {}
+        self._lookups: dict[tuple[str, int], _Lookup] = {}
 
-    def context(self, deadline: float) -> ssl.SSLContext:
-        with _locked(self._context_lock, deadline):
+    def context(self) -> ssl.SSLContext:
+        with self._lock:
             if self._context is None:
                 self._context = _tls_context()
             return self._context
 
-    def route(self, hostname: str, port: int, deadline: float, *, keep: bool) -> _Route:
-        """The addresses of `hostname`. `keep` them for later callers only when TLS proves who answers there: over
-        plain HTTP a service that took over an old address would get the token."""
-        asked = time.monotonic()
-        with _locked(self._route_lock, deadline):
-            route = self._routes.get((hostname, port))
-            if route is None or (route.ended <= asked and asked >= route.until):
+    def resolve(self, hostname: str, port: int, deadline: float, *, keep: bool) -> tuple[_Lookup, tuple[Address, ...]]:
+        """The lookup of `hostname` and its addresses. `keep` them for later callers only when TLS proves who answers
+        there: over plain HTTP a service that took over an old address would get the token."""
+        while True:
+            with self._lock:
+                lookup = self._lookups.get((hostname, port))
+                running = lookup is not None and not lookup.ended.is_set()
+                if lookup is None or not (running or time.monotonic() < lookup.until):
+                    lookup = self._lookups[hostname, port] = _Lookup()
+                    own = True
+                else:
+                    own = False
+            if own:
                 try:
-                    addresses = tuple(_resolve(hostname, port, deadline=deadline))
+                    lookup.addresses = tuple(_resolve(hostname, port, deadline=deadline))
+                    lookup.until = time.monotonic() + ADDRESS_SECONDS if keep else 0.0
                 except (OSError, ValueError):
-                    # Not a ChatError: that is the deadline of this caller alone, and the next one can have more time.
-                    addresses = ()
-                ended = time.monotonic()
-                route = _Route(addresses, ended, ended + ADDRESS_SECONDS if keep and addresses else 0.0)
-                self._routes[hostname, port] = route
-        if not route.addresses:
-            raise OSError("hostname resolution failed")
-        return route
+                    lookup.addresses = ()
+                finally:
+                    lookup.ended.set()
+            elif not lookup.ended.wait(_time_left(deadline)):
+                raise ChatError("CLI_INTERRUPTED")
+            if lookup.addresses is None:
+                continue  # the deadline of the other caller; this one can have more time
+            if not lookup.addresses:
+                raise OSError("hostname resolution failed")
+            return lookup, lookup.addresses
 
 
 #: The signals that handlers gave to `defer_signal` while `_deferring_signals` ran: each once, in the order it came.
@@ -476,7 +471,7 @@ class Client:
         assert origin.hostname is not None
         connection: http.client.HTTPConnection | None = None
         watchdog: _DeadlineWatchdog | None = None
-        route: _Route | None = None
+        lookup: _Lookup | None = None
         submitted = False
         status: int | None = None
 
@@ -495,7 +490,7 @@ class Client:
             timeout = 3.0 if left is None else max(0.001, min(3.0, left))
             if origin.scheme == "https":
                 if self._upstream is not None and self._deadline is not None:
-                    context = self._upstream.context(self._deadline)
+                    context = self._upstream.context()
                 else:
                     context = _tls_context()
                 connection = http.client.HTTPSConnection(origin.hostname, port, timeout=timeout, context=context)
@@ -510,14 +505,14 @@ class Client:
                 factory = partial(_connect_before_deadline, deadline=self._deadline)
                 if self._upstream is not None:
                     keep = origin.scheme == "https"
-                    route = self._upstream.route(origin.hostname, port, self._deadline, keep=keep)
-                    factory = partial(_connect_pinned, route.addresses, deadline=self._deadline)
+                    lookup, found = self._upstream.resolve(origin.hostname, port, self._deadline, keep=keep)
+                    factory = partial(_connect_pinned, found, deadline=self._deadline)
                 setattr(connection, "_create_connection", factory)
             try:
                 connection.connect()
             except Exception:
-                if route is not None:
-                    route.until = 0.0  # no address accepts a connection, or another host answers there
+                if lookup is not None:
+                    lookup.until = 0.0  # no address accepts a connection, or another host answers there
                 raise
             check()
             # From here on every transport phase is under the absolute deadline,

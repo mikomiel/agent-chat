@@ -15,6 +15,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from threading import Event
 from typing import Any
 from uuid import uuid4
 
@@ -68,9 +69,9 @@ def _request(origin: str, upstream: Upstream, seconds: float = 10.0) -> Any:
         return error.code
 
 
-def _wait_for_a_lookup(children: list[subprocess.Popen[bytes]]) -> None:
+def _wait_for_a_lookup(children: list[subprocess.Popen[bytes]], count: int = 1) -> None:
     until = time.monotonic() + 5
-    while not children and time.monotonic() < until:
+    while len(children) < count and time.monotonic() < until:
         time.sleep(0.01)
 
 
@@ -196,4 +197,39 @@ def test_concurrent_callers_share_a_failed_lookup_and_a_later_call_resolves_agai
         assert [future.result() for future in waiting] == ["TRANSPORT_UNAVAILABLE"] * 5
         assert len(children) == 1
         assert _request(f"{scheme}://agent-chat:8443", upstream) == "TRANSPORT_UNAVAILABLE"
+    assert len(children) == 2
+
+
+def test_a_later_lookup_does_not_change_the_result_that_a_caller_waited_for(resolver_process: Install) -> None:
+    upstream = Upstream()
+    with ThreadPoolExecutor(3) as pool:
+        children = resolver_process("import time; time.sleep(1.5); raise SystemExit(1)")
+        first = pool.submit(_request, "http://agent-chat:8443", upstream)
+        _wait_for_a_lookup(children)
+        ended = upstream._lookups["agent-chat", 8443].ended
+        wait, later_runs = ended.wait, Event()
+
+        def slow_wait(timeout: float | None = None) -> bool:
+            return wait(timeout) and later_runs.wait(5)
+
+        ended.wait = slow_wait  # ty: ignore[invalid-assignment]
+        waiting = pool.submit(_request, "http://agent-chat:8443", upstream)
+        assert first.result() == "TRANSPORT_UNAVAILABLE"
+        later = pool.submit(_request, "http://agent-chat:8443", upstream)
+        _wait_for_a_lookup(children, 2)
+        later_runs.set()
+        assert waiting.result() == "TRANSPORT_UNAVAILABLE"
+        assert not later.done()
+    assert len(children) == 2
+
+
+def test_a_waiting_caller_resolves_itself_when_the_first_one_runs_out_of_time(resolver_process: Install) -> None:
+    upstream = Upstream()
+    with http_server(_StatusHandler) as service, ThreadPoolExecutor(2) as pool:
+        children = resolver_process("import time; time.sleep(1); " + _answer(service.server_port))
+        first = pool.submit(_request, "http://agent-chat:8443", upstream, 0.5)
+        _wait_for_a_lookup(children)
+        waiting = pool.submit(_request, "http://agent-chat:8443", upstream)
+        assert first.result() == "CLI_INTERRUPTED"
+        assert waiting.result() == STATUS
     assert len(children) == 2
