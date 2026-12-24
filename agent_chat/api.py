@@ -110,6 +110,7 @@ def create_app(
             raise ValueError("public_origin must be a canonical HTTPS origin") from None
     metrics = Metrics()
     metrics.gauge("agent_chat_sse_connections_active", 0)
+    metrics.gauge("agent_chat_instances_principal_limit", max_live_instances_per_principal)
     metrics.inc("agent_chat_pool_acquire_timeouts_total", value=0)
     pool = ConnectionPool(
         lambda: connect(dsn),
@@ -755,9 +756,8 @@ def create_app(
         return db.execute(
             """
             SELECT
-              (SELECT count(*) FROM agent_chat.instances
-                WHERE ended_at IS NULL
-                  AND heartbeat_at > clock_timestamp() - make_interval(secs => %(lease)s)) AS instances,
+              live.instances,
+              live.principal_max,
               backlog.pending,
               backlog.oldest_pending,
               (SELECT count(*) FROM agent_chat.recipients r
@@ -770,7 +770,13 @@ def create_app(
               -- index condition, so with nothing overdue the scan would also read every retained message.
               (SELECT GREATEST(EXTRACT(EPOCH FROM clock_timestamp() - min(m.expires_at)), 0)::float8
                  FROM agent_chat.messages m WHERE m.body IS NOT NULL) AS retention_overdue
-              FROM (WITH eligible AS MATERIALIZED (
+              FROM (SELECT COALESCE(sum(n), 0)::bigint AS instances, COALESCE(max(n), 0) AS principal_max
+                      FROM (SELECT count(*) AS n
+                              FROM agent_chat.instances i JOIN agent_chat.sessions s ON s.id = i.session_id
+                             WHERE i.ended_at IS NULL
+                               AND i.heartbeat_at > clock_timestamp() - make_interval(secs => %(lease)s)
+                             GROUP BY s.principal_id) AS by_principal) AS live,
+                   (WITH eligible AS MATERIALIZED (
                   SELECT r.message_id, r.session_id, r.delivery_batch_id, r.stored_at
                     FROM agent_chat.recipients r
                     JOIN agent_chat.messages m ON m.id = r.message_id
@@ -843,6 +849,7 @@ def create_app(
         scrape.gauge("agent_chat_database_up", int(counts is not None))
         if counts is not None:
             scrape.gauge("agent_chat_instances_active", counts["instances"])
+            scrape.gauge("agent_chat_instances_principal_max", counts["principal_max"])
             scrape.gauge("agent_chat_delivery_pending", counts["pending"])
             scrape.gauge("agent_chat_delivery_oldest_pending_seconds", counts["oldest_pending"])
             scrape.gauge("agent_chat_delivery_uncertain", counts["uncertain"])

@@ -150,6 +150,7 @@ def test_observability_example_covers_metrics_probes_and_alerts():
     guide = (observability / "README.md").read_text()
     for token in (
         "agent_chat_instances_active", "agent_chat_delivery_pending",
+        "agent_chat_instances_principal_max", "agent_chat_instances_principal_limit",
         "agent_chat_delivery_uncertain", "agent_chat_sse_connections_active",
         "agent_chat_mcp_tool_calls_total", "agent_chat_retention_overdue_seconds",
     ):

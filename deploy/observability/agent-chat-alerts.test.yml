@@ -104,3 +104,20 @@ tests:
           - {labels: '{alertname="AgentChatRetentionOverdue"}', value: 1}
       - expr: count by (alertname) (ALERTS{alertstate="firing"})
         eval_time: 21m
+
+  - name: a principal near its live-instance limit fires at 80 % after 10 minutes and not below
+    interval: 1m
+    input_series:
+      - series: agent_chat_instances_principal_max
+        values: 7x29 8x29 7x10
+      - series: agent_chat_instances_principal_limit
+        values: 10x70
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 39m
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 40m
+        exp_samples:
+          - {labels: '{alertname="AgentChatPrincipalNearInstanceLimit"}', value: 1}
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 60m

@@ -97,4 +97,13 @@ groups:
           severity: ticket
         annotations:
           summary: Agent Chat refused a session because its principal is at the live-instance limit
-          description: Check first agent_chat_instances_active, then the hosts of that principal for sessions that did not end.
+          description: Check first agent_chat_instances_principal_max, then the hosts of that principal for sessions that did not end.
+
+      - alert: AgentChatPrincipalNearInstanceLimit
+        expr: agent_chat_instances_principal_max / agent_chat_instances_principal_limit >= 0.8
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: An Agent Chat principal uses at least 80 % of its live-instance limit
+          description: Check first which host and harness has the most live sessions, then whether old sessions there did not end.

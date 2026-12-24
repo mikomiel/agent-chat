@@ -175,6 +175,13 @@ The service MUST refuse with `INSTANCE_LIMIT` (HTTP 429) a registration that wou
 - **WHEN** the configuration sets the limit to 0 or 257
 - **THEN** `serve` reports `CONFIG_INVALID` and starts no listener
 
+### Requirement: The distance to the live-instance limit is measurable
+The server metrics MUST include two gauges without labels. `agent_chat_instances_principal_max` MUST be the number of live instances of the principal that has the most, and `0` when there is none. It MUST use the same definition of a live instance as the limit, and it MUST be absent from a scrape that could not read the database. `agent_chat_instances_principal_limit` MUST be the configured `max_live_instances_per_principal`.
+
+#### Scenario: Join and end
+- **WHEN** the principal with the most live instances registers one more and then ends one
+- **THEN** `agent_chat_instances_principal_max` goes up by one and then down by one
+
 ### Requirement: Titles are presentation metadata
 The service MUST accept a session title only from its owning live instance, on a heartbeat or as a title declaration. The last accepted title MUST win. A title declaration MUST NOT change the instance's heartbeat time, native state, stop or Plan Mode. A heartbeat that omits the title MUST keep the stored one, and `null` MUST clear it in both forms. A title MUST NOT affect identity, selectors, authorization, receipts or delivery.
 

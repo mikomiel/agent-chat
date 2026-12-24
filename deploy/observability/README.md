@@ -31,6 +31,10 @@ contain no message bodies, identities, tokens, headers or query values.
 
 - `agent_chat_instances_active` — current instances whose heartbeat lease has
   not expired.
+- `agent_chat_instances_principal_max` - live instances of the principal that has
+  the most; 0 when there is none. It does not name the principal.
+- `agent_chat_instances_principal_limit` - the configured
+  `max_live_instances_per_principal`. It needs no database.
 - `agent_chat_delivery_pending` — stored eligible delivery backlog, including
   failed/deferred batches whose retry delay is over. It is not a promise that
   every item is currently offerable under a session's wake budget or blocked
@@ -56,7 +60,7 @@ contain no message bodies, identities, tokens, headers or query values.
 - `agent_chat_http_errors_total` — refusals and unhandled failures by matched
   route template, status and stable code. An unhandled failure is status 500,
   code `INTERNAL_ERROR`.
-- `agent_chat_database_up` - 1 when this scrape read the five database gauges
+- `agent_chat_database_up` - 1 when this scrape read the six database gauges
   above, 0 when it did not. At 0 those gauges are absent, and the other server
   metrics are still current.
 - `agent_chat_pool_slots_in_use` - database connections in use when the scrape
@@ -86,6 +90,9 @@ dashboard shows the totals of the HTTP errors, not their increase.
 
 `AgentChatDeliveryBacklog` fires on age, not on the size of the backlog. Remove
 it when the server runs with delivery disabled: nothing is handed over then.
+
+`AgentChatPrincipalNearInstanceLimit` fires when one principal has at least 80 %
+of its limit for 10 minutes. `AgentChatInstanceLimit` fires only after a refusal.
 
 `AgentChatRetentionOverdue` clears after `prune` removed the overdue bodies. See
 [Retention](../../docs/self-hosting.md#retention) for the command and its limits.
