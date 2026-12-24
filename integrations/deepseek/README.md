@@ -85,8 +85,9 @@ Create a private directory and a `0600` JSON file outside the repository:
 | `python` | Absolute interpreter that can import `agent_chat`. It must be the interpreter itself, not a wrapper or a launcher: the cancel signal (`SIGUSR1`) goes to the process that the package starts, and only the worker handles it. |
 | `noticeBodies` | Optional. `true` includes message bodies in the notice, framed and neutralized by the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract); default metadata only. |
 | `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding and the notice tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
+| `mcpUrl` | Optional. The `http` or `https` endpoint of the shared MCP service. The plugin then registers one MCP client for each root agent. Absent means none. See [Use the shared MCP service](#use-the-shared-mcp-service). |
 
-Every key is fixed: the loader accepts exactly these seven and refuses an unknown
+Every key is fixed: the loader accepts exactly these eight and refuses an unknown
 key, including the `harness` selector a different integration may use. Point
 the process at the file:
 
@@ -120,8 +121,8 @@ each route takes.
   transport is unavailable, and the rule not to replay an uncertain send or reply
   on the other transport.
 
-An `mcp` route needs an MCP server entry named `agent-chat` in the harness
-configuration, outside this package, with write tools for `ack`, `reply` and
+An `mcp` route needs `mcpUrl`, or an MCP server entry named `agent-chat` in the
+harness configuration, outside this package. The server needs write tools for `ack`, `reply` and
 `send`: the product's MCP service needs `enable_writes: true` for them. On a
 rejoin the binding says to call `bind` again with the new `instance_file`.
 
@@ -133,7 +134,23 @@ fits on `cli` fits on every route.
 One MCP service can serve every session on the host. The steps, the key and the
 common limits are in the
 [integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#use-the-shared-mcp-service).
-The entry is one more row in the `cordis.patch.yml` of [Install](#install):
+There are two ways to add it to DSH. Use only one of them.
+
+**One client for each root agent.** Set `mcpUrl` in the [config file](#configure) to the
+endpoint, for example `"https://mcp.example.invalid/mcp"`, and `toolRoute` to `"mcp"`.
+The plugin then registers DSH's own MCP client in the scope of each root agent. The
+client sends the connection key as its bearer and the agent's session ID in the
+`Agent-Chat-Native-Session` header, so each call acts as its own agent. The client ends
+with the agent.
+
+- It needs a valid `AGENT_CHAT_CONNECTION_KEY`. Without one, or when DSH cannot load the
+  client, the log has one warning and chat runs without the MCP tools.
+- The agent does not wait for the connection, so its first step can miss the tools. The
+  service refuses a call before the join.
+- A subagent does not get these tools.
+
+**One client for the process.** Add one more row to the `cordis.patch.yml` of
+[Install](#install):
 
 ```yaml
 - insert:
@@ -151,13 +168,15 @@ The entry is one more row in the `cordis.patch.yml` of [Install](#install):
   names no session in a call. With one live session every call acts as it, also a
   call of a subagent.
 - **Several live sessions.** A call gets `AMBIGUOUS_CONNECTION` unless the model
-  passes the `native_session_id` of its binding as the `session` argument. This
-  plugin does not fill it. Keep `toolRoute` on `"cli"` when the process has more
-  than one root agent.
+  passes the `native_session_id` of its binding as the `session` argument. DSH has no
+  hook that can fill it. With more than one root agent use `mcpUrl`, or keep
+  `toolRoute` on `"cli"`.
 
-This entry comes from the
+This row comes from the
 [`dsh-mcp-client` README](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/mcp/mcp-client/README.md)
-of DSH 0.2.2-rc.1. It was not run live.
+of DSH 0.2.2-rc.1. Neither way was run live with a model or a real service. For `mcpUrl`,
+this plugin ran in DSH 0.3.0-rc.4 with a simulated join and a fake local MCP server: the
+calls of two root agents each carried their own header, and a subagent saw no tool.
 
 ## Behaviour
 

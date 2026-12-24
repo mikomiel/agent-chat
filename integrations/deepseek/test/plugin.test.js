@@ -4,6 +4,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { classifyChatEligibility, createAgentChat, isChatEligibleAgent, isSubagentChild } from "../extensions/agent-chat.js"
+import { connectMcp } from "../lib/mcp.js"
 
 const config = {
   chatEnabled: true,
@@ -14,10 +15,10 @@ const config = {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
-function configFile() {
+function configFile(extra = {}) {
   const dir = mkdtempSync(join(tmpdir(), "agent-chat-plugin-"))
   const file = join(dir, "chat.json")
-  writeFileSync(file, JSON.stringify(config))
+  writeFileSync(file, JSON.stringify({ ...config, ...extra }))
   chmodSync(file, 0o600)
   return { dir, file }
 }
@@ -520,4 +521,80 @@ test("the registered line names the registry surface the plugin found", () => {
       assert.equal(line.message, `agent-chat: registered (Web profile, opt-in, eligibility=${mode})`, label)
     }
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+// Issue #345: with `mcpUrl` each root agent gets its own MCP client. The double follows DSH 0.3.0-rc.4: `agent.ctx.plugin`
+// returns a fiber that can be awaited and disposed, and `ctx.loader.import` resolves a package as a composition row does.
+const connectionKey = `ack_${"k".repeat(43)}`
+async function mcpSession({ mcpUrl = "https://mcp.example.invalid/mcp", key = connectionKey, load = async () => "client" } = {}) {
+  const { dir, file } = configFile(mcpUrl === null ? {} : { mcpUrl })
+  const loaded = parts()
+  const { ctx, injected, logs } = roots()
+  const env = { AGENT_CHAT_DEEPSEEK_CONFIG: file, AGENT_CHAT_CONNECTION_KEY: key }
+  createAgentChat({ env, loadParts: async () => ({ ...await loaded.loadParts(), connectMcp }) })(ctx)
+  const { webCtx, fire, agents } = fakeWebCtx("rc.2+")
+  const imports = []
+  webCtx.get = name => (name === "loader" ? { import: name => { imports.push(name); return load() } } : undefined)
+  const unload = injected[0].callback(webCtx)
+  rmSync(dir, { recursive: true, force: true })
+  const clients = []
+  const add = async (id, header = {}) => {
+    const plugin = (client, config) => {
+      const row = { id, client, config, disposed: 0 }
+      clients.push(row)
+      return { then: resolve => resolve(), dispose: async () => { row.disposed += 1 } }
+    }
+    const agent = { id, session: { id, header }, ctx: { plugin } }
+    agents.set(id, agent)
+    fire("agent/created", { agent })
+    for (let index = 0; index < 5; index += 1) await flush()
+    return agent
+  }
+  return { add, clients, imports, fire, unload, logs, loaded }
+}
+
+test("with mcpUrl each root agent gets an MCP client that names its own session, and it ends with the agent", async () => {
+  const { add, clients, imports, fire, unload } = await mcpSession()
+  const first = await add("native-1")
+  await add("native 2/ż")
+  await add("native-3", { origin: "subagent" })
+  assert.deepEqual(imports, ["@deepseek-ai/dsh-mcp-client", "@deepseek-ai/dsh-mcp-client"])
+  assert.deepEqual(clients.map(row => [row.id, row.config.headers["Agent-Chat-Native-Session"]]),
+    [["native-1", "native-1"], ["native 2/ż", "native%202%2F%C5%BC"]])
+  assert.deepEqual(clients[0].config, {
+    serverName: "agent-chat",
+    transport: "streamable-http",
+    url: "https://mcp.example.invalid/mcp",
+    headers: { Authorization: `Bearer ${connectionKey}`, "Agent-Chat-Native-Session": "native-1" },
+  })
+  fire("agent/disposed", { agent: first })
+  assert.deepEqual(clients.map(row => row.disposed), [1, 0])
+  unload()
+  assert.deepEqual(clients.map(row => row.disposed), [1, 1])
+})
+
+test("without mcpUrl, or without a valid connection key, no MCP client is registered and chat runs", async () => {
+  for (const [options, warned] of [[{ mcpUrl: null }, false], [{ key: "" }, true], [{ key: "ack_short" }, true]]) {
+    const { add, clients, imports, logs, loaded } = await mcpSession(options)
+    await add("native-1")
+    assert.equal(loaded.starts.length, 1)
+    assert.deepEqual([clients, imports], [[], []])
+    assert.equal(logs.some(({ message }) => message.includes("no MCP client for one agent (CONNECTION_KEY_MISSING)")), warned)
+    assert.equal(JSON.stringify(logs).includes("ack_short"), false, "the key is not logged")
+  }
+})
+
+test("an MCP client that cannot be registered leaves chat on, and an agent that ends first gets none", async () => {
+  const failed = await mcpSession({ load: async () => { throw Object.assign(new Error("no"), { code: "ERR_MODULE_NOT_FOUND" }) } })
+  await failed.add("native-1")
+  assert.equal(failed.loaded.stops.length, 0)
+  assert.match(failed.logs.at(-1).message, /no MCP client for one agent \(ERR_MODULE_NOT_FOUND\)/)
+
+  let release
+  const late = await mcpSession({ load: () => new Promise(resolve => { release = resolve }) })
+  const agent = await late.add("native-1")
+  late.fire("agent/disposed", { agent })
+  release("client")
+  await flush()
+  assert.deepEqual(late.clients, [])
 })

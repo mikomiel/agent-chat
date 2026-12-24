@@ -34,6 +34,8 @@ const DISABLED = Symbol.for("agent-chat.pi.disabled")
 const RECEIPTS_TYPE = "agent-chat-receipts"
 // The custom message that Pi's shipped Plan Mode extension injects before each user prompt while the mode is on.
 const PLAN_CONTEXT_TYPE = "plan-mode-context"
+// How Pi names the tools of the MCP server `agent-chat`: `mcp__<server>__<tool>`, with each hyphen as an underscore.
+const MCP_TOOL_PREFIX = "mcp__agent_chat__"
 // What the footer says while no instance serves: the lease lapsed, chat failed closed or the operator turned it off. A
 // blank footer means that chat was never configured.
 const NO_LIVE_INSTANCE = "Agent Chat: no live instance"
@@ -96,6 +98,7 @@ export function createAgentChat(pi, config, {
   let nativeSessionId = null
   let live = null
   let joined = null
+  let registered = null // the native session id of the last join: what an MCP call names. A rejoin keeps it, the end of chat clears it
   let heartbeatTimer = null
   let pollTimer = null
   let offSaid = false // the notice that the server has delivery switched off was given; a rejoin does not repeat it
@@ -216,6 +219,7 @@ export function createAgentChat(pi, config, {
   // after CLOSE_WAIT_MS at the latest.
   function disconnect() {
     closed = true
+    registered = null
     clearTimers()
     void boot.drop() // the binding file of a boot id goes once its worker has closed
     stopLive()
@@ -738,6 +742,7 @@ export function createAgentChat(pi, config, {
           failClosed(Object.assign(new Error("CHAT_WORKER_EXITED"), { code: "CHAT_WORKER_EXITED", operation: "end" }))
       })
       joined = result
+      registered = nativeSessionId
       lease.confirm({ ...stamp, at: firstJoin.at, wallAt: firstJoin.wallAt })
       policy.succeeded()
       notify(`Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.`)
@@ -844,6 +849,17 @@ export function createAgentChat(pi, config, {
     if (!sections || typeof sections !== "object") return
     if (content === null) { delete sections.agent_chat; return }
     sections.agent_chat = content
+  })
+
+  // The shared MCP service serves many sessions, so each call of its tools names this one (docs/api.md, "Name the session of an
+  // MCP call"). Only a tool that declares the argument gets it: an older or a stdio server refuses an unknown argument. A value
+  // that the model passed stays. An error in a `tool_call` handler blocks the tool, so none leaves this one.
+  pi.on("tool_call", event => {
+    try {
+      if (registered === null || !event.toolName.startsWith(MCP_TOOL_PREFIX) || event.input.session !== undefined) return
+      const tool = pi.getAllTools().find(({ name }) => name === event.toolName)
+      if (tool?.parameters?.properties?.session) event.input.session = registered
+    } catch { /* the call goes out as the model made it */ }
   })
 
   pi.registerCommand("agent-chat-off", {
