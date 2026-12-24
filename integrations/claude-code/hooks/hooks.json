@@ -14,6 +14,14 @@
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "^mcp__agent-chat__.*",
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook.js", "mcp-call"], "timeout": 5 }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "hooks": [
