@@ -60,7 +60,7 @@ uv run python -m pytest -q tests/test_deploy.py
 | `public-content` | The pinned secret scan and the estate-identifier guard passed. |
 | `review` | An independent approval exists at this exact commit. |
 | `dependency-review` | The change does not add a dependency with a known vulnerability. |
-| `integrations` | The contract tests of the five integration packages passed on the runner's Node. |
+| `integrations` | The contract tests of the six integration packages passed on the runner's Node. |
 
 `build` and `checks-python-3.11` also run on pull requests. They are not
 required contexts, but they are additional checks: a missing, skipped or neutral

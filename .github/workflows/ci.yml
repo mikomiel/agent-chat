@@ -113,6 +113,9 @@ jobs:
       - name: Test the Codex integration contract
         working-directory: integrations/codex
         run: node --test
+      - name: Test the Antigravity integration contract
+        working-directory: integrations/antigravity
+        run: node --test
 
   build:
     name: build
