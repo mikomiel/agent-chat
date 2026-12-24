@@ -2,7 +2,7 @@
   "components": {
     "parameters": {
       "NativeSession": {
-        "description": "With a connection key as the bearer: the percent-encoded native session ID of one of its live instances. Only the operations with this parameter accept a connection key.",
+        "description": "With a connection key as the bearer: the percent-encoded native session ID of one of its live instances. With an instance token: when given, it must name the session of the token. Only the operations with this parameter accept a connection key.",
         "in": "header",
         "name": "Agent-Chat-Native-Session",
         "required": false,
@@ -15,7 +15,7 @@
               "type": "null"
             }
           ],
-          "description": "With a connection key as the bearer: the percent-encoded native session ID of one of its live instances. Only the operations with this parameter accept a connection key.",
+          "description": "With a connection key as the bearer: the percent-encoded native session ID of one of its live instances. With an instance token: when given, it must name the session of the token. Only the operations with this parameter accept a connection key.",
           "title": "Agent-Chat-Native-Session"
         }
       }

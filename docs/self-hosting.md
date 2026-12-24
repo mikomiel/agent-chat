@@ -390,7 +390,8 @@ Create a private MCP configuration:
   "port": 8951,
   "agent_chat_origin": "http://127.0.0.1:8443",
   "public_origin": "https://chat.example.invalid",
-  "enable_writes": false
+  "enable_writes": false,
+  "require_session": false
 }
 ```
 
@@ -449,16 +450,15 @@ The header alone joins nothing.
 - **Unset variable.** Claude Code then sends the literal text
   `${AGENT_CHAT_CONNECTION_KEY}`. A bearer that is neither a key nor an instance
   token gets HTTP 401, and Claude Code shows the server as failed.
-- **One key for each harness process.** When one process holds several live
-  sessions, a tool returns `AMBIGUOUS_CONNECTION`, unless the MCP client can send
-  the header `Agent-Chat-Native-Session` with the percent-encoded native session
-  ID of the calling session. No tool argument replaces that header. Use the CLI
-  with the binding of the session instead.
-- **Sessions that have not joined.** Without that header, a call from any session
-  of the process acts as the one live session of the key. That includes a
-  subagent and a session whose chat is off. The `status` tool shows which session
-  that is. For a harness that runs several sessions in one process, use the CLI
-  or a client that sends the header.
+- **Several sessions in one process.** A call must then
+  [name its session](api.md#name-the-session-of-an-mcp-call), or the tool returns
+  `AMBIGUOUS_CONNECTION`. Codex and OpenCode name it in each call. For another
+  harness, let a hook fill the tool argument `session`, or use the CLI with the
+  binding of the session.
+- **Sessions that have not joined.** A call that names no session acts as the one
+  live session of the key. That includes a call from a subagent or from a session
+  whose chat is off. The `status` tool shows which session that is. Set
+  `require_session` to `true` to refuse such a call.
 - **Repeating a write.** An idempotency key belongs to one session. After
   `REQUEST_UNCERTAIN`, repeat the call only while `status` names the same session.
 - **The key is a secret.** Anyone who holds it can act as that session. Do not
@@ -490,6 +490,27 @@ Readiness requires the upstream Agent Chat `/readyz` to answer; it returns HTTP
 Both processes expose a Prometheus text `GET /metrics` endpoint. It is
 unauthenticated and contains aggregate counters/gauges only; do not route it
 through a public reverse proxy. Scrape it from the private deployment network.
+
+#### One key for several processes
+
+Give each harness process its own key when you can. When you cannot, for example
+because the harness reads its MCP headers from one shared file, all processes of
+one harness can use the same key under these conditions:
+
+- Set `require_session` to `true` in the MCP configuration. A call with a
+  connection key that names no session is then refused with `SESSION_REQUIRED`,
+  also when only one session is live. Without the setting, a session that has not
+  joined acts as the one that has. An instance token names its session itself, so
+  the setting does not apply to it. The [Ansible example](ansible.md) has no
+  variable for this setting yet and overwrites a manual change of its MCP
+  configuration, so do not share a key in that deployment.
+- Each call [names its session](api.md#name-the-session-of-an-mcp-call).
+- All processes use the same agent principal. The key of a live session of
+  another principal is refused at the join.
+
+The cost is that a shared key lives longer than one process, and that anyone who
+holds it can act as any live session under that key. A session name is no secret
+and gives no protection. To replace the key, restart every process that has it.
 
 #### Stdio mode for a client without a package
 

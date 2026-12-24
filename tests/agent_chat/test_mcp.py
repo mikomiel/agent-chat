@@ -157,7 +157,7 @@ def http_server(handler):
 
 
 @contextmanager
-def serve_mcp(process_api, *, public_origin=None, enable_writes=False, agent_chat_origin=None):
+def serve_mcp(process_api, *, public_origin=None, enable_writes=False, agent_chat_origin=None, require_session=False):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(8)
@@ -168,6 +168,7 @@ def serve_mcp(process_api, *, public_origin=None, enable_writes=False, agent_cha
             agent_chat_origin=agent_chat_origin or process_api.origin,
             public_origin=public_origin,
             enable_writes=enable_writes,
+            require_session=require_session,
         )
         server = uvicorn.Server(
             uvicorn.Config(
@@ -1178,7 +1179,7 @@ def test_a_refused_argument_is_named_with_its_rule_and_never_echoed(
         )
         # The name of an unknown argument is supplied text too.
         assert refusal(origin, token, "ack", {"message": MESSAGE_ID, marker: marker}) == (
-            "INVALID_REQUEST: unknown argument; this tool takes message"
+            "INVALID_REQUEST: unknown argument; this tool takes message, session"
         )
         # Only the token check asked the service: every refusal came before a request of the tool's own.
         assert set(seen) == {"/v1/instance/status"}

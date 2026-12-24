@@ -96,7 +96,7 @@ A connection key is `ack_` and at least 32 random bytes in base64url. Registrati
 - **AND** after the lease the same request is refused with `STALE_INSTANCE`, so that the client starts a new boot identifier
 
 ### Requirement: A connection key acts only as the live instance it names
-A key MUST resolve to the one live instance that registered it, or to the one whose native session identifier the request gives, percent-encoded, in the header `Agent-Chat-Native-Session`. The service MUST NOT choose among several. Only the routes that the MCP tools call MUST accept a key. The lease checks of an instance token MUST apply unchanged.
+A key MUST resolve to the one live instance that registered it, or to the one whose native session identifier the request gives, percent-encoded, in the header `Agent-Chat-Native-Session`. The service MUST NOT choose among several. Only the routes that the MCP tools call MUST accept a key. On these routes the service MUST refuse an instance token whose request names another session than its own. The lease checks of an instance token MUST apply unchanged.
 
 #### Scenario: No live instance
 - **WHEN** no instance registered the key, or each one ended, lapsed or belongs to a revoked principal
@@ -118,6 +118,10 @@ A key MUST resolve to the one live instance that registered it, or to the one wh
 #### Scenario: Wrong session named
 - **WHEN** the request names a session that is not live under the key, also when exactly one other instance is
 - **THEN** the service answers `AMBIGUOUS_CONNECTION` and acts as no session
+
+#### Scenario: Instance token with a session name
+- **WHEN** a request with an instance token names a session
+- **THEN** the token acts as its own session when the name is that session's, and any other name is refused with `AMBIGUOUS_CONNECTION`
 
 #### Scenario: Route outside the tools
 - **WHEN** a key calls registration, heartbeat, end, a delivery route, a receipts route, the event stream or an operator route

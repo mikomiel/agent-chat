@@ -23,6 +23,7 @@ from ..client import Client
 from ..metrics import Metrics
 from .auth import UPSTREAM_UNAVAILABLE_BODY, AgentChatTokenVerifier
 from .config import Config
+from .session import NamedSession, SessionArgument
 from .tools import bearer_client, register, registered_tool_names
 
 # The start of a pydantic error type -> the rule it broke. pydantic's own message can quote the refused value.
@@ -235,7 +236,10 @@ def create_app(config: Config):
     allowed_hosts = sorted(host for host in allowed_hosts if host)
     metrics = Metrics()
     auth = AgentChatTokenVerifier(config.agent_chat_origin, allow_service_http=True)
-    app = create_mcp(partial(bearer_client, config), config.enable_writes, metrics, auth=auth).http_app(
+    mcp = create_mcp(partial(bearer_client, config), config.enable_writes, metrics, auth=auth)
+    mcp.add_middleware(NamedSession())
+    mcp.add_transform(SessionArgument())
+    app = mcp.http_app(
         path="/mcp",
         stateless_http=True,
         allowed_hosts=allowed_hosts,

@@ -76,7 +76,7 @@ def authenticate(
     if not registration:
         instance = db.execute(
             """
-            SELECT p.id AS principal_id, s.id AS session_id, i.id AS instance_id
+            SELECT p.id AS principal_id, s.id AS session_id, i.id AS instance_id, s.native_session_id
             FROM agent_chat.instances i JOIN agent_chat.sessions s ON s.id = i.session_id
             JOIN agent_chat.principals p ON p.id = s.principal_id
             WHERE i.token_hash = %s AND NOT p.revoked
@@ -85,6 +85,9 @@ def authenticate(
             (digest, digest),
         ).fetchone()
         if instance is not None:
+            # A selector never moves the token to another session: one that names another is refused.
+            if connection is not None and connection.native_session_id not in (None, instance["native_session_id"]):
+                raise ChatError("AMBIGUOUS_CONNECTION")
             return Actor(instance["principal_id"], instance["session_id"], instance["instance_id"])
     raise ChatError("UNAUTHENTICATED")
 

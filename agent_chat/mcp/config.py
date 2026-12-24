@@ -24,6 +24,9 @@ class Config(BaseModel):
     public_origin: str | None = None
     # Write tools are not registered unless this is explicitly enabled.
     enable_writes: bool = False
+    # Refuse a connection-key call that names no session, also when one session is live. For a key that many processes
+    # share: without a name, a session that has not joined would act as the one that has.
+    require_session: bool = False
 
     @field_validator("agent_chat_origin")
     @classmethod

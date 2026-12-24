@@ -224,7 +224,8 @@ def create_app(
             Header(
                 alias=NATIVE_SESSION_HEADER,
                 description="With a connection key as the bearer: the percent-encoded native session ID of one of its "
-                "live instances. Only the operations with this parameter accept a connection key.",
+                "live instances. With an instance token: when given, it must name the session of the token. Only the "
+                "operations with this parameter accept a connection key.",
             ),
         ] = None,
     ) -> ConnectionSelector:

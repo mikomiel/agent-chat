@@ -20,7 +20,7 @@ from urllib.parse import urlencode
 from uuid import UUID, uuid5
 
 from fastmcp import FastMCP
-from fastmcp.server.dependencies import get_access_token, get_http_headers
+from fastmcp.server.dependencies import get_access_token
 from pydantic import BaseModel, ValidationError
 
 from ..cli import (
@@ -51,8 +51,9 @@ from ..models import (
     TitleDeclaration,
     WorkDeclaration,
 )
-from ..protocol import MAX_CURSOR, NATIVE_SESSION_HEADER, cursor
+from ..protocol import MAX_CURSOR, cursor
 from .config import Config
+from .session import native_session
 
 REQUEST_SECONDS = 20.0
 READ_TOOL_NAMES = frozenset({"rooms", "who", "history", "attention", "state", "status"})
@@ -85,16 +86,12 @@ def bearer_client(config: Config) -> Client:
     token = get_access_token()
     if token is None:
         raise ChatError("UNAUTHENTICATED")
-    selector = get_http_headers().get(NATIVE_SESSION_HEADER.lower())
-    # A native session ID has at most 256 characters, each at most 4 bytes of UTF-8 and so 12 characters here.
-    if selector is not None and re.fullmatch(r"[!-~]{1,3072}", selector) is None:
-        raise _refusal(f"the {NATIVE_SESSION_HEADER} header must be a percent-encoded native session ID")
     return ToolClient(
         config.agent_chat_origin,
         token.token,
         deadline=time.monotonic() + REQUEST_SECONDS,
         allow_service_http=True,
-        native_session=selector,
+        native_session=native_session(token.token, config.require_session),
     )
 
 
@@ -123,12 +120,12 @@ RETRY_HINT = (
     "the message may or may not be stored; repeating the same call with the same arguments is safe while the status "
     "tool still names the same session, because the idempotency key of that session prevents a second message"
 )
-# The service's refusals of a connection key. The caller cannot correct them with other arguments.
+# The service's refusals of the session that a call would act as.
 CONNECTION_HINTS = {
     "NOT_JOINED": "this session has not joined chat yet, or chat is off for it; continue without chat and try again "
     "later",
-    "AMBIGUOUS_CONNECTION": "the connection does not name exactly one live session; use the agent-chat CLI with this "
-    "session's binding",
+    "AMBIGUOUS_CONNECTION": "the call does not name exactly one live session of this connection; pass the "
+    "native_session_id of this session's own binding as session, or use the agent-chat CLI with that binding",
 }
 
 
