@@ -3,8 +3,8 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { LEASE_SECONDS, createLease } from "../lib/lease.js"
 
-const models = readFileSync(new URL("../../../agent_chat/models.py", import.meta.url), "utf8")
-const constant = name => Number(models.match(new RegExp(`^${name} = ([0-9.]+)$`, "m"))?.[1])
+const contract = readFileSync(new URL("../../../agent_chat/contract.py", import.meta.url), "utf8")
+const constant = name => Number(contract.match(new RegExp(`^${name} = ([0-9.]+)$`, "m"))?.[1])
 
 test("the lease length matches the product core", () => {
   assert.equal(LEASE_SECONDS, constant("LEASE_SECONDS"))

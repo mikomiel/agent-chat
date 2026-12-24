@@ -30,7 +30,7 @@ from ..instance_file import read_instance
 from ..metrics import Metrics
 from ..models import LEASE_SECONDS, ChatError, Harness, Heartbeat
 from .app import INSTRUCTIONS, create_mcp
-from .tools import REQUEST_SECONDS
+from .tools import REQUEST_SECONDS, ToolClient
 
 CONFIG_VARIABLE = "AGENT_CHAT_MCP_STDIO_CONFIG"
 MAX_CONFIG_BYTES = 16 * 1024
@@ -237,7 +237,7 @@ class StdioSession:
             # A worker that ends removes the file first; the owner thread publishes the failure once it has exited.
             raise ChatError("STALE_INSTANCE") from None
         # The service got the host token and the boot identifier at the join, so its answers could reflect them.
-        return Client(
+        return ToolClient(
             binding.server_origin, binding.token, deadline=time.monotonic() + REQUEST_SECONDS,
             hidden=(self._host_token, str(binding.boot_id)),
         )
@@ -265,7 +265,7 @@ class StdioSession:
 
 
 def serve() -> None:
-    """Serve MCP on stdin and stdout until stdin closes or a signal comes, then end the session."""
+    """Serve MCP on stdin and stdout until the client closes either or a signal comes, then end the session."""
     session = StdioSession(os.environ.get(CONFIG_VARIABLE))
 
     def stop(_signum: int, _frame: Any) -> None:
@@ -275,9 +275,24 @@ def serve() -> None:
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    # A failed write cannot end the process while stdin is open, because the thread that reads stdin holds it. So
+    # another thread waits for the hang-up, on its own descriptor: the transport points fd 1 at stderr while it serves.
+    wire = select.poll()
+    wire.register(os.dup(sys.stdout.fileno()), 0)
+
+    def stop_at_hang_up() -> None:
+        if any(event & (select.POLLERR | select.POLLHUP) for _fd, event in wire.poll()):
+            stop(0, None)
+
+    Thread(target=stop_at_hang_up, name="agent-chat-hang-up", daemon=True).start()
+    hung_up = False
     try:
         create_mcp(session.client, session.writes, Metrics(), instructions=PULL_INSTRUCTIONS).run(
             transport="stdio", show_banner=False
         )
+    except* ConnectionError:  # an answer could not be written, and the thread above has not ended the process yet
+        hung_up = True
     finally:
         session.close()
+    if hung_up:
+        os._exit(0)  # a normal exit would try to write the unsent answer again and could report that failure

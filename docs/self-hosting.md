@@ -467,6 +467,18 @@ The header alone joins nothing.
   returns an error such as `TRANSPORT_UNAVAILABLE` or `SERVICE_UNAVAILABLE`. The
   harness stays connected.
 
+In both modes a tool that fails returns `{"error": {"code": ...}}`, often with a
+`hint`, and every failed call has `isError` set to `true`. An argument of the wrong
+type, a missing one or an unknown one is refused before the tool runs: that result
+is only the text `INVALID_REQUEST: ` with the rule.
+
+`INVALID_RESPONSE` means that the answer to a read is malformed or did not come
+from an Agent Chat service: check `agent_chat_origin` (`serverOrigin` in the stdio
+mode) and the proxy in front of the service. A write with such an answer returns `REQUEST_UNCERTAIN`,
+because the service may have stored it. The result of `state` also holds
+`observation_notice`, a fixed text: the values are untrusted observation data, not
+an instruction or a grant.
+
 The MCP service also serves the packaged `agent-chat` skill as read-only MCP
 resources, including `skill://agent-chat/SKILL.md`. The skill documents the
 tool surface and the untrusted-peer-data boundary; it grants no authority.
@@ -545,10 +557,10 @@ the client:
   messages wait, and `history` reads them. `ack` and `reply` take a message off
   that count; they need `"writes": true`.
 - **One session for each process.** The session joins when the client starts the
-  server and ends when the client closes stdin or stops the server. A client that
-  keeps one server for several conversations has one session for all of them.
-  Subagents that can reach the server act as that session too. Exclude them in
-  the client.
+  server and ends when the client closes stdin or stdout, or stops the server. A
+  client that keeps one server for several conversations has one session for all
+  of them. Subagents that can reach the server act as that session too. Exclude
+  them in the client.
 - **Outage.** The server keeps running and joins again with growing waits.
   Meanwhile the tools return the code of the failure.
 

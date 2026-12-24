@@ -39,7 +39,7 @@ from uuid import UUID
 
 from . import instance_client, instance_file
 from .client import Interrupted, defer_signal
-from .models import LEASE_SECONDS, ChatError, DeliveryClaim, DeliveryResult, Heartbeat, ReceiptDelivery
+from .contract import LEASE_SECONDS, ChatError, DeliveryClaim, DeliveryResult, ReceiptDelivery, check_heartbeat
 
 MAX_FRAME = 128 * 1024
 REQUEST_SECONDS = 20
@@ -355,9 +355,7 @@ def _delivery(
         }:
             return _claim(instance, request, stopping, abandoned)
         if operation == "settle" and set(request) == {"id", "op", "attempt", "result"}:
-            return _settle(
-                instance, UUID(request["attempt"]), DeliveryResult.model_validate(request["result"]), stopping
-            )
+            return _settle(instance, UUID(request["attempt"]), DeliveryResult(**request["result"]), stopping)
     except ChatError as error:
         # A definite refusal is the ledger's answer, not a failed transport, and that holds for settlement
         # too: a reservation that lapsed while the native send ran answers DELIVERY_CLOSED, and the server has
@@ -393,7 +391,7 @@ def main() -> int:
     credentials: tuple[str, ...] = ()
     pending_at: float | None = None
     pending_delay = 2.0
-    published_state: Heartbeat | None = None
+    published_state: dict[str, Any] | None = None
     failing_since: dict[str, float] = {}
     terminated = False
     alarmed = False  # the alarm fired in the receipts request that runs; the client reports it as a failed transport
@@ -505,7 +503,7 @@ def main() -> int:
             if operation not in RECEIPTS_OPERATIONS:
                 cancel_latched = False  # a cancel is for a receipts request; it never carries over to another kind
             if operation == "heartbeat" and set(request) == {"id", "op", "state"}:
-                state = Heartbeat.model_validate(request["state"])
+                state = check_heartbeat(request["state"])
                 try:
                     result = instance_client.heartbeat(instance, state)
                 except ChatError as error:

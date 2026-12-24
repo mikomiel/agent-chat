@@ -796,7 +796,7 @@ Residual cases. In each, the ledger still closes an attempt whose reservation ex
   named by an environment variable, never a command-line argument.
 - The Python core stays the owner of lifecycle policy. Where a package must
   mirror a core constant for a non-Python process, a test pins the copy to
-  `agent_chat/models.py`. The notice's default body cap is pinned the same way
+  `agent_chat/models.py` or `contract.py`. The notice's default body cap is pinned the same way
   to `NOTICE_BODY_BYTES` in `agent_chat/instance_client.py`.
 
 ## Other wake producers

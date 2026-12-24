@@ -214,8 +214,8 @@ export async function idleSession(r) {
   r.events.length = 0
 }
 
-const models = readFileSync(new URL("../../../agent_chat/models.py", import.meta.url), "utf8")
-export const REASONS = Object.fromEntries([...models.matchAll(/^\s+"(\w+)": frozenset\(\{([^}]*)\}\),$/gm)].map(([, outcome, list]) => [
+const contract = readFileSync(new URL("../../../agent_chat/contract.py", import.meta.url), "utf8")
+export const REASONS = Object.fromEntries([...contract.matchAll(/^\s+"(\w+)": frozenset\(\{([^}]*)\}\),$/gm)].map(([, outcome, list]) => [
   outcome, list.split(",").map(item => item.trim()).filter(Boolean).map(item => (item === "None" ? null : item.replaceAll('"', ""))),
 ]))
 export const settleVocabulary = result => REASONS[result.outcome]?.includes(result.reason)

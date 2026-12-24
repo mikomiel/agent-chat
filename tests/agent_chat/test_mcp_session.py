@@ -34,7 +34,7 @@ def ask(origin, bearer, *, header=None, meta=None, tool="status", **arguments):
         if header is not None:
             headers[NATIVE_SESSION_HEADER] = quote(header, safe="")
         async with Client(StreamableHttpTransport(f"{origin}/mcp", headers=headers)) as client:
-            return (await client.call_tool(tool, arguments, meta=meta)).data
+            return (await client.call_tool(tool, arguments, meta=meta, raise_on_error=False)).structured_content
     return asyncio.run(run())
 
 
@@ -122,8 +122,10 @@ def test_concurrent_calls_keep_their_own_names(process_api, credentials, key):
             calls = [
                 {"arguments": {"session": ONE}}, {"meta": fields(OPENCODE, TWO)}, {},
             ]
-            answers = await asyncio.gather(*(client.call_tool("status", **call) for call in calls * 8))
-            return [answer.data.get("session_id") for answer in answers]
+            answers = await asyncio.gather(
+                *(client.call_tool("status", raise_on_error=False, **call) for call in calls * 8)
+            )
+            return [answer.structured_content.get("session_id") for answer in answers]
 
     with serve_mcp(process_api) as origin:
         assert asyncio.run(run(origin)) == [*sessions, None] * 8
