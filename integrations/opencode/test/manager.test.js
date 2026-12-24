@@ -89,14 +89,13 @@ test("isRootSession: a parent or a fork source, or an unreadable record, is not 
   assert.equal(isRootSession(undefined, "ses_a"), false)
 })
 
-test("the subscribed event types are the seven the manager and the binding context read", () => {
+test("the subscribed event types are the ten the manager and the binding context read", () => {
   assert.deepEqual([...EVENT_TYPES].sort(), [
     "session.compaction.ended", "session.compaction.failed", "session.compaction.started",
-    "session.created", "session.deleted", "session.execution.started", "session.forked",
+    "session.created", "session.deleted", "session.execution.failed", "session.execution.interrupted",
+    "session.execution.started", "session.execution.succeeded", "session.forked",
   ])
-  // Nothing about what a session is doing is read, so no event that only reports it is subscribed.
   for (const type of [
-    "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted",
     "session.inbox.enqueued", "session.inbox.delivered", "session.inbox.cancelled", "session.agent.selected",
   ]) assert.equal(EVENT_TYPES.includes(type), false, type)
   assert.ok(Object.isFrozen(EVENT_TYPES))

@@ -12,7 +12,8 @@
 //   native.probe()         asked once before a retry starts a replacement worker: one bounded read that never rejects.
 //   native.disable()       latches the native half off.
 //
-// The plugin reads no session state between hooks, so every heartbeat reports the unknown state: never idle, never busy.
+// Between hooks every heartbeat reports the unknown state, never idle and never busy. The one state the plugin keeps, whether a
+// run goes on, is lib/manager.js's, for the idle release only: the tick asks for that release through `release`.
 //
 // THE IDLE DELIVERY (`idle`). The one exception, and the only place this module claims. The host's `experimental.idle`
 // hook calls it when the session has just finished model work and has no input left, and the caller has already checked
@@ -66,6 +67,7 @@ export function createLifecycle(bus, native, config, {
   setIntervalImpl = setInterval,
   clearIntervalImpl = clearInterval,
   notice = () => {},
+  release: releaseIdle = () => false, // asked at a tick with nothing in flight: true says that it has stopped this lifecycle
 } = {}) {
   let nativeSessionId = null
   let live = null
@@ -81,6 +83,7 @@ export function createLifecycle(bus, native, config, {
   // taken waits in `parked` and is sent, in order, as the turn is released: never dropped, never overlapping.
   let beating = false
   const parked = []
+  let unsettled = 0 // admitted inputs whose settlement the worker has not answered yet
   let closed = false
   let disabled = false
   const policy = createRejoinPolicy({ now, random })
@@ -249,7 +252,10 @@ export function createLifecycle(bus, native, config, {
   // have settled, so a tick that proves the binding also opens the gate. A tick that finds the gate open sends once,
   // there, and sends no keepalive.
   // The deferred heartbeat is for this tick's join only, and only while that join has sent no first heartbeat.
+  // The idle release comes first. The server settles a claim of an ended instance as uncertain and never offers that batch
+  // again, so an open claim or any other request blocks it, and nothing is awaited between this check and the stop.
   function tick() {
+    if (live && !beating && unsettled === 0 && releaseIdle()) return
     const shut = gateShut()
     const record = live
     const sent = shut ? keepAlive() : heartbeat()
@@ -278,7 +284,7 @@ export function createLifecycle(bus, native, config, {
   // The settlement of an admitted input, once lib/delivery.js has the answer. It waits for the turn at the worker.
   function settleLater(record, attemptID, result) {
     const send = async () => {
-      try { await quietly(record, () => settle(attemptID, result)) } finally { release() }
+      try { await quietly(record, () => settle(attemptID, result)) } finally { unsettled -= 1; release() }
     }
     if (!beating) { beating = true; void send() } else parked.push(() => { void send() })
   }
@@ -347,7 +353,10 @@ export function createLifecycle(bus, native, config, {
       // `busy` must not outlive the hook, whatever happened. Only a hook that reported it reports again.
       if (announced) await quietly(record, () => request("heartbeat", { state: UNKNOWN_STATE }))
       release()
-      if (admitted?.done) void admitted.done.then(result => settleLater(record, reservation, result))
+      if (admitted?.done) {
+        unsettled += 1
+        void admitted.done.then(result => settleLater(record, reservation, result))
+      }
     }
   }
 
