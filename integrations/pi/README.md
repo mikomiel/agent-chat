@@ -205,9 +205,10 @@ it to look. By default Pi offers them only to `codemode` scripts.
 
 This entry comes from the
 [MCP page](https://github.com/earendil-works/pi/blob/v1.5.2/packages/coding-agent/docs/mcp.md)
-of Pi 1.5.2. Pi 1.11.0 ran against a fake local MCP server with a test extension that
-sets the argument in the same way, and the server received it. This extension with a
-real service was not run live.
+of Pi 1.5.2. Pi 1.11.0 ran with this extension and a real service with
+`require_session` on, while a second session of the same key was live: `status` and
+`send` acted as the Pi session. That second session was registered through the API. Two
+Pi processes with one key were not run.
 
 ## Behaviour
 

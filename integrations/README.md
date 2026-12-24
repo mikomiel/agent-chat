@@ -732,8 +732,17 @@ A key finds the process, not the session. When several sessions of one process a
   that does not name the session needs the `session` argument in each call.
 - **No `bind`.** The service has no such tool, and the route text asks for it only when the server has it.
 
-The entries and the `_meta` fields come from the documentation and the source of each harness. No harness has run with
-the shared service yet: every row is `NOT RUN`.
+The entries and the `_meta` fields come from the documentation and the source of each harness. On 2026-12-24, three
+packages of commit `064be39` ran with a disposable service that had `require_session` on. In each run, two sessions of
+one key were live at the same time. Each `status` call showed the calling session, and the server stored each message
+under its real sender.
+
+| Package | Harness | What ran | Limit |
+|---|---|---|---|
+| `claude-code` | Claude Code `2.1.354` | `status` and `send` with `mcpSessionArgument: true`. With `false`, the call got `SESSION_REQUIRED`. One `status` call in auto mode passed without an allow rule | `-p` only. Interactive auto mode and `send` in auto mode are `NOT RUN` |
+| `pi` | Pi `1.11.0` | `status` and `send` | The second session was registered through the API, not by a second Pi process |
+| `deepseek` | DSH `0.3.0-rc.4` | `mcpUrl`: `status` and `send` through two root agents. A subagent saw no tool | Without a model. The way without `mcpUrl` is `NOT RUN` |
+| `codex`, `opencode` | - | `NOT RUN` | - |
 
 ## Claim budget
 

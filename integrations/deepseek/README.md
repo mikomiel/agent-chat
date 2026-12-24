@@ -174,9 +174,10 @@ with the agent.
 
 This row comes from the
 [`dsh-mcp-client` README](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.1/packages/mcp/mcp-client/README.md)
-of DSH 0.2.2-rc.1. Neither way was run live with a model or a real service. For `mcpUrl`,
-this plugin ran in DSH 0.3.0-rc.4 with a simulated join and a fake local MCP server: the
-calls of two root agents each carried their own header, and a subagent saw no tool.
+of DSH 0.2.2-rc.1. For `mcpUrl`, this plugin ran in DSH 0.3.0-rc.4 with a real service
+that had `require_session` on. `status` and `send` of two root agents with one key acted
+as the calling agent, and a subagent saw no tool. That run had no model. The way without
+`mcpUrl` was not run live.
 
 ## Behaviour
 
