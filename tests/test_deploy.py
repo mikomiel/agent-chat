@@ -350,6 +350,7 @@ SERVER_VALUES = {
     "agent_chat_mcp_port": "8951",
     "agent_chat_mcp_public_origin": "https://mcp.example.invalid",
     "agent_chat_mcp_enable_writes": False,
+    "agent_chat_mcp_require_session": False,
 }
 # The section in which systemd reads a key; it ignores the key in any other section. Every other key is [Service].
 SECTION_OF = {
@@ -389,6 +390,10 @@ def _render(template: str, values: dict) -> dict:
         return str(int(value)) if match["filter"] == "int" else str(value)
 
     text = (TEMPLATES / template).read_text()
+    # Ansible drops the newline behind a block tag, so a false block leaves no line.
+    text = re.sub(
+        r"\{% if (\w+) %\}\n(.*?)\{% endif %\}\n", lambda m: m[2] if values[m[1]] else "", text, flags=re.DOTALL
+    )
     text = re.sub(r"\{\{ (?P<name>\w+)(?: \| (?P<filter>tojson|int))? \}\}", substitute, text)
     assert "{{" not in text and "{%" not in text, template
     return json.loads(text)
@@ -565,6 +570,30 @@ def test_ansible_config_templates_render_valid_product_configs():
         "http://127.0.0.1:9443",
         True,
     )
+
+
+def test_ansible_mcp_template_writes_require_session_only_when_it_is_true():
+    # Releases before 0.13.0 refuse the unknown key, so the default must leave it out.
+    assert "require_session" not in _render("mcp.json.j2", SERVER_VALUES)
+    mcp = _render("mcp.json.j2", {**SERVER_VALUES, "agent_chat_mcp_require_session": True})
+    assert mcp["require_session"] is True
+    assert McpConfig.model_validate(mcp).require_session is True
+
+
+def test_ansible_playbook_refuses_require_session_for_a_release_that_does_not_know_it():
+    # As for the 0.7.0 minimum below, this pins the exact condition and the reason. The task that holds it runs
+    # before the first change to the host. The real task was run with ansible-core 2.18: `true` is refused with
+    # 0.12.1 and accepted with 0.13.0 and 1.0.0, and `false` is accepted with 0.12.1.
+    task = _task("Check the variables")["ansible.builtin.assert"]
+    checks = task["that"]
+    boolean = checks.index("agent_chat_mcp_require_session is boolean")
+    assert checks[boolean + 1] == (
+        "not agent_chat_mcp_require_session or agent_chat_version[1:] is version('0.13.0', '>=')"
+    )
+    assert "agent_chat_mcp_require_session: true needs release 0.13.0 or newer" in _flat(task["fail_msg"])
+    guide = (ROOT / "docs" / "ansible.md").read_text().splitlines()
+    row = next(line for line in guide if line.startswith("| `agent_chat_mcp_require_session`"))
+    assert "0.13.0 or newer" in row
 
 
 def test_ansible_playbook_requires_a_release_tag_and_never_pins_one():
