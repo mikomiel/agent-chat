@@ -482,6 +482,31 @@ The MCP service MUST accept a connection key by its format alone, without a requ
 - **WHEN** the service is unavailable
 - **THEN** a request with an instance token answers HTTP status 503, and a tool call with a key returns the outage as its error
 
+### Requirement: The MCP service shares its lookup and its TLS context
+For token checks and tool calls, in both modes, the MCP service MUST use the addresses of one name lookup for at most 30 seconds when the origin is HTTPS, and MUST look the name up again after a connection to them fails. For a name in a plain HTTP origin it MUST NOT send a request to the addresses of a lookup that ended before the request, because nothing there proves which service answers. Calls that need a lookup at the same time MUST share it and its failure, each within its own deadline. An IP address MUST need no lookup and no child process. For these requests the service MUST load the CA certificates once. Every HTTPS connection MUST still verify the host name of the configured origin.
+
+#### Scenario: Several calls to a named server
+- **WHEN** clients call tools several times within 30 seconds over HTTPS and every connection succeeds
+- **THEN** the MCP service starts one lookup
+
+#### Scenario: Named server without TLS
+- **WHEN** clients call tools one after another and the origin is a name over plain HTTP
+- **THEN** the MCP service looks the name up for each request
+
+#### Scenario: Connection fails
+- **WHEN** no address of the last lookup accepts a connection, or the TLS handshake fails
+- **THEN** the call ends with the code of a failed connection, without a second try
+- **AND** the next call looks the name up again
+
+#### Scenario: Lookup fails
+- **WHEN** several calls wait for one lookup and it fails
+- **THEN** each of them ends then with the code of a failed connection, and none starts another lookup
+- **AND** the next call looks the name up again
+
+#### Scenario: Caller with less time than the lookup needs
+- **WHEN** a call waits for the lookup of another call and its own deadline passes
+- **THEN** that call ends at its deadline, and the other call goes on
+
 ### Requirement: A call to the MCP service can name its session
 The HTTP MCP service MUST take the native session identifier of a call from the header `Agent-Chat-Native-Session`, percent-encoded, from the `params._meta` fields `sessionId`, `threadId` and `ai.opencode/sessionID`, and from the optional argument `session` that it declares on each tool. It MUST refuse a call whose sources name different sessions, and MUST NOT prefer one. It MUST refuse a value that is not a string of 1 to 256 characters without control characters, and MUST ignore any other `_meta` field. The name selects a live session of the bearer and MUST NOT authenticate. With `require_session` the service MUST refuse a call that has a connection key and names no session. These refusals are tool errors that repeat no name, and the tool MUST NOT send a request before them. The stdio mode serves one session and MUST NOT declare the argument.
 

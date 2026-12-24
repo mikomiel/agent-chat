@@ -38,7 +38,7 @@ from ..cli import (
     _room,
     error_details,
 )
-from ..client import Client
+from ..client import Client, Upstream
 from ..models import (
     REF_KEY_PATTERN,
     REPOSITORY_PATTERN,
@@ -81,7 +81,7 @@ class ToolClient(Client):
         return super().request(method, path, payload, key, **options)
 
 
-def bearer_client(config: Config) -> Client:
+def bearer_client(config: Config, upstream: Upstream) -> Client:
     """The client of one HTTP request, with the bearer that the caller sent."""
     token = get_access_token()
     if token is None:
@@ -91,6 +91,7 @@ def bearer_client(config: Config) -> Client:
         token.token,
         deadline=time.monotonic() + REQUEST_SECONDS,
         allow_service_http=True,
+        upstream=upstream,
         native_session=native_session(token.token, config.require_session),
     )
 

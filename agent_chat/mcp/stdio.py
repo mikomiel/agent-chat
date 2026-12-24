@@ -24,7 +24,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..adapter import Adapter, AdapterConfig, AdapterOperations
-from ..client import Client
+from ..client import Client, Upstream
 from ..instance_client import JoinedInstance
 from ..instance_file import read_instance
 from ..metrics import Metrics
@@ -207,6 +207,7 @@ class StdioSession:
         self._stopping = Event()
         self._owner: Thread | None = None
         self._host_token = ""
+        self._upstream = Upstream()
         # What tool handlers read: the live binding file, or a code. Only the owner thread replaces it once it runs.
         self._view: Path | str = "BINDING_REQUIRED"
         if not path:
@@ -239,7 +240,7 @@ class StdioSession:
         # The service got the host token and the boot identifier at the join, so its answers could reflect them.
         return ToolClient(
             binding.server_origin, binding.token, deadline=time.monotonic() + REQUEST_SECONDS,
-            hidden=(self._host_token, str(binding.boot_id)),
+            upstream=self._upstream, hidden=(self._host_token, str(binding.boot_id)),
         )
 
     def close(self) -> None:

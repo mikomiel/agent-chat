@@ -36,7 +36,7 @@ from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse, Response
 
-from ..client import Client
+from ..client import Client, Upstream
 from ..http_boundary import SINGLE_HEADERS, UNMATCHED, log_error
 from ..models import ChatError
 from ..protocol import connection_key_digest
@@ -105,6 +105,8 @@ class AgentChatTokenVerifier(TokenVerifier):
         super().__init__()
         self._origin = agent_chat_origin
         self._allow_service_http = allow_service_http
+        # The app gives it to the clients of the tool calls too.
+        self.upstream = Upstream()
 
     def get_middleware(self) -> list[Middleware]:
         # FastMCP's own pair, with `on_error` added: without it Starlette answers an AuthenticationError with a
@@ -150,6 +152,7 @@ class AgentChatTokenVerifier(TokenVerifier):
             token,
             deadline=time.monotonic() + VERIFY_SECONDS,
             allow_service_http=self._allow_service_http,
+            upstream=self.upstream,
         )
         # A complete answer the client cannot read is not an outage: a 200 whose body is not a status object, or a
         # 4xx without the service's envelope, such as a proxy's HTML 403. Both stay rejections.

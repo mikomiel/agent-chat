@@ -46,7 +46,7 @@ def tls_cert(tmp_path_factory):
         [
             "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
             "-keyout", str(key), "-out", str(cert), "-subj", "/CN=127.0.0.1",
-            "-addext", "subjectAltName=IP:127.0.0.1",
+            "-addext", "subjectAltName=IP:127.0.0.1,DNS:agent-chat",
         ],
         check=True, capture_output=True, timeout=10,
     )
