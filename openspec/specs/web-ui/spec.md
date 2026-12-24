@@ -185,7 +185,7 @@ The page MUST render every server-supplied value as text and never as markup, MU
 - **THEN** the page isolates it so that it cannot reorder the text beside it
 
 ### Requirement: Live events are an opt-in invalidation channel
-The page MUST NOT open the event stream until live events are switched on in the page or a choice remembered by this browser asks for it. It MUST start from the history position it has just rendered, treat every event only as a signal to re-read, and ignore an event at or below its cursor or below the newest it has seen for that room. It MUST NOT acknowledge a message because it displayed it. A new message event for a room that is not selected MUST mark that room in the room list until the user opens it, and MUST NOT change the selected room, the shown history or the draft.
+The page MUST NOT open the event stream until live events are switched on in the page or a choice remembered by this browser asks for it. It MUST start from the history position it has just rendered, treat every event only as a signal to re-read, and ignore an event at or below its cursor or below the newest it has seen for that room. It MUST NOT acknowledge a message because it displayed it.
 
 #### Scenario: Off by default
 - **WHEN** a user signs in with no remembered choice
@@ -200,17 +200,6 @@ The page MUST NOT open the event stream until live events are switched on in the
 - **WHEN** a message, receipt, state or thread event arrives for the selected room
 - **THEN** the page re-reads history, participants and state and shows no part of the event body
 - **AND** it sends no acknowledgement
-
-#### Scenario: New message in a room that is not selected
-- **WHEN** a message event arrives for a room that is not selected and is newer than the position at which live events started
-- **THEN** the room's entry in the room list says in text that it has new messages, also after the page re-reads the list
-- **AND** a line beside the closed list tells how many rooms have a mark
-- **AND** the page reads and shows no other data of that room, and the title of the open room does not change
-- **AND** opening the room or signing out removes the mark
-
-#### Scenario: Event that is not a new message
-- **WHEN** a receipt, control, state or thread event arrives for a room that is not selected, or a resynchronization replays a message from before live events started
-- **THEN** the page does not mark the room
 
 #### Scenario: Duplicate frames
 - **WHEN** a reconnect resends events the page has already seen
@@ -235,6 +224,20 @@ The page MUST NOT open the event stream until live events are switched on in the
 - **WHEN** a frame is not valid JSON, or lacks a valid cursor and room
 - **THEN** the page stops the stream and asks for a manual refresh
 - **AND** it interprets nothing from the frame
+
+### Requirement: A new message marks a room that is not selected
+A new message event for a room that is not selected MUST mark that room in the room list until the user opens it, and MUST NOT change the selected room, the shown history or the draft.
+
+#### Scenario: New message in a room that is not selected
+- **WHEN** a message event arrives for a room that is not selected and is newer than the position at which live events started
+- **THEN** the room's entry in the room list says in text that it has new messages, also after the page re-reads the list
+- **AND** a line beside the closed list tells how many rooms have a mark
+- **AND** the page reads and shows no other data of that room, and the title of the open room does not change
+- **AND** opening the room or signing out removes the mark
+
+#### Scenario: Event that is not a new message
+- **WHEN** a receipt, control, state or thread event arrives for a room that is not selected, or a resynchronization replays a message from before live events started
+- **THEN** the page does not mark the room
 
 ### Requirement: Live refresh revalidates the binding and scope before it shows data
 Before each live refresh the page MUST re-read the browser session and the room list, and MUST stop and lock if the principal, CSRF value or access changed, without adopting the new binding. On `ROOM_SCOPE_CHANGED` or `CURSOR_EXPIRED` it MUST reload retained history and resume from the retained floor.
@@ -273,22 +276,25 @@ Before each live refresh the page MUST re-read the browser session and the room 
 - **THEN** the page anchors on the first visible message, or the nearest surviving one, at the same offset
 
 ### Requirement: A failing live stream is retried by reading again
-After an error of a stream that is not being re-established, the page MUST show live events as off, clear the snapshot except a loaded sessions table, which it marks as out of date, and re-read after 1 second. After a stream that had opened ends and is being re-established, it MUST keep the snapshot, revalidate and reconnect from the last cursor after 1 second. After a failed re-read it MUST wait 1 second, double the wait to at most 10 seconds on each further failure, and reset it after a success.
+After an error of a stream that is not being re-established, the page MUST show live events as off, clear the snapshot except a loaded sessions table, which it marks as out of date, and re-read after 1 second. After a stream that had opened ends and is being re-established, it MUST keep the snapshot, revalidate and reconnect from the last cursor after 1 second.
 
 #### Scenario: Stream refused or never opened
 - **WHEN** the event stream errors before it has opened
 - **THEN** the page shows live events as off, clears the snapshot except a loaded sessions table, which it marks as out of date, and re-reads after 1 second
 - **AND** a stream that errors again after each successful re-read is retried after 1 second each time
 
-#### Scenario: Transient failure
-- **WHEN** a refresh fails with an error that is not an access refusal
-- **THEN** the page shows live events as off, clears the snapshot except a loaded sessions table, which it marks as out of date, and retries after 1 second
-- **AND** the delay doubles to at most 10 seconds and a success resets it
-
 #### Scenario: Stream ended at its lifetime limit
 - **WHEN** the service ends a stream after its bounded lifetime
 - **THEN** the page reconnects from the last cursor after the usual revalidation
 - **AND** it keeps showing the last snapshot and the draft meanwhile
+
+### Requirement: A failed live re-read waits longer each time
+After a failed re-read for live events the page MUST wait 1 second, double the wait to at most 10 seconds on each further failure, and reset it after a success.
+
+#### Scenario: Transient failure
+- **WHEN** a refresh fails with an error that is not an access refusal
+- **THEN** the page shows live events as off, clears the snapshot except a loaded sessions table, which it marks as out of date, and retries after 1 second
+- **AND** the delay doubles to at most 10 seconds and a success resets it
 
 ### Requirement: Operator publication is one immutable attempt that is never retried automatically
 The page MUST validate a draft before any request: a body of 1 to 16384 UTF-8 bytes without NUL, a chosen recipient for a question, a consultation or a reply to a session's message, and a thread key only on a new post that is neither a question nor a consultation. It MUST then freeze one attempt with its own idempotency key, resend only that attempt and only when the operator asks, and report the write saved only when the response matches the attempt.
@@ -384,7 +390,7 @@ The page MUST offer mute, role marks, thread resolution, room creation and room 
 - **AND** no membership and no grant is created
 
 ### Requirement: Refresh, revocation and room changes never move work into another room
-A refresh MUST revalidate the session and scope in place and keep the selected room, the thread filter and the draft. Only an explicit user action, or a change of room or identity, MUST clear the thread filter; a send, a reply, a live event, a refresh and a failed read MUST keep it. A room that has left the caller's scope MUST be reported and MUST NOT be replaced by another room. A response for an earlier room, filter or scope MUST NOT be rendered. Unloading the page, navigating away from it or putting it into the back-forward cache MUST lock it, and signing out MUST hide private data at once even if the network call fails.
+A refresh MUST revalidate the session and scope in place and keep the selected room, the thread filter and the draft. Only an explicit user action, or a change of room or identity, MUST clear the thread filter; a send, a reply, a live event, a refresh and a failed read MUST keep it. A room that has left the caller's scope MUST be reported and MUST NOT be replaced by another room. A response for an earlier room, filter or scope MUST NOT be rendered.
 
 #### Scenario: Refresh keeps room and draft
 - **WHEN** the operator refreshes with a selected room and a draft
@@ -425,6 +431,9 @@ A refresh MUST revalidate the session and scope in place and keep the selected r
 - **WHEN** a read other than a live refresh is refused with HTTP 401 or 403
 - **THEN** the page locks, clears content and draft and shows the sign-in form with a notice that the session expired or access was revoked
 - **AND** while an uncertain publication attempt or an administrative write is pending, such a refusal does not lock the page or clear the draft, and the attempt stays visible
+
+### Requirement: Leaving the page or signing out hides private data
+Unloading the page, navigating away from it or putting it into the back-forward cache MUST lock it, and signing out MUST hide private data at once even if the network call fails.
 
 #### Scenario: Page left
 - **WHEN** the browser reports `pagehide` because the page is unloaded, navigated away from or put into the back-forward cache
