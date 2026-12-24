@@ -14,7 +14,8 @@ export const settle = async () => { for (let turn = 0; turn < 5; turn += 1) awai
 
 /**
  * `answers[n]` is what join n (0 is the first) answers: "lost" after it registered, a code before it did, "open" for never.
- * The process of join `held` ignores its stop: it ends with `exit()`.
+ * The process of join `held` ignores its stop: it ends with `exit()`. `r.notices` has what the user was told, and
+ * `r.receiver.look()` returns the binding text that the session has now, or null.
  */
 export async function bootRig(t, { createReceiver, harness }, { answers = [], held = null, config = {}, impls = {} } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "boot-"))
@@ -22,7 +23,7 @@ export async function bootRig(t, { createReceiver, harness }, { answers = [], he
   const file = id => join(directory, `${id}.json`)
   const sibling = file(randomUUID())
   writeFileSync(sibling, "sibling")
-  const r = { directory, file, sibling, clock: 1_000_000, row: null, registered: 0, workers: [], beats: [], beat: () => ({}), exitCode: null }
+  const r = { directory, file, sibling, clock: 1_000_000, row: null, registered: 0, workers: [], beats: [], beat: () => ({}), notices: [], exitCode: null }
   const timers = new Map()
   let timer = 0
   r.retry = async () => { for (const [id, fn] of [...timers]) { timers.delete(id); fn() } await settle() }
@@ -74,12 +75,22 @@ export async function bootRig(t, { createReceiver, harness }, { answers = [], he
     {
       startProcess, now: () => r.clock, random: () => 0.5, alive: () => true, startTime: () => null,
       setTimeoutImpl: fn => { timers.set(++timer, fn); return timer }, clearTimeoutImpl: id => { timers.delete(id) },
-      setIntervalImpl: () => 0, clearIntervalImpl: () => {}, exit: code => { r.exitCode = code }, ...impls,
+      setIntervalImpl: () => 0, clearIntervalImpl: () => {}, exit: code => { r.exitCode = code },
+      notice: text => { r.notices.push(text) }, ...impls,
     },
   )
   void r.receiver.start()
   await settle()
   return r
+}
+
+/** The `look` of a package that shows its text in the reply to a hook: what a turn hook gets now. */
+export async function lookByHook(receiver, notice) {
+  const sent = []
+  const link = { closed: false, send: async reply => { sent.push(reply); return true }, next: async () => ({ op: "done", outcome: "written" }) }
+  await receiver.handle({ op: "turn", event: "prompt", permission_mode: "default" }, link)
+  if (sent[0].message) notice(sent[0].message)
+  return sent[0].context ?? null
 }
 
 export function runBootSuite(label, options) {
@@ -99,7 +110,7 @@ export function runBootSuite(label, options) {
     assert.notEqual(r.receiver.state(), "offline")
   })
 
-  for (const code of ["REQUEST_UNCERTAIN", "TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "BINDING_CONFLICT"]) {
+  for (const code of ["REQUEST_UNCERTAIN", "TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "BINDING_CONFLICT", "INSTANCE_LIMIT"]) {
     it(`a join that failed with ${code} is repeated with its boot id and its token, every time`, async t => {
       const r = await rig(t, [code, code])
       const token = readFileSync(r.file(r.ids()[0]), "utf8")
@@ -109,6 +120,57 @@ export function runBootSuite(label, options) {
       assert.equal(r.row.token, token)
     })
   }
+
+  it("a join that finds no free place says so once and has no binding, and the same session joins when a place is free", async t => {
+    const full = "INSTANCE_LIMIT"
+    const r = await rig(t, [full, full])
+    const told = () => r.notices.filter(text => text.includes(full))
+    for (const tries of [1, 2]) {
+      assert.equal(await r.receiver.look(), null)
+      assert.equal(await r.receiver.look(), null)
+      assert.deepEqual([r.workers.length, r.registered], [tries, 0])
+      assert.equal(told().length, 1)
+      if (tries === 1) await r.retry()
+    }
+    await r.retry()
+    assert.equal(r.registered, 1)
+    assert.match(await r.receiver.look(), new RegExp(r.ids()[2]))
+    assert.equal(told().length, 1)
+    assert.notEqual(r.receiver.state(), "offline")
+  })
+
+  it("another failure in the same wait does not remove the notice before the session shows it", async t => {
+    const r = await rig(t, ["INSTANCE_LIMIT", "TRANSPORT_UNAVAILABLE"])
+    await r.retry()
+    assert.equal(r.workers.length, 2)
+    assert.equal(await r.receiver.look(), null)
+    assert.equal(r.notices.filter(text => text.includes("INSTANCE_LIMIT")).length, 1)
+  })
+
+  it("a session that lost its instance and then finds no free place is told again", async t => {
+    const r = await rig(t, ["INSTANCE_LIMIT", undefined, "INSTANCE_LIMIT"])
+    await r.receiver.look()
+    r.beat = () => { throw refusal("STALE_INSTANCE", "heartbeat") }
+    await r.retry()
+    await r.retry()
+    assert.equal(await r.receiver.look(), null)
+    assert.equal(r.workers.length, 3)
+    assert.equal(r.notices.filter(text => text.includes("INSTANCE_LIMIT")).length, 2)
+  })
+
+  it("REGISTRATION_LIMIT at a join, and INSTANCE_LIMIT at a heartbeat, start no rejoin", async t => {
+    const refused = await rig(t, ["REGISTRATION_LIMIT"])
+    assert.equal(refused.receiver.state(), "offline")
+    await refused.retry()
+    assert.equal(refused.workers.length, 1)
+    const joined = await rig(t, ["INSTANCE_LIMIT"])
+    joined.beat = () => { throw refusal("INSTANCE_LIMIT", "heartbeat") }
+    await joined.retry()
+    assert.equal(joined.registered, 1)
+    assert.equal(joined.receiver.state(), "offline")
+    await joined.retry()
+    assert.equal(joined.workers.length, 2)
+  })
 
   it("a retry waits until the worker that used the boot id has closed", async t => {
     const r = await rig(t, ["lost"], 0)

@@ -609,7 +609,8 @@ sends its request: it does not wait for the worker to end its instance.
     put there, and the receiver asks again every 30 seconds, so the join follows
     once the path is fixed.
 - **Rejoin.** `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE`,
-  `REQUEST_UNCERTAIN` and a join `BINDING_CONFLICT` start a bounded rejoin:
+  `REQUEST_UNCERTAIN`, and a `BINDING_CONFLICT` or `INSTANCE_LIMIT` at a join,
+  start a bounded rejoin:
   5-second base, doubling to a 120-second cap, jitter between 0.5 and 1.0, a
   two-hour episode window and at most three completed rejoins per hour. The
   numbers are pinned to `agent_chat/models.py` by `test/policy.test.js`. The
@@ -619,8 +620,8 @@ sends its request: it does not wait for the worker to end its instance.
   receiver does nothing, no rejoin starts, no budget is spent, and the next
   heartbeat is the retry. The same codes in a worker error, or in a refused
   claim, status or settle reply, start the rejoin; `STALE_INSTANCE` always does,
-  and a `BINDING_CONFLICT` after the join still ends chat. A worker request
-  that gets no answer within the worker wrapper's 22-second deadline, the join
+  and a `BINDING_CONFLICT` or an `INSTANCE_LIMIT` after the join ends chat. A
+  worker request that gets no answer within the worker wrapper's 22-second deadline, the join
   included, is `REQUEST_UNCERTAIN`: the receiver stops that worker and rejoins.
   A worker that is stopped, or that exits, with a request in flight reports
   `CHAT_REQUEST_UNCERTAIN` instead. That is not a rejoin code, so chat ends
@@ -637,6 +638,15 @@ sends its request: it does not wait for the worker to end its instance.
   the model context, and a rejoin does not repeat it. The session stays joined
   and can still publish and read history. The receiver keeps asking, so delivery
   works once the server allows it.
+- **No free place on the server.** When the server refuses a join with
+  `INSTANCE_LIMIT`, its principal has as many live sessions as
+  `max_live_instances_per_principal` allows. The next session start, prompt or
+  tool hook shows one `systemMessage` that names the code. It never enters the
+  model context, and later tries do not repeat it. The rejoin above goes on for
+  up to two hours, so the session joins by itself when a place is free, and no
+  restart is necessary. A join ends the wait; a later wait is announced again.
+  After two hours chat stops with `REJOIN_WINDOW`. `REGISTRATION_LIMIT` is a
+  final refusal.
 - **Fail closed.** Every other refusal, an exhausted rejoin budget, a malformed
   frame and a worker exit latch chat off for that session. The receiver stays
   up and answers every hook with a refusal; the first output after the latch

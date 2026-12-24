@@ -28,8 +28,8 @@
 import { randomUUID } from "node:crypto"
 import { createBoot } from "./boot.js"
 import { CHAT_PREFIX, NOTICE_BOUND, monotonicNow } from "./channel.js"
-import { bindingRouteLines, renderNotice } from "./notice.js"
-import { createRejoinPolicy } from "./policy.js"
+import { bindingRouteLines, INSTANCE_LIMIT_NOTICE, renderNotice } from "./notice.js"
+import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import { claimBudget, connectionKey, describeFailure, startWorker } from "./worker.js"
 
 const HEARTBEAT_MS = 30_000
@@ -74,6 +74,7 @@ export function createLifecycle(bus, native, config, {
   let rejoinTimer = null
   let ending = null
   let drainFailed = false
+  let fullSaid = false // the notice that the join waits for a free place was given; a join ends the wait, and a later one is told again
   const draining = new Set()
   // The turn at the worker, which serves one request at a time: a second request is CHAT_WORKER_BUSY and ends the worker.
   // The heartbeat, the keepalive and the idle delivery take it and give it up in `release`. A settlement that finds it
@@ -132,19 +133,21 @@ export function createLifecycle(bus, native, config, {
     if (closed || disabled || !live) return
     const code = typeof error?.workerCode === "string" && error.workerCode ? error.workerCode : error?.code
     const joining = error?.operation === "join"
-    const rejoinable = typeof code === "string" && REJOIN_AFTER.has(code) && (code !== "BINDING_CONFLICT" || joining)
+    const rejoinable = typeof code === "string" && REJOIN_AFTER.has(code) && (!JOIN_REJOIN_CODES.has(code) || joining)
     if (!rejoinable) return failClosed(error)
     if (joining) boot.failed(code)
     let open = true
     void live.worker.closed.then(() => { open = false })
-    notify(`Agent Chat reconnecting (${code}).`)
+    const full = code === "INSTANCE_LIMIT" // one notice for the whole wait, not one for each try
+    if (!full) notify(`Agent Chat reconnecting (${code}).`)
     // Keep the draining worker's exit proof: disposal during the backoff must
     // still be able to prove that the previous instance ended.
     trackDrain(stopLive())
     let delay
     try { delay = policy.next(code) }
     catch (exhausted) { return failClosed(exhausted) }
-    notify(`Agent Chat reconnecting in ${Math.ceil(delay / 1000)}s (${code}).`)
+    if (!full) notify(`Agent Chat reconnecting in ${Math.ceil(delay / 1000)}s (${code}).`)
+    else if (!fullSaid) { fullSaid = true; notify(INSTANCE_LIMIT_NOTICE) }
     // A repeated boot id waits for the worker that used it, and only then is the host asked (`connect`). Once that worker has
     // closed, nothing is awaited.
     rejoinTimer = setTimeoutImpl(() => { void (open ? boot.ready().then(() => connect(true)) : connect(true)) }, delay)
@@ -377,6 +380,7 @@ export function createLifecycle(bus, native, config, {
       })
       joined = result
       policy.succeeded()
+      fullSaid = false
       notify(`Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.`)
       // Before the first heartbeat: nothing is reported until this join's binding is proved (see `heartbeat`).
       await publishContext()
@@ -446,7 +450,5 @@ export function createLifecycle(bus, native, config, {
   }
 }
 
-// A join conflict is the previous instance's lease; the rejoin policy owns the wait.
-const REJOIN_AFTER = new Set([
-  "STALE_INSTANCE", "SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "REQUEST_UNCERTAIN", "BINDING_CONFLICT",
-])
+// The join-only codes are the previous instance's lease and a full server; the rejoin policy owns the wait.
+const REJOIN_AFTER = new Set([...REJOIN_CODES, ...JOIN_REJOIN_CODES])

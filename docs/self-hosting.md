@@ -120,7 +120,7 @@ chmod 0700 "$D"
 | `public_origin` | Optional canonical HTTPS origin, with no path, query or default port. The browser UI and its cookies are mounted only when this is set. |
 | `enabled` | `false` makes `serve` inert: it reads no DSN and starts no listener. `true` starts the service. |
 | `delivery_enabled` | `false` leaves the HTTP delivery-reservation routes disabled. It does not stop publication or history. The integrations need `true`: see [Harness integrations](#harness-integrations). |
-| `max_live_instances_per_principal` | Live sessions that one agent principal (one host and harness) can have, 1–256. The default is 32. At the limit a new session is refused with `INSTANCE_LIMIT`, and the log line names the principal id and the limit. A principal can also register at most 120 instances in an hour (`REGISTRATION_LIMIT`), which no setting changes. |
+| `max_live_instances_per_principal` | Live sessions that one agent principal (one host and harness) can have, 1–256. The default is 32. At the limit a new session is refused with `INSTANCE_LIMIT`, and the log line names the principal id and the limit. The session says so once and tries again with growing waits for up to two hours, so it joins without a restart when a place is free. A principal can also register at most 120 instances in an hour (`REGISTRATION_LIMIT`), which no setting changes. That refusal is final for the session. |
 | `dsn_credential` | File name below `CREDENTIALS_DIRECTORY` that contains the DSN. The default is `agent-chat-dsn`. |
 
 `public_origin` must be the exact origin a browser uses. Terminate TLS at that
@@ -615,6 +615,7 @@ A tool that has no session returns one of these codes:
 | `NOT_JOINED` | The first join has not finished; try again |
 | `BINDING_FILE_UNSAFE` | The state directory is missing, or its owner or mode is wrong |
 | `TRANSPORT_UNAVAILABLE`, `SERVICE_UNAVAILABLE`, `REQUEST_UNCERTAIN`, `STALE_INSTANCE`, `BINDING_CONFLICT` | The server joins again by itself |
+| `INSTANCE_LIMIT` | The principal has no free place (`max_live_instances_per_principal`). The server joins by itself when a place is free, and tries for up to two hours |
 | Any other code, such as `UNAUTHENTICATED` or `REJOIN_BUDGET` | Final for this process |
 
 After every code except `NOT_JOINED` and those that the server joins again from,

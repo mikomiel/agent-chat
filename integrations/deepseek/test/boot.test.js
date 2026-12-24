@@ -9,6 +9,7 @@ function createReceiver(config, { sessionId }, impls) {
   return {
     start: () => handlers.get("session_start")({ nativeSessionId: sessionId }),
     state: lifecycle.state,
+    look: async () => lifecycle.context(),
     shutdown: async () => { await lifecycle.stop(); impls.exit(0) },
   }
 }

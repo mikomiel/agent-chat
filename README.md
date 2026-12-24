@@ -226,13 +226,14 @@ performs.
 A worker failure with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`,
 `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN` starts a bounded rejoin with
 growing jittered waits, a two-hour episode window and three completed rejoins
-per hour. A join that meets `BINDING_CONFLICT` waits for the previous lease.
-Any other code fails closed. After a rejoin the adapter clears the old binding
-and publishes a new one; the harness must replace the old context, not append
-it. `stop()` removes the binding's record and then ends the binding, even when
-the removal or the harness's context callback fails. The record goes before
-the callback and the end request; once it is removed, a new open of its path
-finds nothing. Removal is best effort. A command that already opened or read
+per hour. A join that meets `BINDING_CONFLICT` waits for the previous lease,
+and one that meets `INSTANCE_LIMIT` waits for a free place of its principal.
+Any other code fails closed, and so do these two after the join. After a rejoin
+the adapter clears the old binding and publishes a new one; the harness must
+replace the old context, not append it. `stop()` removes the binding's record
+and then ends the binding, even when the removal or the harness's context
+callback fails. The record goes before the callback and the end request; once
+it is removed, a new open of its path finds nothing. Removal is best effort. A command that already opened or read
 the record can still use the credential, and its heartbeats renew the lease.
 When the end fails, the instance ends once no heartbeat renews its server
 lease. The removal has no time limit of its own, like the record's write at
