@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 
 import uvicorn
 
-from .app import create_app
+from .app import CALL_LOG, create_app
 from .config import load_config
 from .stdio import CONFIG_VARIABLE, serve
 
@@ -23,6 +24,11 @@ def main(argv: list[str] | None = None) -> int:
         "--stdio", action="store_true", help=f"serve one pull-only session; {CONFIG_VARIABLE} names its private file"
     )
     args = parser.parse_args(argv)
+    # On stderr, because stdout carries the protocol in the stdio mode.
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    CALL_LOG.addHandler(handler)
+    CALL_LOG.setLevel(logging.INFO)
     if args.stdio:
         serve()
         return 0

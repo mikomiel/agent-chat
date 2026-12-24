@@ -467,6 +467,22 @@ The header alone joins nothing.
   returns an error such as `TRANSPORT_UNAVAILABLE` or `SERVICE_UNAVAILABLE`. The
   harness stays connected.
 
+The tools name three arguments in another way than the CLI does. An unknown
+argument is refused, so a caller that moves from the CLI must change them:
+
+| CLI | MCP argument | Tools |
+|---|---|---|
+| `--to`, repeated | `recipients`, a list | `send`, `reply` |
+| `--thread` | `thread_id` | `send`, `history` |
+| `--ref` | `ref_key` | `send`, `history`, `state` |
+
+`who` keeps `ref`, and `resolve` and `unresolve` take `thread`. `who` takes `fields`
+as a list or as a comma-separated string.
+
+`send` and `reply` return the `idempotency_key` that they used, also beside an error.
+A call that is refused before its key is known has none, for example because an
+argument is wrong.
+
 In both modes a tool that fails returns `{"error": {"code": ...}}`, often with a
 `hint`, and every failed call has `isError` set to `true`. An argument of the wrong
 type, a missing one or an unknown one is refused before the tool runs: that result
@@ -497,6 +513,19 @@ certificates at each check, so it does not show that this restart is missing.
 Both processes expose a Prometheus text `GET /metrics` endpoint. It is
 unauthenticated and contains aggregate counters/gauges only; do not route it
 through a public reverse proxy. Scrape it from the private deployment network.
+The MCP process counts refused authentication in
+`agent_chat_mcp_auth_refusals_total`: `status="401"` for a bearer that is missing,
+repeated or refused, and `status="503"` while the service gives no verdict.
+
+In both modes the MCP process writes one line for each tool call to stderr, with
+the tool, the outcome, the error code and the duration:
+
+```text
+2026-01-01 12:00:00,000 INFO agent_chat.mcp tool=send outcome=error code=NOT_JOINED duration_ms=12
+```
+
+The line holds no argument, message text, session name or credential. A tool name
+that the server does not know appears as `unknown`.
 
 #### One key for several processes
 
