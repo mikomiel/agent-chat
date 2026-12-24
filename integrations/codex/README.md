@@ -100,6 +100,7 @@ Create a private state directory and a `0600` JSON file outside the repository:
 | `noticeBodies` | Optional. `true` includes message bodies in a notice delivered by a hook, framed and neutralized by the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract); default metadata only. |
 | `appServer` | Optional. `unix://` followed by the absolute path of the Codex app-server control socket. Without it the package is hook-only: no thread check and no thread read. Set it if you use Plan Mode: without it, a question can be delivered in Plan Mode. With it, a session stays joined after its TUI ends. See [Known limits](#known-limits) for both. Any other form is a refused config. The socket must also pass the [trust check](#app-server-control-socket) before every connection: a socket that does not is refused with `CHAT_APPSERVER_UNTRUSTED`. |
 | `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding, the notice and the idle wake tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
+| `idleReleaseSeconds` | Optional. After how many seconds without a start, turn, stop or interrupt hook the session gives its live place back: a whole number, `0` or more. The default is `43200` (12 hours) and `0` means never. Any other value keeps chat off. See Idle release under [Behaviour](#behaviour). |
 
 Name the file in the environment of the Codex process:
 
@@ -123,7 +124,8 @@ limits](#known-limits)). The loader then
 opens the checked file and refuses it when what it opened is not that file
 (device and inode), so a file swapped in between is not read. A hook also refuses a state
 directory that is not private. Chat stays off silently on every refusal; the
-host token is never logged.
+host token is never logged. A package that predates `idleReleaseSeconds` refuses
+a record that sets it: install the version that lists the field before you add it.
 
 `AGENT_CHAT_CONNECTION_KEY` in the same environment is optional: it registers the
 [connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key) of the process at each join.
@@ -647,6 +649,37 @@ sends its request: it does not wait for the worker to end its instance.
   restart is necessary. A join ends the wait; a later wait is announced again.
   After two hours chat stops with `REJOIN_WINDOW`. `REGISTRATION_LIMIT` is a
   final refusal.
+- **Idle release.** A session with no start, prompt, tool, `Stop` or `Interrupt`
+  hook for `idleReleaseSeconds` gives its live place back: the receiver ends its
+  instance and its worker as at a session end, and exits. Heartbeats, app-server
+  reads, wake polls and waiting messages do not extend the time; a wake that was
+  handed over does. The receiver checks at each 30-second heartbeat, on a clock
+  that can stop while the host sleeps, so a release can come later than the limit.
+  - A claim that is not settled, any other worker request in flight and a wake
+    poll block the release until a later check. A session whose chat stopped (see
+    Fail closed) is not released.
+  - A turn that still sends hooks is not released. A turn with no hook for the
+    whole time counts as inactive, because a turn that ends in an error, such as
+    a usage limit, runs neither `Stop` nor `Interrupt` (read in the source of
+    codex-cli 0.179.0). So without `appServer` a turn that runs one tool call
+    or waits for an approval for longer than the limit loses chat until the next
+    prompt. With `appServer` the receiver reads the thread first, and one that
+    reads as busy is not released. A read that fails blocks nothing.
+  - The next prompt or session start joins again, with the same chat session and a
+    new binding, and spends no rejoin budget. A tool hook does not. The lane and
+    the work declaration are empty then, as after every rejoin. When the server has
+    no free place, the join waits as above.
+  - With `appServer`, a released session loses the idle wake: no receiver polls for
+    it, so a message does not wake it until the next prompt or session start has
+    joined it again. Set `0` or a longer time for sessions that wait for peers on
+    purpose.
+  - While released, `who` shows the session offline. A message younger than 24
+    hours is delivered after the next join; an older one stays in history only.
+    After about 7 days without an instance the session is no longer a member of its
+    rooms, and a message to it is refused until it joins.
+  - With the shared MCP service, a call of a released session that names no session
+    acts as the other session of its key when exactly one is live. Name the
+    session, or set `require_session` on the service.
 - **Fail closed.** Every other refusal, an exhausted rejoin budget, a malformed
   frame and a worker exit latch chat off for that session. The receiver stays
   up and answers every hook with a refusal; the first output after the latch
@@ -955,7 +988,9 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
   then runs a model turn with nobody attached. To end this, stop the app-server,
   which ends chat for all its threads. To stop only the deliveries and wakes of
   one session, mute it: run the CLI command `mute` with that session's binding,
-  or use the mute button in the web UI. A muted session stays joined.
+  or use the mute button in the web UI. A muted session stays joined. The idle
+  release ends the instance of a session that no hook and no wake reaches for
+  `idleReleaseSeconds`.
   Background: [#219](https://github.com/mikomiel/agent-chat/issues/219).
 - **A mode read while a turn runs.** The read resumes a running thread, which
   subscribes its connection and sends it the thread's pending server requests.
@@ -1129,8 +1164,9 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
   Codex does not report that the model read it.
 - **A stop is seen only through `Interrupt`.** `Interrupt` does not run for
   subagents, and a stop that happens while the receiver is down is not seen
-  until the next turn event. With `appServer`, an interrupted newest turn is also
-  read.
+  until the next turn event. A turn that ends in an error runs neither `Interrupt`
+  nor `Stop`: the session shows as busy until the next hook or the idle release.
+  With `appServer`, an interrupted newest turn is also read.
 - **Large retry batches (bodies mode).** A retry batch is claimed whole, up to 16 messages;
   only a first claim is packed to fit. With short synthetic values in the
   binding line (interpreter, state file and host), 16 frames at body cap 0 and
@@ -1313,7 +1349,7 @@ the rejoin policy pinned to `agent_chat/models.py`, the shared notice vectors,
 the notice limits at the smallest bound, the socket, its stale-socket recovery, its shutdown beside a successor and under a held bind lock and its start handshake, the bind lock (a live owner, a dead owner, a reused pid, an interleaved takeover and several contender processes over one stale lock), the shared socket trust rule against an injected file system (the 103-byte path limit on the real path included, and a directory named with doubled or trailing separators or a `.` name), the hook and the client against a real receiver socket
 on trusted and untrusted paths, the state directory resolved once behind a link and handed to the receiver, which refuses a directory that resolves differently, the WebSocket client against a
 fake control socket on a real Unix socket (the upgrade answer checked whole, status line and header values included, the bind, its queue probe and the newest-turn statuses and thread statuses that are not strings, a `thread/read` record that must be complete before an idle read goes on, the bind's commit fence for a retired worker, the wake's add, its fence only on an echoed client id, its confirmation and its deadlines, the socket identity across its two connections and through a final link, and the trust rule against real file systems, a path resolved the way the kernel walks it included), the receiver's state, delivery, the idle wake and its poll (the refresh after a start, single flight, the backoff, a heartbeat that counts as published only once it is confirmed), the wake text (the fixed line and the rows, no binding, and a claim sized by the same renderer), a wake's reservation that is too short (`failed`, nothing sent), a suspend before the add measured on the wall clock (and a wall clock stepped back), the budget after the add after a suspend, a wake's second status after its fresh reading (a mute committed meanwhile), a prompt that takes over from a wake poll that has not claimed and does not wait for one on its refresh read,
-settlement, rejoin and shutdown with a manual clock, sender receipts (the offer
+settlement, rejoin, idle release and shutdown with a manual clock, sender receipts (the offer
 rules, the output-time check (mute and age), the confirmation and the mark, one
 request per pass, that a delivery, the binding and a wake are
 byte-identical with receipts pending, and that a wake and `Stop` carry no

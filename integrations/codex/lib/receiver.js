@@ -24,6 +24,7 @@ import { createThread, monotonic } from "./appserver.js"
 import { createBoot } from "./boot.js"
 import { CHAT_PREFIX, MAX_BINDING_BYTES, MAX_OUTPUT_BYTES, renderWake } from "./channel.js"
 import { appServerPath, CONNECTION_KEY_DIGEST_ENV, HARNESS, loadConfig } from "./config.js"
+import { IDLE_RELEASE_SECONDS } from "./config-core.js"
 import { assertPrivateDirectory, paths, serve, setupHash } from "./ipc.js"
 import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice, WIDEST_METADATA_ROW } from "./notice.js"
 import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
@@ -125,6 +126,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let outdated = false // the last hook that was compared runs with another setup: nothing new is claimed until a hook ends this receiver
   let inflight = 0
   let contact = now()
+  let active = now() // the last start, turn, stop or interrupt hook of this session, or the last wake that was handed over
   let owner = ownerPid // the Codex process the owner check follows; a resume replaces it
   let ownerStart = startTime(owner) // its start time, so a later process that reuses the pid is not it
   let replaced = null // the process that the owner watch moved from last
@@ -488,11 +490,22 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // only a positive route wakes. The thread answers through the same trust check as a connection, and connects to nothing.
   const routeReplaced = () => thread.route === false && thread.replaced?.() === true
 
+  // Issue #371: a session with no hook event for the whole time gives its live place back, as at a session end, and the next
+  // prompt starts a new receiver. A turn with no hook event counts too: one that ends in an error (a usage limit, say) runs
+  // neither Stop nor Interrupt, so it looks busy for ever. The tick then reads the thread, and a busy answer blocks. So does a
+  // request in flight (a delivery is one) or a wake poll: the server settles a claim of an ended instance as uncertain, and
+  // never offers that batch again. Only a joined worker has a tick, so a receiver that latched chat off stays, or the next one
+  // would forget the latch.
+  const idleLimit = (config.idleReleaseSeconds ?? IDLE_RELEASE_SECONDS) * 1_000
+  const idleTooLong = () => idleLimit > 0 && now() - active >= idleLimit
+  const releasable = () => idleTooLong() && !inflight && !waking && !receiptsReading && observed?.status !== "busy"
+
   // One heartbeat tick: bind the thread again when the newest bind left it unbound, or when the route is off and its probe
   // was taken on a socket that is not the one at the path now (the bind probes the socket that is there); read the thread
-  // while nothing is known to run, then report. The read runs outside the worker queue so a slow app-server never holds up
-  // a delivery. A tick belongs to the worker `record` that started it. The reads outlive a retirement, so after each one a
-  // tick whose worker is gone drops what it learned and sends nothing; the replacement binds and reads for itself.
+  // while nothing is known to run, then release an idle session or report. The read runs outside the worker queue so a slow
+  // app-server never holds up a delivery. A tick belongs to the worker `record` that started it. The reads outlive a
+  // retirement, so after each one a tick whose worker is gone drops what it learned and sends nothing; the replacement binds
+  // and reads for itself.
   async function tick(record) {
     if (thread && (!threadBound || routeReplaced())) {
       // As with a read, a bind that a hook event overtook (a session start, say) commits nothing and is dropped: it never
@@ -506,10 +519,11 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
         setBound(check.bound)
       }
     }
-    if (thread && threadBound && !stopped && native !== "busy") {
+    if (thread && threadBound && !stopped && (native !== "busy" || idleTooLong())) {
       // A child found by a read that a hook event or a newer read overtook says nothing about the thread now: the next read decides.
       if (!settleRead(record, await refine(record))) return
     }
+    if (releasable()) return void shutdown() // nothing is awaited between this check and the stop
     return exclusive(() => beat(record))
   }
 
@@ -745,6 +759,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
               // state stays. Otherwise the wake is the latest word: busy until the next Stop reports idle.
               if (result.outcome === "handed" && live === record && epoch === cleared.epoch) {
                 native = "busy"
+                active = now()
                 planHint = false
                 observed = null
                 epoch += 1
@@ -981,6 +996,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // A hook event is newer than any app-server read, so it discards the read; the heartbeat's reading stays (reportedPlan).
   // Only a prompt clears a local stop.
   function setNative(request, running, event) {
+    active = now()
     const mode = request.permission_mode
     planHint = mode === "plan"
     native = typeof mode === "string" && mode ? running : "unknown"
@@ -1037,6 +1053,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   }
 
   async function onInterrupt(_request, link) {
+    active = now()
     stopped = true
     observed = null
     epoch += 1

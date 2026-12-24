@@ -1966,8 +1966,8 @@ The notice that a join waits for a free place MUST hold no peer or server text, 
 - **THEN** `claude-code` and `codex` give it in the `systemMessage` of the next session start, prompt or tool hook, `pi` in a notification and `deepseek` in a log line
 - **AND** `opencode` shows none
 
-### Requirement: `claude-code` releases the instance of an idle session
-When a joined session has no native activity for `idleReleaseSeconds`, `claude-code` MUST end its instance through its clean stop. The setting is a whole number of seconds, the default is 43,200 (12 hours), and `0` disables the release. A session start, a prompt, a tool event, the end of a turn and a message that woke the session are native activity. Heartbeats, polls, the idle-wake waiter, messages that wait and events of a subagent MUST NOT count.
+### Requirement: `claude-code` and `codex` release the instance of an idle session
+When a joined session has no native activity for `idleReleaseSeconds`, `claude-code` and `codex` MUST end its instance through the clean stop. The setting is in whole seconds, the default is 43,200 (12 hours), and `0` disables the release. A session start, a prompt, a tool event, the end or a reported interrupt of a turn and a message that woke the session are native activity. Heartbeats, polls, the idle-wake waiter, messages that wait and events of a subagent MUST NOT count.
 
 #### Scenario: Limit reached
 - **WHEN** an idle session has had no native activity for the set time, while heartbeats and the polls of a waiter went on
@@ -1977,15 +1977,15 @@ When a joined session has no native activity for `idleReleaseSeconds`, `claude-c
 - **WHEN** `idleReleaseSeconds` is `0`
 - **THEN** the session keeps its instance however long it is idle
 
-### Requirement: Only `claude-code` releases an idle session for now
-`codex`, `pi`, `deepseek` and `opencode` do not release an idle session yet. Until a package does, it MUST refuse a config record that holds `idleReleaseSeconds`.
+### Requirement: Only `claude-code` and `codex` release an idle session for now
+`pi`, `deepseek` and `opencode` do not release an idle session yet. Until a package does, it MUST refuse a config record that holds `idleReleaseSeconds`.
 
 #### Scenario: Setting in the record of another package
-- **WHEN** the config record of `codex`, `pi`, `deepseek` or `opencode` holds `idleReleaseSeconds`
+- **WHEN** the config record of `pi`, `deepseek` or `opencode` holds `idleReleaseSeconds`
 - **THEN** the package refuses the record and chat stays off
 
 ### Requirement: An open claim blocks the idle release
-`claude-code` MUST NOT release a session while a worker request is in flight or a claim is not settled, and MUST NOT wait between that check and the stop. A turn with no main-session event for the whole time MUST count as inactive, because an operator interrupt gives no event.
+`claude-code` and `codex` MUST NOT release a session while a worker request is in flight or a claim is not settled, and MUST NOT wait between that check and the stop. A turn with no main-session event for the whole time MUST count as inactive: an interrupt in `claude-code` and a turn error in `codex` give no event. `codex` MUST NOT release a session that its app-server reads as busy.
 
 #### Scenario: Claim open at the limit
 - **WHEN** the set time ends while a claimed batch is not settled
@@ -1999,8 +1999,12 @@ When a joined session has no native activity for `idleReleaseSeconds`, `claude-c
 - **WHEN** the operator interrupts a turn, and no main-session event follows for the set time
 - **THEN** the session is released
 
+#### Scenario: Long tool call with an app-server
+- **WHEN** a `codex` turn gives no event for the set time, and the app-server read shows the thread busy
+- **THEN** the session is not released, and a later read that does not show it busy releases it
+
 ### Requirement: The next prompt of a released session joins again
-The next prompt or session start of a released `claude-code` session MUST join with a new boot identifier for the same native session, and MUST spend no rejoin budget. A tool event alone MUST NOT join.
+The next prompt or session start of a released `claude-code` or `codex` session MUST join with a new boot identifier for the same native session, and MUST spend no rejoin budget. A tool event alone MUST NOT join.
 
 #### Scenario: Prompt after a release
 - **WHEN** the user sends a prompt in a released session
@@ -2012,7 +2016,7 @@ The next prompt or session start of a released `claude-code` session MUST join w
 - **THEN** the session waits for a free place as at any other join
 
 ### Requirement: An idle release is not a stop of chat
-An idle release MUST NOT latch chat off, give a failure message or start a rejoin timer. `claude-code` MUST NOT release a session whose chat is latched off.
+An idle release MUST NOT latch chat off, give a failure message or start a rejoin timer. `claude-code` and `codex` MUST NOT release a session whose chat is latched off.
 
 #### Scenario: Waiter at the release
 - **WHEN** a session with an idle-wake waiter is released

@@ -14,7 +14,7 @@ runConfigSuite("codex", {
   loadConfig,
   env: ENV,
   url: new URL("../lib/config.js", import.meta.url),
-  optional: ["noticeBodies", "appServer", "toolRoute"],
+  optional: ["noticeBodies", "appServer", "toolRoute", "idleReleaseSeconds"],
 })
 
 const base = {
