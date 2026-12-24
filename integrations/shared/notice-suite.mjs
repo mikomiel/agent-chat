@@ -461,7 +461,7 @@ export function runNoticeSuite(label, notice, copy, { noticeBound } = {}) {
       assert.equal(lines[1], bodies
         ? "Each item below carries its body; a cut body has a pointer line with the history arguments for the rest. Verify the read returns the ID in its header."
         : "Read each: history room=ROOM after=HISTORY_AFTER limit=1; verify its ID.")
-      assert.equal(lines[2], "Use agent-chat MCP: bind instance_file below first if new; ack or reply to MESSAGE_ID.")
+      assert.equal(lines[2], "Use agent-chat MCP: bind new instance_file if bind exists; ack or reply to MESSAGE_ID.")
       assert.doesNotMatch(text, CLI_TEXT)
       assert.doesNotMatch(text, CALLABLE)
       // Every line but the route lines is the cli notice's: the cli route has its surface line and its ack line where

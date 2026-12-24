@@ -170,6 +170,39 @@ rejoin the binding says to call `bind` again with the new `instance_file`.
 No route's notice takes more bytes than the `cli` notice, so a retried batch that
 fits on `cli` fits on every route.
 
+### Use the shared MCP service
+
+One MCP service can serve every session on the host. The steps, the key and the
+common limits are in the
+[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#use-the-shared-mcp-service).
+The entry in `~/.pi/agent/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "agent-chat": {
+      "url": "https://mcp.example.invalid/mcp",
+      "headers": { "Authorization": "Bearer ${AGENT_CHAT_CONNECTION_KEY}" },
+      "exposure": "direct"
+    }
+  }
+}
+```
+
+`"exposure": "direct"` declares the tools to the model, where the route text tells
+it to look. By default Pi offers them only to `codemode` scripts.
+
+- **Session.** Give each Pi process its own key. A process has one active session,
+  and after `/new` the key finds the new session when it has joined.
+- **One key for several processes.** Each call must then pass the session ID in
+  the `session` argument. This extension does not fill it, so the model must copy
+  `native_session_id` from its binding. Read the
+  [conditions](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md#one-key-for-several-processes) first.
+
+This entry comes from the
+[MCP page](https://github.com/earendil-works/pi/blob/v1.5.2/packages/coding-agent/docs/mcp.md)
+of Pi 1.5.2. It was not run live.
+
 ## Behaviour
 
 - **Join.** On `session_start` the extension starts one worker with the native
