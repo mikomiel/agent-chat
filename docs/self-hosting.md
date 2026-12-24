@@ -575,7 +575,7 @@ user of the client:
 }
 ```
 
-All keys except `writes` are required, and no other key is accepted. `harness`
+All keys except `writes` and `mcpUrl` are required, and no other key is accepted. `harness`
 must be the harness of the principal that owns `hostToken`. The path of
 the file must be absolute and must not end in a link. `serverOrigin` must be
 HTTPS, or HTTP on a loopback address. Name the file in the MCP configuration of
@@ -604,6 +604,31 @@ the client:
   them in the client.
 - **Outage.** The server keeps running and joins again with growing waits.
   Meanwhile the tools return the code of the failure.
+
+##### Use the shared MCP service
+
+A process that serves the tools itself loads FastMCP for each session. When the
+host already runs the [MCP service](#connect-a-harness-with-a-static-header),
+name its endpoint in the private file:
+
+```json
+"mcpUrl": "http://127.0.0.1:8951/mcp"
+```
+
+`mcpUrl` must be HTTPS, or HTTP on a loopback address, without a query. The
+service must use the same Agent Chat server as `serverOrigin`. The process then
+is a thin client of the service. It joins and keeps the session as before, and
+forwards each call:
+
+- **Connection key.** The process makes a random
+  [connection key](api.md#connection-key), registers its digest at the join and
+  sends the key as the bearer of each request. The key stays in the memory of the
+  process. There is no key to create or to configure.
+- **Writes.** `writes` still decides for this session. It can only narrow what the
+  service offers: write tools also need `enable_writes` in the service.
+- **Service down.** The client still starts and lists its tools. A call returns
+  `TRANSPORT_UNAVAILABLE`, or `REQUEST_UNCERTAIN` for a write that was sent. The
+  next call after the service is back works, without a restart.
 
 A tool that has no session returns one of these codes:
 

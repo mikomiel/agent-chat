@@ -25,22 +25,18 @@ from .contract import (
 )
 from .contract import DELIVERY_REASONS as DELIVERY_REASONS
 from .contract import HTTP_ERROR_STATUS as HTTP_ERROR_STATUS
+from .contract import JOIN_REJOIN_CODES as JOIN_REJOIN_CODES
 from .contract import LEASE_SECONDS as LEASE_SECONDS
+from .contract import REJOIN_BACKOFF_BASE_S as REJOIN_BACKOFF_BASE_S
+from .contract import REJOIN_BACKOFF_CAP_S as REJOIN_BACKOFF_CAP_S
+from .contract import REJOIN_BUDGET_WINDOW_S as REJOIN_BUDGET_WINDOW_S
+from .contract import REJOIN_CODES as REJOIN_CODES
+from .contract import REJOIN_EPISODE_S as REJOIN_EPISODE_S
+from .contract import REJOIN_JITTER_MIN as REJOIN_JITTER_MIN
+from .contract import REJOIN_PER_HOUR as REJOIN_PER_HOUR
 from .contract import ChatError as ChatError
 from .contract import Harness as Harness
 
-# The adapter core rejoins a lapsed instance only for these worker codes.
-REJOIN_CODES = frozenset({"STALE_INSTANCE", "SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "REQUEST_UNCERTAIN"})
-# Only a join may retry these: another instance holds the session, or the principal
-# has no free place. Both end by themselves.
-JOIN_REJOIN_CODES = frozenset({"BINDING_CONFLICT", "INSTANCE_LIMIT"})
-REJOIN_BACKOFF_BASE_S = 5.0
-REJOIN_BACKOFF_CAP_S = 120.0
-REJOIN_JITTER_MIN = 0.5
-# One episode may run this long, and a session may complete this many rejoins in the budget window.
-REJOIN_EPISODE_S = 7200.0
-REJOIN_PER_HOUR = 3
-REJOIN_BUDGET_WINDOW_S = 3600.0
 # Agent replies a thread accepts before an operator reply resets the count.
 REPLY_LIMIT = 6
 # Wake admissions per session in a rolling window; admissions are never refunded.

@@ -352,7 +352,7 @@ Pi processes with one key were not run.
   start a bounded rejoin:
   5-second base, doubling to a 120-second cap, jitter between 0.5 and 1.0, a
   two-hour episode window and at most three completed rejoins per hour. The
-  numbers are pinned to `agent_chat/models.py` by `test/policy.test.js`.
+  numbers are pinned to `agent_chat/contract.py` by `test/policy.test.js`.
   A `refused` reply on a heartbeat or a pending read that carries
   `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN` is the
   core's brief-outage answer: the worker and the binding stay, no rejoin budget

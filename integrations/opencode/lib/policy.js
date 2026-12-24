@@ -1,7 +1,7 @@
 // The product core owns the rejoin policy; this module mirrors it for the
 // package's Node process. `shared/policy-suite.mjs`, which each package's
 // `test/policy.test.js` runs, reads the constants back from
-// `agent_chat/models.py`, so drift fails CI instead of changing behaviour
+// `agent_chat/contract.py`, so drift fails CI instead of changing behaviour
 // silently.
 export const REJOIN_CODES = new Set(["STALE_INSTANCE", "SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "REQUEST_UNCERTAIN"])
 // Only a join may retry these: another instance holds the session, or the principal has no free place. Both end by themselves.

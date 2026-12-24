@@ -1,0 +1,286 @@
+"""The thin form of the stdio mode: JSON-RPC between stdin/stdout and the shared MCP service.
+
+This process answers the handshake itself, so a client starts also while the service is down, and keeps the two things
+that the service cannot know: the pull-only instructions and whether this session may write. Everything else that it
+forwards is one HTTP request with the connection key of the session. It loads neither FastMCP nor pydantic.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from threading import Lock, Thread
+from typing import Any, TypeGuard
+from urllib.parse import quote, urlsplit
+
+from ..client import _DeadlineWatchdog, _tls_context
+from ..contract import ChatError
+from ..protocol import NATIVE_SESSION_HEADER
+from . import (
+    CALL_LOG,
+    CONNECTION_HINTS,
+    PULL_INSTRUCTIONS,
+    RETRY_HINT,
+    canonical_uuid,
+    log_call,
+    product_version,
+    registered_tool_names,
+)
+from .stdio import StdioSession
+
+CONNECT_SECONDS = 3.0
+# Longer than the service takes for one tool call.
+ANSWER_SECONDS = 30.0
+NO_ANSWER = "the shared MCP service gave no usable answer; try again later"
+# The sent writes that are no publication set a state, so a repeat changes nothing more.
+UNSURE_CHANGE = (
+    "the change may or may not be stored; repeating the same call with the same arguments is safe while the status "
+    "tool still names the same session"
+)
+# The protocol revisions of the initialize handshake, oldest first.
+PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
+RESOURCE_METHODS = frozenset({"resources/list", "resources/templates/list", "resources/read"})
+# The form of an error code. The log is not redacted, so no other text of the service reaches it.
+ERROR_CODE = re.compile(r"[A-Z][A-Z_]{1,62}")
+# The tool list of this installation, for a client that starts while the service is down. A child builds it and exits,
+# so this process stays without FastMCP.
+LIST_TOOLS = """
+import asyncio, json
+from agent_chat.mcp.app import create_mcp
+from agent_chat.metrics import Metrics
+tools = asyncio.run(create_mcp(None, True, Metrics()).list_tools())
+print(json.dumps([tool.to_mcp_tool().model_dump(mode="json", by_alias=True, exclude_none=True) for tool in tools]))
+"""
+
+
+class _NoAnswer(Exception):
+    def __init__(self, *, sent: bool):
+        super().__init__()
+        self.sent = sent
+
+
+def _objects(value: Any) -> TypeGuard[list[dict[str, Any]]]:
+    return isinstance(value, list) and all(isinstance(item, dict) for item in value)
+
+
+def _usable(method: str, result: dict[str, Any]) -> bool:
+    """Whether what this process reads of `result` has the expected types."""
+    if method == "tools/list":
+        tools = result.get("tools")
+        return _objects(tools) and all(
+            isinstance(tool.get("name"), str)
+            and isinstance(schema := tool.get("inputSchema"), dict)
+            and isinstance(schema.get("properties", {}), dict)
+            for tool in tools
+        )
+    if method != "tools/call":
+        return True
+    content, failed = result.get("content"), result.get("isError", False)
+    envelope = result.get("structuredContent") or {}
+    if not _objects(content) or not isinstance(failed, bool) or not isinstance(envelope, dict):
+        return False
+    if not all(isinstance(block.get("type"), str) for block in content):
+        return False
+    if "error" not in envelope:
+        return True
+    # A refusal that is not marked as one would read as a success.
+    error = envelope["error"]
+    return failed and isinstance(error, dict) and isinstance(error.get("code"), str)
+
+
+def _member(method: str, message: dict[str, Any]) -> dict[str, Any]:
+    """The one `result` or `error` member of a JSON-RPC answer; ValueError for another form."""
+    result, error = message.get("result"), message.get("error")
+    if message.get("jsonrpc") == "2.0":
+        if "error" not in message and isinstance(result, dict) and _usable(method, result):
+            return {"result": result}
+        if "result" not in message and isinstance(error, dict):
+            if type(error.get("code")) is int and isinstance(error.get("message"), str):
+                return {"error": error}
+    raise ValueError("unusable answer")
+
+
+def _forward(session: StdioSession, request_id: Any, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    """The `result` or `error` member of the service's answer to one request."""
+    assert session.service is not None
+    if not session.enabled:  # a disabled session sends no request
+        raise _NoAnswer(sent=False)
+    url = urlsplit(session.service)
+    assert url.hostname is not None
+    if url.scheme == "https":
+        connection = http.client.HTTPSConnection(url.hostname, url.port or 443, context=_tls_context())
+    else:
+        connection = http.client.HTTPConnection(url.hostname, url.port or 80)
+    connection.timeout = CONNECT_SECONDS
+    sent = False
+    watchdog = None
+    try:
+        connection.connect()
+        connection.sock.settimeout(ANSWER_SECONDS)
+        # The socket timeout bounds only silence. This also ends a stream of keepalives.
+        watchdog = _DeadlineWatchdog(time.monotonic() + ANSWER_SECONDS, connection.sock)
+        sent = True
+        connection.request(
+            "POST",
+            url.path or "/",
+            body=json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}).encode(),
+            headers={
+                "Authorization": "Bearer " + session.key,
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+                # Also for a service that refuses a call which names no session.
+                NATIVE_SESSION_HEADER: quote(session.native_session_id, safe=""),
+            },
+        )
+        # A redirect is not followed, so the key reaches no other destination.
+        response = connection.getresponse()
+        data = response.read()
+        if response.status != 200:
+            raise ValueError("refused")
+        if response.getheader("Content-Type", "").startswith("text/event-stream"):
+            frames = [line[5:] for line in data.splitlines() if line.startswith(b"data:")]
+        else:
+            frames = [data]
+        for message in map(json.loads, frames):
+            if isinstance(message, dict) and message.get("id") == request_id:
+                return _member(method, message)
+        raise ValueError("no answer in the stream")
+    except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        raise _NoAnswer(sent=sent) from None
+    finally:
+        if watchdog is not None:
+            watchdog.cancel()
+        connection.close()
+
+
+def _failure(code: str, hint: str | None = None, **beside: str) -> dict[str, Any]:
+    """A failed tool result, in the envelope that the tools of the full server use."""
+    hint = hint or CONNECTION_HINTS.get(code)
+    envelope = {"error": {"code": code} if hint is None else {"code": code, "hint": hint}, **beside}
+    content = [{"type": "text", "text": json.dumps(envelope)}]
+    return {"content": content, "structuredContent": envelope, "isError": True}
+
+
+def _caller_key(arguments: dict[str, Any]) -> dict[str, str]:
+    """The caller's idempotency key. Only the service knows the key that it derives for a reply without one."""
+    key = canonical_uuid(arguments.get("key"))
+    return {} if key is None else {"idempotency_key": key}
+
+
+def _code(result: dict[str, Any]) -> str | None:
+    """The code of a failed result: in its envelope, or before the colon of a refused argument."""
+    if not result.get("isError"):
+        return None
+    envelope = result.get("structuredContent") or {}
+    if "error" in envelope:
+        code = envelope["error"]["code"]
+    else:
+        refused = re.match(r"([A-Z_]+):", str((result.get("content") or [{}])[0].get("text")))
+        code = refused[1] if refused else ""
+    return code if ERROR_CODE.fullmatch(code) else "INTERNAL_ERROR"
+
+
+def _call(session: StdioSession, request_id: Any, params: dict[str, Any]) -> dict[str, Any]:
+    name = str(params.get("name"))
+    allowed = registered_tool_names(session.writes)
+    started = time.monotonic()
+    if name not in allowed:
+        answer = {"result": _failure("UNKNOWN_TOOL")}
+    else:
+        # The service finds the session by the key alone, so a name from the client would only contradict it.
+        arguments = {key: value for key, value in (params.get("arguments") or {}).items() if key != "session"}
+        try:
+            session.binding()
+            answer = _forward(session, request_id, "tools/call", {"name": name, "arguments": arguments})
+        except ChatError as error:
+            answer = {"result": _failure(error.code)}
+        except _NoAnswer as error:
+            # A write that was sent may be stored.
+            if error.sent and name not in registered_tool_names(False):
+                publication = name in ("send", "reply")
+                beside = _caller_key(arguments) if publication else {}
+                hint = RETRY_HINT if publication else UNSURE_CHANGE
+                answer = {"result": _failure("REQUEST_UNCERTAIN", hint, **beside)}
+            else:
+                answer = {"result": _failure("TRANSPORT_UNAVAILABLE", NO_ANSWER)}
+    result = answer.get("result")
+    log_call(name if name in allowed else "unknown", "INTERNAL_ERROR" if result is None else _code(result), started)
+    return answer
+
+
+def _tools(session: StdioSession, request_id: Any) -> dict[str, Any]:
+    """The service's tool list, or this installation's, cut to what this session may call."""
+    try:
+        tools = _forward(session, request_id, "tools/list", {})["result"]["tools"]
+    except (_NoAnswer, KeyError):
+        listed = subprocess.run(
+            [sys.executable, "-I", "-c", LIST_TOOLS], env={}, capture_output=True, timeout=ANSWER_SECONDS, check=True
+        )
+        tools = json.loads(listed.stdout)
+    allowed = registered_tool_names(session.writes)
+    tools = [tool for tool in tools if tool["name"] in allowed]
+    for tool in tools:
+        tool["inputSchema"].get("properties", {}).pop("session", None)
+    return {"result": {"tools": tools}}
+
+
+def _answer(session: StdioSession, request: dict[str, Any]) -> dict[str, Any]:
+    request_id, method = request["id"], request["method"]
+    params = {key: value for key, value in (request.get("params") or {}).items() if key != "_meta"}
+    if method == "initialize":
+        requested = params.get("protocolVersion")
+        return {"result": {
+            "protocolVersion": requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[-1],
+            "capabilities": {"tools": {}, "resources": {}},
+            "serverInfo": {"name": "agent-chat", "version": product_version()},
+            "instructions": PULL_INSTRUCTIONS,
+        }}
+    if method == "ping":
+        return {"result": {}}
+    if method == "tools/list":
+        return _tools(session, request_id)
+    if method == "tools/call":
+        return _call(session, request_id, params)
+    if method in RESOURCE_METHODS:
+        try:
+            return _forward(session, request_id, method, params)
+        except _NoAnswer:
+            return {"error": {"code": -32000, "message": NO_ANSWER}}
+    return {"error": {"code": -32601, "message": "Method not found"}}
+
+
+def serve(session: StdioSession, stop: Callable[[], None]) -> None:
+    """Answer each request in its own thread until stdin closes; `stop` ends the process when stdout has no reader."""
+    writing = Lock()
+
+    def answer(request: dict[str, Any]) -> None:
+        try:
+            # The binding can end or change during the call, so the values of its start are removed too.
+            hidden = session.hidden()
+            message = session.redact({"jsonrpc": "2.0", "id": request["id"], **_answer(session, request)}, hidden)
+        except Exception:  # every request gets an answer, and no exception text or traceback leaves the process
+            CALL_LOG.error("a request failed with an internal error")
+            error = {"code": -32603, "message": "Internal error"}
+            message = {"jsonrpc": "2.0", "id": request["id"], "error": error}
+        view = memoryview(json.dumps(message).encode() + b"\n")
+        try:
+            with writing:
+                while view:
+                    view = view[os.write(sys.stdout.fileno(), view):]
+        except OSError:
+            stop()
+
+    for line in iter(sys.stdin.buffer.readline, b""):
+        try:
+            request = json.loads(line)
+        except ValueError:
+            continue
+        # A notification has no `id`, and the service keeps no state that one could change.
+        if isinstance(request, dict) and "id" in request and "method" in request:
+            Thread(target=answer, args=(request,), name="agent-chat-call", daemon=True).start()

@@ -3,12 +3,16 @@
 One owner thread runs one `Adapter`, whose requests go to an `agent_chat.instance_worker` child. Only that thread
 calls the adapter. A tool handler reads one value that the thread publishes: the path of the live binding file, or the
 code that says why there is none.
+
+With `mcpUrl` in its file the process serves no tool itself: `thin` forwards the calls to that shared MCP service,
+under a connection key that lives in this process only. So this module imports neither FastMCP nor pydantic.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import secrets
 import select
 import signal
 import stat
@@ -16,21 +20,23 @@ import subprocess
 import sys
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from threading import Event, Thread
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast, get_args
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
-
-from pydantic import BaseModel, ConfigDict, Field
 
 from ..adapter import Adapter, AdapterConfig, AdapterOperations
 from ..client import Client, Upstream
+from ..contract import LEASE_SECONDS, ChatError, Harness
 from ..instance_client import JoinedInstance
-from ..instance_file import read_instance
-from ..metrics import Metrics
-from ..models import LEASE_SECONDS, ChatError, Harness, Heartbeat
-from .app import INSTRUCTIONS, create_mcp
-from .tools import REQUEST_SECONDS, ToolClient
+from ..instance_file import InstanceSecret, read_instance
+from ..protocol import connection_key_digest, validate_origin
+from . import PULL_INSTRUCTIONS
+
+if TYPE_CHECKING:
+    from ..models import Heartbeat
 
 CONFIG_VARIABLE = "AGENT_CHAT_MCP_STDIO_CONFIG"
 MAX_CONFIG_BYTES = 16 * 1024
@@ -39,28 +45,15 @@ WORKER_CLOSE_SECONDS = 5.0
 # How long this process waits for its own clean end. A worker that is still busy then finishes on its own, because its
 # stdin closes with this process.
 STOP_SECONDS = 5.0
-PULL_INSTRUCTIONS = (
-    f"{INSTRUCTIONS} Nothing is delivered to this session: `pending` in status counts the messages addressed to it "
-    "that wait, and history reads them."
-)
+# The keys of the private file and their types. They follow the records of the integration packages.
+_REQUIRED = {"chatEnabled": bool, "serverOrigin": str, "hostToken": str, "harness": str, "directory": str}
+_OPTIONAL = {"writes": bool, "mcpUrl": str}
 
 
-class _Record(BaseModel):
-    """The private file. Its keys follow the records of the integration packages."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-    chatEnabled: bool
-    serverOrigin: str = Field(min_length=1)
-    hostToken: str = Field(min_length=1, repr=False)
-    harness: Harness
-    directory: Path
-    writes: bool = False
-
-
-def load_config(path: str) -> tuple[AdapterConfig, bool]:
-    """The adapter's configuration, and whether the write tools are on. The file opens under the rules of the
-    packages' `config-core.js`; every failure is `CONFIG_INVALID` and names neither the path nor a value."""
+def load_config(path: str) -> tuple[AdapterConfig, bool, str | None]:
+    """The adapter's configuration, whether the write tools are on, and the URL of the shared MCP service. The file
+    opens under the rules of the packages' `config-core.js`; every failure is `CONFIG_INVALID` and names neither the
+    path nor a value."""
     try:
         if not os.path.isabs(path):
             raise ValueError("relative path")
@@ -72,27 +65,38 @@ def load_config(path: str) -> tuple[AdapterConfig, bool]:
             raw = stream.read(MAX_CONFIG_BYTES + 1)
         if len(raw) > MAX_CONFIG_BYTES:
             raise ValueError("file too large")
-        record = _Record.model_validate_json(raw)
-        if "\0" in str(record.directory):
-            raise ValueError("unusable directory")
+        record = json.loads(raw.decode("utf-8"))
+        types = _REQUIRED | _OPTIONAL
+        if not isinstance(record, dict) or not set(_REQUIRED) <= set(record) <= set(types):
+            raise ValueError("missing or unknown key")
+        if any(type(value) is not types[key] or value == "" for key, value in record.items()):
+            raise ValueError("wrong value")
+        if record["harness"] not in get_args(Harness) or "\0" in record["directory"]:
+            raise ValueError("unusable harness or directory")
+        service = record.get("mcpUrl")
+        if service is not None:
+            parts = urlsplit(service)
+            validate_origin(f"{parts.scheme}://{parts.netloc}")
+            if parts.query or parts.fragment:
+                raise ValueError("unusable service URL")
         return AdapterConfig(
-            directory=record.directory,
-            server_origin=record.serverOrigin,
-            host_token=record.hostToken,
+            directory=Path(record["directory"]),
+            server_origin=record["serverOrigin"],
+            host_token=record["hostToken"],
             python=sys.executable,
-            harness=record.harness,
-            enabled=record.chatEnabled,
+            harness=record["harness"],
+            enabled=record["chatEnabled"],
             delivery_poll=False,
-        ), record.writes
-    except (OSError, ValueError):
+        ), record.get("writes", False), service
+    except (OSError, ValueError, RecursionError, ChatError):
         raise ChatError("CONFIG_INVALID") from None
 
 
 class _PullOnly:
     """The native half for a client that shows neither its state nor a turn. The poll is off: nothing is delivered."""
 
-    def heartbeat_state(self) -> Heartbeat:
-        return Heartbeat(native_state="unknown", stopped=False, plan_mode=False)
+    def heartbeat_state(self) -> dict[str, Any]:
+        return {"native_state": "unknown", "stopped": False, "plan_mode": False}
 
     def state(self) -> str | None:
         return "unknown"
@@ -122,7 +126,7 @@ class _WorkerOperations:
 
     def join_instance(
         self, directory: Path, native_session_id: str, boot_id: UUID, *, server_origin: str, host_token: str,
-        harness: str, enabled: bool, deadline: float, connection_key_hash: None = None,
+        harness: str, enabled: bool, deadline: float, connection_key_hash: str | None = None,
     ) -> JoinedInstance:
         if boot_id != self._boot:  # a repeated join does not renew the lease of its first try
             self._boot, self._confirmed = boot_id, time.monotonic()
@@ -136,6 +140,7 @@ class _WorkerOperations:
         joined = self._ask(
             "join", deadline, enabled=enabled, directory=str(directory), native_session_id=native_session_id,
             boot_id=str(boot_id), server_origin=server_origin, host_token=host_token, harness=harness,
+            **({} if connection_key_hash is None else {"connection_key_hash": connection_key_hash}),
         )
         return JoinedInstance(
             read_instance(directory / f"{boot_id}.json"),  # the answer carries no token
@@ -143,11 +148,14 @@ class _WorkerOperations:
             joined["host"], joined["harness"],
         )
 
-    def heartbeat(self, instance: JoinedInstance, state: Heartbeat, *, deadline: float) -> dict[str, Any]:
+    def heartbeat(
+        self, instance: JoinedInstance, state: Heartbeat | dict[str, Any], *, deadline: float
+    ) -> dict[str, Any]:
         """A heartbeat that the worker answers `refused` renewed nothing. It passes only while the lease of the last
         confirmed one still runs; after that the instance can be over, and the outage is a failure."""
         sent = time.monotonic()
-        result = self._ask("heartbeat", deadline, state=state.model_dump(mode="json", exclude_unset=True))
+        sent_state = state if isinstance(state, dict) else state.model_dump(mode="json", exclude_unset=True)
+        result = self._ask("heartbeat", deadline, state=sent_state)
         if "refused" not in result:
             self._confirmed = sent
         elif time.monotonic() - self._confirmed >= LEASE_SECONDS:
@@ -204,6 +212,13 @@ class StdioSession:
 
     def __init__(self, path: str | None) -> None:
         self.writes = False
+        #: False until a usable file enables chat. A disabled session sends no request.
+        self.enabled = False
+        #: The shared MCP service that serves the tool calls, and the connection key that they carry. The key stays in
+        #: this process: the join gets its digest, and only the request to the service gets the key.
+        self.service: str | None = None
+        self.key = ""
+        self.native_session_id = str(uuid4())
         self._stopping = Event()
         self._owner: Thread | None = None
         self._host_token = ""
@@ -213,35 +228,61 @@ class StdioSession:
         if not path:
             return
         try:
-            config, self.writes = load_config(path)
+            config, self.writes, service = load_config(path)
         except ChatError as error:
             self._view = error.code
             return
+        self._host_token = config.host_token
+        # Also with chat off, so that the process stays a thin client.
+        if service is not None:
+            self.service, self.key = service, "ack_" + secrets.token_urlsafe(32)
         if not config.enabled:
             self._view = "INTEGRATION_DISABLED"
             return
+        self.enabled = True
         self._view = "NOT_JOINED"
-        self._host_token = config.host_token
+        if service is not None:
+            config = replace(config, connection_key_hash=connection_key_digest(self.key))
         self._owner = Thread(target=self._run, args=(config,), name="agent-chat-session", daemon=True)
         self._owner.start()
 
-    def client(self) -> Client:
-        """The client of one tool call. Like the CLI, it reads the token from the binding file at each call."""
+    def binding(self) -> InstanceSecret:
+        """The live binding, read from its file at each call, or the code that says why there is none."""
         view = self._view
         if isinstance(view, str):
             raise ChatError(view)
         try:
-            binding = read_instance(view)
+            return read_instance(view)
         except ChatError as error:
             if error.code != "BINDING_FILE_MISSING":
                 raise
             # A worker that ends removes the file first; the owner thread publishes the failure once it has exited.
             raise ChatError("STALE_INSTANCE") from None
+
+    def client(self) -> Client:
+        """The client of one tool call of the full server. Like the CLI, it takes the token from the binding file."""
+        from .tools import REQUEST_SECONDS, ToolClient
+
+        binding = self.binding()
         # The service got the host token and the boot identifier at the join, so its answers could reflect them.
         return ToolClient(
             binding.server_origin, binding.token, deadline=time.monotonic() + REQUEST_SECONDS,
             upstream=self._upstream, hidden=(self._host_token, str(binding.boot_id)),
         )
+
+    def hidden(self) -> tuple[str, ...]:
+        """What the join gave the Agent Chat service, as far as the binding of this moment says."""
+        try:
+            binding = self.binding()
+        except ChatError:
+            return (self._host_token,)
+        return (self._host_token, str(binding.boot_id), binding.token)
+
+    def redact(self, result: dict[str, Any], earlier: tuple[str, ...] = ()) -> dict[str, Any]:
+        """`result` of the shared service without the key, `earlier` and what `hidden` gives now."""
+        assert self.service is not None
+        parts = urlsplit(self.service)
+        return Client(f"{parts.scheme}://{parts.netloc}", self.key, hidden=(*earlier, *self.hidden())).redact(result)
 
     def close(self) -> None:
         self._stopping.set()
@@ -251,7 +292,7 @@ class StdioSession:
     def _run(self, config: AdapterConfig) -> None:
         operations = _WorkerOperations()
         adapter = Adapter(config, _PullOnly(), operations=cast(AdapterOperations, operations))
-        adapter.start(str(uuid4()))
+        adapter.start(self.native_session_id)
         while True:
             due = adapter.tick()
             binding = adapter.binding()
@@ -286,6 +327,15 @@ def serve() -> None:
             stop(0, None)
 
     Thread(target=stop_at_hang_up, name="agent-chat-hang-up", daemon=True).start()
+    if session.service is not None:
+        from . import thin
+
+        thin.serve(session, lambda: stop(0, None))
+        session.close()
+        return
+    from ..metrics import Metrics
+    from .app import create_mcp
+
     hung_up = False
     try:
         create_mcp(session.client, session.writes, Metrics(), instructions=PULL_INSTRUCTIONS).run(

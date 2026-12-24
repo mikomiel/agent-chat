@@ -161,9 +161,11 @@ def http_server(handler):
 
 
 @contextmanager
-def serve_mcp(process_api, *, public_origin=None, enable_writes=False, agent_chat_origin=None, require_session=False):
+def serve_mcp(
+    process_api, *, public_origin=None, enable_writes=False, agent_chat_origin=None, require_session=False, port=0
+):
     with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
+        listener.bind(("127.0.0.1", port))
         listener.listen(8)
         port = listener.getsockname()[1]
         config = Config(

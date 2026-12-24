@@ -1,17 +1,23 @@
-"""The stdio mode of the MCP service: a real server process, a real worker, a real service over PostgreSQL."""
+"""The stdio mode of the MCP service: a real server process, a real worker, a real service over PostgreSQL.
+
+With `mcpUrl` in its record the process is a thin client of a shared MCP service, which runs here in the test.
+"""
 
 from __future__ import annotations
 
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import replace
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread, Timer
 from uuid import uuid4
 
 import pytest
@@ -19,9 +25,12 @@ import pytest
 from agent_chat import adapter
 from agent_chat.adapter import Adapter
 from agent_chat.instance_file import read_instance
-from agent_chat.mcp import stdio
-from agent_chat.mcp.tools import READ_TOOL_NAMES, WRITE_TOOL_NAMES, _run
+from agent_chat.mcp import stdio, thin
+from agent_chat.mcp.auth import AgentChatTokenVerifier
+from agent_chat.mcp.tools import READ_TOOL_NAMES, RETRY_HINT, WRITE_TOOL_NAMES, _run
 from agent_chat.models import ChatError, Heartbeat
+
+from .test_mcp import serve_mcp
 
 HOST_TOKEN = "a" * 64
 
@@ -50,6 +59,16 @@ def live_record(record, process_api, credentials, db):
     return {**record, "serverOrigin": process_api.origin, "hostToken": credentials.agent}
 
 
+@pytest.fixture(params=["local", "shared"])
+def served_record(request, live_record, process_api):
+    """The record of one session, for the full server and for the thin client of a shared service with writes on."""
+    if request.param == "local":
+        yield live_record
+        return
+    with serve_mcp(process_api, enable_writes=True) as origin:
+        yield {**live_record, "mcpUrl": f"{origin}/mcp"}
+
+
 def until(probe, seconds=20.0):
     deadline = time.monotonic() + seconds
     while not (value := probe()):
@@ -69,7 +88,7 @@ class Server:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 env={} if config is None else {stdio.CONFIG_VARIABLE: str(config)},
             )
-        self.ask("initialize", protocolVersion="2025-06-18", capabilities={},
+        self.initialized = self.ask("initialize", protocolVersion="2025-06-18", capabilities={},
                  clientInfo={"name": "synthetic", "version": "0"})
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
@@ -77,15 +96,24 @@ class Server:
         self.process.stdin.write(json.dumps(message) + "\n")
         self.process.stdin.flush()
 
-    def ask(self, method, **params):
+    def request(self, method, params):
+        """The whole answer to one request. A request with no answer ends the process, so the test fails."""
         self.sequence += 1
         self.send({"jsonrpc": "2.0", "id": self.sequence, "method": method, "params": params})
-        while True:
-            line = self.process.stdout.readline()
-            assert line, self.log.read_text()
-            self.output += line
-            if (answer := json.loads(line)).get("id") == self.sequence:
-                return answer["result"]
+        guard = Timer(20.0, self.process.kill)
+        guard.start()
+        try:
+            while True:
+                line = self.process.stdout.readline()
+                assert line, self.log.read_text()
+                self.output += line
+                if (answer := json.loads(line)).get("id") == self.sequence:
+                    return answer
+        finally:
+            guard.cancel()
+
+    def ask(self, method, **params):
+        return self.request(method, params)["result"]
 
     def call(self, name, **arguments):
         self.calls += 1
@@ -107,17 +135,19 @@ def serve(config, tmp_path):
 
 
 def test_one_session_joins_pulls_answers_and_ends_when_stdin_closes(
-    live_record, tmp_path, process_api, credentials, send, db
+    served_record, tmp_path, process_api, credentials, send, db
 ):
-    directory = Path(live_record["directory"])
-    with serve(write(tmp_path, {**live_record, "writes": True}), tmp_path) as server:
+    directory = Path(served_record["directory"])
+    with serve(write(tmp_path, {**served_record, "writes": True}), tmp_path) as server:
+        assert "Nothing is delivered to this session" in server.initialized["instructions"]
         status = server.joined()
         assert status["pending"] == 0 and status["native_state"] == "unknown"
         assert {tool["name"] for tool in server.ask("tools/list")["tools"]} == READ_TOOL_NAMES | WRITE_TOOL_NAMES
         (binding,) = directory.iterdir()
         secrets = [credentials.agent, read_instance(binding).token, binding.stem, str(tmp_path)]
 
-        message = send(process_api, credentials, "a question", kind="question", recipients=[status["session_id"]])
+        reflected = f"a question {credentials.agent} {binding.stem}"  # a peer's text can hold them; no result does
+        message = send(process_api, credentials, reflected, kind="question", recipients=[status["session_id"]])
         assert server.call("status")["pending"] == 1
         assert [item["id"] for item in server.call("history")["messages"]] == [message["id"]]
         assert "error" not in server.call("reply", message=message["id"], body="an answer")
@@ -130,6 +160,7 @@ def test_one_session_joins_pulls_answers_and_ends_when_stdin_closes(
     log = server.log.read_text()
     assert not [secret for secret in [*secrets, message["id"], "an answer"] if secret in log]
     assert not [secret for secret in secrets if secret in server.output]
+    assert "ack_" not in log + server.output and "[REDACTED]" in server.output
     # One record for each call, on stderr: the client reads stdout as the protocol.
     assert log.count(" agent_chat.mcp tool=") == server.calls and " agent_chat.mcp " not in server.output
     assert " agent_chat.mcp tool=reply outcome=ok code=none duration_ms=" in log
@@ -140,19 +171,22 @@ def test_one_session_joins_pulls_answers_and_ends_when_stdin_closes(
     assert db.execute("SELECT count(*) AS n FROM agent_chat.delivery_attempts").fetchone()["n"] == 0
 
 
-def test_sigterm_ends_the_instance_while_stdin_is_open(live_record, tmp_path, db):
-    with serve(write(tmp_path, live_record), tmp_path) as server:
+def test_sigterm_ends_the_instance_while_stdin_is_open(served_record, tmp_path, db):
+    with serve(write(tmp_path, served_record), tmp_path) as server:
         server.joined()
         assert {tool["name"] for tool in server.ask("tools/list")["tools"]} == READ_TOOL_NAMES
+        # The record leaves writes off, so no write runs, also when the shared service has them on.
+        assert server.ask("tools/call", name="lane", arguments={"lane": "project::1"})["isError"] is True
+        assert db.execute("SELECT lane FROM agent_chat.instances").fetchone()["lane"] is None
         server.process.send_signal(signal.SIGTERM)
         assert server.process.wait(timeout=15) == 0
-    assert not list(Path(live_record["directory"]).iterdir())
+    assert not list(Path(served_record["directory"]).iterdir())
     assert db.execute("SELECT ended_at FROM agent_chat.instances").fetchone()["ended_at"] is not None
 
 
 @pytest.mark.parametrize("closed", ["stdout", "both"])
-def test_a_client_that_hangs_up_ends_the_session_without_a_traceback(live_record, tmp_path, db, closed):
-    with serve(write(tmp_path, live_record), tmp_path) as server:
+def test_a_client_that_hangs_up_ends_the_session_without_a_traceback(served_record, tmp_path, db, closed):
+    with serve(write(tmp_path, served_record), tmp_path) as server:
         server.joined()
         server.process.stdout.close()
         try:
@@ -164,20 +198,243 @@ def test_a_client_that_hangs_up_ends_the_session_without_a_traceback(live_record
         assert server.process.wait(timeout=15) == 0
     log = server.log.read_text()
     assert "Traceback" not in log and "BrokenPipeError" not in log
-    assert not list(Path(live_record["directory"]).iterdir())
+    assert not list(Path(served_record["directory"]).iterdir())
     assert db.execute("SELECT ended_at FROM agent_chat.instances").fetchone()["ended_at"] is not None
+
+
+def processes(root):
+    """A process and its children, from /proc."""
+    children = [int(pid) for task in Path(f"/proc/{root}/task").glob("*/children") for pid in task.read_text().split()]
+    return [root, *children]
+
+
+def test_the_connection_key_stays_in_memory_and_a_call_names_only_this_session(
+    live_record, tmp_path, process_api, db, monkeypatch
+):
+    bearers, verify = [], AgentChatTokenVerifier.verify_token
+
+    async def recording(self, token):
+        bearers.append(token)
+        return await verify(self, token)
+
+    monkeypatch.setattr(AgentChatTokenVerifier, "verify_token", recording)
+    with serve_mcp(process_api, require_session=True) as origin:
+        with serve(write(tmp_path, {**live_record, "mcpUrl": f"{origin}/mcp"}), tmp_path) as server:
+            server.joined()
+            tools = server.ask("tools/list")["tools"]
+            assert not [tool["name"] for tool in tools if "session" in tool["inputSchema"]["properties"]]
+            # A session name of the harness is not the name of this session, so it never reaches the service.
+            named = server.ask(
+                "tools/call", name="status", arguments={"session": "another"}, _meta={"sessionId": "another"}
+            )
+            assert named["isError"] is False
+            (key,) = set(bearers)
+            stored = db.execute("SELECT connection_key_hash FROM agent_chat.instances").fetchone()
+            assert key.startswith("ack_") and stored["connection_key_hash"] == sha256(key.encode()).hexdigest()
+            pids = processes(server.process.pid)
+            assert len(pids) == 2  # the client and its worker
+            exposed = b"".join(Path(f"/proc/{p}/{name}").read_bytes() for p in pids for name in ("cmdline", "environ"))
+            exposed += b"".join(path.read_bytes() for path in tmp_path.rglob("*") if path.is_file())
+            assert key.encode() not in exposed and key not in server.output + server.log.read_text()
+            assert not [pid for pid in pids if "pydantic" in Path(f"/proc/{pid}/maps").read_text()]
+
+
+def test_a_session_that_starts_without_the_shared_service_gets_one_error_and_recovers(
+    live_record, tmp_path, process_api
+):
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        port = reserved.getsockname()[1]
+    with serve(write(tmp_path, {**live_record, "mcpUrl": f"http://127.0.0.1:{port}/mcp"}), tmp_path) as server:
+        assert {tool["name"] for tool in server.ask("tools/list")["tools"]} == READ_TOOL_NAMES
+        down = until(lambda: (status := server.call("status"))["error"]["code"] != "NOT_JOINED" and status)
+        assert down["error"]["code"] == "TRANSPORT_UNAVAILABLE" and "shared MCP service" in down["error"]["hint"]
+        with serve_mcp(process_api, port=port):
+            assert server.call("status")["online"] is True
+
+
+@contextmanager
+def broken_service(status, body, *, keepalive=False):
+    """An `mcpUrl` that answers every request with `status` and `body`; `"id": 0` becomes the id of the request. A
+    `body` that is a function gets the request headers. With `keepalive` it sends comments for 5 seconds and no
+    answer."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if keepalive:
+                self.send_response(status)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                with suppress(OSError):
+                    for _ in range(50):
+                        self.wfile.write(b": ping\n\n")
+                        time.sleep(0.1)
+                return
+            answer = body(self.headers) if callable(body) else body
+            answer = answer.replace(b'"id": 0', b'"id": %d' % request["id"])
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(answer)))
+            self.end_headers()
+            self.wfile.write(answer)
+
+        def log_message(self, *_args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/mcp"
+        finally:
+            server.shutdown()
+
+
+def first_answer(server):
+    """The `status` answer after the first join, also when it is an error."""
+    return until(lambda: (status := server.call("status"))["error"]["code"] != "NOT_JOINED" and status)
+
+
+def tool_result(**result):
+    return json.dumps({"jsonrpc": "2.0", "id": 0, "result": result}).encode()
+
+
+@pytest.mark.parametrize("answer", [
+    b"[]",
+    b'{"id": 0}',
+    b'{"id": 0, "result": "text"}',
+    pytest.param(b"[" * 100_000, id="too-deep"),
+    tool_result(),
+    tool_result(content="text"),
+    tool_result(content=["text"]),
+    tool_result(content=[], isError=True, structuredContent="error"),
+    tool_result(content=[], isError=True, structuredContent={"error": "text"}),
+    tool_result(content=[], isError=True, structuredContent={"error": {}}),
+    tool_result(content=[], isError=True, structuredContent={"error": {"code": 1}}),
+    tool_result(content=[], structuredContent={"error": {"code": "REQUEST_UNCERTAIN"}}),
+    tool_result(content=[{}]),
+    b'{"id": 0, "result": {"content": []}}',
+    b'{"jsonrpc": "2.0", "id": 0, "error": {}}',
+    b'{"jsonrpc": "2.0", "id": 0, "result": {"content": []}, "error": {"code": -32603, "message": "x"}}',
+])
+def test_every_request_gets_an_answer_and_a_malformed_answer_is_no_answer(live_record, tmp_path, answer):
+    with broken_service(200, answer) as url:
+        with serve(write(tmp_path, {**live_record, "mcpUrl": url, "writes": True}), tmp_path) as server:
+            assert first_answer(server)["error"]["code"] == "TRANSPORT_UNAVAILABLE"
+            assert server.call("ack", message=str(uuid4()))["error"]["code"] == "REQUEST_UNCERTAIN"
+            key = str(uuid4())
+            assert server.call("send", body="synthetic", key=key) == {
+                "error": {"code": "REQUEST_UNCERTAIN", "hint": RETRY_HINT}, "idempotency_key": key,
+            }
+            internal = {"code": -32603, "message": "Internal error"}
+            assert server.request("tools/call", {"name": "status", "arguments": "{}"})["error"] == internal
+            assert server.request("tools/call", ["status"])["error"] == internal
+            log = server.log.read_text()
+            assert "Traceback" not in log and log.count("a request failed with an internal error") == 2
+
+
+def test_an_uncertain_write_says_when_a_repeat_is_safe(live_record, tmp_path):
+    with broken_service(500, b"") as url:
+        with serve(write(tmp_path, {**live_record, "mcpUrl": url, "writes": True}), tmp_path) as server:
+            first_answer(server)
+            uncertain = {"error": {"code": "REQUEST_UNCERTAIN", "hint": RETRY_HINT}}
+            key = str(uuid4())
+            assert server.call("send", body="synthetic", key=key) == {**uncertain, "idempotency_key": key}
+            # The service reads this spelling as the same key.
+            braced = server.call("send", body="synthetic", key=f"{{{key}}}")
+            assert braced == {**uncertain, "idempotency_key": key}
+            assert server.call("reply", message=str(uuid4()), body="synthetic") == uncertain
+            changed = server.call("ack", message=str(uuid4()))["error"]["hint"]
+            assert "may or may not be stored" in changed and "same session" in changed and "message" not in changed
+
+
+def test_a_code_that_reflects_the_bearer_reaches_no_output(live_record, tmp_path):
+    def reflect(headers):
+        error = {"code": headers["Authorization"].removeprefix("Bearer ")}
+        return tool_result(content=[], isError=True, structuredContent={"error": error})
+
+    with broken_service(200, reflect) as url:
+        with serve(write(tmp_path, {**live_record, "mcpUrl": url}), tmp_path) as server:
+            assert first_answer(server)["error"]["code"] == "[REDACTED]"
+            log = server.log.read_text()
+            assert "ack_" not in server.output + log and "outcome=error code=INTERNAL_ERROR" in log
+
+
+def test_an_answer_after_a_change_of_the_binding_holds_no_secret_of_the_start(live_record, tmp_path):
+    secrets = []
+
+    def end_and_reflect(_headers):
+        (path,) = Path(live_record["directory"]).glob("*.json")
+        binding = read_instance(path)
+        secrets.extend((binding.token, str(binding.boot_id)))
+        path.unlink()  # as a worker that ends does, while the call is still open
+        return tool_result(content=[{"type": "text", "text": " ".join(secrets)}])
+
+    with broken_service(200, end_and_reflect) as url:
+        with serve(write(tmp_path, {**live_record, "mcpUrl": url}), tmp_path) as server:
+            assert server.joined()["content"] == [{"type": "text", "text": "[REDACTED] [REDACTED]"}]
+            assert not [secret for secret in secrets if secret in server.output + server.log.read_text()]
+
+
+def thin_session(url):
+    """A session that forwards to `url` without a join, for the requests that need no binding."""
+    session = stdio.StdioSession(None)
+    session.service, session.enabled = url, True
+    return session
+
+
+@pytest.mark.parametrize("tools", [
+    "text",
+    ["status"],
+    [{}],
+    [{"name": 1, "inputSchema": {}}],
+    [{"name": "status"}],
+    [{"name": "status", "inputSchema": "object"}],
+    [{"name": "status", "inputSchema": {"properties": []}}],
+])
+def test_a_malformed_tool_list_gives_the_list_of_this_installation(tools):
+    with broken_service(200, tool_result(tools=tools)) as url:
+        listed = thin._tools(thin_session(url), 1)["result"]["tools"]
+    assert {tool["name"] for tool in listed} == READ_TOOL_NAMES
+
+
+def test_a_stream_of_keepalives_ends_at_the_answer_deadline(monkeypatch):
+    monkeypatch.setattr(thin, "ANSWER_SECONDS", 0.5)
+    with broken_service(200, b"", keepalive=True) as url:
+        started = time.monotonic()
+        with pytest.raises(thin._NoAnswer):
+            thin._forward(thin_session(url), 1, "tools/list", {})
+        assert time.monotonic() - started < 3
+
+
+def test_a_disabled_session_with_a_shared_service_stays_thin_and_sends_nothing(record, tmp_path):
+    with socket.create_server(("127.0.0.1", 0)) as service:
+        service.setblocking(False)
+        url = f"http://127.0.0.1:{service.getsockname()[1]}/mcp"
+        with serve(write(tmp_path, {**record, "chatEnabled": False, "mcpUrl": url}), tmp_path) as server:
+            assert "pydantic" not in Path(f"/proc/{server.process.pid}/maps").read_text()
+            assert server.call("status")["error"]["code"] == "INTEGRATION_DISABLED"
+            assert {tool["name"] for tool in server.ask("tools/list")["tools"]} == READ_TOOL_NAMES
+            assert "error" in server.request("resources/list", {})
+        with pytest.raises(BlockingIOError):
+            service.accept()
+
+
+@pytest.mark.parametrize(("requested", "answered"), [("2025-03-26", "2025-03-26"), ("1999-01-01", "2025-11-25")])
+def test_the_thin_client_answers_with_a_protocol_version_that_it_knows(requested, answered):
+    request = {"id": 1, "method": "initialize", "params": {"protocolVersion": requested}}
+    assert thin._answer(stdio.StdioSession(None), request)["result"]["protocolVersion"] == answered
 
 
 def serve_with(run):
     """`serve` in its own process, with `run` as the body of the MCP server's own `run`."""
     source = f"""
-from agent_chat.mcp import stdio
+from agent_chat.mcp import app, stdio
 
 class Broken:
     def run(self, **_options):
         {run}
 
-stdio.create_mcp = lambda *_args, **_options: Broken()
+app.create_mcp = lambda *_args, **_options: Broken()
 stdio.serve()
 """
     return subprocess.run([sys.executable, "-c", source], env={}, capture_output=True, text=True, timeout=20)
@@ -215,7 +472,8 @@ def no_worker(monkeypatch):
 @pytest.mark.parametrize("change", [
     {"serverOrigin": None}, {"python": "/usr/bin/python3"}, {"chatEnabled": 1}, {"hostToken": ""},
     {"serverOrigin": 7}, {"harness": "vim"}, {"directory": "bindings"}, {"directory": "/bindings\0"},
-    {"writes": "true"},
+    {"writes": "true"}, {"mcpUrl": 7}, {"mcpUrl": "http://mcp.example.invalid/mcp"},
+    {"mcpUrl": "https://mcp.example.invalid/mcp?key=1"}, {"mcpUrl": "https://user@mcp.example.invalid/mcp"},
 ])
 def test_a_record_with_a_missing_extra_or_invalid_key_is_refused(record, tmp_path, no_worker, change):
     changed = {key: value for key, value in {**record, **change}.items() if value is not None}
@@ -296,8 +554,8 @@ def fast_session(live_record, tmp_path, monkeypatch):
     load = stdio.load_config
 
     def fast(path):
-        config, writes = load(path)
-        return replace(config, heartbeat_seconds=0.2), writes
+        config, *rest = load(path)
+        return replace(config, heartbeat_seconds=0.2), *rest
 
     monkeypatch.setattr(stdio, "load_config", fast)
     monkeypatch.setattr(stdio, "LEASE_SECONDS", 1.0)
@@ -380,7 +638,7 @@ def test_a_lost_join_answer_ends_its_worker_before_the_boot_is_planned_again(
         return answer
 
     monkeypatch.setattr(stdio._WorkerOperations, "_exchange", lose_the_first)
-    config, _writes = stdio.load_config(str(write(tmp_path, live_record)))
+    config, *_ = stdio.load_config(str(write(tmp_path, live_record)))
     operations = stdio._WorkerOperations()
     parent = Adapter(config, stdio._PullOnly(), operations=operations)
     try:

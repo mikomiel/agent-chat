@@ -358,7 +358,7 @@ or a stop. Only the idle-wake waiter exits 2.
   start a bounded rejoin:
   5-second base, doubling to a 120-second cap, jitter between 0.5 and 1.0, a
   two-hour episode window and at most three completed rejoins per hour. The
-  numbers are pinned to `agent_chat/models.py` by `test/policy.test.js`.
+  numbers are pinned to `agent_chat/contract.py` by `test/policy.test.js`.
   A `refused` reply on a heartbeat or a pending read that carries
   `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN` is the
   core's brief-outage answer: the worker and the binding stay, no rejoin budget
@@ -680,7 +680,7 @@ node --test
 ```
 
 The suite covers config refusal, the worker join frame and frame validation,
-the rejoin policy pinned to `agent_chat/models.py`, the shared notice vectors
+the rejoin policy pinned to `agent_chat/contract.py`, the shared notice vectors
 and the byte bound with the announcement counted, the socket, its bind lock, its close beside a successor and its start handshake, the receiver's state, delivery,
 settlement, rejoin and shutdown with a manual clock, the idle-wake waiter through
 a rejoin episode, the hook commands with payload doubles (output cap, write
