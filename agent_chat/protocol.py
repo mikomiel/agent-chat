@@ -8,7 +8,7 @@ import re
 from hashlib import sha256
 from urllib.parse import urlsplit
 
-from .models import ChatError
+from .contract import ChatError
 
 
 def token_digest(token: str) -> str:

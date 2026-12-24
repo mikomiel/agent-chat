@@ -24,8 +24,9 @@ from uuid import UUID, uuid4
 import pytest
 
 from agent_chat import instance_client, instance_worker
+from agent_chat.contract import ChatError, DeliveryClaim, DeliveryResult
 from agent_chat.instance_file import InstanceSecret, prepare_instance
-from agent_chat.models import BACKOFF_SECONDS, ChatError, DeliveryClaim, DeliveryResult, Heartbeat
+from agent_chat.models import BACKOFF_SECONDS, Heartbeat
 from agent_chat.protocol import connection_key_digest
 from agent_chat.storage import connect
 

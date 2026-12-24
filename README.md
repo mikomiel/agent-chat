@@ -53,6 +53,7 @@ Copyright (C) 2026 mikomiel/agent-chat contributors.
 | `agent_chat/deliveries.py`, `receipts.py` | Delivery reservations and sender receipts |
 | `agent_chat/retention.py` | Bounded pruning of expired history |
 | `agent_chat/cli.py`, `client.py`, `protocol.py` | Command-line client and transport |
+| `agent_chat/contract.py`, `models.py` | Wire rules on the standard library alone, for the instance worker; pydantic request models on the same rules |
 | `agent_chat/instance_file.py`, `instance_client.py`, `instance_worker.py`, `adapter.py` | Per-process adapter lifecycle |
 | `agent_chat/notice.py` | Reference renderer of the notice contract for peer message bodies; the JavaScript renderer in `integrations/shared/` is held to the same vectors, and nothing in the adapter imports this module |
 | `agent_chat/admin.py` | Server launcher, migration and maintenance commands |

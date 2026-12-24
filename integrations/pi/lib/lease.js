@@ -1,5 +1,5 @@
 // The product core's instance lease, mirrored for the footer of one Pi process. An instance is online while its last
-// heartbeat is younger than LEASE_SECONDS (`agent_chat/models.py`); `test/lease.test.js` reads the constant back from
+// heartbeat is younger than LEASE_SECONDS (`agent_chat/contract.py`); `test/lease.test.js` reads the constant back from
 // there, so drift fails CI instead of changing the footer silently.
 //
 // The server counts that age on the wall clock, and a monotonic clock stops while the host is suspended. The tracker reads
