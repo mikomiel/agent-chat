@@ -1023,7 +1023,7 @@ for (const toolRoute of ["mcp", "mcp-with-cli-fallback"]) {
       await lifecycle.poll()
       assert.equal(delivery.calls.deliver.length, 1, `noticeBodies ${noticeBodies}`)
       const content = delivery.calls.deliver[0].batch.content
-      assert.match(content, /Use agent-chat MCP: bind instance_file below first if new; ack or reply to MESSAGE_ID\./)
+      assert.match(content, /Use agent-chat MCP: bind new instance_file if bind exists; ack or reply to MESSAGE_ID\./)
       const cli = content.split("\n").filter(line => /--room|--key|--after|--limit|stdin/.test(line))
       assert.deepEqual(cli, [], "the notice names no CLI argument")
       // The fallback notice names its own CLI, so it does not depend on a binding the model may not have seen.

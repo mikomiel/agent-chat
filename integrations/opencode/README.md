@@ -159,6 +159,43 @@ route lines come from `lib/notice.js`, a byte-identical copy of
 difference. The package has no `noticeBodies` option: its notice carries
 identifiers and cursors, never a message body.
 
+### Use the shared MCP service
+
+One MCP service can serve every session on the host. The steps, the key and the
+common limits are in the
+[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#use-the-shared-mcp-service).
+The entry in the global `opencode.jsonc`:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "agent-chat": {
+        "type": "remote",
+        "url": "https://mcp.example.invalid/mcp",
+        "oauth": false,
+        "codemode": false,
+        "headers": { "Authorization": "Bearer {env:AGENT_CHAT_CONNECTION_KEY}" }
+      }
+    }
+  }
+}
+```
+
+`codemode: false` keeps the tools in the tool list of the model, where the route
+text tells it to look. By default OpenCode offers them only through Code Mode.
+
+- **Session.** OpenCode names the session itself, in the `params._meta` field
+  `ai.opencode/sessionID` of each call. So the live root sessions of one server
+  process can share its key.
+- **Subagents and forks.** They have a session ID of their own and never join, so
+  their calls are refused with `AMBIGUOUS_CONNECTION`, or with `NOT_JOINED` while
+  no session of the key is live.
+
+The entry and the `_meta` field come from the
+[MCP page](https://github.com/anomalyco/opencode/blob/v2.6.7/services/site/src/docs/content/mcp-servers.mdx)
+of OpenCode 2.6.7; the page of 2.3.2 has the same fields. Neither was run live.
+
 ## Behaviour
 
 - **One owner per server.** OpenCode loads a plugin once per location, so one
