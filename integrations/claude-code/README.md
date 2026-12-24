@@ -176,7 +176,8 @@ projects, add the server at user scope.
 
 This entry comes from the
 [Claude Code MCP page](https://code.claude.com/docs/en/mcp), read on 2026-12-24;
-the page names no release. It was not run live.
+the page names no release. Claude Code `2.1.354` ran with the same entry from
+`--mcp-config`. The discovery of a project `.mcp.json` was not run.
 
 #### One key for several processes
 
@@ -207,11 +208,13 @@ proves nothing.
 - **Cost.** Each call to an `agent-chat` tool, of a subagent too, starts one
   short Node process, also while the setting is off. Other tools start none.
 
-What was run: Claude Code `2.1.354` with `-p`, a hook script that returned the same
-output, and a fake MCP server on the local host. The changed input reached the
-server, an allow rule was still necessary in the default mode, and one call in
-auto mode passed. This plugin's own hook in Claude Code, interactive auto mode and
-the real shared service were not run.
+What was run: Claude Code `2.1.354` with `-p`, this plugin and a real shared service
+with `require_session` on. Two live sessions of one key called `status` and `send`,
+and each call acted as its own session. With the setting off, the service refused
+the call with `SESSION_REQUIRED`. One `status` call in auto mode passed without an
+allow rule. An earlier run with a fake MCP server showed that the default mode
+still needs an allow rule. Interactive auto mode and `send` in auto mode were not
+run.
 
 ## Behaviour
 
