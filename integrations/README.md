@@ -219,9 +219,9 @@ ships `boot.js`, which decides when a join repeats its boot id, and runs `boot-s
 the receiver, and `process.js`, the check of which process a pid names. Their `lib/ipc.js` names the paths, checks the
 state directory and passes `ipcFor` its path limit; `codex` also passes its trust rule for the socket (`lib/trust.js`).
 Both run `ipc-suite.mjs` against that file ([#323](https://github.com/mikomiel/agent-chat/issues/323)).
-`antigravity` is only a skeleton: it ships the copies that its later parts need, these two included, and `lib/config.js`.
-It has no `lib/worker.js`, `lib/ipc.js` or receiver yet, so it does not run the worker, ipc and boot suites.
-In every other package, `lib/worker.js` only fixes the harness name with `workerFor` from its copy of `worker-core.js`.
+`antigravity` is not usable yet. It has a receiver that uses these copies and runs the worker, ipc and boot suites, but no
+hook starts that receiver.
+In every package, `lib/worker.js` only fixes the harness name with `workerFor` from its copy of `worker-core.js`.
 `opencode` also passes the operations it takes, without `receipts_delivered`, and never calls the handle's `cancel`
 ([#250](https://github.com/mikomiel/agent-chat/issues/250)). A package passes the worker suite its harness name and
 whether its worker serves the receipts mark and cancel; `opencode`'s does not. It passes the config suite the
@@ -823,7 +823,7 @@ One source. [`shared/reservation.js`](shared/reservation.js) is dependency-free 
 `claude-code` ship byte-identical copies as `lib/reservation.js`, and a test in the package and
 `tests/test_shared_copies.py` fail on a difference. After you edit the shared file, copy it over each copy. The shared
 suite tests the count once; each package tests where it reads the clocks and where it looks at the budget. `codex` and
-`opencode` do not use it. `antigravity` ships the copy, but nothing in that package uses it yet.
+`opencode` do not use it. `antigravity` ships a copy too.
 
 Residual cases. In each, the ledger still closes an attempt whose reservation expired as `uncertain`, and offers it no more.
 
