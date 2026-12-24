@@ -7,7 +7,7 @@
 import { readerFor } from "./config-core.js"
 
 export const DEEPSEEK_CHAT_CONFIG_ENV = "AGENT_CHAT_DEEPSEEK_CONFIG"
-const readConfig = readerFor(["noticeBodies", "toolRoute"], {
+const readConfig = readerFor(["idleReleaseSeconds", "noticeBodies", "toolRoute"], {
   // The endpoint of the shared MCP service, which the plugin then registers for each root agent (lib/mcp.js).
   mcpUrl: value => typeof value === "string" && /^https?:\/\//.test(value) && URL.canParse(value),
 })
