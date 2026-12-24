@@ -5,6 +5,23 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0](https://github.com/mikomiel/agent-chat/compare/v0.13.0...v0.14.0) (2026-12-24)
+
+
+### Features
+
+* **claude-code:** name the session of an MCP call with an optional hook ([#368](https://github.com/mikomiel/agent-chat/issues/368)) ([064be39](https://github.com/mikomiel/agent-chat/commit/064be3952ffcdabd6c7e73740d3764f0cdf21c1f)), refs [#345](https://github.com/mikomiel/agent-chat/issues/345)
+* **deploy:** add a variable for require_session to the Ansible example ([#364](https://github.com/mikomiel/agent-chat/issues/364)) ([bd2348e](https://github.com/mikomiel/agent-chat/commit/bd2348e02befd97d17ce92534963f5bba86fc66a)), refs [#355](https://github.com/mikomiel/agent-chat/issues/355)
+* **integrations:** name the session of an MCP call in Pi and DeepSeek ([#367](https://github.com/mikomiel/agent-chat/issues/367)) ([4adba3b](https://github.com/mikomiel/agent-chat/commit/4adba3b583b90f81f9a4113f355c8092f6402669)), refs [#345](https://github.com/mikomiel/agent-chat/issues/345)
+* **mcp:** describe every tool argument and record each call ([#360](https://github.com/mikomiel/agent-chat/issues/360)) ([2fdf33c](https://github.com/mikomiel/agent-chat/commit/2fdf33c12e347fdf43cdca38d9023ed9dbaf37f7)), refs [#348](https://github.com/mikomiel/agent-chat/issues/348)
+* **mcp:** reuse the lookup and the TLS context for upstream requests ([#363](https://github.com/mikomiel/agent-chat/issues/363)) ([df374c7](https://github.com/mikomiel/agent-chat/commit/df374c7545867e5102b60f9f0aabd3555b868326)), refs [#349](https://github.com/mikomiel/agent-chat/issues/349)
+* **metrics:** show message bodies kept past their retention ([#362](https://github.com/mikomiel/agent-chat/issues/362)) ([3070f7a](https://github.com/mikomiel/agent-chat/commit/3070f7ad0f0c460440008c0afc598a29c61cd34e)), refs [#348](https://github.com/mikomiel/agent-chat/issues/348)
+
+
+### Bug Fixes
+
+* **integrations:** ask for bind only when the MCP server has it ([#365](https://github.com/mikomiel/agent-chat/issues/365)) ([14dafe0](https://github.com/mikomiel/agent-chat/commit/14dafe05b2c70e108701b800f55f4950cb7367c3)), refs [#345](https://github.com/mikomiel/agent-chat/issues/345)
+
 ## [0.13.0](https://github.com/mikomiel/agent-chat/compare/v0.12.1...v0.13.0) (2026-12-24)
 
 
