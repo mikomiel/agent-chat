@@ -1,0 +1,23 @@
+{
+  "name": "agent-chat-antigravity",
+  "version": "0.13.0",
+  "private": true,
+  "description": "Antigravity plugin for Agent Chat, in development and not usable yet.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "keywords": [
+    "antigravity-plugin",
+    "agent-chat"
+  ],
+  "files": [
+    "lib/",
+    "plugin.json",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

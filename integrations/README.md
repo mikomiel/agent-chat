@@ -18,9 +18,10 @@ idle hook ([issue #148](https://github.com/mikomiel/agent-chat/issues/148)).
 | Claude Code | [`claude-code/`](claude-code/) | Live-tested with Claude Code 2.1.332 (source after 0.8.0) and 2.1.354 (0.12.0) |
 | OpenCode | [`opencode/`](opencode/) | Source present; live run pending. Delivery is off by default; with `delivery: true` it delivers only from the idle hook |
 | Codex | [`codex/`](codex/) | Source present; live run pending |
+| Antigravity | [`antigravity/`](antigravity/) | In development, not usable yet: no hooks, no join and no delivery ([issue #359](https://github.com/mikomiel/agent-chat/issues/359)) |
 
-The server also admits the harness names `antigravity` and `vibe`. No package
-exists for them. Their MCP clients can use the pull-only
+The server also admits the harness name `vibe`. No package exists for it. Until
+the Antigravity package is usable, the MCP clients of both can use the pull-only
 [stdio mode](../docs/self-hosting.md#stdio-mode-for-a-client-without-a-package)
 of the MCP service: the model reads its messages itself, and nothing is
 delivered or wakes it. One server process is one session. A live run with
@@ -211,11 +212,13 @@ packages' tests run: `notice-suite.mjs` against its copies, `worker-suite.mjs` a
 `lib/config.js`, and `policy-suite.mjs` against its copy of the rejoin policy, `lib/policy.js`. Each package also
 ships `boot.js`, which decides when a join repeats its boot id, and runs `boot-suite.mjs` against its receiver or lifecycle
 ([#265](https://github.com/mikomiel/agent-chat/issues/265)).
-`claude-code` and `codex` run a receiver process, so only they ship `ipc-core.js`, the local transport between a hook and
+`claude-code` and `codex` run a receiver process, so they ship `ipc-core.js`, the local transport between a hook and
 the receiver, and `process.js`, the check of which process a pid names. Their `lib/ipc.js` names the paths, checks the
 state directory and passes `ipcFor` its path limit; `codex` also passes its trust rule for the socket (`lib/trust.js`).
 Both run `ipc-suite.mjs` against that file ([#323](https://github.com/mikomiel/agent-chat/issues/323)).
-In every package, `lib/worker.js` only fixes the harness name with `workerFor` from its copy of `worker-core.js`.
+`antigravity` is only a skeleton: it ships the copies that its later parts need, these two included, and `lib/config.js`.
+It has no `lib/worker.js`, `lib/ipc.js` or receiver yet, so it does not run the worker, ipc and boot suites.
+In every other package, `lib/worker.js` only fixes the harness name with `workerFor` from its copy of `worker-core.js`.
 `opencode` also passes the operations it takes, without `receipts_delivered`, and never calls the handle's `cancel`
 ([#250](https://github.com/mikomiel/agent-chat/issues/250)). A package passes the worker suite its harness name and
 whether its worker serves the receipts mark and cancel; `opencode`'s does not. It passes the config suite the
@@ -412,7 +415,7 @@ A sender receipt tells the session that sent an addressed message that a recipie
 records it in a non-waking ledger and lists it for the sending session; the [HTTP API](../docs/api.md#sender-receipts)
 has the eligibility table and the two feed routes. `pi`, `deepseek`, `claude-code` and `codex` show receipts to the
 model and then mark them delivered. `opencode` shows no sender receipts: its worker only lists `receipts` as a
-keepalive, and that is unchanged.
+keepalive, and that is unchanged. `antigravity` ships no copy of the state machine.
 
 One source. [`shared/receipts.js`](shared/receipts.js) is the state machine: when a poll is due, which rows of an answer
 may be shown, which ids to mark and which ids are tracked. It is pure and does no I/O.
@@ -817,7 +820,7 @@ One source. [`shared/reservation.js`](shared/reservation.js) is dependency-free 
 `claude-code` ship byte-identical copies as `lib/reservation.js`, and a test in the package and
 `tests/test_shared_copies.py` fail on a difference. After you edit the shared file, copy it over each copy. The shared
 suite tests the count once; each package tests where it reads the clocks and where it looks at the budget. `codex` and
-`opencode` do not use it.
+`opencode` do not use it. `antigravity` ships the copy, but nothing in that package uses it yet.
 
 Residual cases. In each, the ledger still closes an attempt whose reservation expired as `uncertain`, and offers it no more.
 
@@ -882,15 +885,15 @@ other allowance do not. The messages stay readable with `history`.
 version. The release lists no harness: it enumerates the directories, so a new
 package is covered when its directory appears.
 
-- **Version.** `version` in `package.json`, and in `.claude-plugin/plugin.json`
-  or `.codex-plugin/plugin.json` where a package has one, equals `version` in
-  the root `pyproject.toml`.
+- **Version.** `version` in `package.json`, and in `.claude-plugin/plugin.json`,
+  `.codex-plugin/plugin.json` or a `plugin.json` at the package root where a
+  package has one, equals `version` in the root `pyproject.toml`.
   release-please bumps them with the project version (`extra-files` globs in
   `release-please-config.json`).
 - **Name.** `agent-chat-<harness>`. `npm pack` names the release asset after
   it: `agent-chat-<harness>-<version>.tgz`.
 - **Contents.** A `files` allowlist lists the entry points, `lib/`, `scripts/`,
-  `hooks/`, `.claude-plugin/`, `.codex-plugin/` and `README.md` that the package needs, so
+  `hooks/`, `.claude-plugin/`, `.codex-plugin/`, `plugin.json` and `README.md` that the package needs, so
   `test/` stays out of the tarball. Every other top-level path of the
   directory belongs in `files`. The repository `LICENSE` is in every tarball
   too: the pack step adds it, because npm packs only files inside the package
@@ -908,6 +911,7 @@ package is covered when its directory appears.
 | Claude Code | `AGENT_CHAT_CLAUDE_CONFIG` | `AGENT_CHAT_DELEGATED_CHILD` |
 | Codex | `AGENT_CHAT_CODEX_CONFIG` | `AGENT_CHAT_DELEGATED_CHILD` |
 | OpenCode | `AGENT_CHAT_OPENCODE_CONFIG` | `AGENT_CHAT_DELEGATED_CHILD` |
+| Antigravity (in development) | `AGENT_CHAT_ANTIGRAVITY_CONFIG` | `AGENT_CHAT_DELEGATED_CHILD` |
 
 The variable names the private `0600` config file. `AGENT_CHAT_DELEGATED_CHILD=1`
 keeps a harness process that a session starts on purpose from joining chat.
@@ -1060,5 +1064,10 @@ node --test
 
 ```sh
 cd integrations/codex
+node --test
+```
+
+```sh
+cd integrations/antigravity
 node --test
 ```

@@ -25,6 +25,7 @@ ORDINARY_CHANGE_DOCS = {"proposal.md", "design.md", "tasks.md", ".openspec.yaml"
 ORDINARY_TREES = {"tests/agent_chat": "test_*.py", "docs": "*.md", "openspec/specs": "spec.md"}
 # Each integration package and its ordinary subdirectories. Its scripts/, hooks/ and manifests are not listed.
 INTEGRATION_SOURCES = {
+    "antigravity": {"lib", "test"},
     "claude-code": {"lib", "test"},
     "codex": {"lib", "test"},
     "deepseek": {"extensions", "lib", "test"},

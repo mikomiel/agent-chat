@@ -7,7 +7,7 @@ import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import { PassThrough } from "node:stream"
 
-const HARNESSES = ["claude", "codex", "deepseek", "opencode", "pi"]
+const HARNESSES = ["antigravity", "claude", "codex", "deepseek", "opencode", "pi"]
 const config = {
   python: "/usr/bin/python3",
   directory: "/tmp/agent-chat-state",
