@@ -24,7 +24,7 @@ export function appServerPath(value) {
   return path && !path.includes("\0") && isAbsolute(path) ? path : null
 }
 
-const readConfig = readerFor(["noticeBodies", "toolRoute"], { appServer: value => appServerPath(value) !== null })
+const readConfig = readerFor(["idleReleaseSeconds", "noticeBodies", "toolRoute"], { appServer: value => appServerPath(value) !== null })
 
 // The way to the file is checked before the open, by the rule for the socket directories (trust.js): every directory on
 // it is owned by the user or root and nobody else can change it, so no entry on the way can be replaced to point at
