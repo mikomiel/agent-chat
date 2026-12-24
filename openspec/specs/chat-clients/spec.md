@@ -1895,7 +1895,7 @@ The plugin MUST keep at most one open attempt for a session, and MUST settle eac
 - **THEN** the plugin sends no request and makes no host call
 
 ### Requirement: The hook delivers at most three inputs for each execution
-The plugin MUST admit at most 3 inputs for one execution of a session, and MUST count an input when it opens the attempt, whatever becomes of the input. `session.execution.started` for the session MUST clear the count. A start that the plugin never saw MUST leave the count where it was, so a missed start only reduces delivery.
+The plugin MUST admit at most 3 inputs for one execution of a session, and MUST count an input when it opens the attempt, whatever becomes of the input. `session.execution.started`, an end event of a run and a deletion of the session MUST clear the count. An idle release and the rejoin after it MUST keep the count. When the plugin sees neither the end of one execution nor the start of the next, the count MUST stay, so a missed event only reduces delivery.
 
 #### Scenario: The fourth delivery
 - **WHEN** the hook has admitted 3 inputs for a session and no execution has started since
@@ -1904,6 +1904,10 @@ The plugin MUST admit at most 3 inputs for one execution of a session, and MUST 
 #### Scenario: A new execution
 - **WHEN** `session.execution.started` arrives for the session
 - **THEN** the next hook call for that session may admit an input again
+
+#### Scenario: Release and rejoin inside one execution
+- **WHEN** the hook has admitted 3 inputs, the session is released as idle and joins again, and no execution start or end of the session has arrived
+- **THEN** the next hook call admits no input
 
 #### Scenario: Another session starts
 - **WHEN** `session.execution.started` arrives for another session
@@ -2002,6 +2006,16 @@ When a joined session has no native activity for `idleReleaseSeconds`, `claude-c
 #### Scenario: Long `opencode` run
 - **WHEN** the set time ends between the start event and the end event of an `opencode` run
 - **THEN** the session is not released, and the set time starts again at the end event
+
+#### Scenario: Promoted input in `opencode`
+- **WHEN** `delivery` is `true` and `session.inbox.delivered` arrives for a session
+- **THEN** the set time of a joined session starts again
+- **AND** the event opens no session
+
+#### Scenario: Late `opencode` run event
+- **WHEN** a joined record has read an execution event, and a start or an end with a lower `durable.seq` arrives for the session
+- **THEN** whether a run goes on does not change
+- **AND** a record that was made after a release or by a new owner has read no execution event, so a late event applies there as read
 
 #### Scenario: `opencode` run that the plugin does not see
 - **WHEN** the event stream is lost while an `opencode` run goes on, or the plugin did not see the run start, and no subscribed event of the session follows for the set time

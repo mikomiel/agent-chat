@@ -13,6 +13,9 @@
 // `idleReleaseSeconds` ends its instance, and its next event starts a new record, which waits for the old worker's end. The host
 // publishes one `session.execution.started` when a session gets busy and one succeeded, failed or interrupted event when it
 // settles, however many prompts it took between them. A lost stream can lose that end, so after it a run counts as inactive.
+// Two streams can give these events, one of them late. Each carries `durable.seq`, the host's order of one session's events
+// (read in the schema source of tag v2.3.2, never run), and one older than already read changes nothing about the run.
+// A record made after a release or by a new owner has read none, so there a very late event still applies.
 //
 // A GAP OWES A READ-BACK. The binding context owes it from the reset, and the manager asks for it at the next event the
 // session handles. A gap and a compaction signal are applied to a context that exists when they are received, so the
@@ -66,8 +69,8 @@
 // a session has finished model work and has no input left. It claims and admits only there, and it reads no state that was
 // kept from events: the hook asks the host about the session at that moment, and the worker's own reply decides the rest. An
 // event is read only against the attempt the hook made (`session.inbox.delivered`, lib/delivery.js) or as a reset of the cap
-// (`session.execution.started`). It never creates a record and never runs on a session's chain: it takes the lifecycle's turn
-// at the worker, or claims nothing. Everything it awaits is under one budget, `IDLE_BUDGET_MS`: the host does not time a hook
+// (`session.execution.started` and the end events of a run). It never creates a record and never runs on a session's chain:
+// it takes the lifecycle's turn at the worker, or claims nothing. Everything it awaits is under one budget, `IDLE_BUDGET_MS`: the host does not time a hook
 // out, so a hook that did not return would stall the session's end of turn. The budget is a deadline on the monotonic clock,
 // the hook's start plus the budget. A timer armed for what is left of it releases the hook, and the hook reads the clock
 // itself as the last step before the claim and as the last step before the host call: a timer can run late. At the budget
@@ -153,7 +156,7 @@ export function createManager(ctx, config, parts, {
   // The open attempt of each session and the cap. Its clock is the lifecycle's, not `now` above: a deadline is on that one.
   delivery = createDelivery(),
 } = {}) {
-  const records = new Map() // session id -> { id, context, lifecycle, chain, dead, closing, seen, running }
+  const records = new Map() // session id -> { id, context, lifecycle, chain, dead, closing, seen, running, runSeq }
   const refused = new Map() // session id -> time until which it is not looked up again (Infinity: never)
   const closings = new Set() // ends still in flight, so stop() also waits for a session that ended before it was called
   const released = new Map() // session id -> the end of its released instance, while it is in flight
@@ -177,11 +180,12 @@ export function createManager(ctx, config, parts, {
 
   // Ends one session's chat. The lifecycle stops first: it queues the removal of the binding entry and proves the
   // worker's end. The binding context is disposed afterwards, so a check still in flight proves and repairs nothing.
-  function dispose(record) {
+  // An idle release keeps the hook's count, because the same execution can go on and join again. No attempt is open then.
+  function dispose(record, idle = false) {
     if (record.closing) return record.closing
     record.dead = true
     records.delete(record.id)
-    delivery.forget(record.id)
+    if (!idle) delivery.forget(record.id)
     let ended
     try { ended = record.lifecycle ? Promise.resolve(record.lifecycle.stop()) : Promise.resolve({ code: 0 }) }
     catch { ended = Promise.resolve(null) }
@@ -196,7 +200,7 @@ export function createManager(ctx, config, parts, {
   // with no claim open. The clean stop, and no stop of chat: nothing is refused or announced, so the next event joins again.
   function release(record) {
     if (idleLimit === 0 || record.running || monotonic() - record.seen < idleLimit) return false
-    released.set(record.id, dispose(record))
+    released.set(record.id, dispose(record, true))
     void record.closing.then(() => released.delete(record.id))
     return true
   }
@@ -321,6 +325,7 @@ export function createManager(ctx, config, parts, {
     inherited.delete(id)
     const known = records.get(id)
     if (known) void dispose(known)
+    else delivery.forget(id) // a released session has no record, but can still have a count
   }
 
   // This session is a fork or a child: never a root. Recorded before any refusal check, lookup or join, so it is not
@@ -339,9 +344,12 @@ export function createManager(ctx, config, parts, {
     if (!active) return
     const id = sessionOf(event)
     if (id === null) return
-    // An input promoted into a session settles the attempt the hook made for it, and nothing else. It opens no record.
+    // An input promoted into a session settles the attempt the hook made for it and restarts the idle time of a joined
+    // session. It opens no record.
     if (event.type === DELIVERY_EVENT) {
       delivery.delivered(id, event.data?.inboxID)
+      const known = records.get(id)
+      if (known) known.seen = monotonic()
       return
     }
     // A new execution has its own allowance of hook deliveries.
@@ -357,14 +365,21 @@ export function createManager(ctx, config, parts, {
     if (isRefused(id)) return
     let record = records.get(id)
     if (!record) {
-      record = { id, context: null, lifecycle: null, fire: null, chain: Promise.resolve(), dead: false, closing: null, seen: 0, running: false }
+      record = { id, context: null, lifecycle: null, fire: null, chain: Promise.resolve(), dead: false, closing: null, seen: 0, running: false, runSeq: 0 }
       records.set(id, record)
       record.chain = record.chain.then(() => start(record)).catch(error => isolate(record, error))
     }
     const current = record
     current.seen = monotonic()
-    if (event.type === RUN_START) current.running = true
-    else if (RUN_ENDS.includes(event.type)) current.running = false
+    // `durable.seq` is the host's order of one session's events, so a lagging stream's older start or end changes nothing
+    // here. The same event again, and an event with no sequence, apply as read.
+    const starts = event.type === RUN_START
+    const seq = event.durable?.seq
+    if ((starts || RUN_ENDS.includes(event.type)) && !(seq < current.runSeq)) {
+      current.running = starts
+      current.runSeq = seq ?? current.runSeq
+      if (!starts) delivery.restart(id) // the execution is over, and so is its count
+    }
     const applied = applyNow(current, context => context.observe(event))
     current.chain = current.chain.then(() => handle(current, event, applied)).catch(error => isolate(current, error))
   }

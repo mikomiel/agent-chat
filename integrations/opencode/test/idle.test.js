@@ -1204,10 +1204,12 @@ const HOUR = 3_600_000
 const RUN_ENDS = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
 
 // One joined session. Worker n joins as boot n. `tickAt(ms)` moves the clock, with no timer run, and runs the newest tick.
-async function idleSession(t, { config = { ...BASE, idleReleaseSeconds: 600 }, answers = {}, stop } = {}) {
+async function idleSession(t, { config = { ...BASE, idleReleaseSeconds: 600 }, answers = {}, stop, clock, delivery } = {}) {
   const identities = []
   const h = build({
     config,
+    clock,
+    delivery,
     worker: identity => {
       identities.push(identity)
       const worker = strictWorker(answers)
@@ -1296,8 +1298,78 @@ test("idle release: a claim in flight, and an admitted input that is not settled
   assert.equal(admitted.workers[0].stops, 0)
   await admitted.see(DELIVERED, { inboxID: inboxIDOf(attemptID(1)) })
   assert.deepEqual(lastRequest(admitted).fields, { attempt: attemptID(1), result: HANDED })
-  await admitted.tickAt(0)
+  await admitted.tickAt(9_999)
+  assert.equal(admitted.workers[0].stops, 0, "the delivered input restarted the time")
+  await admitted.tickAt(1)
   assert.equal(admitted.workers[0].stops, 1)
+})
+
+test("idle release: any delivered input of a joined session restarts the time, and opens no session", async t => {
+  const s = await idleSession(t, { config: { ...DELIVERING, idleReleaseSeconds: 600 } })
+  await s.tickAt(599_999)
+  await s.see(DELIVERED, { inboxID: "msg_x" }) // another plugin's input
+  await s.tickAt(599_999)
+  assert.equal(s.workers[0].stops, 0)
+  s.registry.dispatch(delivered("ses_unseen", "msg_x"))
+  await s.tickAt(1)
+  assert.equal(s.workers[0].stops, 1)
+  await s.see(DELIVERED, { inboxID: "msg_x" }) // a replay after the release
+  assert.deepEqual([s.workers.length, s.host.calls.get], [1, ["ses_a"]])
+})
+
+// Two streams give the same events, and one can lag. `durable.seq` is the host's per-session order of them.
+test("idle release: an execution event older than one already read does not change whether a run goes on", async t => {
+  const s = await idleSession(t)
+  const event = (type, seq) => ({ ...ev(type, "ses_a"), durable: { aggregateID: "ses_a", seq, version: 1 } })
+  const startA = event("session.execution.started", 1)
+  const endA = event("session.execution.succeeded", 2)
+  const startB = event("session.execution.started", 3)
+  for (const item of [startA, endA, startB, startA, endA]) s.registry.dispatch(item)
+  await flush()
+  await s.tickAt(HOUR)
+  assert.equal(s.workers[0].stops, 0, "the late end of the first run does not end the second")
+  const endB = event("session.execution.succeeded", 4)
+  for (const item of [endB, startB, endB]) s.registry.dispatch(item) // the lagging stream catches up
+  await flush()
+  await s.tickAt(600_000)
+  assert.equal(s.workers[0].stops, 1, "a late start does not reopen a run that ended")
+})
+
+// One execution whose start the plugin did not see, so it does not block the release.
+async function spentAllowance(t) {
+  const clock = fakeClock()
+  const delivery = createDelivery(clock)
+  const s = await idleSession(t, { config: { ...DELIVERING, idleReleaseSeconds: 10 }, clock, delivery })
+  for (let number = 1; number <= 3; number++) {
+    await idle(s)
+    await s.see(DELIVERED, { inboxID: inboxIDOf(attemptID(number)) })
+  }
+  await s.tickAt(10_000)
+  assert.deepEqual([claimsOf(s), s.workers[0].stops], [3, 1])
+  return { ...s, delivery }
+}
+
+test("idle release: the three deliveries of an execution stay counted across a release and a rejoin", async t => {
+  for (const clearing of ["session.execution.started", ...RUN_ENDS]) {
+    const s = await spentAllowance(t)
+    await s.see("session.compaction.ended") // joins again inside the same execution
+    await s.tickAt(0)
+    assert.deepEqual(s.workers[1]?.ops(), ["heartbeat"], "joined again, with the hook able to claim")
+    await idle(s)
+    assert.equal(claimsOf(s), 3, `a fourth input in one execution (${clearing})`)
+    await s.see(clearing)
+    await idle(s)
+    assert.equal(claimsOf(s), 4, clearing)
+  }
+})
+
+test("idle release: the end of a run and a deletion drop the count of a released session", async t => {
+  for (const type of ["session.execution.succeeded", "session.deleted"]) {
+    const s = await spentAllowance(t)
+    assert.equal(s.delivery.allowed("ses_a"), false)
+    await s.see(type)
+    assert.equal(s.delivery.allowed("ses_a"), true, type)
+  }
 })
 
 test("idle release: the next run joins the same session again, once the old worker has closed", async t => {
