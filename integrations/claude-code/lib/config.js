@@ -11,7 +11,7 @@ export const CLAUDE_CHAT_CONFIG_ENV = "AGENT_CHAT_CLAUDE_CONFIG"
 export const CONNECTION_KEY_DIGEST_ENV = "AGENT_CHAT_CONNECTION_KEY_DIGEST"
 // idleWakeHoldSeconds is a count of whole seconds. A value above the longest hold is clamped where it is used,
 // never refused here.
-const readConfig = readerFor(["noticeBodies", "toolRoute"], {
+const readConfig = readerFor(["idleReleaseSeconds", "noticeBodies", "toolRoute"], {
   idleWakeHoldSeconds: value => Number.isInteger(value) && value > 0,
   mcpSessionArgument: value => typeof value === "boolean",
 })

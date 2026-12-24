@@ -22,6 +22,7 @@ const base = {
 const OPTIONAL_VALUES = {
   noticeBodies: true,
   toolRoute: "mcp",
+  idleReleaseSeconds: 3600,
   idleWakeHoldSeconds: 60,
   appServer: "unix:///tmp/agent-chat-app.sock",
   delivery: true,
@@ -192,6 +193,18 @@ export function runConfigSuite(label, { loadConfig, env, url, optional } = {}) {
       }
       for (const noticeBodies of ["yes", "true", 1, 0, null, [true], {}]) {
         assert.equal(withConfig({ ...base, noticeBodies }), null, JSON.stringify(noticeBodies))
+      }
+    })
+  }
+
+  // Issue #371: a count of whole seconds, and 0 for never.
+  if (optional.includes("idleReleaseSeconds")) {
+    it("idleReleaseSeconds takes 0 or a positive integer only", () => {
+      for (const idleReleaseSeconds of [0, 1, 43_200]) {
+        assert.deepEqual(withConfig({ ...base, idleReleaseSeconds }), { ...base, idleReleaseSeconds })
+      }
+      for (const idleReleaseSeconds of [-1, 0.5, "3600", null, true]) {
+        assert.equal(withConfig({ ...base, idleReleaseSeconds }), null, JSON.stringify(idleReleaseSeconds))
       }
     })
   }
