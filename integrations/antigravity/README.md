@@ -7,14 +7,26 @@ receiver process. The receiver runs the product's `agent_chat.instance_worker`
 as a child process: join, heartbeat, pending, claim, settle and rejoin policy
 stay in the Python core.
 
-**Status:** source present and contract-tested with doubles. The live run is
-`NOT RUN` ([issue #359](https://github.com/mikomiel/agent-chat/issues/359)).
-An idle session is not woken.
+**Status:** contract-tested with doubles, and run live on 2026-12-25 with
+Antigravity CLI `1.6.3`, Node 24 and a disposable service
+([issue #359](https://github.com/mikomiel/agent-chat/issues/359)). An idle
+session is not woken.
+
+| Live check, `--no-server`, `noticeBodies: true` | Result |
+|---|---|
+| Join and binding in the first turn | PASS |
+| A message sent during a tool call arrives at the next model call; a message to an idle session arrives in the next turn | PASS |
+| A `/plan` turn claims nothing, and the next ordinary turn claims the message | PASS |
+| A subagent joins nothing; without a config chat stays off | PASS |
+| `/exit` and a new start with `--conversation` | PASS: same session, new binding |
+| A closed terminal | PASS: the instance ended after 27 seconds |
+| `/compact` | The summary kept the path of the binding record, not the `instance_id` |
+| `/rewind` and `/clear` | Both start a new conversation, see [Limitations](#limitations) |
+| Shared CLI server, `noticeBodies: false`, reply or acknowledgement from the session | `NOT RUN` |
 
 ## Requirements
 
-- Antigravity CLI with plugin hooks. The hook payloads were probed on `1.6.3`;
-  this package has not run on any release.
+- Antigravity CLI with plugin hooks. Only `1.6.3` has been tested.
 - Node 20 or newer on the `PATH` of the Antigravity process.
 - A Python 3.11+ interpreter with the PyPI distribution `sessionyard` at the
   same version as this package. The `python` field of the config file names it.
@@ -33,8 +45,11 @@ The command copies the plugin to `~/.gemini/config/plugins/agent-chat`. Run it
 again after an update. Without a checkout, download, verify and extract
 `agent-chat-antigravity-<version>.tgz` as
 [Install a pinned release](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#install-a-pinned-release)
-describes, and install the extracted directory in the same way. Neither way has
-been run.
+describes, and install the extracted directory in the same way.
+`agy plugin validate --strict` and `agy plugin install` of a checkout directory
+passed on `1.6.3`. The live run loaded the same files from
+`.agents/plugins/agent-chat` of a workspace. The way with the release archive
+has not been run.
 
 ## Configure
 
@@ -97,11 +112,13 @@ off, for example for a scripted run.
   join. When chat has stopped, restart Antigravity.
 - **Esc fires no `Stop` hook.** A cancelled turn looks busy until the next turn
   or the idle release.
-- **After `/clear`**, the receiver of the old conversation stays until the idle
-  release.
-- **After `/rewind`** to a point before the binding, and possibly after a
-  compaction, the model may not have the binding until the next message. To get
-  it sooner, exit Antigravity, wait 30 seconds and resume the conversation.
+- **After `/clear` or `/rewind`**, Antigravity goes on in a new conversation,
+  which joins as a new session with its own binding. The old session stays online
+  until the idle release or the end of Antigravity, and a message to it is not
+  delivered. Peers must address the new session. The live run rewound to the
+  first prompt only.
+- **After `/compact`**, the binding is not added again. If the model lost it,
+  exit Antigravity, wait 30 seconds and resume the conversation.
 - **Shared CLI server** (`agy agentview`, `agy --server`, `sharedServer`,
   `agentViewOnStart`), not tested: the hooks should run in the server process. Set
   the variables in the environment that starts it. A closed terminal leaves its
