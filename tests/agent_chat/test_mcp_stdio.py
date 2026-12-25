@@ -5,6 +5,7 @@ With `mcpUrl` in its record the process is a thin client of a shared MCP service
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import signal
@@ -26,8 +27,10 @@ from agent_chat import adapter
 from agent_chat.adapter import Adapter
 from agent_chat.instance_file import read_instance
 from agent_chat.mcp import stdio, thin
+from agent_chat.mcp.app import create_mcp
 from agent_chat.mcp.auth import AgentChatTokenVerifier
 from agent_chat.mcp.tools import READ_TOOL_NAMES, RETRY_HINT, WRITE_TOOL_NAMES, _run
+from agent_chat.metrics import Metrics
 from agent_chat.models import ChatError, Heartbeat
 
 from .test_mcp import serve_mcp
@@ -395,6 +398,17 @@ def test_a_malformed_tool_list_gives_the_list_of_this_installation(tools):
     with broken_service(200, tool_result(tools=tools)) as url:
         listed = thin._tools(thin_session(url), 1)["result"]["tools"]
     assert {tool["name"] for tool in listed} == READ_TOOL_NAMES
+
+
+def test_the_tool_list_of_this_installation_keeps_the_annotations():
+    with broken_service(200, tool_result(tools="text")) as url:
+        session = thin_session(url)
+        session.writes = True
+        listed = thin._tools(session, 1)["result"]["tools"]
+    assert {tool["name"]: tool["annotations"] for tool in listed} == {
+        tool.name: tool.annotations.model_dump(mode="json", by_alias=True, exclude_none=True)
+        for tool in asyncio.run(create_mcp(lambda: None, True, Metrics()).list_tools())
+    }
 
 
 def test_a_stream_of_keepalives_ends_at_the_answer_deadline(monkeypatch):

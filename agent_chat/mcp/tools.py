@@ -21,6 +21,7 @@ from uuid import UUID, uuid5
 
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
+from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, ValidationError
 
 from ..cli import (
@@ -60,6 +61,15 @@ from .config import Config
 from .session import native_session
 
 REQUEST_SECONDS = 20.0
+
+# The world is open: a tool exchanges text with agents that this service does not control.
+_READ = ToolAnnotations(read_only_hint=True, open_world_hint=True)
+# Not idempotent: retention removes the stored key with the message, and a repeat after that publishes again.
+_PUBLISH = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True)
+# Records something or flips a flag; no earlier value is lost.
+_RECORD = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True)
+# Replaces or clears an earlier value, which the service does not keep.
+_REPLACE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=True)
 
 
 class ToolClient(Client):
@@ -298,12 +308,12 @@ Clear = Annotated[bool, Field(description="Remove the declared value")]
 
 def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -> None:
     """Register the tools. `connect` gives each call its own client, or raises the `ChatError` that it returns."""
-    @mcp.tool
+    @mcp.tool(annotations=_READ)
     def rooms() -> dict[str, Any]:
         """List the rooms the calling session has joined."""
         return _run(connect, lambda client: _read(client, "/v1/rooms", "rooms"))
 
-    @mcp.tool
+    @mcp.tool(annotations=_READ)
     def who(
         room: Room = DEFAULT_ROOM,
         online: Annotated[bool, Field(description="Only live sessions")] = False,
@@ -347,7 +357,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
             return _read(client, f"/v1/rooms/{room_id}/participants?{query}", "participants")
         return _run(connect, call)
 
-    @mcp.tool
+    @mcp.tool(annotations=_READ)
     def history(
         room: Room = DEFAULT_ROOM,
         after: Annotated[str | None, Field(description="Cursor to read forward from")] = None,
@@ -383,7 +393,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
             return _read(client, f"/v1/rooms/{room_id}/history?{query}", "messages")
         return _run(connect, call)
 
-    @mcp.tool
+    @mcp.tool(annotations=_READ)
     def attention(
         room: Room = DEFAULT_ROOM,
         waiting_for: Annotated[
@@ -404,7 +414,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
             return _read(client, f"/v1/rooms/{room_id}/attention?{query}", "items")
         return _run(connect, call)
 
-    @mcp.tool
+    @mcp.tool(annotations=_READ)
     def state(
         room: Room = DEFAULT_ROOM,
         ref_key: RefKey = None,
@@ -421,7 +431,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
             return {**answer, "observation_notice": STATE_HEADER}
         return _run(connect, call)
 
-    @mcp.tool
+    @mcp.tool(annotations=_READ)
     def status() -> dict[str, Any]:
         """Read the calling instance's own status and wake budget."""
         return _run(connect, _status)
@@ -429,7 +439,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
     if not enable_writes:
         return
 
-    @mcp.tool
+    @mcp.tool(annotations=_PUBLISH)
     def send(
         body: Body,
         key: Annotated[str, Field(description="Idempotency UUID; keep it for a repeat")],
@@ -474,7 +484,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
             return _keyed(publication_key, publish)
         return _run(connect, call)
 
-    @mcp.tool
+    @mcp.tool(annotations=_RECORD)
     def reply(
         message: MessageId,
         body: Body,
@@ -539,7 +549,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
             return _keyed(publication_key, publish)
         return _run(connect, call)
 
-    @mcp.tool
+    @mcp.tool(annotations=_RECORD)
     def ack(message: MessageId) -> dict[str, Any]:
         """Acknowledge one addressed message."""
         return _run(
@@ -553,17 +563,17 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
             return _write(client, f"/v1/sessions/{session_id}/mute", {"muted": muted}, "muted", bool)
         return _run(connect, call)
 
-    @mcp.tool
+    @mcp.tool(annotations=_RECORD)
     def mute() -> dict[str, Any]:
         """Mute delivery for the calling session."""
         return _mute(True)
 
-    @mcp.tool
+    @mcp.tool(annotations=_RECORD)
     def unmute() -> dict[str, Any]:
         """Resume delivery for the calling session."""
         return _mute(False)
 
-    @mcp.tool
+    @mcp.tool(annotations=_RECORD)
     def resolve(thread: ThreadId) -> dict[str, Any]:
         """Mark a thread resolved."""
         return _run(
@@ -573,7 +583,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
             ),
         )
 
-    @mcp.tool
+    @mcp.tool(annotations=_REPLACE)
     def unresolve(thread: ThreadId) -> dict[str, Any]:
         """Reopen a resolved thread."""
         return _run(
@@ -583,7 +593,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
             ),
         )
 
-    @mcp.tool
+    @mcp.tool(annotations=_REPLACE)
     def lane(
         lane: Annotated[str | None, Field(description="Lane reference, <project>::<id>")] = None,
         clear: Clear = False,
@@ -597,7 +607,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
             return _write(client, "/v1/instance/lane", declaration.model_dump(mode="json"), "instance_id")
         return _run(connect, call)
 
-    @mcp.tool
+    @mcp.tool(annotations=_REPLACE)
     def title(
         text: Annotated[str | None, Field(description="One line of 1 to 128 characters")] = None,
         clear: Clear = False,
@@ -612,7 +622,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
             return _write(client, "/v1/instance/title", declaration.model_dump(mode="json"), "session_id")
         return _run(connect, call)
 
-    @mcp.tool
+    @mcp.tool(annotations=_REPLACE)
     def work(
         forgejo: Annotated[list[str] | None, Field(description="OWNER/REPO names on Forgejo")] = None,
         github: Annotated[list[str] | None, Field(description="OWNER/REPO names on GitHub")] = None,
