@@ -31,10 +31,10 @@ test("hooks cover exactly the lifecycle events the receiver protocol uses", () =
   assert.deepEqual(Object.keys(hooks).sort(), ["PostToolUse", "PreToolUse", "SessionEnd", "SessionStart", "Stop", "UserPromptSubmit"])
   assert.deepEqual(
     entries.map(entry => `${entry.event}:${entry.command}`),
-    ["SessionStart:session-start", "UserPromptSubmit:prompt", "PreToolUse:mcp-call", "PostToolUse:tool", "Stop:stop", "Stop:wait", "SessionEnd:session-end"],
+    ["SessionStart:session-start", "SessionStart:resume-wait", "UserPromptSubmit:prompt", "PreToolUse:mcp-call", "PostToolUse:tool", "Stop:stop", "Stop:wait", "SessionEnd:session-end"],
   )
   assert.deepEqual(
-    entries.map(entry => entry.command).filter(command => command !== "wait").sort(),
+    entries.map(entry => entry.command).filter(command => command !== "wait" && command !== "resume-wait").sort(),
     Object.keys(LIMITS_MS).sort(),
     "every in-process time limit belongs to one hook",
   )
@@ -53,7 +53,10 @@ test("every hook runs the packaged script in exec form from the plugin root", ()
   assert.equal(existsSync(`${root}scripts/hook.js`), true)
   assert.equal(existsSync(`${root}scripts/receiver.js`), true)
   for (const [event, groups] of Object.entries(hooks)) {
-    if (event !== "PreToolUse") for (const group of groups) assert.equal("matcher" in group, false, "no matcher: every event fires")
+    if (event === "PreToolUse") continue
+    // The one exception: the resume waiter is a second SessionStart group beside the one that runs for every source.
+    const matchers = event === "SessionStart" ? [undefined, "resume"] : groups.map(() => undefined)
+    assert.deepEqual(groups.map(group => group.matcher), matchers, `${event}: every event fires`)
   }
 })
 
@@ -65,11 +68,22 @@ test("the hook before a tool runs only for the tools of the agent-chat MCP serve
   for (const tool of ["Bash", "mcp__github__send", "mcp__agent-chat-other__send", "mcp__other__mcp__agent-chat__send"]) assert.equal(matcher.test(tool), false, tool)
 })
 
+test("a resumed session, and no other SessionStart source, gets an idle-wake waiter", () => {
+  const [every, resumed] = hooks.SessionStart
+  assert.equal("matcher" in every, false)
+  assert.deepEqual(every.hooks.map(hook => hook.args.at(-1)), ["session-start"])
+  assert.equal(resumed.matcher, "resume")
+  assert.deepEqual(resumed.hooks.map(hook => hook.args.at(-1)), ["resume-wait"])
+  assert.equal(timeoutMs("SessionStart", "resume-wait"), timeoutMs("Stop", "wait"), "one hold, one timeout")
+})
+
 test("only the idle-wake waiter is asynchronous, and it is the one that may wake the session", () => {
   const asynchronous = entries.filter(({ hook }) => "async" in hook || "asyncRewake" in hook)
-  assert.deepEqual(asynchronous.map(({ event, command }) => `${event}:${command}`), ["Stop:wait"])
-  assert.equal(asynchronous[0].hook.asyncRewake, true)
-  assert.equal("async" in asynchronous[0].hook, false)
+  assert.deepEqual(asynchronous.map(({ event, command }) => `${event}:${command}`), ["SessionStart:resume-wait", "Stop:wait"])
+  for (const { hook } of asynchronous) {
+    assert.equal(hook.asyncRewake, true)
+    assert.equal("async" in hook, false)
+  }
   assert.equal(entries.filter(({ event }) => event === "Stop").length, 2, "a synchronous stop report and the waiter")
 })
 
