@@ -154,8 +154,18 @@ test("a conversation joins, receives in a turn, reports its stops, changes its s
     assert.equal(ops("claim").length, 1)
 
     // A stop reports idle, a cancelled turn reports no longer idle.
-    assert.deepEqual(await hook("Stop", { terminationReason: "NO_TOOL_CALL" }), {})
+    // The model runs the command that the first idle stop asks for, and the waiting message ends it without a claim.
+    const asked = await hook("Stop", { terminationReason: "NO_TOOL_CALL" })
+    assert.equal(asked.decision, "continue")
     await until(() => ops("heartbeat").at(-1).state.native_state === "idle", "an idle heartbeat")
+    const waiter = spawn("sh", ["-c", `exec ${/`([^`]+)`/.exec(asked.reason)[1]}`], {
+      env: { PATH: dirname(process.execPath) + ":/usr/bin:/bin" }, stdio: ["ignore", "ignore", "inherit"],
+    })
+    try {
+      await until(() => waiter.exitCode === 0, "the wake")
+    } finally { waiter.kill("SIGKILL") }
+    assert.equal(ops("claim").length, 1)
+    assert.match(text(await turn()), /"history_after":"cursor-msg-2"/)
     assert.deepEqual(await hook("Stop", { terminationReason: "USER_CANCELED" }), {})
     await until(() => ops("heartbeat").at(-1).state.stopped === true, "a stopped heartbeat")
 

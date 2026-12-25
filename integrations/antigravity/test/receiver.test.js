@@ -55,7 +55,7 @@ function hookDouble(receipt = "written") {
 }
 
 // `handlers` override one worker operation each, and `joins[n]` is what join n does instead of the ordinary answer.
-async function rig({ handlers = {}, joins = [], config = {}, alive = () => true, startTime = () => null } = {}) {
+async function rig({ handlers = {}, joins = [], config = {}, alive = () => true, startTime = () => null, wakeText = () => null } = {}) {
   const clock = scheduler()
   const r = { clock, log: [], bootIds: [], stops: 0, events: [], exitCode: undefined }
   const answers = {
@@ -80,7 +80,7 @@ async function rig({ handlers = {}, joins = [], config = {}, alive = () => true,
   }
   r.receiver = createReceiver({ ...baseConfig, ...config }, { sessionId: "conversation-1", ownerPid: 4242 }, {
     startProcess, now: clock.now, mono: clock.now, since: clock.now, random: () => 0.5, ...clock.impls,
-    alive: pid => alive(pid), startTime: pid => startTime(pid),
+    alive: pid => alive(pid), startTime: pid => startTime(pid), wakeText,
     release: () => r.events.push("release"), exit: code => { r.exitCode = code; r.events.push(`exit:${code}`) },
   })
   void r.receiver.start()
@@ -430,4 +430,174 @@ test("an open claim and a latched chat block the idle release", async () => {
   const latched = await rig({ config: { idleReleaseSeconds: 600 }, joins: [async () => { throw joinRefusal("UNAUTHENTICATED") }] })
   await latched.clock.advance(1_200_000)
   assert.equal(latched.exitCode, undefined)
+})
+
+const ARM = "start the waiter"
+// A receiver that is older than the time in which the waiter of an earlier one connects.
+async function asking(options = {}) {
+  const r = await rig({ wakeText: () => ARM, ...options })
+  await r.clock.advance(2_000)
+  return r
+}
+
+// The waiter end of one connection, as the wake socket gives it to the receiver.
+function waiterDouble(ok = true) {
+  const listeners = []
+  const waiter = {
+    sent: [], closed: false,
+    async send(value) { waiter.sent.push(value); return ok },
+    onClose(listener) { listeners.push(listener) },
+    leave() { waiter.closed = true; for (const listener of listeners) listener() },
+  }
+  return waiter
+}
+
+test("the end of a turn asks for a waiter once, and again only after a wake or an ask that the hook did not write", async () => {
+  let ids = []
+  const r = await asking({ handlers: { pending: () => ({ messages: ids }) } })
+  await r.op(turn())
+  assert.deepEqual(await r.op(stop(), hookDouble("refused")), [{ ok: true, arm: ARM }])
+  assert.deepEqual(await r.op(stop(), hookDouble(null)), [{ ok: true, arm: ARM }], "the refused one does not count")
+  await r.op(turn())
+  assert.deepEqual(await r.op(stop()), [{ ok: true }])
+  const waiter = waiterDouble()
+  void r.receiver.onWaiter(waiter)
+  ids = ["m1"]
+  await r.clock.advance(2_000)
+  assert.deepEqual(waiter.sent, ["wake"])
+  waiter.leave()
+  await r.op(turn())
+  assert.deepEqual(await r.op(stop()), [{ ok: true, arm: ARM }])
+})
+
+test("nothing asks for a waiter in Plan Mode, after a cancel, in a newer turn, before a join, with delivery off, with a waiter or without a place", async () => {
+  const quiet = async (label, options, act) => {
+    const r = await asking(options)
+    await r.op(turn())
+    assert.deepEqual(await act(r), [{ ok: true }], label)
+  }
+  await quiet("plan", {}, async r => { await r.op(turn({ plan: true })); return r.op(stop()) })
+  await quiet("cancelled", {}, r => r.op(stop({ stopped: true })))
+  await quiet("not joined", { joins: [() => new Promise(() => {})] }, r => r.op(stop()))
+  await quiet("delivery off", { handlers: { pending: () => ({ refused: "DELIVERY_DISABLED" }) } }, r => r.op(stop()))
+  await quiet("connected", {}, r => { void r.receiver.onWaiter(waiterDouble()); return r.op(stop()) })
+  await quiet("no place", { wakeText: () => null }, r => r.op(stop()))
+  let beat
+  let hold = false
+  const heartbeat = () => (hold ? new Promise(resolve => { beat = () => resolve({}) }) : {})
+  await quiet("busy again", { handlers: { heartbeat } }, async r => {
+    hold = true
+    const stopping = r.op(stop())
+    await settle()
+    hold = false
+    const next = r.op(turn())
+    beat()
+    await next
+    return stopping
+  })
+})
+
+test("a waiter is woken once for each message, and the wake claims, settles and tells nothing", async () => {
+  let ids = []
+  const r = await asking({ handlers: { pending: () => ({ messages: ids }) } })
+  await r.op(turn())
+  await r.op(stop())
+  ids = ["m1"]
+  const waiter = waiterDouble()
+  void r.receiver.onWaiter(waiter)
+  await r.clock.advance(20_000)
+  assert.deepEqual(waiter.sent, ["wake"], "one word: no body, sender or path")
+  ids = ["m1", "m2"]
+  await r.clock.advance(20_000)
+  assert.deepEqual(waiter.sent, ["wake", "wake"])
+  assert.deepEqual(["claim", "settle", "status"].flatMap(r.ops), [])
+  assert.match((await r.op(turn()))[0].context, /"id":"m1"/, "the turn claims")
+})
+
+test("no wake in a turn or in Plan Mode, and a wake that was not sent goes to the next waiter", async () => {
+  const r = await asking({ handlers: { ...offered(), claim: () => ({ dispatch: false }) } })
+  const lost = waiterDouble(false)
+  void r.receiver.onWaiter(lost)
+  for (const plan of [false, true]) {
+    await r.op(turn({ plan }))
+    await r.clock.advance(10_000)
+  }
+  assert.deepEqual(lost.sent, [])
+  await r.op(turn())
+  await r.op(stop())
+  await r.clock.advance(2_000)
+  assert.deepEqual(lost.sent, ["wake"])
+  lost.leave()
+  const next = waiterDouble()
+  void r.receiver.onWaiter(next)
+  await r.clock.advance(2_000)
+  assert.deepEqual(next.sent, ["wake"])
+})
+
+test("only the newest waiter is woken, and the older one stays for the next message", async () => {
+  let ids = []
+  const r = await asking({ handlers: { pending: () => ({ messages: ids }) } })
+  await r.op(turn())
+  await r.op(stop())
+  ids = ["m1"]
+  const [older, newer] = [waiterDouble(), waiterDouble()]
+  void r.receiver.onWaiter(older)
+  void r.receiver.onWaiter(newer)
+  await r.clock.advance(2_000)
+  assert.deepEqual([older.sent, newer.sent], [[], ["wake"]])
+  newer.leave()
+  ids = ["m2"]
+  await r.clock.advance(2_000)
+  assert.deepEqual(older.sent, ["wake"])
+})
+
+test("a new receiver asks for no waiter before the one of an earlier receiver had time to connect", async () => {
+  for (const connects of [true, false]) {
+    const r = await rig({ wakeText: () => ARM })
+    await r.op(turn())
+    const hook = hookDouble()
+    const stopping = r.op(stop(), hook)
+    await r.clock.advance(1_500)
+    await settle()
+    assert.deepEqual(hook.sent, [], "the end of a short first turn waits")
+    if (connects) void r.receiver.onWaiter(waiterDouble())
+    await r.clock.advance(500)
+    assert.deepEqual(await stopping, [connects ? { ok: true } : { ok: true, arm: ARM }])
+  }
+})
+
+test("a wake counts as activity: the release does not come between it and its turn", async () => {
+  let ids = []
+  const r = await asking({ config: { idleReleaseSeconds: 600 }, handlers: { pending: () => ({ messages: ids }) } })
+  await r.op(turn())
+  await r.op(stop())
+  void r.receiver.onWaiter(waiterDouble())
+  await r.clock.advance(590_000)
+  ids = ["m1"]
+  await r.clock.advance(60_000)
+  assert.equal(r.exitCode, undefined)
+  await r.clock.advance(600_000)
+  assert.equal(r.exitCode, 0, "the polls after the wake do not count")
+})
+
+test("a woken message is remembered for as long as the server can offer it, and not longer", async () => {
+  const r = await asking({ config: { idleReleaseSeconds: 0 }, handlers: offered() })
+  await r.op(turn())
+  await r.op(stop())
+  const waiter = waiterDouble()
+  void r.receiver.onWaiter(waiter)
+  await r.clock.advance(86_000_000)
+  assert.deepEqual(waiter.sent, ["wake"])
+  await r.clock.advance(500_000)
+  assert.deepEqual(waiter.sent, ["wake", "wake"])
+})
+
+test("the idle release applies with a waiter connected", async () => {
+  const r = await asking({ config: { idleReleaseSeconds: 600 } })
+  await r.op(turn())
+  await r.op(stop())
+  void r.receiver.onWaiter(waiterDouble())
+  await r.clock.advance(630_000)
+  assert.equal(r.exitCode, 0)
+  assert.equal(r.clock.count(), 0, "every timer is cleared")
 })

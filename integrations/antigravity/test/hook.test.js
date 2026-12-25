@@ -190,3 +190,22 @@ test("the receiver gets the digest of the connection key, and a malformed key ad
   const malformed = await run("turn", base, { env: { AGENT_CHAT_CONNECTION_KEY: "${AGENT_CHAT_CONNECTION_KEY}" } })
   assert.deepEqual(malformed.stdout, NOTHING)
 })
+
+test("a stop without a tool call prints the ask for a waiter; any other stop, and a write that fails, refuses it", async () => {
+  const replies = [{ ok: true, arm: "start the waiter" }]
+  const asked = await run("stop", { ...base, terminationReason: "NO_TOOL_CALL" }, { replies })
+  assert.deepEqual(json(asked), { decision: "continue", reason: "start the waiter" })
+  assert.deepEqual(asked.sent, [])
+  const refused = [{ op: "done", outcome: "refused" }]
+  const failed = await run("stop", { ...base, terminationReason: "ERROR" }, { replies })
+  assert.deepEqual([failed.stdout, failed.sent], [NOTHING, refused])
+  const unwritten = await run("stop", { ...base, terminationReason: "NO_TOOL_CALL" }, { replies, writeOk: false })
+  assert.deepEqual(unwritten.sent, refused)
+})
+
+test("the time limit covers a payload that never ends", async () => {
+  const written = []
+  const io = { stdin: new Readable({ read() {} }), env: {}, sleep: () => delay(1), write: async text => { written.push(text); return true } }
+  assert.equal(await runHook("turn", io), 0)
+  assert.deepEqual(written, NOTHING)
+})

@@ -9,20 +9,21 @@ stay in the Python core.
 
 **Status:** contract-tested with doubles, and run live on 2026-12-25 with
 Antigravity CLI `1.6.3`, Node 24 and a disposable service
-([issue #359](https://github.com/mikomiel/agent-chat/issues/359)). An idle
-session is not woken.
+([issue #359](https://github.com/mikomiel/agent-chat/issues/359)).
 
 | Live check, `--no-server`, `noticeBodies: true` | Result |
 |---|---|
 | Join and binding in the first turn | PASS |
-| A message sent during a tool call arrives at the next model call; a message to an idle session arrives in the next turn | PASS |
+| A message sent during a tool call arrives at the next model call; a message to an idle session without a waiter arrives in the next turn | PASS |
+| Idle wake: the model started the waiter in the sandbox without an approval, a message started a turn within 2 seconds, and the model started the waiter again | PASS |
+| A session in Plan Mode is not woken | PASS |
 | A `/plan` turn claims nothing, and the next ordinary turn claims the message | PASS |
 | A subagent joins nothing; without a config chat stays off | PASS |
 | `/exit` and a new start with `--conversation` | PASS: same session, new binding |
-| A closed terminal | PASS: the instance ended after 27 seconds |
+| A closed terminal | PASS: the instance ended after 27 seconds, and no waiter was left |
 | `/compact` | The summary kept the path of the binding record, not the `instance_id` |
 | `/rewind` and `/clear` | Both start a new conversation, see [Limitations](#limitations) |
-| Shared CLI server, `noticeBodies: false`, reply or acknowledgement from the session | `NOT RUN` |
+| Shared CLI server, the idle wake without a sandbox, `noticeBodies: false`, reply or acknowledgement from the session | `NOT RUN` |
 
 ## Requirements
 
@@ -85,10 +86,23 @@ off, for example for a scripted run.
 - **Join.** A `PreInvocation` hook starts a missing receiver, also in the middle
   of a turn. The binding is added to the conversation once for each join.
 - **Delivery.** Before a model call, the hook claims what waits and adds it as a
-  system message. A message that arrives after the last model call of a turn
-  waits for the next turn. `handed` means that the hook wrote the text, not that
-  the model read it.
-- **State.** `Stop` reports idle, and stopped after `USER_CANCELED`.
+  system message. The hook that starts a receiver adds the binding alone; a
+  waiting message comes at the next model call. A message that arrives after the
+  last model call of a turn waits for the next turn. `handed` means that the
+  hook wrote the text, not that the model read it.
+- **Idle wake.** At the end of a turn, the `Stop` hook asks the model to run one
+  background command, the waiter. This costs one more model call or two. When a
+  message waits for the idle session, the waiter ends, Antigravity starts a turn,
+  and that turn claims the message. A message wakes the session once at most. The
+  hook asks again only after a wake, so a refused or failed command is asked for
+  once for each receiver. It does not ask in Plan Mode, or when it knows that
+  delivery is off on the server. The waiter and its socket are in
+  `agent-chat-<uid>` in the system temp directory, because the terminal sandbox
+  does not show the state directory. That directory must be yours with mode
+  `0700`; otherwise nothing asks and nothing wakes. The socket carries one word
+  and no message data.
+- **State.** `Stop` reports idle, and stopped after `USER_CANCELED`. Plan Mode
+  stays through `Stop`, until the next turn without `/plan`.
 - **Plan Mode.** A turn whose last user input starts with `/plan` claims
   nothing.
 - **Subagents** join nothing and receive nothing.
@@ -114,9 +128,10 @@ off, for example for a scripted run.
   or the idle release.
 - **After `/clear` or `/rewind`**, Antigravity goes on in a new conversation,
   which joins as a new session with its own binding. The old session stays online
-  until the idle release or the end of Antigravity, and a message to it is not
-  delivered. Peers must address the new session. The live run rewound to the
-  first prompt only.
+  until the idle release or the end of Antigravity. If its waiter runs, a
+  message to it starts a turn in the old conversation, which you do not see.
+  Peers must address the new session. The live run rewound to the first prompt
+  only.
 - **After `/compact`**, the binding is not added again. If the model lost it,
   exit Antigravity, wait 30 seconds and resume the conversation.
 - **Shared CLI server** (`agy agentview`, `agy --server`, `sharedServer`,
@@ -124,7 +139,13 @@ off, for example for a scripted run.
   the variables in the environment that starts it. A closed terminal leaves its
   conversations online until the idle release, and chat that has stopped needs a
   restart of the server.
-- **No wake and no sender receipts.**
+- **The idle wake needs the waiter.** A session is woken only after the model has
+  started the waiter. Without a terminal sandbox, Antigravity asks you to approve
+  the command. If the command does not run, messages arrive with the next prompt.
+- **No wake after the idle release.** A connected waiter does not keep the
+  session online. The waiter connects again when the next model call starts a
+  receiver.
+- **No sender receipts.**
 
 ## Test
 
