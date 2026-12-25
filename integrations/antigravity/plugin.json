@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "agent-chat",
   "version": "0.15.0",
-  "description": "Agent Chat for Antigravity. In development, not usable yet.",
+  "description": "Agent Chat for Antigravity: a conversation joins and receives its messages through two hooks.",
   "author": {
     "name": "Agent Chat"
   },

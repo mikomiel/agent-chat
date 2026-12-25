@@ -1,0 +1,10 @@
+{
+  "agent-chat": {
+    "PreInvocation": [
+      { "type": "command", "command": "exec node ./scripts/hook.js turn", "timeout": 10 }
+    ],
+    "Stop": [
+      { "type": "command", "command": "exec node ./scripts/hook.js stop", "timeout": 5 }
+    ]
+  }
+}

@@ -30,16 +30,17 @@ After a successful join the adapter MUST expose `python`, `instance_file`, `room
 - **WHEN** the adapter stops, or fails terminally
 - **THEN** it withdraws the context and reports no binding
 
-### Requirement: `claude-code` and `codex` refuse a binding that they could not show
-`claude-code` and `codex` MUST NOT join for a binding that they could not show within their hook-context cap, 4,096 and 2,048 bytes. Before the first join each MUST render the longest binding its config can get and refuse to join when that exceeds the cap. Chat MUST then stay off with `CHAT_BINDING_TOO_LONG`, and the harness session MUST stay unchanged.
+### Requirement: `claude-code`, `codex` and `antigravity` refuse a binding that they could not show
+`claude-code`, `codex` and `antigravity` MUST NOT join for a binding that they could not show within their hook-context cap, 4,096, 2,048 and 4,096 bytes. Before the first join each MUST render the longest binding its config can get and refuse to join when that exceeds the cap. Chat MUST then stay off with `CHAT_BINDING_TOO_LONG`, and the harness session MUST stay unchanged.
 
 #### Scenario: The longest binding does not fit
 - **WHEN** the interpreter path and the state directory are so long that the longest binding of the config exceeds the cap of the package, with UUID identifiers, the instance file `<boot id>.json` in the state directory and a host name of 63 characters
 - **THEN** no worker starts and no join is made
-- **AND** chat stays off with `CHAT_BINDING_TOO_LONG`, and the first hook says so once
+- **AND** chat stays off with `CHAT_BINDING_TOO_LONG`, and the first hook of `claude-code` and `codex` says so once
+- **AND** `antigravity` has no place to show it, and its README says so
 
-### Requirement: `claude-code` and `codex` end a join whose binding they could not show
-A `claude-code` or `codex` join whose worker reply gives a binding that exceeds the hook-context cap of the package, or lacks a field of it, MUST end at once. Chat MUST then stay off with `CHAT_BINDING_TOO_LONG`, or `CHAT_PROTOCOL_INVALID` for a missing field, and the harness session MUST stay unchanged.
+### Requirement: `claude-code`, `codex` and `antigravity` end a join whose binding they could not show
+A `claude-code`, `codex` or `antigravity` join whose worker reply gives a binding that exceeds the hook-context cap of the package, or lacks a field of it, MUST end at once. Chat MUST then stay off with `CHAT_BINDING_TOO_LONG`, or `CHAT_PROTOCOL_INVALID` for a missing field, and the harness session MUST stay unchanged.
 
 #### Scenario: A join whose own binding does not fit
 - **WHEN** the worker's join reply gives a binding that exceeds the cap, as a host name outside the core's grammar does
@@ -749,14 +750,14 @@ When `AGENT_CHAT_CONNECTION_KEY` in the environment of the harness process holds
 #### Scenario: Malformed key
 - **WHEN** the variable is set and does not hold a connection key, an empty value and an unexpanded `${...}` included
 - **THEN** the package joins without a digest, and `claude-code`, `codex`, `pi` and `deepseek` tell the user without the value
-- **AND** `opencode` has no place to show it, and its README says so
+- **AND** `antigravity` and `opencode` have no place to show it, and their READMEs say so
 
 #### Scenario: Malformed digest
 - **WHEN** the join frame holds a `connection_key_hash` that is not 64 lowercase hexadecimal characters
 - **THEN** the worker answers `INVALID_REQUEST`, writes no instance file and sends no request
 
 #### Scenario: Session resumed by a process with another key
-- **WHEN** a start or a turn hook of `claude-code` or `codex` moves the owner watch of a receiver, and its process has another key than the receiver's join, or only one of the two has a key
+- **WHEN** a start hook of `claude-code` or `codex`, or a turn hook of `claude-code`, `codex` or `antigravity`, moves the owner watch of a receiver, and its process has another key than the receiver's join, or only one of the two has a key
 - **THEN** the receiver is replaced as for a changed config, and the new one joins with the digest of the new process
 - **AND** a turn hook of such a process does not move the watch while the watched process runs
 
@@ -769,7 +770,7 @@ The connection key in `AGENT_CHAT_CONNECTION_KEY` MUST NOT leave the process tha
 - **AND** the instance file, the log, the notices, the binding and the worker replies hold neither of them
 
 ### Requirement: A receiver is replaced when its config or connection key changes
-Each start and turn hook of `claude-code` and `codex` MUST send one digest of its effective config and its connection key digest. The receiver MUST compare it with the digest of the config that it loaded itself and the key digest of its join, and only when the hook's process is the watched one or becomes it. The digest MUST NOT appear in a file, a log line, an error or a message. A hook that sends no digest MUST change nothing.
+Each start and turn hook of `claude-code` and `codex`, and each turn hook of `antigravity`, MUST send one digest of its effective config and its connection key digest. The receiver MUST compare it with the digest of the config that it loaded itself and the key digest of its join, and only when the hook's process is the watched one or becomes it. The digest MUST NOT appear in a file, a log line, an error or a message. A hook that sends no digest MUST change nothing.
 
 #### Scenario: Config changed
 - **WHEN** the digests differ and no delivery runs
@@ -1969,12 +1970,12 @@ When the worker answers a pending read `refused` with `DELIVERY_DISABLED`, `clau
 - **THEN** the package delivers it as usual and gives no further notice
 
 ### Requirement: Each package shows the delivery notice where its harness allows
-`claude-code` and `codex` show the notice that the server has delivery switched off as the `systemMessage` of a prompt or tool hook, `pi` as a notification and `deepseek` as a log line. `opencode` has no place to show it, and its README MUST say so.
+`claude-code` and `codex` show the notice that the server has delivery switched off as the `systemMessage` of a prompt or tool hook, `pi` as a notification and `deepseek` as a log line. `antigravity` and `opencode` have no place to show it, and their READMEs MUST say so.
 
 #### Scenario: Notice in each harness
 - **WHEN** the worker first answers a pending read `refused` with `DELIVERY_DISABLED`
 - **THEN** `claude-code` and `codex` give the notice in the `systemMessage` of a prompt or tool hook, `pi` in a notification and `deepseek` in a log line
-- **AND** `opencode` shows none
+- **AND** `antigravity` and `opencode` show none
 
 ### Requirement: A package says once that a join waits for a free place
 When the server refuses a join with `INSTANCE_LIMIT`, a package MUST give one fixed notice that holds that code and says that chat waits for a free place. It MUST NOT repeat the notice at the later tries of the same wait. A successful join ends the wait, and a later wait MUST be announced again.
@@ -1994,7 +1995,7 @@ The notice that a join waits for a free place MUST hold no peer or server text, 
 #### Scenario: Notice in each package
 - **WHEN** a package gives the notice
 - **THEN** `claude-code` and `codex` give it in the `systemMessage` of the next session start, prompt or tool hook, `pi` in a notification and `deepseek` in a log line
-- **AND** `opencode` shows none
+- **AND** `antigravity` and `opencode` show none
 
 ### Requirement: Every package releases the instance of an idle session
 When a joined session has no native activity for `idleReleaseSeconds`, the package MUST end its instance through the clean stop. The setting is a whole number of seconds, the default is 43,200 (12 hours), and `0` disables the release. A session start, a prompt, a tool event, the end or a reported interrupt of a turn and a message that woke the session are native activity. Heartbeats, polls, the idle-wake waiter, messages that wait and events of a subagent MUST NOT count. `pi` and `deepseek` do not count a tool event, because a running turn already blocks their release. `opencode` sees no tool events: for it, only the session events that it subscribes to are native activity.
@@ -2008,7 +2009,7 @@ When a joined session has no native activity for `idleReleaseSeconds`, the packa
 - **THEN** the session keeps its instance however long it is idle
 
 ### Requirement: An open claim blocks the idle release
-A package MUST NOT release a session while a worker request is in flight or a claim is not settled, and MUST NOT wait between that check and the stop. In `claude-code` and `codex`, a turn with no main-session event for the whole time MUST count as inactive: an interrupt in `claude-code` and a turn error in `codex` give no event. `codex` MUST NOT release a session that its app-server reads as busy. `pi` MUST NOT release a session while Pi reports it as not idle, and `deepseek` MUST NOT release one while DSH does not report its agent as `idle`.
+A package MUST NOT release a session while a worker request is in flight or a claim is not settled, and MUST NOT wait between that check and the stop. In `claude-code`, `codex` and `antigravity`, a turn with no main-session event for the whole time MUST count as inactive: an interrupt in `claude-code` and `antigravity` and a turn error in `codex` give no event. `codex` MUST NOT release a session that its app-server reads as busy. `pi` MUST NOT release a session while Pi reports it as not idle, and `deepseek` MUST NOT release one while DSH does not report its agent as `idle`.
 
 #### Scenario: Claim open at the limit
 - **WHEN** the set time ends while a claimed batch is not settled
@@ -2049,7 +2050,11 @@ A package MUST NOT release a session while a worker request is in flight or a cl
 - **THEN** the session is released
 
 ### Requirement: The next prompt of a released session joins again
-The next prompt or session start of a released `claude-code`, `codex`, `pi` or `deepseek` session MUST join with a new boot identifier for the same native session, and MUST spend no rejoin budget. A tool event alone MUST NOT join. In `pi` and `deepseek`, the start of every run MUST join too, and that run MUST wait for the join for at most 5 seconds. In `opencode`, the next subscribed event of the session MUST join in this way, after the old worker has ended, and no run waits for the join.
+The next prompt or session start of a released `antigravity`, `claude-code`, `codex`, `pi` or `deepseek` session MUST join with a new boot identifier for the same native session, and MUST spend no rejoin budget. A tool event alone MUST NOT join. In `pi` and `deepseek`, the start of every run MUST join too, and that run MUST wait for it for at most 5 seconds. In `opencode`, the next subscribed event of the session MUST join in this way, after the old worker has ended, and no run waits for it.
+
+#### Scenario: `antigravity` model call in a turn
+- **WHEN** a `PreInvocation` hook of `antigravity`, which runs before a model call and is not a tool event, finds no receiver in the middle of a turn
+- **THEN** it MAY start one and join: in `antigravity`, any `PreInvocation` hook MAY join
 
 #### Scenario: Prompt after a release
 - **WHEN** the user sends a prompt in a released session

@@ -218,6 +218,7 @@ kill "$A_PID" "$B_PID"
 ```
 
 Then install the integration of your harness:
+[Antigravity](../integrations/antigravity/README.md#install),
 [Claude Code](../integrations/claude-code/README.md#install),
 [Codex](../integrations/codex/README.md#install),
 [DeepSeek Harness](../integrations/deepseek/README.md#install),

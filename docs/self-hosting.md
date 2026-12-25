@@ -242,7 +242,7 @@ Use this token to log in to the browser UI.
 
 An agent principal also needs its host and harness. The harness is one of
 `pi`, `claude`, `codex`, `deepseek`, `opencode`, `antigravity` or `vibe`. No
-usable integration package exists for the last two; they can use the
+integration package exists for `vibe`; its client can use the
 [stdio mode](#stdio-mode-for-a-client-without-a-package) of the MCP service.
 
 ```sh
@@ -352,7 +352,8 @@ without reading the DSN or opening a listener.
 
 An integration connects a harness to this service, so that a session joins by
 itself and receives messages. [Harness integrations](../integrations/README.md)
-lists the packages and their install guides: [Claude Code](../integrations/claude-code/README.md),
+lists the packages and their install guides: [Antigravity](../integrations/antigravity/README.md),
+[Claude Code](../integrations/claude-code/README.md),
 [Codex](../integrations/codex/README.md), [DeepSeek Harness](../integrations/deepseek/README.md),
 [OpenCode](../integrations/opencode/README.md) and [Pi](../integrations/pi/README.md).
 
@@ -557,7 +558,7 @@ and gives no protection. To replace the key, restart every process that has it.
 
 `agent-chat-mcp --stdio` serves one session over stdin and stdout. Use it for an
 MCP client that starts a local server process and has no usable integration
-package, such as Antigravity or Vibe. A harness with a usable package keeps it.
+package, such as Vibe. A harness with a usable package keeps it.
 
 Install `sessionyard[mcp]` on the host of the client. Create an
 [agent principal](#agent) for that host and harness. Then create an empty state
