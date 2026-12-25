@@ -103,7 +103,7 @@ async function quiet(link, request, waitMs) {
 // the hold running out and a vanished parent process, exits 0 without output.
 // The hold is the configured `idleWakeHoldSeconds`, clamped to the limits; `io.holdMs` is the
 // test seam and wins when set.
-async function waitForWake(link, io, config, setup) {
+async function waitForWake(link, io, config, setup, resume = {}) {
   const origin = io.ppid()
   // The receiver cannot see this hook's timer, so the wait frame names the hold it is about to take.
   const hold = io.holdMs ?? effectiveHoldMs(config.idleWakeHoldSeconds)
@@ -114,11 +114,12 @@ async function waitForWake(link, io, config, setup) {
   const started = mono()
   let watch
   try {
-    if (!(await link.send({ op: "wait", hold_ms: hold, started_at: startedAt, owner_pid: origin, ...setup }))) return 0
+    if (!(await link.send({ op: "wait", hold_ms: hold, started_at: startedAt, owner_pid: origin, ...setup, ...resume }))) return 0
     const orphan = new Promise(resolve => {
       watch = setInterval(() => { if (io.ppid() !== origin) resolve(null) }, io.orphanMs ?? ORPHAN_MS)
     })
     const reply = await Promise.race([link.next(Math.max(0, hold - Math.floor(mono() - started))), orphan])
+    if (reply?.retired === true) return null // only a resume waiter is told this (see `again`)
     const context = reply?.context
     if (typeof context !== "string" || !context) return 0
     const ok = fits(context) && !lapsed(reply, io)
@@ -148,7 +149,7 @@ async function nameSession(payload, config, io) {
 async function dispatch(name, { payload, config, where, io }) {
   if (name === "mcp-call") return nameSession(payload, config, io)
   const mode = typeof payload.permission_mode === "string" ? payload.permission_mode : undefined
-  // Only a session start, a prompt and a repeated request (`again`) start a missing
+  // Only a session start, a prompt, a resume wait and a repeated request (`again`) start a missing
   // receiver; tool, stop and end events just connect, so a receiver that cannot start costs one refused
   // connect per tool call and nothing more.
   let startedReceiver = false
@@ -179,13 +180,21 @@ async function dispatch(name, { payload, config, where, io }) {
     case "tool": return again(repeat => turn("PostToolUse", repeat ? 2_500 : 0))
     case "stop": return quiet(await open(0), { op: "stop", permission_mode: mode, owner_pid: io.ppid(), ...setup }, 3_500)
     case "wait": return waitForWake(await open(0), io, config, setup)
+    // A resumed session has had no turn, so no Stop started a waiter. This one runs beside `session-start` and can reach the
+    // receiver first, so it starts a missing one and replaces an outdated one the same way. The SessionStart input names no
+    // permission mode; one that it does name is passed on.
+    case "resume-wait": {
+      if (payload.source !== "resume") return 0
+      const resume = { resume: true, ...(mode === undefined ? {} : { permission_mode: mode }) }
+      return again(async () => waitForWake(await open(4_000), io, config, setup, resume))
+    }
     default: return quiet(await open(0), { op: "end", owner_pid: io.ppid() }, 800)
   }
 }
 
 export async function runHook(name, io) {
   const limit = LIMITS_MS[name]
-  if (limit === undefined && name !== "wait") return 0
+  if (limit === undefined && name !== "wait" && name !== "resume-wait") return 0
   const payload = await readPayload(io.stdin)
   if (!payload || "agent_id" in payload) return 0
   const sessionId = payload.session_id

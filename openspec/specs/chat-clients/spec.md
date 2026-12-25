@@ -784,6 +784,7 @@ Each start and turn hook of `claude-code` and `codex`, and each turn hook of `an
 - **WHEN** the digests differ while the receiver claims, hands over or settles a batch
 - **THEN** the receiver stays and settles the batch, and a later start or turn hook replaces it
 - **AND** the hook with the other digest gets neither the binding nor a message, and the receiver starts no new claim
+- **AND** a resume wait of `claude-code` with the other digest is kept until the batch is settled, and then replaces the receiver
 
 #### Scenario: Two processes with different configs
 - **WHEN** a turn hook of a process that is not the watched one, and does not become it, brings another digest
@@ -792,6 +793,35 @@ Each start and turn hook of `claude-code` and `codex`, and each turn hook of `an
 #### Scenario: Config changed after an interrupt
 - **WHEN** a start or a tool hook of `codex` brings another digest while an `Interrupt` is latched
 - **THEN** the receiver stays stopped and shows that hook nothing, and the next prompt hook replaces it
+
+### Requirement: `claude-code` wakes a resumed session that has had no turn
+The `claude-code` package MUST register an idle waiter from a `SessionStart` hook whose `source` is `resume`, and from no other `source`. For a Claude Code process that sent no turn or stop request, the receiver MUST take the session as idle and not stopped, although the input names no permission mode. For any other process it MUST change no state.
+
+#### Scenario: Question to a resumed session
+- **WHEN** a session is resumed, has had no turn in the new process and a message is pending for it
+- **THEN** the resume waiter claims it and wakes the session, whether the resume wait or the synchronous start reaches the receiver first
+
+#### Scenario: Process that had a turn
+- **WHEN** a resume wait arrives from a process that already sent a turn or stop request
+- **THEN** the state stays, a waiter that a `Stop` registered stays registered, and the resume wait ends
+
+#### Scenario: Waiter of the older process mid-delivery
+- **WHEN** a resume wait reaches a receiver with the same setup while the waiter of an older process delivers
+- **THEN** the resume waiter is registered, and the older waiter starts no claim and no write
+- **AND** a write that it had already started does not set the state of the resumed session
+
+#### Scenario: Plan Mode named
+- **WHEN** the input of the resume hook names `plan`
+- **THEN** the receiver claims nothing
+
+#### Scenario: Receiver from before the resume
+- **WHEN** a resume wait reaches a receiver that watches an older process or runs with another setup, or finds no receiver
+- **THEN** the watch moves, the receiver is replaced or one is started, as for a start
+- **AND** a receiver that is replaced tells the resume wait and the synchronous start, so that both ask the next one
+
+#### Scenario: Other source
+- **WHEN** the `source` is `startup`, `clear`, `compact` or `fork`
+- **THEN** the resume hook sends no request
 
 ### Requirement: The adapter rejoins after a jittered back-off
 When a request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, when it runs past the adapter's own 20-second request deadline, or when a join meets `BINDING_CONFLICT` or `INSTANCE_LIMIT`, the adapter MUST rejoin after a back-off. The back-off, the window and the budget MUST be the same for each code. `BINDING_CONFLICT` and `INSTANCE_LIMIT` in the answer to any other request MUST NOT start a rejoin.

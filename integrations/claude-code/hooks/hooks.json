@@ -5,6 +5,12 @@
         "hooks": [
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook.js", "session-start"], "timeout": 15 }
         ]
+      },
+      {
+        "matcher": "resume",
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook.js", "resume-wait"], "asyncRewake": true, "timeout": 9000 }
+        ]
       }
     ],
     "UserPromptSubmit": [

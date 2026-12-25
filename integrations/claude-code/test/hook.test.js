@@ -37,8 +37,9 @@ function world(extra = {}) {
 async function run(name, payload, {
   env, config = {}, reply = { context: null }, frames = [], up = true, writeOk = true, writeDelay = 0,
   hang = false, holdMs = 50, orphanMs = 10, ppid = () => 100, sleep = never, sendElapsedMs = 0, startElapsedMs = 0, pauseMs = 0,
+  shared,
 } = {}) {
-  const w = world(config)
+  const w = shared?.world ?? world(config)
   const setup_hash = setupHash(loadConfig(w.env) ?? {}, null)
   const out = { setup_hash, stdout: [], stderr: [], started: [], calls: [], sent: [], log: [], connects: 0, holds: [], waits: [] }
   const pending = [...frames]
@@ -69,10 +70,10 @@ async function run(name, payload, {
     env: env ?? w.env,
     connect: async () => {
       out.connects += 1
-      if (!up && !out.started.length) throw absent()
+      if (!up && !out.started.length && !shared?.started.length) throw absent()
       return link
     },
-    startReceiver: (_config, sessionId) => { out.started.push(sessionId); clock += startElapsedMs },
+    startReceiver: (_config, sessionId) => { out.started.push(sessionId); shared?.started.push(sessionId); clock += startElapsedMs },
     write: async (stream, text) => {
       out.log.push(`write:${stream}:start`)
       if (writeDelay) await delay(writeDelay)
@@ -85,7 +86,7 @@ async function run(name, payload, {
   try {
     out.code = await runHook(name, io)
     return out
-  } finally { rmSync(w.root, { recursive: true, force: true }) }
+  } finally { if (!shared) rmSync(w.root, { recursive: true, force: true }) }
 }
 
 const base = { session_id: "session-1", permission_mode: "default", hook_event_name: "UserPromptSubmit" }
@@ -487,4 +488,58 @@ test("an MCP call keeps its input when the setting is off, the tool is another o
     { tool_input: { session: "session-1" } }, { tool_input: { session: "another" } }, { tool_input: null }, { tool_input: undefined },
     { agent_id: "agent-7" }, { session_id: "" },
   ]) silent(await run("mcp-call", { ...mcpCall, ...change }, naming))
+})
+
+// SessionStart names a `source` and no `permission_mode`.
+const resumed = { session_id: "session-1", hook_event_name: "SessionStart", source: "resume" }
+
+test("a resume wait starts a missing receiver, waits as the Stop waiter does and exits 2 with the notice", async () => {
+  const result = await run("resume-wait", resumed, { up: false, frames: [{ context: "Agent Chat notice.", ack: true }] })
+  assert.equal(result.code, 2)
+  assert.deepEqual(result.started, ["session-1"])
+  assert.deepEqual(result.stderr, ["Agent Chat notice."])
+  assert.deepEqual(result.stdout, [])
+  assert.deepEqual(result.sent, [
+    { op: "wait", hold_ms: 50, started_at: 0, owner_pid: 100, setup_hash: result.setup_hash, resume: true },
+    { op: "done", outcome: "written" },
+  ])
+})
+
+test("a resume wait passes on a mode that the input names", async () => {
+  const result = await run("resume-wait", { ...resumed, permission_mode: "plan" }, { frames: [{ cancelled: true }] })
+  assert.equal(result.code, 0)
+  assert.equal(result.sent[0].permission_mode, "plan")
+})
+
+test("a resume wait does nothing for any other SessionStart source", async () => {
+  for (const source of ["startup", "clear", "compact", "fork", undefined]) {
+    const result = await run("resume-wait", { ...resumed, source }, { up: false, frames: [{ context: "notice", ack: true }] })
+    assert.equal(result.code, 0, String(source))
+    assert.equal(result.connects, 0, String(source))
+    assert.deepEqual(result.started, [], String(source))
+    assert.deepEqual(result.sent.concat(result.stderr), [], String(source))
+  }
+})
+
+test("a resume wait that a replaced receiver refuses asks once more", async () => {
+  const result = await run("resume-wait", resumed, { frames: [{ retired: true }, { context: "Agent Chat notice.", ack: true }] })
+  assert.equal(result.code, 2)
+  assert.deepEqual(result.sent.map(frame => frame.op), ["wait", "wait", "done"])
+  const twice = await run("resume-wait", resumed, { frames: [{ retired: true }, { retired: true }] })
+  assert.equal(twice.code, 0)
+})
+
+// Both SessionStart hooks start in the same second. They share the start lock of the state directory (`connectOrStart`).
+test("the two resume hooks that run at once start one receiver", async () => {
+  const shared = { world: world(), started: [] }
+  try {
+    const results = await Promise.all([
+      run("session-start", resumed, { up: false, shared }),
+      run("resume-wait", resumed, { up: false, shared, frames: [{ cancelled: true }] }),
+    ])
+    assert.deepEqual(shared.started, ["session-1"])
+    assert.deepEqual(results.map(result => result.code), [0, 0])
+    assert.deepEqual(results[0].calls.map(call => call.op), ["start"])
+    assert.deepEqual(results[1].sent.map(frame => frame.op), ["wait"])
+  } finally { rmSync(shared.world.root, { recursive: true, force: true }) }
 })

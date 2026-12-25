@@ -152,6 +152,20 @@ export function runIpcSuite(harness, ipc, { longestDirectory, moduleUrl, process
     } finally { listener.close(); cleanup(dir) }
   })
 
+  test("a client that connected just before the close still gets its reply", async () => {
+    const dir = privateDirectory()
+    const { socket } = paths(dir, "session-1")
+    const listener = await serve(socket, async (first, link) => { await link.send({ echo: first.value }) })
+    try {
+      const connecting = connect(socket) // in the backlog: the event loop has not accepted it yet
+      listener.close()
+      const link = await connecting
+      assert.deepEqual(await link.call({ value: 7 }, 2000), { echo: 7 })
+      link.close()
+      await assert.rejects(connect(socket), { code: "ENOENT" }, "the path is gone at once")
+    } finally { cleanup(dir) }
+  })
+
   test("a malformed, non-object or oversized frame ends the connection", async () => {
     const dir = privateDirectory()
     const { socket } = paths(dir, "session-1")
@@ -302,6 +316,7 @@ export function runIpcSuite(harness, ipc, { longestDirectory, moduleUrl, process
       old.close()
       assert.ok(statSync(socket).isSocket(), "the path is left for the lock holder: it may already be the successor's")
       assert.equal(readFileSync(gate, "utf8"), line, "and the lock is not the old receiver's to remove")
+      await new Promise(resolve => setImmediate(() => setImmediate(resolve))) // the turn that a close gives its backlog
       await assert.rejects(connect(socket), { code: "ECONNREFUSED" }, "the listener itself is closed")
       unlinkSync(gate) // the lock holder is done; the dead socket file it leaves is the next serve's to recover
       const next = await attempt(socket)

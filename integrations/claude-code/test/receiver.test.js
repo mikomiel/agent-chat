@@ -2211,3 +2211,261 @@ for (const op of ["start", "turn"]) {
     assert.deepEqual((await r.op({ ...changed, op: "turn" })).sent, [{ retired: true }])
   })
 }
+
+// A resumed session has had no turn in its new process, so no Stop started a waiter there: the SessionStart resume hook does.
+const resumeWait = (extra = {}) => ({ op: "wait", resume: true, owner_pid: 4242, hold_ms: 600_000, ...extra })
+const pendingOne = { pending: () => ({ messages: ["m1"] }) }
+const lastState = r => r.worker.ops("heartbeat").at(-1).state
+const idleState = { native_state: "idle", stopped: false, plan_mode: false }
+
+for (const order of ["before", "after"]) {
+  test(`a resume wait ${order} the start claims a pending message and hands it to the waiter`, async () => {
+    const r = await rig({ handlers: pendingOne })
+    const wake = hookDouble({ events: r.events })
+    const start = () => r.op({ op: "start", wait_ms: 5000, owner_pid: 4242 })
+    if (order === "after") await start()
+    const waiting = r.receiver.handle(resumeWait(), wake)
+    await settle()
+    if (order === "before") await start()
+    assert.deepEqual(wake.sent, [], "the start does not cancel the resume waiter")
+    assert.deepEqual(lastState(r), idleState, "nor set the state back")
+    await r.clock.advance(2000)
+    assert.ok(wake.sent[0].context.startsWith(CHAT_PREFIX))
+    assert.match(wake.sent[0].context, /"id":"m1"/)
+    assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), [{ outcome: "handed", reason: null }])
+    wake.close()
+    await waiting
+  })
+}
+
+test("a resume wait that arrives before the join reports idle with the join and then claims", async () => {
+  let open
+  const gate = { promise: new Promise(resolve => { open = resolve }) }
+  const r = await rig({ gate, handlers: pendingOne })
+  const wake = hookDouble()
+  void r.receiver.handle(resumeWait(), wake)
+  open()
+  await settle()
+  assert.deepEqual(lastState(r), idleState)
+  await r.clock.advance(2000)
+  assert.match(wake.sent[0].context, /"id":"m1"/)
+})
+
+test("a resume wait in a process that had a turn changes no state and claims nothing", async () => {
+  const r = await rig({ handlers: pendingOne })
+  await r.begin()
+  await r.op(turn({ owner_pid: 4242 }))
+  r.worker.log.length = 0
+  const wake = await r.op(resumeWait())
+  await r.clock.advance(6000)
+  assert.equal(r.receiver.state(), "busy")
+  assert.deepEqual(r.worker.ops("heartbeat"), [])
+  assert.deepEqual(r.worker.ops("claim"), [])
+  assert.deepEqual(wake.sent, [{ cancelled: true }])
+})
+
+test("a resume wait leaves in place the waiter that a Stop of the same process registered", async () => {
+  let queued = []
+  const r = await rig({ handlers: { pending: () => ({ messages: queued }) } })
+  await r.begin()
+  await r.op(turn({ owner_pid: 4242 }))
+  await r.op({ op: "stop", permission_mode: "default", owner_pid: 4242 })
+  const stopWaiter = hookDouble()
+  void r.receiver.handle({ op: "wait", owner_pid: 4242 }, stopWaiter)
+  const late = await r.op(resumeWait())
+  assert.deepEqual(late.sent, [{ cancelled: true }])
+  queued = ["m1"]
+  await r.clock.advance(2000)
+  assert.match(stopWaiter.sent[0].context, /"id":"m1"/)
+})
+
+test("a resume wait that names Plan Mode claims nothing", async () => {
+  const r = await rig({ handlers: pendingOne })
+  await r.begin()
+  const wake = hookDouble()
+  void r.receiver.handle(resumeWait({ permission_mode: "plan" }), wake)
+  await r.clock.advance(20_000)
+  assert.equal(r.receiver.state(), "plan")
+  assert.equal(lastState(r).plan_mode, true)
+  assert.deepEqual(r.worker.ops("pending"), [])
+  assert.deepEqual(wake.sent, [])
+  wake.close()
+})
+
+for (const first of ["the resume wait", "the start"]) {
+  test(`a receiver from before the resume follows the new process when ${first} arrives first`, async () => {
+    const running = new Set([4242, 5151]) // the replaced process still runs
+    const r = await rig({ alive: pid => running.has(pid), handlers: pendingOne })
+    await r.begin()
+    await r.op(turn({ owner_pid: 4242 }))
+    const oldWaiter = hookDouble()
+    void r.receiver.handle({ op: "wait", owner_pid: 4242 }, oldWaiter)
+    const wake = hookDouble()
+    const start = () => r.op({ op: "start", wait_ms: 0, owner_pid: 5151 })
+    if (first === "the start") await start()
+    void r.receiver.handle(resumeWait({ owner_pid: 5151 }), wake)
+    await settle()
+    if (first !== "the start") await start()
+    assert.deepEqual(oldWaiter.sent, [{ cancelled: true }])
+    assert.equal(r.receiver.state(), null, "the new process has had no turn, so it is idle")
+    const late = await r.op({ op: "end", owner_pid: 4242 })
+    assert.deepEqual(late.sent, [{ ok: true }])
+    assert.equal(r.exitCode, undefined, "the old process's end is late")
+    await r.clock.advance(2000)
+    assert.match(wake.sent[0].context, /"id":"m1"/)
+  })
+}
+
+test("a prompt ends the resume waiter", async () => {
+  const r = await rig()
+  await r.begin()
+  const wake = hookDouble()
+  void r.receiver.handle(resumeWait(), wake)
+  await r.op(turn({ owner_pid: 4242 }))
+  assert.deepEqual(wake.sent, [{ cancelled: true }])
+})
+
+test("a resume wait with another setup replaces the receiver, as a start does", async () => {
+  const r = await rig()
+  await r.begin()
+  const other = setupHash({ ...baseConfig, noticeBodies: true }, null)
+  const wake = await r.op(resumeWait({ owner_pid: 5151, setup_hash: other }))
+  await settle()
+  assert.deepEqual(wake.sent, [{ retired: true }])
+  assert.equal(r.exitCode, 0)
+})
+
+// Both SessionStart hooks run at once, and each asks the next receiver only when this one says that it is retired.
+for (const first of ["the resume wait", "the start"]) {
+  test(`a receiver with another setup tells both hooks of a resume that it is retired; ${first} arrives first`, async () => {
+    const r = await rig()
+    await r.begin()
+    const setup = { owner_pid: 5151, setup_hash: setupHash({ ...baseConfig, noticeBodies: true }, null) }
+    const requests = [resumeWait(setup), { op: "start", wait_ms: 0, ...setup }]
+    if (first === "the start") requests.reverse()
+    const hooks = requests.map(request => {
+      const hook = hookDouble()
+      void r.receiver.handle(request, hook)
+      return hook
+    })
+    const same = await r.op({ op: "start", wait_ms: 0, owner_pid: 5151 })
+    await settle()
+    assert.deepEqual(hooks.map(hook => hook.sent), [[{ retired: true }], [{ retired: true }]])
+    assert.deepEqual(same.sent, [{ disabled: true }], "a hook without another setup is not sent to a next receiver")
+    assert.deepEqual([r.worker.state.stops, r.exitCode], [1, 0])
+  })
+}
+
+// The receiver survived from before the resume, and the old process's waiter is inside a poll or a claim when the resume wait arrives.
+async function oldWaiter({ running = [4242, 5151], pending, claim } = {}) {
+  const alive = new Set(running)
+  const inbox = { messages: [] }
+  const r = await rig({ alive: pid => alive.has(pid), handlers: { pending: () => (pending ?? (() => inbox))(inbox), ...(claim ? { claim } : {}) } })
+  await r.begin()
+  await r.op(turn({ owner_pid: 4242 }))
+  await r.op({ op: "stop", permission_mode: "default", owner_pid: 4242 })
+  const old = hookDouble()
+  void r.receiver.handle({ op: "wait", owner_pid: 4242 }, old)
+  return { r, old, alive, inbox }
+}
+
+// A request that is answered when the test says so. `next` answers every later one at once.
+function held(next) {
+  const state = { hold: false, release: null }
+  state.answer = value => (state.hold ? new Promise(resolve => { state.hold = false; state.release = () => resolve(next(value)) }) : next(value))
+  return state
+}
+
+for (const process of ["still runs", "is gone"]) {
+  for (const first of ["the resume wait", "the start"]) {
+    test(`a resume wait during a poll of the old waiter, whose process ${process}, gets the message; ${first} arrives first`, async () => {
+      const poll = held(inbox => inbox)
+      const { r, old, alive, inbox } = await oldWaiter({ pending: poll.answer })
+      poll.hold = true
+      await r.clock.advance(2000)
+      if (process === "is gone") alive.delete(4242)
+      const wake = hookDouble()
+      const start = () => r.op({ op: "start", wait_ms: 0, owner_pid: 5151 })
+      if (first === "the start") await start()
+      void r.receiver.handle(resumeWait({ owner_pid: 5151 }), wake)
+      await settle()
+      if (first !== "the start") await start()
+      inbox.messages = ["m1"] // a message that the poll already sees is for the new process
+      poll.release()
+      await settle()
+      assert.deepEqual(old.sent, [{ cancelled: true }])
+      assert.deepEqual(r.worker.ops("claim"), [])
+      await r.clock.advance(2000)
+      assert.match(wake.sent[0].context, /"id":"m1"/)
+      assert.equal(r.worker.ops("claim").length, 1)
+    })
+  }
+}
+
+test("a batch that the old waiter is claiming at the resume is not written to it, and the new waiter gets it", async () => {
+  const claim = held(fields => ({ dispatch: true, attempt_id: "attempt-1", reservation_ms: 30_000, messages: fields.messages.map(row) }))
+  const { r, old, inbox } = await oldWaiter({ claim: claim.answer })
+  claim.hold = true
+  inbox.messages = ["m1"]
+  await r.clock.advance(2000)
+  const wake = hookDouble()
+  void r.receiver.handle(resumeWait({ owner_pid: 5151 }), wake)
+  claim.release()
+  await settle()
+  assert.deepEqual(old.sent, [{ cancelled: true }])
+  await r.clock.advance(2000)
+  assert.match(wake.sent[0].context, /"id":"m1"/)
+  assert.deepEqual(r.worker.ops("settle").map(entry => entry.result.outcome), ["deferred", "handed"])
+})
+
+test("a write to the old waiter that is confirmed after the resume does not mark the new process busy", async () => {
+  const { r, old, inbox } = await oldWaiter()
+  let written
+  old.next = () => new Promise(resolve => { written = () => resolve({ op: "done", outcome: "written" }) })
+  inbox.messages = ["m1"]
+  await r.clock.advance(2000)
+  const wake = hookDouble()
+  void r.receiver.handle(resumeWait({ owner_pid: 5151 }), wake)
+  written()
+  await settle()
+  assert.equal(r.receiver.state(), null)
+  assert.equal(old.sent.length, 1, "the notice, and no cancel after it")
+  assert.deepEqual(r.worker.ops("settle").map(entry => entry.result.outcome), ["handed"])
+  inbox.messages = ["m2"]
+  await r.clock.advance(2000)
+  assert.match(wake.sent[0].context, /"id":"m2"/)
+})
+
+for (const sequence of ["a poll of the old waiter", "a turn of the old process"]) {
+  test(`a resume wait with another setup during ${sequence} replaces the receiver when it ends`, async () => {
+    const poll = held(inbox => inbox)
+    const { r, inbox } = await oldWaiter({ pending: poll.answer })
+    poll.hold = true
+    if (sequence.startsWith("a turn")) void r.op(turn({ owner_pid: 4242 }))
+    await r.clock.advance(2000)
+    const wake = hookDouble()
+    void r.receiver.handle(resumeWait({ owner_pid: 5151, setup_hash: setupHash({ ...baseConfig, noticeBodies: true }, null) }), wake)
+    await settle()
+    assert.deepEqual([wake.sent, r.exitCode], [[], undefined], "the receiver stays until the sequence ends")
+    inbox.messages = ["m1"]
+    poll.release()
+    await settle()
+    assert.deepEqual([wake.sent, r.exitCode], [[{ retired: true }], 0])
+    assert.deepEqual(r.worker.ops("claim"), [])
+  })
+}
+
+test("a prompt during that sequence ends the held resume wait, so that no next receiver takes the busy process as idle", async () => {
+  const poll = held(inbox => inbox)
+  const { r } = await oldWaiter({ pending: poll.answer })
+  poll.hold = true
+  await r.clock.advance(2000)
+  const setup = { owner_pid: 5151, setup_hash: setupHash({ ...baseConfig, noticeBodies: true }, null) }
+  const wake = hookDouble()
+  void r.receiver.handle(resumeWait(setup), wake)
+  await r.op(turn(setup))
+  poll.release()
+  await settle()
+  assert.deepEqual(wake.sent, [{ cancelled: true }])
+  assert.equal(r.receiver.state(), "busy")
+})

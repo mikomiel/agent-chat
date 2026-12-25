@@ -245,7 +245,9 @@ export function ipcFor({ fitting, trustPath = path => ({ path }) }) {
             try { unlinkSync(gate) } catch { /* already gone */ }
           }
         }
-        server.close()
+        // A client that connected just before the path went can still wait in the backlog, and a close would drop it without a
+        // reply. One full turn of the event loop accepts it first.
+        setImmediate(() => setImmediate(() => server.close()))
       },
     }
   }

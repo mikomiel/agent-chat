@@ -228,6 +228,7 @@ or a stop. Only the idle-wake waiter exits 2.
 | Event | Command | What it does |
 |---|---|---|
 | `SessionStart` (every `source`) | `session-start` | Starts the receiver if none runs for this `session_id`, waits up to 5 seconds for the join, and prints the binding as `hookSpecificOutput.additionalContext` plus a one-line `systemMessage`. A start always re-announces the binding, so a compaction or resume that dropped it restores it. |
+| `SessionStart` (`resume`, `asyncRewake`) | `resume-wait` | For a resumed session that has had no turn in this Claude Code process: reports it idle and then waits as `wait` does. May start a missing receiver. Does nothing for another `source`. |
 | `UserPromptSubmit` | `prompt` | Reports the session busy, or in Plan Mode when `permission_mode` is `plan`, then delivers a claimed batch as `additionalContext`. May start a missing receiver; the prompt that does so waits for its join and gets only the binding (see Join). |
 | `PreToolUse` (`^mcp__agent-chat__.*`) | `mcp-call` | With `mcpSessionArgument`, prints the tool input with `session` added. Asks no receiver. See [One key for several processes](#one-key-for-several-processes). |
 | `PostToolUse` | `tool` | The same as `prompt`, between tool calls. Starts a receiver only in place of one that it ended because the config or the connection key changed. |
@@ -266,7 +267,12 @@ or a stop. Only the idle-wake waiter exits 2.
   idle. It never claims in Plan Mode, while stopped or in an unknown state, and
   it starts no turn itself: only the waiter's exit 2 can wake an idle session.
   A session starts stopped; the first turn event clears that. A missing or
-  non-string `permission_mode` is `unknown` and claims nothing.
+  non-string `permission_mode` is `unknown` and claims nothing. The one
+  exception is the resume wait: its `SessionStart` input names no
+  `permission_mode`, so a resumed session that has had no turn is taken as idle
+  and not stopped (Plan Mode when the input does name `plan`). In a process that
+  already had a turn, the resume wait changes no state and ends: the `Stop` of
+  that process registers the waiter.
 - **Delivery switched off on the server.** When the server answers `pending` with
   `DELIVERY_DISABLED`, the next prompt or tool hook shows one `systemMessage`
   that names the code and the server setting `delivery_enabled`. It never enters
@@ -420,8 +426,11 @@ or a stop. Only the idle-wake waiter exits 2.
   no hook has contacted it for three minutes. The process is identified by its
   pid and its start time, so another process that reuses the pid does not keep
   a dead owner's receiver alive. Each `start`, `turn` and `end` request names
-  the hook's parent process. A start moves the watch to the process it names, so
+  the hook's parent process, and so does a resume wait. A start or a resume wait
+  moves the watch to the process it names, so
   a long tool call in a resumed session cannot end the live session's instance.
+  A waiter of the process that the watch leaves ends then; one that is
+  mid-delivery starts no claim and no write, and ends with its delivery.
   A turn moves it only when the watched process is gone (a start that was
   missed), so a process that a resume replaced and that still runs never takes
   it back; an end never moves it. An end that names another process than the
@@ -474,7 +483,7 @@ Limits:
 - **A config change needs a start or a turn.** The next start, prompt or tool
   hook replaces a receiver that runs with another config. While a delivery still
   runs, it stays, shows such a hook nothing and claims nothing more; a later hook
-  replaces it. Messages wait until then. The hooks of a replaced process that
+  replaces it, and a resume wait does so when the delivery ends. Messages wait until then. The hooks of a replaced process that
   still runs with another config change nothing and get no message. A receiver of an older package keeps its config until it ends.
   End the session before you change `directory` or turn `chatEnabled` off: no
   hook reaches the running receiver after such a change.
@@ -490,16 +499,21 @@ Limits:
 - **Plan Mode while idle is not observable.** Of the events this plugin hooks,
   only `UserPromptSubmit`, `PostToolUse` and `Stop` carry `permission_mode`. A
   session put into Plan Mode while idle is seen at its next hook event, so an
-  idle wake can land in it.
+  idle wake can land in it. The same is true for a session resumed in Plan Mode:
+  its `SessionStart` input names no mode.
+- **A resume wake lasts for the hold only.** A resumed session that gets no turn
+  within the hold has no waiter after it, until its next `Stop`.
+- **A wake of a long idle session costs tokens.** The woken turn can have to
+  write the full prompt cache again, for each such wake.
 - **The idle-wake window is the hold, and the hold ends before the hook
   timeout.** Claude Code enforces the `timeout` of an `asyncRewake` hook (see
   [Run hooks in the
   background](https://code.claude.com/docs/en/hooks.md#run-hooks-in-the-background)),
   and `hooks/hooks.json` sets it to 9,000 seconds. The waiter leaves before
-  that: it holds for `idleWakeHoldSeconds`, 59 minutes by default and at most
+  that (the resume wait has the same timeout and hold): it holds for `idleWakeHoldSeconds`, 59 minutes by default and at most
   8,385 seconds, which leaves more than 10 minutes to flush a notice and exit.
   A session idle for longer than the hold is delivered at its next turn, not by
-  a wake. A new waiter starts at each `Stop`. A shorter hold frees the idle Node
+  a wake. A new waiter starts at each `Stop` and at a resume. A shorter hold frees the idle Node
   process and its socket sooner.
   Before any write, a waiter that has left or whose hold has ended defers the
   batch: it has shown nothing, so the batch settles `deferred`. The waiter sends
@@ -619,7 +633,7 @@ Limits:
   after its answer: in one run with Claude Code 2.1.354 it still waited for the
   idle-wake waiter 69 seconds later, when a time limit ended it. The waiter can hold for
   59 minutes by default. For a one-shot run, set `AGENT_CHAT_DELEGATED_CHILD=1`, which
-  keeps chat off, or a small `idleWakeHoldSeconds`.
+  keeps chat off, or a small `idleWakeHoldSeconds`. A resumed one-shot run (`claude -p --resume`) starts the resume wait too, so the same can apply to it; this was not run.
 - **Short state path.** A `directory` over 71 bytes disables chat, silently.
 - **No in-session off switch.** Chat for a session ends with the session. To
   keep a session off, start it without the plugin or without the variable.
@@ -668,6 +682,11 @@ and the row is in the
 [compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility).
 A short run of the published 0.12.0 package with Claude Code `2.1.354` and a real
 model covered the join and one delivery at a tool hook.
+The mechanism of the resume wait was run with Claude Code `2.1.357`: a
+`SessionStart` entry with the matcher `resume` and `asyncRewake` that exits 2
+woke an idle resumed session with its standard error text, and its input had
+`source` `resume` and no `permission_mode`. The package's resume wait itself was
+not run live.
 No other release was run.
 Sender receipts and the other surfaces that section lists were
 not. The contract tests use hook-payload and worker doubles.
