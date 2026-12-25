@@ -182,6 +182,37 @@ test("a muted session, a spent reservation and a hook that left get nothing writ
   }
 })
 
+for (const slow of ["claim", "status"]) {
+  test(`a ${slow} that uses up the hook's time leaves the batch offerable, and one that uses a part shortens the write`, async () => {
+    for (const [ms, outcome] of [[5_500, { outcome: "deferred", reason: "offline" }], [3_000, { outcome: "handed", reason: null }]]) {
+      let r
+      const answers = {
+        claim: fields => ({ dispatch: true, attempt_id: "attempt-1", reservation_ms: 30_000, messages: fields.messages.map(row) }),
+        status: () => ({ muted: false }),
+      }
+      const delayed = async fields => { await r.clock.advance(ms); return answers[slow](fields) }
+      r = await rig({ handlers: offered({ [slow]: delayed }) })
+      const began = r.clock.now()
+      const sent = await r.op(turn())
+      assert.deepEqual(r.outcomes(), [outcome])
+      assert.equal(sent.length, 1)
+      assert.equal(/"id":"m1"/.test(sent[0].context), outcome.outcome === "handed")
+      if (outcome.outcome === "handed") assert.equal(sent[0].write_by, began + 6_000)
+    }
+  })
+}
+
+for (const code of ["STALE_INSTANCE", "REQUEST_UNCERTAIN"]) {
+  test(`a settlement that fails with ${code} after the receipt sends the hook no second reply`, async () => {
+    const failed = () => Promise.reject(Object.assign(new Error(code), { code: "CHAT_WORKER_REFUSED", workerCode: code, operation: "settle" }))
+    const r = await rig({ handlers: offered({ settle: failed }) })
+    const sent = await r.op(turn())
+    assert.equal(sent.length, 1)
+    assert.match(sent[0].context, /"id":"m1"/)
+    assert.equal(r.stops, 1, "the failure still ends the worker")
+  })
+}
+
 test("a batch that is not certain to fit beside a due binding is claimed by the next turn, whole and within the limit", async () => {
   const ids = Array.from({ length: 16 }, (_, index) => `00000000-0000-4000-8000-0000000000${10 + index}`)
   const full = id => ({

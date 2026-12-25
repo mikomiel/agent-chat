@@ -277,29 +277,34 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
         if (!live || check(grant, "claim") || grant.dispatch !== true || typeof grant.attempt_id !== "string") return false
         const left = reserve(Number(grant.reservation_ms)) // -Infinity when it cannot be trusted
         let replied = false
+        // The claim and the status request spend the hook's time too. A hook without enough left for its write and its receipt
+        // is sent nothing, so the batch stays offerable.
+        const unreachable = () => link.closed || deadline - mono() <= MIN_RESERVATION_MS
         const handOver = async () => {
-          if (link.closed) return GONE
+          if (unreachable()) return GONE
           if (!(left() > MIN_RESERVATION_MS)) return UNCERTAIN
           const state = await ask("status")
           if (check(state, "status") || state.muted !== false) return deferred(state.muted === true ? "muted" : "unknown")
           if (!live) return GONE
           const text = renderNotice(joined, config.python, grant.messages ?? [], { bodies, bound, admittedAt: grant.admitted_at, route: config.toolRoute })
           // Nothing is awaited between these checks and the write, so once a write was attempted, a missing receipt is ambiguous.
-          if (link.closed || text === null) return GONE
+          if (unreachable() || text === null) return GONE
           if (chatState() !== "busy") return deferred(chatState() ?? "unknown")
-          const rest = left()
-          if (!(rest > MIN_RESERVATION_MS)) return UNCERTAIN
+          if (!(left() > MIN_RESERVATION_MS)) return UNCERTAIN
+          const receiptMs = () => Math.max(0, Math.min(HANDOFF_MS, left(), deadline - mono()))
+          const wait = receiptMs() // its reading of the clock is `read`
           replied = true
           // `write_by` is the end of the wait for the receipt on the reservation clock, which the hook reads too: a hook that
           // comes to its write later finds the attempt settled `uncertain`, so it writes nothing.
-          const sent = await link.send({ context: prefix + text, ack: true, write_by: read + Math.min(HANDOFF_MS, rest) })
-          const done = sent ? await link.next(Math.max(0, Math.min(HANDOFF_MS, left()))) : null
+          const sent = await link.send({ context: prefix + text, ack: true, write_by: read + wait })
+          const done = sent ? await link.next(receiptMs()) : null
           if (!isDone(done, "written")) return isDone(done, "refused") ? NOT_WRITTEN : UNCERTAIN
           if (announce) announced = announce.boot
           return { outcome: "handed", reason: null } // the hook wrote it, which does not mean that the model has read it
         }
         const result = await handOver()
-        if (live) check(await ask("settle", { attempt: grant.attempt_id, result }), "settle")
+        // A settlement that fails ends the worker here, and the hook still counts as answered: it reads one reply.
+        if (live) await guard(ask("settle", { attempt: grant.attempt_id, result }).then(answer => check(answer, "settle")))
         return replied
       } finally { delivering = false }
     })
