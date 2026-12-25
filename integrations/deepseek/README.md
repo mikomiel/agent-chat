@@ -86,7 +86,7 @@ Create a private directory and a `0600` JSON file outside the repository:
 | `noticeBodies` | Optional. `true` includes message bodies in the notice, framed and neutralized by the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract); default metadata only. |
 | `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding and the notice tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
 | `idleReleaseSeconds` | Optional. After how many seconds without a prompt or a turn the session gives its live place back: a whole number, `0` or more. The default is `43200` (12 hours) and `0` means never. Any other value keeps chat off. See Idle release under [Behaviour](#behaviour). |
-| `mcpUrl` | Optional. The `http` or `https` endpoint of the shared MCP service. The plugin then registers one MCP client for each root agent. Absent means none. See [Use the shared MCP service](#use-the-shared-mcp-service). |
+| `mcpUrl` | Optional. The endpoint of the shared MCP service: `https`, or `http` on `127.0.0.1` or `[::1]`, without user info, a query or a fragment. Any other value keeps chat off. The plugin then registers one MCP client for each root agent. Absent means none. See [Use the shared MCP service](#use-the-shared-mcp-service). |
 
 Every key is fixed: the loader accepts exactly these nine and refuses an unknown
 key, including the `harness` selector a different integration may use. Point

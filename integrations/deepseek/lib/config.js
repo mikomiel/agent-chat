@@ -7,9 +7,20 @@
 import { readerFor } from "./config-core.js"
 
 export const DEEPSEEK_CHAT_CONFIG_ENV = "AGENT_CHAT_DEEPSEEK_CONFIG"
+// Tested on the text as written: `new URL()` also turns forms such as `127.1` into a loopback address.
+const LOOPBACK_HTTP = /^http:\/\/(127\.0\.0\.1|\[::1\])(:\d*)?(\/|$)/
+
+// HTTPS, or HTTP on a loopback address, without user info, a query or a fragment.
+function serviceUrl(value) {
+  if (typeof value !== "string" || /[?#]/.test(value) || !URL.canParse(value)) return false
+  const { username, password } = new URL(value)
+  if (username || password) return false
+  return value.startsWith("https://") || LOOPBACK_HTTP.test(value)
+}
+
 const readConfig = readerFor(["idleReleaseSeconds", "noticeBodies", "toolRoute"], {
   // The endpoint of the shared MCP service, which the plugin then registers for each root agent (lib/mcp.js).
-  mcpUrl: value => typeof value === "string" && /^https?:\/\//.test(value) && URL.canParse(value),
+  mcpUrl: serviceUrl,
 })
 
 export function loadConfig(env = process.env, name = DEEPSEEK_CHAT_CONFIG_ENV) {
