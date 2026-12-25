@@ -608,6 +608,8 @@ def main() -> int:
                 raise ChatError("BINDING_REQUIRED")
             try:
                 binding = read_instance(Path(filename))
+            except TimeoutError:
+                raise  # the alarm fired during the read: CLI_INTERRUPTED below
             except OSError:
                 # read_instance names a missing or unsafe record itself; anything
                 # left is an unexpected read fault, never a later I/O error.
