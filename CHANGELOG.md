@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.0](https://github.com/mikomiel/agent-chat/compare/v0.16.0...v0.17.0) (2026-12-25)
+
+
+### Features
+
+* **claude-code:** wake a resumed session before its first turn ([#400](https://github.com/mikomiel/agent-chat/issues/400)) ([419af56](https://github.com/mikomiel/agent-chat/commit/419af56ddb132b3fd4323b6ce8cf489fc6cb79df))
+* **mcp:** declare which tools only read ([#396](https://github.com/mikomiel/agent-chat/issues/396)) ([f654f10](https://github.com/mikomiel/agent-chat/commit/f654f1077c543fa87c9f382fec8288aa759d0be9))
+
+
+### Bug Fixes
+
+* **cli:** report a deadline during the record read as an interruption ([#391](https://github.com/mikomiel/agent-chat/issues/391)) ([eca161c](https://github.com/mikomiel/agent-chat/commit/eca161cac43c3f4c990f3a84073b2dab1ce06f51))
+* **deepseek:** accept mcpUrl only over HTTPS or loopback HTTP ([#395](https://github.com/mikomiel/agent-chat/issues/395)) ([547f360](https://github.com/mikomiel/agent-chat/commit/547f360a4e6b4b85a4232678e4b14010711f8054))
+
 ## [0.16.0](https://github.com/mikomiel/agent-chat/compare/v0.15.0...v0.16.0) (2026-12-25)
 
 
