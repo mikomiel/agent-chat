@@ -42,18 +42,22 @@ Install PostgreSQL server binaries and the pinned Playwright Chromium before
 running the suite. Set `PG_TEST_BIN_DIR` if PostgreSQL is outside the normal
 search path. The suite reports a failure when either prerequisite is missing.
 
-Before a push, also run the secret scan with Gitleaks 8.30.1, the version that CI
-uses:
+Before a push, also run the secret scan. Use the Gitleaks version of the pinned
+merge-guard release, 8.30.1 for v0.18.0. Without `pipefail`, a failed `git log` gives
+an empty text, and the scan passes.
 
 ```sh
-gitleaks git --config .gitleaks.toml --redact --no-banner --log-opts='--all' .
+set -o pipefail
+gitleaks git --config .gitleaks.toml --redact --no-banner \
+  --log-opts='--all --diff-merges=first-parent' .
 git log --all --format=%B | gitleaks stdin --config .gitleaks.toml --redact --no-banner
 git log --all --format= --patch | python3 scripts/check_estate_identifiers.py --stdin
 ```
 
-In CI, `public-content` calls the reusable workflow of `mikomiel/merge-guard`. That
-workflow has its own copy of the identifier check, with more rules than the script
-here, so CI can find text that the local run accepts.
+In CI, the job `shared-scan` calls the reusable workflow of `mikomiel/merge-guard`,
+and `public-content` passes only when that scan succeeds. The scan in CI also reads
+author names and tags, and its identifier check has more rules than the script here.
+So CI can find text that the local run accepts.
 
 After syncing dependencies, you can run only the deployment contract tests.
 
