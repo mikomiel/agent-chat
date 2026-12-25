@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.0](https://github.com/mikomiel/agent-chat/compare/v0.15.0...v0.16.0) (2026-12-25)
+
+
+### Features
+
+* add the skeleton of the Antigravity package ([#383](https://github.com/mikomiel/agent-chat/issues/383)) ([83a63b0](https://github.com/mikomiel/agent-chat/commit/83a63b0f3f5e8cddbfe00abe60c825a7904aa40c))
+* **antigravity:** add the per-conversation receiver ([#385](https://github.com/mikomiel/agent-chat/issues/385)) ([e372518](https://github.com/mikomiel/agent-chat/commit/e372518f86915c84b236d464d1376a506fd0266c))
+* **antigravity:** deliver messages through PreInvocation ([#386](https://github.com/mikomiel/agent-chat/issues/386)) ([c5fcb9d](https://github.com/mikomiel/agent-chat/commit/c5fcb9d1b091e4b9fecc2c8d92172efcf8177283))
+* **antigravity:** wake an idle session ([#389](https://github.com/mikomiel/agent-chat/issues/389)) ([8cb064a](https://github.com/mikomiel/agent-chat/commit/8cb064a79bbb211089b89cec66ab4f2c18e2a744)), refs [#359](https://github.com/mikomiel/agent-chat/issues/359)
+
 ## [0.15.0](https://github.com/mikomiel/agent-chat/compare/v0.14.0...v0.15.0) (2026-12-24)
 
 

@@ -56,19 +56,22 @@ async function converse(link, request, waitMs, io, print) {
   } finally { link.close() }
 }
 
-async function dispatch(name, { payload, config, where, io, print }) {
+async function dispatch(name, { payload, config, where, io, print, mono, began }) {
   const key = connectionKey(io.env)
   const hook = { owner_pid: io.ppid(), setup_hash: setupHash(config, key.hash) }
   if (name === "stop") {
     const link = await io.connect(where.socket)
     try {
-      await link.call({ op: "stop", stopped: payload.terminationReason === "USER_CANCELED", ...hook }, STOP_REPLY_MS)
+      const { arm } = await link.call({ op: "stop", stopped: payload.terminationReason === "USER_CANCELED", ...hook }, STOP_REPLY_MS)
+      // The request for an idle waiter: the turn goes on with one more model call. A turn that ended otherwise gets none.
+      if (typeof arm === "string") {
+        const written = payload.terminationReason === "NO_TOOL_CALL" && await print({ decision: "continue", reason: arm })
+        if (!written) await link.send({ op: "done", outcome: "refused" })
+      }
     } finally { link.close() }
     return
   }
   const plan = typeof payload.lastUserInput === "string" && PLAN.test(payload.lastUserInput)
-  const mono = io.mono ?? (() => performance.now())
-  const began = mono()
   // No event starts a session, so any turn hook starts a missing receiver, in the middle of a turn too. Only the hook that
   // started it waits for its join (`wait_ms`), so that this model call already has the binding.
   const turn = async () => {
@@ -94,16 +97,20 @@ export async function runHook(name, io) {
     printed = io.write(`${JSON.stringify(output)}\n`)
     return printed
   }
-  try {
-    const limit = LIMITS_MS[name]
-    const payload = limit === undefined ? null : await readPayload(io.stdin)
+  const mono = io.mono ?? (() => performance.now())
+  const began = mono()
+  const run = async () => {
+    const payload = await readPayload(io.stdin)
     const id = payload?.conversationId
     const config = typeof id === "string" && id && id === payload.rootConversationId ? loadConfig(io.env) : null
-    if (config) {
-      const where = paths(config.directory, id)
-      assertPrivateDirectory(config.directory)
-      await Promise.race([dispatch(name, { payload, config, where, io, print }), io.sleep(limit)])
-    }
+    if (!config) return
+    const where = paths(config.directory, id)
+    assertPrivateDirectory(config.directory)
+    await dispatch(name, { payload, config, where, io, print, mono, began })
+  }
+  try {
+    // The limit covers the read of stdin too.
+    if (Object.hasOwn(LIMITS_MS, name)) await Promise.race([run(), io.sleep(LIMITS_MS[name])])
   } catch { /* a hook never fails the harness */ }
   await print({})
   return 0
