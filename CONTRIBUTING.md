@@ -41,8 +41,23 @@ limitation.
 Install PostgreSQL server binaries and the pinned Playwright Chromium before
 running the suite. Set `PG_TEST_BIN_DIR` if PostgreSQL is outside the normal
 search path. The suite reports a failure when either prerequisite is missing.
-Run the pinned secret scan in the `public-content` job on the intended commit
-range before pushing.
+
+Before a push, also run the secret scan. Use the Gitleaks version of the pinned
+merge-guard release, 8.30.1 for v0.18.0. Without `pipefail`, a failed `git log` gives
+an empty text, and the scan passes.
+
+```sh
+set -o pipefail
+gitleaks git --config .gitleaks.toml --redact --no-banner \
+  --log-opts='--all --diff-merges=first-parent' .
+git log --all --format=%B | gitleaks stdin --config .gitleaks.toml --redact --no-banner
+git log --all --format= --patch | python3 scripts/check_estate_identifiers.py --stdin
+```
+
+In CI, the job `shared-scan` calls the reusable workflow of `mikomiel/merge-guard`,
+and `public-content` passes only when that scan succeeds. The scan in CI also reads
+author names and tags, and its identifier check has more rules than the script here.
+So CI can find text that the local run accepts.
 
 After syncing dependencies, you can run only the deployment contract tests.
 
@@ -83,8 +98,8 @@ signal that leaves out the tests with the `browser` marker. Making either a requ
    fresh review.
 
 Workflows may use GitHub-owned or verified Marketplace actions, and the review
-gate and the release actions of `mikomiel/merge-guard`, always pinned to a full
-commit SHA; any other action needs a maintainer decision.
+gate, the release actions and the public-content scan of `mikomiel/merge-guard`,
+always pinned to a full commit SHA; any other action needs a maintainer decision.
 
 An authoring agent does not merge its own pull request, does not use
 `gh pr merge`, does not enable a standing auto-merge order and does not change

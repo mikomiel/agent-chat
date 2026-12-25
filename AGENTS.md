@@ -23,9 +23,8 @@ Run the [local checks in CONTRIBUTING.md](CONTRIBUTING.md#local-checks).
 - A change is ready for a pull request when every command passes.
   `CONTRIBUTING.md` "Required checks" owns the contexts that `main` requires
   on the exact head.
-- Before a push, run the secret scan from the `public-content` job in
-  `.github/workflows/ci.yml` with the Gitleaks version that the job pins. A
-  CI scan after the push cannot prevent disclosure.
+- Before a push, run the secret scan in `CONTRIBUTING.md` "Local checks". A CI
+  scan after the push cannot prevent disclosure.
 
 ## Project shape
 

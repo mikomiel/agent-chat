@@ -149,51 +149,26 @@ jobs:
           uv pip install --python /tmp/agent-chat-client/bin/python "${wheel}"
           (cd /tmp && /tmp/agent-chat-client/bin/python -I -c "import importlib.util, agent_chat; assert '/tmp/agent-chat-client/' in agent_chat.__file__, agent_chat.__file__; assert importlib.util.find_spec('psycopg') is None; import agent_chat.cli, agent_chat.client, agent_chat.protocol, agent_chat.instance_file")
 
+  # The scan of the tree, the whole history and the commit messages. On a pull request it reads
+  # .gitleaks.toml from the base commit, so the pull request cannot change the rules of its own scan.
+  shared-scan:
+    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@ab562b9990d0bbd66c42ed98574b9a68d4cfe1cc # v0.18.0
+    with:
+      check-identifiers: true
+      blob-config: .gitleaks.toml
+
+  # The required check. Without `always()` a failed scan skips this job, and GitHub accepts a skipped job.
   public-content:
     name: public-content
+    needs: shared-scan
+    if: always()
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Verify pinned Gitleaks and scan history and messages
-        shell: bash
-        run: |
-          set -euo pipefail
-          tools="$RUNNER_TEMP/agent-chat-tools"
-          mkdir -p "$tools"
-          curl --fail --location --silent --show-error --max-time 60 \
-            --max-filesize 33554432 \
-            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
-            --output "$tools/gitleaks.tar.gz"
-          printf '%s  %s\n' \
-            '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' \
-            "$tools/gitleaks.tar.gz" | sha256sum --check -
-          tar --extract --gzip --file "$tools/gitleaks.tar.gz" \
-            --directory "$tools" gitleaks
-          "$tools/gitleaks" git --config .gitleaks.toml --redact \
-            --no-banner --log-opts='--all' .
-          git ls-tree --name-only -r -z HEAD | while IFS= read -r -d '' path; do
-            git show "HEAD:$path"
-            printf '\n'
-          done | "$tools/gitleaks" stdin \
-            --config .gitleaks.toml --redact --no-banner
-          git log --all --format=%B | "$tools/gitleaks" stdin \
-            --config .gitleaks.toml --redact --no-banner
-      - name: Scan for private estate identifiers
-        run: python3 scripts/check_estate_identifiers.py
-      - name: Scan the commit range for private estate identifiers
-        # A value introduced in one commit and removed in a later one is clean
-        # in the tree but still public in the history; the patch stream catches
-        # both commits. `pipefail` is required: without it a failed `git log`
-        # feeds an empty stream to the scanner, which passes.
-        shell: bash
-        run: |
-          set -euo pipefail
-          git log --all --format= --patch | python3 scripts/check_estate_identifiers.py --stdin
+      - name: Require the shared scan to succeed
+        env:
+          SCAN_RESULT: ${{ needs.shared-scan.result }}
+        run: test "$SCAN_RESULT" = success
 
   dependency-review:
     name: dependency-review
