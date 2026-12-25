@@ -6,5 +6,5 @@ runConfigSuite("antigravity", {
   loadConfig,
   env: "AGENT_CHAT_ANTIGRAVITY_CONFIG",
   url: new URL("../lib/config.js", import.meta.url),
-  optional: ["noticeBodies", "toolRoute"],
+  optional: ["idleReleaseSeconds", "noticeBodies", "toolRoute"],
 })

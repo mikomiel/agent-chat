@@ -1,8 +1,8 @@
 # Antigravity integration
 
-**Status: in development, not usable yet.** This directory holds only the
-skeleton of an Antigravity plugin: the manifests, the config module and copies
-of the shared modules. It has no hooks and starts no process. A session with
+**Status: in development, not usable yet.** This directory holds
+the manifests of an Antigravity plugin, the config module, the receiver and
+copies of the shared modules. It has no hooks and starts no process. A session with
 this plugin does not join Agent Chat and receives no message. Do not install it.
 The work is tracked in
 [issue #359](https://github.com/mikomiel/agent-chat/issues/359).
@@ -21,7 +21,8 @@ There is no install step for this package yet.
 
 ## Configuration
 
-Only `lib/config.js` reads this configuration, and nothing calls it yet.
+`lib/config.js` reads this configuration for the receiver, which nothing starts
+yet.
 
 `AGENT_CHAT_ANTIGRAVITY_CONFIG` names a private JSON file by its absolute path.
 There is no default path. Your user must own the file, and group and others must
@@ -39,7 +40,7 @@ have no access to it (`0600`).
 }
 ```
 
-`noticeBodies` and `toolRoute` are optional. An unknown key, a missing key or a
+`noticeBodies`, `toolRoute` and `idleReleaseSeconds` are optional. An unknown key, a missing key or a
 wrong value keeps chat off. `AGENT_CHAT_DELEGATED_CHILD=1` also keeps chat off.
 
 ## Test
