@@ -119,6 +119,9 @@ openspec/specs/web-ui/spec.md
 integrations/README.md
 integrations/shared/notice.js
 integrations/shared/policy-suite.mjs
+integrations/antigravity/README.md
+integrations/antigravity/lib/config.js
+integrations/antigravity/test/config.test.js
 integrations/claude-code/README.md
 integrations/claude-code/lib/hook.js
 integrations/claude-code/test/hook.test.js
@@ -202,6 +205,10 @@ integrations/shared/build.sh
 integrations/shared/new/notice.js
 integrations/newharness/README.md
 integrations/newharness/lib/hook.js
+integrations/antigravity/package.json
+integrations/antigravity/plugin.json
+integrations/antigravity/hooks.json
+integrations/antigravity/scripts/hook.js
 integrations/claude-code/package.json
 integrations/claude-code/.claude-plugin/plugin.json
 integrations/claude-code/hooks/hooks.json

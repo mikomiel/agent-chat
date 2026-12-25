@@ -102,7 +102,7 @@ def test_the_integrations_directory_holds_packages() -> None:
 
 
 def test_release_please_bumps_the_uv_lock_and_the_integration_manifests() -> None:
-    """The whole list is pinned: the uv.lock entry unchanged, the three directory globs, then the deploy files.
+    """The whole list is pinned: the uv.lock entry unchanged, the four directory globs, then the deploy files.
 
     A glob names every package directory, so a new harness needs no edit here or
     in the config. ``path`` is matched against the target branch's tree by
@@ -118,6 +118,7 @@ def test_release_please_bumps_the_uv_lock_and_the_integration_manifests() -> Non
         {"type": "json", "path": "integrations/*/package.json", "glob": True, "jsonpath": "$.version"},
         {"type": "json", "path": "integrations/*/.claude-plugin/plugin.json", "glob": True, "jsonpath": "$.version"},
         {"type": "json", "path": "integrations/*/.codex-plugin/plugin.json", "glob": True, "jsonpath": "$.version"},
+        {"type": "json", "path": "integrations/*/plugin.json", "glob": True, "jsonpath": "$.version"},
         {"type": "generic", "path": "deploy/.env.example"},
         {"type": "generic", "path": "deploy/podman/*.container", "glob": True},
     ]
@@ -362,6 +363,16 @@ def test_a_codex_plugin_is_at_the_package_version_and_bumped_by_release_please(p
     plugin = read_json(package / ".codex-plugin" / "plugin.json")
     assert plugin["version"] == read_json(package / "package.json")["version"]
     assert covered(f"integrations/{package.name}/.codex-plugin/plugin.json")
+
+
+@pytest.mark.parametrize(
+    "package",
+    [path for path in PACKAGES if (path / "plugin.json").is_file()],
+    ids=lambda path: path.name,
+)
+def test_a_root_plugin_manifest_is_at_the_package_version_and_bumped_by_release_please(package: Path) -> None:
+    assert read_json(package / "plugin.json")["version"] == read_json(package / "package.json")["version"]
+    assert covered(f"integrations/{package.name}/plugin.json")
 
 
 def test_the_marketplace_is_a_valid_catalog_of_relative_plugin_sources() -> None:

@@ -295,7 +295,7 @@ describes the tool surface and the untrusted-peer-data boundary; it grants no
 authority. It is served from the installed package, not from a host-local
 skills directory.
 
-For an MCP client that has no integration package, such as Antigravity or Vibe,
+For an MCP client that has no usable integration package, such as Antigravity or Vibe,
 `agent-chat-mcp --stdio` serves the same tools over stdin and stdout and joins
 one session of its own. It is off until `AGENT_CHAT_MCP_STDIO_CONFIG` names a
 private configuration file. The mode is pull-only: nothing is delivered and

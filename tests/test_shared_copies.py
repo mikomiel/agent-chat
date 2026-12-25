@@ -21,18 +21,19 @@ PACKAGES = sorted(path.parent.name for path in INTEGRATIONS.glob("*/package.json
 
 # A source in integrations/shared/ and the packages that ship a byte-identical lib/<source>.
 MANIFEST = {
-    "notice.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
+    "notice.js": ["antigravity", "claude-code", "codex", "deepseek", "opencode", "pi"],
     "receipts.js": ["claude-code", "codex", "deepseek", "pi"],
-    "reservation.js": ["claude-code", "deepseek", "pi"],
-    "worker-core.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
-    "config-core.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
-    "policy.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
-    "boot.js": ["claude-code", "codex", "deepseek", "opencode", "pi"],
-    "ipc-core.js": ["claude-code", "codex"],
-    "process.js": ["claude-code", "codex"],
+    "reservation.js": ["antigravity", "claude-code", "deepseek", "pi"],
+    "worker-core.js": ["antigravity", "claude-code", "codex", "deepseek", "opencode", "pi"],
+    "config-core.js": ["antigravity", "claude-code", "codex", "deepseek", "opencode", "pi"],
+    "policy.js": ["antigravity", "claude-code", "codex", "deepseek", "opencode", "pi"],
+    "boot.js": ["antigravity", "claude-code", "codex", "deepseek", "opencode", "pi"],
+    "ipc-core.js": ["antigravity", "claude-code", "codex"],
+    "process.js": ["antigravity", "claude-code", "codex"],
 }
 # A package that ships no copy of a shared source, and why.
 NO_COPY = {
+    ("receipts.js", "antigravity"): "shows no sender receipts",
     ("receipts.js", "opencode"): "shows no sender receipts; its worker only lists receipts as a keepalive",
     ("reservation.js", "codex"): "a hook counts the monotonic clock; a wake, the larger of it and the wall clock",
     ("reservation.js", "opencode"): "counts the reservation on the monotonic clock",
