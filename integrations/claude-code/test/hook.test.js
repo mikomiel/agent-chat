@@ -529,6 +529,15 @@ test("a resume wait that a replaced receiver refuses asks once more", async () =
   assert.equal(twice.code, 0)
 })
 
+test("the second request of a resume wait gets only what is left of the hold", async () => {
+  const frames = [{ retired: true }, { cancelled: true }]
+  const late = await run("resume-wait", resumed, { frames, holdMs: 1000, sendElapsedMs: 400 })
+  assert.deepEqual(late.sent.map(frame => frame.hold_ms), [1000, 600])
+  assert.deepEqual(late.holds, [600, 200])
+  const over = await run("resume-wait", resumed, { frames, holdMs: 1000, sendElapsedMs: 1000 })
+  assert.deepEqual([over.code, over.sent.length], [0, 1])
+})
+
 // Both SessionStart hooks start in the same second. They share the start lock of the state directory (`connectOrStart`).
 test("the two resume hooks that run at once start one receiver", async () => {
   const shared = { world: world(), started: [] }

@@ -102,11 +102,12 @@ async function quiet(link, request, waitMs) {
 // notice on stderr when the receiver delivers one. Everything else, including
 // the hold running out and a vanished parent process, exits 0 without output.
 // The hold is the configured `idleWakeHoldSeconds`, clamped to the limits; `io.holdMs` is the
-// test seam and wins when set.
-async function waitForWake(link, io, config, setup, resume = {}) {
+// test seam and wins when set. `spent` is what an earlier request of the same hook used of it (see `resume-wait`).
+async function waitForWake(link, io, config, setup, resume = {}, spent = 0) {
   const origin = io.ppid()
   // The receiver cannot see this hook's timer, so the wait frame names the hold it is about to take.
-  const hold = io.holdMs ?? effectiveHoldMs(config.idleWakeHoldSeconds)
+  const hold = (io.holdMs ?? effectiveHoldMs(config.idleWakeHoldSeconds)) - Math.floor(spent)
+  if (hold <= 0) { link.close(); return 0 }
   // The hold starts before the frame is sent, and `started_at` says when, on the clock the receiver reads too: a frame that it
   // handles late does not extend its view of the hold. An older receiver counts the hold from when it handles the frame.
   const startedAt = sinceOf(io)()
@@ -186,7 +187,12 @@ async function dispatch(name, { payload, config, where, io }) {
     case "resume-wait": {
       if (payload.source !== "resume") return 0
       const resume = { resume: true, ...(mode === undefined ? {} : { permission_mode: mode }) }
-      return again(async () => waitForWake(await open(4_000), io, config, setup, resume))
+      let first // one hold for both requests: a replaced receiver can take seconds to answer the first one
+      return again(async () => {
+        const link = await open(4_000)
+        first ??= mono()
+        return waitForWake(link, io, config, setup, resume, mono() - first)
+      })
     }
     default: return quiet(await open(0), { op: "end", owner_pid: io.ppid() }, 800)
   }
