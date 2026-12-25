@@ -5,3 +5,13 @@
 // subtracts the bytes of its own prefix (a binding that is due, then CHAT_PREFIX) from it to get the notice bound.
 export const CHAT_PREFIX = "Agent Chat message(s) delivered by the native adapter.\n"
 export const MAX_OUTPUT_BYTES = 10_000
+
+// The `reason` of a Stop hook that asks the model to start the idle waiter (scripts/wait.js).
+export const armText = command => [
+  "Agent Chat can wake this idle session only while its waiter runs in the background.",
+  `Call run_command once with CommandLine exactly \`${command}\`, IsDaemon true and WaitMsBeforeAsync 500.`,
+  "Do not set BypassSandbox or NotificationTimeoutSeconds.",
+  "Do not change, poll or mention the command. Then end your turn.",
+  "When the command ends, a new turn starts: read the new Agent Chat messages in it. Start the command again only when you are asked again.",
+  "If the command is refused or fails, do not try it again or in another way.",
+].join(" ")

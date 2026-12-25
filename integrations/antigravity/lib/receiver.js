@@ -2,14 +2,15 @@
 // lives for one event and cannot hold a worker, so it asks this process over a private socket.
 //
 // The worker owns join, heartbeat, pending, claim and settle. This module supplies the native state, the hand-over to a
-// hook, the binding context and the bounded rejoin scheduler. It claims only when a turn hook asks, it never starts a model
-// turn and it never treats a peer message as authorization.
+// hook, the binding context and the bounded rejoin scheduler. It claims only when a turn hook asks, and it never treats a peer
+// message as authorization. While the session is idle it can wake a connected waiter (lib/wake.js), whose end starts a turn.
 //
 // One request for each connection, as a JSON object:
 //   { op: "turn", plan, patience_ms, wait_ms?, owner_pid, setup_hash } from PreInvocation. The answer is { context, ack: true,
 //     write_by? }, which the hook answers with { op: "done", outcome: "written" | "refused" | "failed" }, or { context: null },
 //     { retired: true } or { disabled: true }.
-//   { op: "stop", stopped, owner_pid, setup_hash } from Stop. The answer is { ok: true }.
+//   { op: "stop", stopped, owner_pid, setup_hash } from Stop. The answer is { ok: true }, or { ok: true, arm } with the text that
+//     asks the model for a waiter. The hook answers that with { op: "done", outcome: "refused" } when it does not write it.
 // Antigravity has no channel that only the user sees, so no answer holds a text for the user.
 import { randomUUID } from "node:crypto"
 import { createBoot } from "./boot.js"
@@ -21,10 +22,12 @@ import { batchFits, bindingRouteLines, INSTANCE_LIMIT_NOTICE, packCandidates, re
 import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import { ownerAlive, processStartTime } from "./process.js"
 import { startReservation } from "./reservation.js"
+import { openWake } from "./wake.js"
 import { claimBudget, startWorker } from "./worker.js"
 
 const HEARTBEAT_MS = 30_000
 const HANDOFF_MS = 5_000
+const POLL_MS = 2_000
 const MIN_RESERVATION_MS = 500
 const CLAIM_MARGIN_MS = 2_500 // a hook needs this long left to claim and answer
 const MAX_BINDING_BYTES = 4_096
@@ -71,6 +74,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   alive = ownerAlive,
   startTime = processStartTime,
   notice = () => {}, // Antigravity has no place that shows it to the user, and it must not reach the model
+  wakeText = () => null, // the text that asks for a waiter; null when there is no place for one
   release = () => {},
   exit = () => {},
 } = {}) {
@@ -87,6 +91,10 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let closed = false
   let reported = null
   let delivering = false
+  let deliveryOff = false // the newest pending answer was DELIVERY_DISABLED
+  const waiters = [] // the connected idle waiters, the newest last
+  const woken = new Set() // the message ids that a wake was sent for
+  let asked = false // the model was asked for a waiter; only a wake clears it
   let inflight = 0
   let active = mono() // the last turn or stop hook of this session
   let owner = ownerPid // the Antigravity process that the owner check follows
@@ -94,6 +102,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let heartbeatTimer = null
   let rejoinTimer = null
   let watchTimer = null
+  let pollTimer = null
   let tail = Promise.resolve()
   let firstAttempt
   const attempted = new Promise(resolve => { firstAttempt = resolve })
@@ -248,6 +257,16 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     worker.closed.then(() => { if (live === record) disable() })
   }
 
+  // What a pending read offers, or null when nothing can be used.
+  async function readPending(fields = {}) {
+    const candidates = await ask("pending", fields)
+    if (!live || brief(candidates)) return null
+    const code = check(candidates, "pending")
+    deliveryOff = code === "DELIVERY_DISABLED"
+    if (code) return null
+    return { ...candidates, messages: Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : [] }
+  }
+
   // One claim sequence. Resolves true when it sent a context reply on `link`.
   function deliver(link, deadline) {
     const short = () => deadline - mono() < CLAIM_MARGIN_MS
@@ -256,9 +275,8 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
       delivering = true
       try {
         const bodies = config.noticeBodies === true
-        const candidates = await ask("pending", bodies ? { bodies: true } : {})
-        if (!live || brief(candidates) || check(candidates, "pending")) return false
-        const ids = Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : []
+        const candidates = await readPending(bodies ? { bodies: true } : {})
+        const ids = candidates?.messages ?? []
         if (!ids.length || link.closed || chatState() !== "busy") return false
         // The bytes the notice may use: a binding that is due and the delivery line go first. Known before the claim.
         const announce = announcement()
@@ -310,6 +328,34 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     })
   }
 
+  // Wake the newest waiter once for each waiting message. The turn that this starts claims through its own hook, so nothing is
+  // claimed or settled here.
+  function wakePoll() {
+    const ready = () => !closed && joined && chatState() === null && waiters.length > 0
+    if (inflight || !ready()) return undefined
+    return guard(exclusive(async () => {
+      const fresh = ((await readPending())?.messages ?? []).filter(id => !woken.has(id))
+      if (!fresh.length || !ready() || !(await waiters.at(-1).send("wake"))) return
+      for (const id of fresh) woken.add(id)
+      asked = false
+    }))
+  }
+
+  // One connection of a waiter, held until it closes. An older one stays connected: its end would start a turn.
+  function onWaiter(link) {
+    if (closed || link.closed) return undefined
+    waiters.push(link)
+    pollTimer ??= setIntervalImpl(() => { void wakePoll() }, POLL_MS)
+    return new Promise(resolve => link.onClose(() => {
+      waiters.splice(waiters.indexOf(link), 1)
+      if (!waiters.length) {
+        clearIntervalImpl(pollTimer)
+        pollTimer = null
+      }
+      resolve()
+    }))
+  }
+
   async function onTurn(request, link) {
     active = mono()
     native = request.plan === true ? "plan" : "busy"
@@ -339,7 +385,10 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     if (native !== "plan") native = "idle"
     if (request.stopped === true) stopped = true
     await within(report(), 3_000)
-    return link.send({ ok: true })
+    const arm = joined && chatState() === null && !deliveryOff && !waiters.length && !asked ? wakeText() : null
+    if (arm === null) return link.send({ ok: true })
+    asked = true
+    if (!(await link.send({ ok: true, arm })) || isDone(await link.next(1_000), "refused")) asked = false
   }
 
   // The listener goes first so the next hook can start a receiver while this worker finishes ending its instance.
@@ -348,6 +397,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     closed = true
     release()
     clearIntervalImpl(watchTimer)
+    clearIntervalImpl(pollTimer)
     clearTimeoutImpl(rejoinTimer)
     stopLive()
     await within(boot.drop(), STOP_GRACE_MS) // the worker's exit, then the removal of a binding file that it left
@@ -402,7 +452,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     return connect().catch(disable)
   }
 
-  return { handle, start, shutdown, state: chatState }
+  return { handle, onWaiter, start, shutdown, state: chatState }
 }
 
 export async function runReceiver(argv, env) {
@@ -412,11 +462,14 @@ export async function runReceiver(argv, env) {
   const where = paths(config.directory, sessionId)
   assertPrivateDirectory(config.directory)
   let listener = null
+  let wake = null
   const receiver = createReceiver(config, { sessionId, ownerPid: Number(owner), connectionKeyHash: env[CONNECTION_KEY_DIGEST_ENV] ?? null }, {
-    release: () => listener?.close(),
+    wakeText: () => wake?.text ?? null,
+    release: () => { listener?.close(); wake?.close() },
     exit: code => process.exit(code),
   })
   listener = await serve(where.socket, receiver.handle)
   void receiver.start()
+  wake = await openWake(sessionId, receiver.onWaiter).catch(() => null)
   return 0
 }
