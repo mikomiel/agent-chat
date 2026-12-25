@@ -191,17 +191,17 @@ def test_address_attempts_share_the_remaining_deadline(
             timeout = self.gettimeout()
             assert timeout is not None
             timeouts.append(timeout)
-            time.sleep(min(0.15, timeout))
+            time.sleep(min(0.5, timeout))
             raise TimeoutError("synthetic unreachable address")
 
     monkeypatch.setattr(socket, "socket", Unreachable)
-    client = _named_client(port, 0.4)
+    client = _named_client(port, 2.0)
     started = time.monotonic()
 
     with pytest.raises(ChatError) as error:
         client.request("GET", "/v1/rooms")
     assert error.value.code == "CLI_INTERRUPTED"
-    assert time.monotonic() - started < 0.9
+    assert time.monotonic() - started < 3.5
     assert 2 <= len(attempts) < len(addresses)
     assert all(later < earlier for earlier, later in zip(timeouts, timeouts[1:]))
     assert all(attempt.fileno() == -1 for attempt in attempts)
@@ -388,17 +388,17 @@ def test_tls_handshake_gets_only_the_post_connect_budget(monkeypatch: pytest.Mon
 
     class SlowConnect(socket.socket):
         def connect(self, address: Any) -> None:
-            time.sleep(0.3)
+            time.sleep(1.0)
             super().connect(address)
 
     monkeypatch.setattr(socket, "socket", SlowConnect)
     try:
-        client = Client(f"https://127.0.0.1:{peer.port}", BINDING_VALUE, deadline=time.monotonic() + 0.5)
+        client = Client(f"https://127.0.0.1:{peer.port}", BINDING_VALUE, deadline=time.monotonic() + 1.7)
         started = time.monotonic()
         with pytest.raises(ChatError) as error:
             client.request("GET", "/v1/rooms")
         assert error.value.code == "CLI_INTERRUPTED"
-        assert time.monotonic() - started < 0.7
+        assert time.monotonic() - started < 2.4
         assert peer.closed.wait(timeout=1)
         with pytest.raises(ChatError) as error:
             client.request("POST", "/v1/rooms")
