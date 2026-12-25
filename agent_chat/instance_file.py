@@ -78,6 +78,9 @@ def read_instance(path: Path) -> InstanceSecret:
     unreadable, is not a regular single-link file, or fails its owner or mode
     check is ``BINDING_FILE_UNSAFE``. The two conditions have different
     recoveries, so every reader keeps them distinct.
+
+    A ``TimeoutError`` passes through: it is the caller's own deadline, raised
+    by an alarm handler during the read, and says nothing about the record.
     """
     try:
         if path.name != f"{UUID(path.stem)}.json":
@@ -88,6 +91,8 @@ def read_instance(path: Path) -> InstanceSecret:
         fd = _directory(path.parent)
     except FileNotFoundError:
         raise ChatError("BINDING_FILE_MISSING") from None
+    except TimeoutError:
+        raise
     except OSError:
         raise ChatError("BINDING_FILE_UNSAFE") from None
     try:
@@ -96,6 +101,8 @@ def read_instance(path: Path) -> InstanceSecret:
                 return _read(stream, path.name)
         except FileNotFoundError:
             raise ChatError("BINDING_FILE_MISSING") from None
+        except TimeoutError:
+            raise
         except OSError:
             raise ChatError("BINDING_FILE_UNSAFE") from None
     finally:

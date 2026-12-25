@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
@@ -16,6 +17,8 @@ from uuid import UUID, uuid4, uuid5
 
 import pytest
 
+from agent_chat import cli as cli_module
+from agent_chat import instance_file
 from agent_chat.instance_file import prepare_instance, read_instance
 from agent_chat.models import ROLE_FILTER_STAMPS, ChatError
 
@@ -621,6 +624,19 @@ def test_cli_never_rebinds_an_ended_process(cli, process_api, credentials, regis
     assert cli.run("mute")[1]["error"]["code"] == "STALE_INSTANCE"
     assert process_api.request("GET", "/v1/instance/status", token=token)[1]["muted"] is False
     assert cli.path.read_bytes() == saved
+
+
+@pytest.mark.parametrize("step", ["_directory", "_open", "_read"])
+def test_a_deadline_during_the_record_read_is_an_interruption_and_not_an_unsafe_record(
+    tmp_path, monkeypatch, capsys, step
+):
+    boot = uuid4()
+    prepare_instance(tmp_path, "native", boot, server_origin="https://chat.test")
+    monkeypatch.setenv("AGENT_CHAT_INSTANCE_FILE", str(tmp_path / f"{boot}.json"))
+    monkeypatch.setattr(sys, "argv", ["agent-chat", "status"])
+    monkeypatch.setattr(instance_file, step, lambda *_args: signal.raise_signal(signal.SIGALRM))
+    assert cli_module.main() == 1
+    assert json.loads(capsys.readouterr().out) == {"error": {"code": "CLI_INTERRUPTED"}}
 
 
 def test_stdin_has_a_real_deadline_and_no_send_before_eof(cli, db, tmp_path):
