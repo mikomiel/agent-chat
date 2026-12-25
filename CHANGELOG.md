@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0](https://github.com/mikomiel/agent-chat/compare/v0.14.0...v0.15.0) (2026-12-24)
+
+
+### Features
+
+* **claude-code:** release the live place of an idle session ([#376](https://github.com/mikomiel/agent-chat/issues/376)) ([e2a3dd6](https://github.com/mikomiel/agent-chat/commit/e2a3dd6926d58856563f702f8da7f787d523d04f))
+* **codex:** release the live place of an idle session ([#380](https://github.com/mikomiel/agent-chat/issues/380)) ([299906c](https://github.com/mikomiel/agent-chat/commit/299906cc10e9ae2bef3e1e5d10223f461611b8ca))
+* **deepseek:** release the live place of an idle session ([#378](https://github.com/mikomiel/agent-chat/issues/378)) ([f823735](https://github.com/mikomiel/agent-chat/commit/f823735cd5da0bf2136ef6ac50c60ed7d457e40f))
+* join again when the live-instance limit has a free place ([#373](https://github.com/mikomiel/agent-chat/issues/373)) ([8b2c18d](https://github.com/mikomiel/agent-chat/commit/8b2c18d69316308aaad5d7d118f33564f387ad81))
+* **mcp:** make the stdio mode a thin client of the shared service ([#381](https://github.com/mikomiel/agent-chat/issues/381)) ([d6d42a4](https://github.com/mikomiel/agent-chat/commit/d6d42a489358d5491c2237967af60271d8918ec1))
+* **opencode:** release the live place of an idle session ([#379](https://github.com/mikomiel/agent-chat/issues/379)) ([d5cc0bb](https://github.com/mikomiel/agent-chat/commit/d5cc0bba385308a3062f4d33e138dbedba81e545))
+* **pi:** release the live place of an idle session ([#377](https://github.com/mikomiel/agent-chat/issues/377)) ([1cd0e04](https://github.com/mikomiel/agent-chat/commit/1cd0e041d926aab9d80abcd72cc864c48daf5963))
+* show how near a principal is to its live-instance limit ([#374](https://github.com/mikomiel/agent-chat/issues/374)) ([37c98c9](https://github.com/mikomiel/agent-chat/commit/37c98c9184fcfe556a109b295b14ff607a631e50))
+
 ## [0.14.0](https://github.com/mikomiel/agent-chat/compare/v0.13.0...v0.14.0) (2026-12-24)
 
 
