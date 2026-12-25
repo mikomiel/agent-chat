@@ -4,7 +4,7 @@
 //
 // It reads no config, no token and no environment. A closed link or a failed connect is tried again without a limit and
 // without a text, because an end without a message would start a turn for nothing.
-const RETRY_MS = 5_000
+const RETRY_MS = 1_000 // below RECONNECT_MS in lib/receiver.js
 const WAKE = '"wake"\n'
 const TEXT = "Agent Chat: a message is waiting. The native adapter adds it to this turn. If this turn shows no Agent Chat message, end your turn.\n"
 const [, script, id] = process.argv

@@ -433,7 +433,12 @@ test("an open claim and a latched chat block the idle release", async () => {
 })
 
 const ARM = "start the waiter"
-const asking = (options = {}) => rig({ wakeText: () => ARM, ...options })
+// A receiver that is older than the time in which the waiter of an earlier one connects.
+async function asking(options = {}) {
+  const r = await rig({ wakeText: () => ARM, ...options })
+  await r.clock.advance(2_000)
+  return r
+}
 
 // The waiter end of one connection, as the wake socket gives it to the receiver.
 function waiterDouble(ok = true) {
@@ -544,6 +549,47 @@ test("only the newest waiter is woken, and the older one stays for the next mess
   ids = ["m2"]
   await r.clock.advance(2_000)
   assert.deepEqual(older.sent, ["wake"])
+})
+
+test("a new receiver asks for no waiter before the one of an earlier receiver had time to connect", async () => {
+  for (const connects of [true, false]) {
+    const r = await rig({ wakeText: () => ARM })
+    await r.op(turn())
+    const hook = hookDouble()
+    const stopping = r.op(stop(), hook)
+    await r.clock.advance(1_500)
+    await settle()
+    assert.deepEqual(hook.sent, [], "the end of a short first turn waits")
+    if (connects) void r.receiver.onWaiter(waiterDouble())
+    await r.clock.advance(500)
+    assert.deepEqual(await stopping, [connects ? { ok: true } : { ok: true, arm: ARM }])
+  }
+})
+
+test("a wake counts as activity: the release does not come between it and its turn", async () => {
+  let ids = []
+  const r = await asking({ config: { idleReleaseSeconds: 600 }, handlers: { pending: () => ({ messages: ids }) } })
+  await r.op(turn())
+  await r.op(stop())
+  void r.receiver.onWaiter(waiterDouble())
+  await r.clock.advance(590_000)
+  ids = ["m1"]
+  await r.clock.advance(60_000)
+  assert.equal(r.exitCode, undefined)
+  await r.clock.advance(600_000)
+  assert.equal(r.exitCode, 0, "the polls after the wake do not count")
+})
+
+test("a woken message is remembered for as long as the server can offer it, and not longer", async () => {
+  const r = await asking({ config: { idleReleaseSeconds: 0 }, handlers: offered() })
+  await r.op(turn())
+  await r.op(stop())
+  const waiter = waiterDouble()
+  void r.receiver.onWaiter(waiter)
+  await r.clock.advance(86_000_000)
+  assert.deepEqual(waiter.sent, ["wake"])
+  await r.clock.advance(500_000)
+  assert.deepEqual(waiter.sent, ["wake", "wake"])
 })
 
 test("the idle release applies with a waiter connected", async () => {

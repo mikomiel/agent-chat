@@ -62,7 +62,7 @@ test("a waiter whose link closes says nothing and connects to the next receiver"
   const link = await w.accept()
   first.close()
   link.close()
-  await new Promise(resolve => setTimeout(resolve, 5_500)) // one failed connect, with no socket there
+  await new Promise(resolve => setTimeout(resolve, 1_500)) // one failed connect, with no socket there
   assert.equal(waiter.stdout, "")
   await w.open()
   await (await w.accept()).send("wake")

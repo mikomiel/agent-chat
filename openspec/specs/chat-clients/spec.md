@@ -2078,8 +2078,8 @@ An idle release MUST NOT latch chat off, give a failure message or start a rejoi
 
 #### Scenario: Waiter at the release
 - **WHEN** a session with an idle-wake waiter is released
-- **THEN** the waiter ends without output and does not wake the session
-- **AND** in `antigravity`, where the end of the waiter starts a turn, it goes on without output and connects to the next receiver
+- **THEN** in every package except `antigravity`, the waiter ends without output and does not wake the session
+- **AND** in `antigravity`, where the end of the waiter starts a turn, the waiter goes on without output and connects to the next receiver
 
 #### Scenario: Latched session
 - **WHEN** chat was latched off by a refusal, and the session then has no native activity for the set time

@@ -28,6 +28,8 @@ import { claimBudget, startWorker } from "./worker.js"
 const HEARTBEAT_MS = 30_000
 const HANDOFF_MS = 5_000
 const POLL_MS = 2_000
+const RECONNECT_MS = 2_000 // longer than the retry of scripts/wait.js, and within the reply limit of a stop hook
+const OFFER_MAX_AGE_MS = 86_400_000 // DELIVERY_MAX_AGE_SECONDS in agent_chat/models.py
 const MIN_RESERVATION_MS = 500
 const CLAIM_MARGIN_MS = 2_500 // a hook needs this long left to claim and answer
 const MAX_BINDING_BYTES = 4_096
@@ -93,10 +95,11 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let delivering = false
   let deliveryOff = false // the newest pending answer was DELIVERY_DISABLED
   const waiters = [] // the connected idle waiters, the newest last
-  const woken = new Set() // the message ids that a wake was sent for
+  const woken = new Map() // the message ids that a wake was sent for, each with the time of the wake
   let asked = false // the model was asked for a waiter; only a wake clears it
   let inflight = 0
-  let active = mono() // the last turn or stop hook of this session
+  const born = mono()
+  let active = born // the last turn or stop hook of this session, or the last wake
   let owner = ownerPid // the Antigravity process that the owner check follows
   let ownerStart = startTime(owner) // its start time, so a later process that reuses the pid is not it
   let heartbeatTimer = null
@@ -334,9 +337,11 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     const ready = () => !closed && joined && chatState() === null && waiters.length > 0
     if (inflight || !ready()) return undefined
     return guard(exclusive(async () => {
+      for (const [id, at] of woken) if (mono() - at > OFFER_MAX_AGE_MS) woken.delete(id)
       const fresh = ((await readPending())?.messages ?? []).filter(id => !woken.has(id))
       if (!fresh.length || !ready() || !(await waiters.at(-1).send("wake"))) return
-      for (const id of fresh) woken.add(id)
+      active = mono() // the turn that this starts must find this receiver
+      for (const id of fresh) woken.set(id, active)
       asked = false
     }))
   }
@@ -385,7 +390,11 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     if (native !== "plan") native = "idle"
     if (request.stopped === true) stopped = true
     await within(report(), 3_000)
-    const arm = joined && chatState() === null && !deliveryOff && !waiters.length && !asked ? wakeText() : null
+    const due = () => (joined && chatState() === null && !deliveryOff && !waiters.length && !asked ? wakeText() : null)
+    // The waiter of an earlier receiver connects within this time. An ask before that would leave the session with two.
+    const early = born + RECONNECT_MS - mono()
+    if (early > 0 && due() !== null) await new Promise(resolve => setTimeoutImpl(resolve, early))
+    const arm = due()
     if (arm === null) return link.send({ ok: true })
     asked = true
     if (!(await link.send({ ok: true, arm })) || isDone(await link.next(1_000), "refused")) asked = false
