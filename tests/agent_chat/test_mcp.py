@@ -1219,8 +1219,14 @@ def test_every_tool_states_its_hints():
         assert hints is not None and None not in (hints.read_only_hint, hints.open_world_hint), tool.name
         if not hints.read_only_hint:
             assert None not in (hints.destructive_hint, hints.idempotent_hint), tool.name
-    read_only = {tool.name for tool in tools if tool.annotations.read_only_hint}
-    assert read_only == {"rooms", "who", "history", "attention", "state", "status"}
+    def named(hint):
+        return {tool.name for tool in tools if getattr(tool.annotations, hint)}
+
+    assert named("read_only_hint") == {"rooms", "who", "history", "attention", "state", "status"}
+    assert named("destructive_hint") == {"unresolve", "lane", "title", "work"}
+    assert named("idempotent_hint") == {
+        "reply", "ack", "mute", "unmute", "resolve", "unresolve", "lane", "title", "work",
+    }
 
 
 def test_who_takes_row_keys_as_a_list_and_as_a_string(process_api, credentials, register, monkeypatch):
