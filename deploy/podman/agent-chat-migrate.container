@@ -6,7 +6,7 @@ Wants=network-online.target
 [Container]
 # The version of this release. Use one version in all units.
 # x-release-please-start-version
-Image=ghcr.io/mikomiel/agent-chat:0.16.0
+Image=ghcr.io/mikomiel/agent-chat:0.17.0
 # x-release-please-end
 ContainerName=agent-chat-migrate
 Exec=migrate --config /etc/agent-chat/config.json
