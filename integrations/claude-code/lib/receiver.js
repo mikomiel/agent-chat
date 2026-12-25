@@ -297,8 +297,8 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     dismiss(current, reply)
   }
 
-  // The watch leaves the process that registered the waiter. One that is mid-delivery is detached at once, so that the next
-  // process can register its own: it claims and writes nothing more, and wakePoll answers it when its sequence ends.
+  // A new waiter arrives, or the watch leaves the process that registered this one. One that is mid-delivery is detached at once,
+  // so that the next one can register: it claims and writes nothing more, and wakePoll answers it when its sequence ends.
   function leaveWaiter() {
     if (!waiter?.delivering) return cancelWaiter({ cancelled: true })
     waiter.replaced = true
@@ -712,8 +712,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     if (failure) return link.send({ disabled: true })
     if (link.closed) return undefined
     if (request.resume === true) resumeIdle(request)
-    cancelWaiter({ cancelled: true })
-    if (waiter) return link.send({ cancelled: true })
+    leaveWaiter()
     // An older hook sends no hold, and a malformed one is no better: the receiver then knows no deadline.
     const hold = Number.isSafeInteger(request.hold_ms) && request.hold_ms > 0 ? request.hold_ms : null
     // The hook began its timer at `started_at`, on the clock both processes read. A frame handled late leaves that much less.

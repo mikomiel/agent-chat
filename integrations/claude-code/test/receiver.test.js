@@ -2327,6 +2327,29 @@ test("a prompt ends the resume waiter", async () => {
   assert.deepEqual(wake.sent, [{ cancelled: true }])
 })
 
+// A slow poll must not keep that waiter registered: its hold is almost over, and the first Stop has to register a new one.
+test("a prompt during a poll of the resume waiter lets the first Stop register its own", async () => {
+  const poll = held(() => ({ messages: queued }))
+  let queued = []
+  const r = await rig({ handlers: { pending: poll.answer } })
+  await r.begin()
+  const resumed = hookDouble()
+  void r.receiver.handle(resumeWait({ hold_ms: 10_000 }), resumed)
+  poll.hold = true
+  await r.clock.advance(2000)
+  await r.op(turn({ owner_pid: 4242 }))
+  await r.op({ op: "stop", permission_mode: "default", owner_pid: 4242 })
+  const wake = hookDouble()
+  void r.receiver.handle({ op: "wait", owner_pid: 4242, hold_ms: 600_000 }, wake)
+  assert.deepEqual([resumed.sent, wake.sent], [[], []])
+  poll.release()
+  await settle()
+  assert.deepEqual(resumed.sent, [{ cancelled: true }])
+  queued = ["m1"]
+  await r.clock.advance(2000)
+  assert.match(wake.sent[0].context, /"id":"m1"/)
+})
+
 test("a resume wait with another setup replaces the receiver, as a start does", async () => {
   const r = await rig()
   await r.begin()
