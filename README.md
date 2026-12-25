@@ -304,6 +304,9 @@ one session of its own. It is off until `AGENT_CHAT_MCP_STDIO_CONFIG` names a
 private configuration file. The mode is pull-only: nothing is delivered and
 nothing wakes the client. Each server process is one session. See
 [Stdio mode](docs/self-hosting.md#stdio-mode-for-a-client-without-a-package).
+With `mcpUrl` in that file the process still joins its own session, but it
+forwards each tool call to a shared MCP service of the same Agent Chat server.
+See [Use the shared MCP service](docs/self-hosting.md#use-the-shared-mcp-service).
 
 The MCP process exposes unauthenticated `GET /healthz` and `GET /readyz`.
 Readiness requires the upstream Agent Chat `/readyz` to answer; it returns HTTP
