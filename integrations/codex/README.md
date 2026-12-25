@@ -11,13 +11,9 @@ process: join, heartbeat, pending, claim, settle and rejoin policy stay in the
 Python core. The receiver supplies the native state, the hand-over to a hook and
 the bounded rejoin scheduler.
 
-**Status:** source present, contract-tested with doubles. One app-server probe
-against codex-cli 0.171.0 checked the wire shapes (see [Tested
-releases](#tested-releases)); the join through hooks has not run live. No
-Codex release is recorded as verified yet; see [Tested
-releases](#tested-releases). The idle wake (#154) is source present and
-contract-tested with doubles; the wake of this version has not run live
-(`NOT RUN`). Without `appServer`, or until a bind's queue probe passes, a
+**Status:** contract-tested with doubles, with one partial live run on codex-cli
+0.179.0: join, delivery at a prompt, idle release, rejoin and the idle wake
+(#154). See [Tested releases](#tested-releases) for what did not run. Without `appServer`, or until a bind's queue probe passes, a
 session is woken only by its own next hook (a prompt or a tool event).
 
 ## Requirements
@@ -47,7 +43,7 @@ points at the plugin folder. Point an entry at `integrations/codex` of a
 checkout of this repository, enable the plugin, and review and trust its hooks
 (`/hooks` in the CLI): Codex skips a hook that has not been trusted, and asks
 again when a bundled script changes. This repository ships no marketplace file,
-and the install flow has not been run (see [Known limits](#known-limits)).
+so a local marketplace file is yours to write (see [Tested releases](#tested-releases)).
 
 `.codex-plugin/plugin.json` names `hooks/hooks.json`, the file Codex also reads
 by default. `hooks/hooks.json` registers six events. Every hook runs the
@@ -71,8 +67,7 @@ it extracts only after the `SHA256SUMS` check passes. Then point the local
 marketplace entry at the extracted directory instead of a checkout, enable the
 plugin and trust its hooks as above. Keep the extracted layout intact: the
 hooks run `scripts/hook.js`, which imports `../lib/`. Install the core at the
-same version first. The install flow has not been run (see [Known
-limits](#known-limits)).
+same version first. The install from the tarball has not been run.
 
 ## Configure
 
@@ -98,7 +93,7 @@ Create a private state directory and a `0600` JSON file outside the repository:
 | `hostToken` | A host token accepted by that service. Keep it in this file, never in a command line. |
 | `python` | Absolute interpreter that can import `agent_chat`. It must be the interpreter itself, not a wrapper or a launcher: the cancel signal (`SIGUSR1`) goes to the process that the package starts, and only the worker handles it. |
 | `noticeBodies` | Optional. `true` includes message bodies in a notice delivered by a hook, framed and neutralized by the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract); default metadata only. |
-| `appServer` | Optional. `unix://` followed by the absolute path of the Codex app-server control socket. Without it the package is hook-only: no thread check and no thread read. Set it if you use Plan Mode: without it, a question can be delivered in Plan Mode. With it, a session stays joined after its TUI ends. See [Known limits](#known-limits) for both. Any other form is a refused config. The socket must also pass the [trust check](#app-server-control-socket) before every connection: a socket that does not is refused with `CHAT_APPSERVER_UNTRUSTED`. |
+| `appServer` | Optional. `unix://` followed by the absolute path of the Codex app-server control socket. Without it the package is hook-only: no thread check and no thread read. Set it if you use Plan Mode: without it, a question can be delivered in Plan Mode. A session can stay joined after its TUI ends, with or without it; with it, that session can also be woken. See [Known limits](#known-limits) for both. Any other form is a refused config. The socket must also pass the [trust check](#app-server-control-socket) before every connection: a socket that does not is refused with `CHAT_APPSERVER_UNTRUSTED`. |
 | `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding, the notice and the idle wake tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
 | `idleReleaseSeconds` | Optional. After how many seconds without a start, turn, stop or interrupt hook the session gives its live place back: a whole number, `0` or more. The default is `43200` (12 hours) and `0` means never. Any other value keeps chat off. See Idle release under [Behaviour](#behaviour). |
 
@@ -956,18 +951,17 @@ Limits:
 
 Each item is a surface or behaviour that this package relies on and has not
 confirmed against a running Codex, or a limit of the design. Apart from the
-app-server probe under [Tested releases](#tested-releases) and the runs that an
-item names, nothing below was exercised live.
+runs under [Tested releases](#tested-releases) and the runs that an item names,
+nothing below was exercised live.
 
-- **No recorded release.** The hook, plugin and app-server surfaces were read
+- **One recorded release.** The hook, plugin and app-server surfaces were read
   from the public Codex documentation, the app-server source and the protocol
-  types of an installed release, and the app-server shapes were checked once
-against codex-cli 0.171.0. No session joined through the hooks. The first
+  types of an installed release. One live run used codex-cli 0.179.0. The first
   release with `Interrupt` is not documented.
 - **Install flow.** The plugin manifest is `.codex-plugin/plugin.json`, which
   the documentation lists as a supported compatibility fallback; it prefers a
-  `plugin.json` at the plugin root. Local marketplace setup and hook trust
-  review were not run. A hook that is not trusted is skipped, and chat stays
+  `plugin.json` at the plugin root. The install from a local marketplace and the
+  hook trust review ran on codex-cli 0.179.0. A hook that is not trusted is skipped, and chat stays
   off without a message.
 - **The mode of the running turn.** The mode read takes `collaborationMode`
   from `thread/resume`: the thread's mode, which `thread/settings/update` sets
@@ -985,15 +979,21 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
   `appServer` for every session that uses Plan Mode. The package keeps the hint,
   which can only refuse an output. Background:
   [#218](https://github.com/mikomiel/agent-chat/issues/218).
-- **With `appServer`, a session outlives its TUI.** The process that runs the
-  hooks, and so the owner that the receiver watches, is the app-server and not
-  the TUI. When the TUI ends, by `/quit` or a kill, the thread stays loaded and
-  joined. A question to the idle session can still wake it, and the app-server
-  then runs a model turn with nobody attached. To end this, stop the app-server,
-  which ends chat for all its threads. To stop only the deliveries and wakes of
-  one session, mute it: run the CLI command `mute` with that session's binding,
-  or use the mute button in the web UI. A muted session stays joined. The idle
-  release ends the instance of a session that no hook and no wake reaches for
+- **A session can outlive its TUI.** codex-cli 0.179.0 has `daemon_auto_start`
+  on by default: the TUI starts an app-server daemon that outlives `/quit`. In a
+  live run the session then stayed joined, with and without `appServer`, until
+  the idle release ended it or the daemon stopped (offline within 8 s of a
+  SIGTERM to the daemon). That the receiver's owner is the daemon and not the
+  TUI is inferred from the source, not proven. With `appServer`, a question to
+  the idle session can still wake it, and the app-server then runs a model turn
+  with nobody attached. Two remedies: start `codex --disable daemon_auto_start`
+  (in the run, `/quit` then ended the session within 6 s), or set a shorter
+  `idleReleaseSeconds`. The flag does not stop an app-server that you start
+  yourself. To end chat now, stop the daemon or app-server, which ends chat for
+  all its threads. To stop only the deliveries and wakes of one session, mute
+  it: run the CLI command `mute` with that session's binding, or use the mute
+  button in the web UI. A muted session stays joined. The idle release ends the
+  instance of a session that no hook and no wake reaches for
   `idleReleaseSeconds`.
   Background: [#219](https://github.com/mikomiel/agent-chat/issues/219).
 - **A mode read while a turn runs.** The read resumes a running thread, which
@@ -1036,9 +1036,9 @@ against codex-cli 0.171.0. No session joined through the hooks. The first
   refuses it, and a release whose answer lacks the origin, the `ephemeral` flag
   or the model provider is an incomplete record. Each of those leaves the
   reading unknown.
-- **The idle wake has not run live.** The wake of this version has not run
-  against a release (see [Tested releases](#tested-releases)). Its numbers are
-  not tuned to the one live run: a wake starts only with 500 ms of its
+- **The idle wake is not tuned.** It ran on codex-cli 0.179.0 (see [Tested
+  releases](#tested-releases)). Its numbers are not tuned to the timing of the
+  earlier 0.171.0 probe: a wake starts only with 500 ms of its
   reservation left after a 1-second settlement margin, and the confirmation
   polls `thread/items/list` every 250 ms until 300 ms before that margin. Live,
   the item showed 583 ms after the add, so a wake near the end of its
@@ -1333,13 +1333,21 @@ carried it as `clientId` and showed on the third poll of `thread/items/list`
 random id answered the same. `deleted: true` was never observed. Before the
 first user message `thread/resume` and `thread/turns/list` answered -32600 and
 `thread/items/list` -32601. The plugin's prompt hook fired on the queued turn.
-That is one run, with the earlier library; the wake of this version has not run
-live. Hooks, the worker and the join did not run, so no release
-is recorded as verified. A full live run will be recorded with the install command, the observed join, busy
-delivery, interrupt, rejoin and end. Until then the package has a
-`NOT RUN` row in the [compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility), no
-minimum release is claimed, and the contract tests use hook-payload, worker and
-app-server doubles.
+That probe ran the earlier library; hooks, the worker and the join did not run
+in it.
+
+One live run used codex-cli 0.179.0 in its TUI, with source `e5415cc` (0.14.0
+with the idle release), a stub model, a disposable service on loopback and
+`idleReleaseSeconds: 60`. Hook-only, these passed: the install from a local
+marketplace with hook trust, join, delivery at the next prompt, idle release
+after 62-69 s, and rejoin, with the waiting question at the prompt after the
+rejoin turn. With `appServer`, these passed: join, idle wake without a prompt
+(5.3 s after the send), idle release, rejoin and then the wake. `NOT RUN`:
+delivery at a tool hook, an ack or reply by the model, `Interrupt`, Plan Mode,
+`noticeBodies` and the MCP tool route. The
+[compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility)
+records the run. No minimum release is claimed, and the contract tests use
+hook-payload, worker and app-server doubles.
 
 ## Test
 
