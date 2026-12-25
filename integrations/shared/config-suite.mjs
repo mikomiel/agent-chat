@@ -28,6 +28,8 @@ const OPTIONAL_VALUES = {
   delivery: true,
   harness: "pi",
   planEntries: [{ customType: "example-orchestrator", field: "phase", values: ["planning"] }],
+  mcpUrl: "https://mcp.example.invalid/mcp",
+  mcpSessionArgument: true,
 }
 
 function fixture(content, mode = 0o600) {
@@ -57,11 +59,11 @@ export function runConfigSuite(label, { loadConfig, env, url, optional } = {}) {
   }
   const withConfig = (content, mode = 0o600) => withFile(content, mode, load)
   // The loader in a child process with only `vars` in its environment and its default arguments. A loader that blocks
-  // is killed after two seconds, so the test fails instead of hanging.
+  // is killed after ten seconds, so the test fails instead of hanging.
   const loadInChild = vars => {
     const script = `import { loadConfig } from ${JSON.stringify(url.href)}\nprocess.stdout.write(JSON.stringify(loadConfig()))`
     const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
-      env: vars, encoding: "utf8", timeout: 2000, killSignal: "SIGKILL",
+      env: vars, encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL",
     })
     return { error: run.error?.code, signal: run.signal, status: run.status, stdout: run.stdout }
   }

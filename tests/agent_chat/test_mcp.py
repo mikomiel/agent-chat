@@ -1212,6 +1212,23 @@ def test_the_schema_describes_each_argument_and_lists_the_values_of_a_closed_set
     }
 
 
+def test_every_tool_states_its_hints():
+    tools = asyncio.run(create_mcp(lambda: None, True, Metrics()).list_tools())
+    for tool in tools:
+        hints = tool.annotations
+        assert hints is not None and None not in (hints.read_only_hint, hints.open_world_hint), tool.name
+        if not hints.read_only_hint:
+            assert None not in (hints.destructive_hint, hints.idempotent_hint), tool.name
+    def named(hint):
+        return {tool.name for tool in tools if getattr(tool.annotations, hint)}
+
+    assert named("read_only_hint") == {"rooms", "who", "history", "attention", "state", "status"}
+    assert named("destructive_hint") == {"unresolve", "lane", "title", "work"}
+    assert named("idempotent_hint") == {
+        "reply", "ack", "mute", "unmute", "resolve", "unresolve", "lane", "title", "work",
+    }
+
+
 def test_who_takes_row_keys_as_a_list_and_as_a_string(process_api, credentials, register, monkeypatch):
     token, _ = register(process_api, credentials, "mcp-who-fields")
     with serve_mcp(process_api) as origin:
