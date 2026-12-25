@@ -16,7 +16,7 @@ runConfigSuite("deepseek", {
   optional: ["idleReleaseSeconds", "noticeBodies", "toolRoute"],
 })
 
-test("deepseek: mcpUrl is optional and takes an http or https URL", () => {
+test("deepseek: mcpUrl is optional and takes HTTPS, or HTTP on a loopback address", () => {
   const record = {
     chatEnabled: true, directory: "/tmp/agent-chat-state", serverOrigin: "https://chat.example",
     hostToken: "synthetic-host-token", python: "/usr/bin/python3",
@@ -28,9 +28,23 @@ test("deepseek: mcpUrl is optional and takes an http or https URL", () => {
     return loadConfig({ AGENT_CHAT_DEEPSEEK_CONFIG: file })
   }
   try {
-    for (const url of ["https://mcp.example.invalid/mcp", "http://127.0.0.1:8080/mcp"]) assert.equal(load(url)?.mcpUrl, url)
+    for (const url of [
+      "https://mcp.example.invalid/mcp", "https://mcp.example.invalid:8443/mcp", "http://127.0.0.1:8080/mcp",
+      "http://127.0.0.1/mcp", "http://127.0.0.1", "http://[::1]:8080/mcp", "http://[::1]/mcp",
+    ]) assert.equal(load(url)?.mcpUrl, url)
     assert.deepEqual(load(undefined), record, "absent")
-    for (const url of ["", "mcp.example.invalid/mcp", "file:///tmp/mcp", "https://", true, null, {}]) {
+    for (const url of [
+      "", "mcp.example.invalid/mcp", "file:///tmp/mcp", "https://", true, null, {},
+      // HTTP off loopback, and loopback forms that the Python client refuses too.
+      "http://mcp.example.invalid/mcp", "http://192.0.2.1/mcp", "http://localhost:8080/mcp", "http://127.0.0.2/mcp",
+      "http://127.1/mcp", "http://2130706433/mcp", "http://[0:0:0:0:0:0:0:1]/mcp", "http://[::ffff:127.0.0.1]/mcp",
+      "http://127.0.0.1.example.invalid/mcp", "http://127.0.0.1:80@mcp.example.invalid/mcp",
+      // User info, a query or a fragment, also an empty query or fragment.
+      "https://user@mcp.example.invalid/mcp", "https://user:secret@mcp.example.invalid/mcp",
+      "https://:secret@mcp.example.invalid/mcp", "http://user@127.0.0.1:8080/mcp",
+      "https://mcp.example.invalid/mcp?key=1", "https://mcp.example.invalid/mcp?",
+      "https://mcp.example.invalid/mcp#part", "http://127.0.0.1:8080/mcp#",
+    ]) {
       assert.equal(load(url), null, JSON.stringify(url))
     }
   } finally { rmSync(dir, { recursive: true, force: true }) }
