@@ -501,6 +501,9 @@ Limits:
   session put into Plan Mode while idle is seen at its next hook event, so an
   idle wake can land in it. The same is true for a session resumed in Plan Mode:
   its `SessionStart` input names no mode.
+- **Two running processes of one session share one waiter.** The newest `Stop`
+  or resume registers it. When the replaced process still runs with the same
+  config and key and ends a turn, the next message wakes that process.
 - **A resume wake lasts for the hold only.** A resumed session that gets no turn
   within the hold has no waiter after it, until its next `Stop`.
 - **A wake of a long idle session costs tokens.** The woken turn can have to

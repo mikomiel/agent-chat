@@ -2099,6 +2099,7 @@ test("a start or a turn with another setup retires the receiver, and a turn of a
     await r.op(turn({ owner_pid: 5151, setup_hash: own }))
     assert.equal(r.exitCode, undefined)
     const hook = await r.op({ ...turn({ owner_pid: 5151, setup_hash: other }), op })
+    await r.clock.advance(250)
     assert.deepEqual([hook.sent, r.worker.state.stops, r.exitCode], [[{ retired: true }], 1, 0], op)
   }
 })
@@ -2119,6 +2120,7 @@ test("another setup during a delivery leaves the receiver to settle it, and the 
   assert.match((await delivery).sent[0].context, /"history_after"/)
   assert.deepEqual(r.worker.ops("settle").map(entry => entry.result.outcome), ["handed"])
   assert.deepEqual((await r.op(changed)).sent, [{ retired: true }])
+  await r.clock.advance(250)
   assert.equal(r.exitCode, 0)
 })
 
@@ -2332,6 +2334,7 @@ test("a resume wait with another setup replaces the receiver, as a start does", 
   const wake = await r.op(resumeWait({ owner_pid: 5151, setup_hash: other }))
   await settle()
   assert.deepEqual(wake.sent, [{ retired: true }])
+  await r.clock.advance(250)
   assert.equal(r.exitCode, 0)
 })
 
@@ -2352,6 +2355,9 @@ for (const first of ["the resume wait", "the start"]) {
     await settle()
     assert.deepEqual(hooks.map(hook => hook.sent), [[{ retired: true }], [{ retired: true }]])
     assert.deepEqual(same.sent, [{ disabled: true }], "a hook without another setup is not sent to a next receiver")
+    assert.equal(r.exitCode, undefined, "the process stays a moment for a hook that connected before the end")
+    assert.deepEqual((await r.op(resumeWait(setup))).sent, [{ retired: true }])
+    await r.clock.advance(250)
     assert.deepEqual([r.worker.state.stops, r.exitCode], [1, 0])
   })
 }
@@ -2450,6 +2456,7 @@ for (const sequence of ["a poll of the old waiter", "a turn of the old process"]
     inbox.messages = ["m1"]
     poll.release()
     await settle()
+    await r.clock.advance(250)
     assert.deepEqual([wake.sent, r.exitCode], [[{ retired: true }], 0])
     assert.deepEqual(r.worker.ops("claim"), [])
   })

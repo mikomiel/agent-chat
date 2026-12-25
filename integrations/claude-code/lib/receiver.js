@@ -53,6 +53,7 @@ const HARNESS = "claude" // the name lib/worker.js joins as, for the longest bin
 const OWNER_CHECK_MS = 30_000
 const QUIET_MS = 180_000
 const STOP_GRACE_MS = 6_000
+const RETIRE_LINGER_MS = 250
 const UNCERTAIN = { outcome: "uncertain", reason: "transport_ambiguous" }
 // The hook refused the output, so nothing reached it. The ledger offers such a batch again. A write that may have
 // happened is uncertain instead, and is not offered again.
@@ -118,7 +119,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let full = false // the server refused a join of this wait with INSTANCE_LIMIT; only a join ends the wait
   let fullShown = false // the user was told; a join ends the wait, and a later one is told again
   let closed = false
-  let retiring = null // the hooks that wait for this receiver to end because of their other setup, and its end
+  let retiring = null // the end of the worker, when this receiver ends because of a hook's other setup
   let reported = null
   let waiter = null
   const turned = new Set() // the Claude Code processes that sent a turn or a stop
@@ -747,13 +748,12 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   }
 
   // Two hooks of one session start run at once, so more than one can wait for the end. Each is told, or it would not ask again.
+  // The process stays a moment after the worker closed: a hook that connected by then can still send its request.
   function retire(link) {
-    if (!retiring) {
-      const links = []
-      retiring = { links, ended: shutdown(() => Promise.all(links.map(each => each.send({ retired: true })))) }
-    }
-    retiring.links.push(link)
-    return retiring.ended
+    retiring ??= new Promise(ended => {
+      void shutdown(() => { ended(); return within(new Promise(() => {}), RETIRE_LINGER_MS) })
+    })
+    return retiring.then(() => link.send({ retired: true }))
   }
 
   // A session resumed in a new Claude Code process reattaches here before any cleanup,
