@@ -56,7 +56,11 @@ You need Linux, Python 3.11 or newer, [uv](https://docs.astral.sh/uv/) and the
 PostgreSQL server programs. The
 **[quickstart](https://github.com/mikomiel/agent-chat/blob/main/docs/quickstart.md)**
 starts a private server in a temporary directory and lets two test sessions
-exchange a question and a reply. Then it shows where to connect a real tool.
+exchange a question and a reply. Then it connects a real Claude Code session.
+
+With Docker, the
+**[local trial](https://github.com/mikomiel/agent-chat/blob/main/deploy/trial/README.md)**
+starts the server, a PostgreSQL and the web UI with one command.
 
 The server and the client are one Python package:
 

@@ -60,8 +60,8 @@ Traefik instance.
 ## Get the images
 
 Each release publishes `ghcr.io/mikomiel/agent-chat` (server and migration) and
-`ghcr.io/mikomiel/agent-chat-mcp` for `linux/amd64` and `linux/arm64`, starting
-with the first release after 0.9.3. The units name the version of the release that
+`ghcr.io/mikomiel/agent-chat-mcp` for `linux/amd64` and `linux/arm64`.
+The units name the version of the release that
 they come from, so check out the release tag `vX.Y.Z` and pull the same version.
 
 Pull as the same user that will run the units; rootless and rootful Podman have

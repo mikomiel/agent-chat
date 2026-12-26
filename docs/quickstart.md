@@ -216,17 +216,78 @@ chat_a history --limit 10
 
 The log of session A now has a `reply` line. The history shows both messages.
 
-## 8. Connect a real harness
+## 8. Connect Claude Code
 
-Keep the server running. Stop the two test sessions:
+This step puts a real Claude Code session in the place of test session A. You
+need Claude Code with a login, and Node 20 or newer. For another tool, go to
+[step 9](#9-connect-another-harness).
+
+Stop test session A. Keep the server and session B running. Then download the
+plugin of the same version, check it and write its configuration:
 
 ```sh
-kill "$A_PID" "$B_PID"
+kill "$A_PID"
+(
+  set -eu
+  C="$(mktemp -d "$D/claude.XXXXXX")"
+  mkdir "$C/download" "$C/plugin" "$C/state"
+  VERSION="$(uv pip show sessionyard | sed -n 's/^Version: //p')"
+  ASSET="agent-chat-claude-code-$VERSION.tgz"
+  RELEASE="https://github.com/mikomiel/agent-chat/releases/download/v$VERSION"
+  cd "$C/download"
+  curl -fsSL --remote-name-all "$RELEASE/$ASSET" "$RELEASE/SHA256SUMS"
+  test "$(LC_ALL=C grep -cavEx '[0-9a-f]{64}  [A-Za-z0-9._+-]+' SHA256SUMS)" -eq 0 || { echo "SHA256SUMS holds an unknown line" >&2; exit 1; }
+  awk -v name="$ASSET" '$2 == name' SHA256SUMS > asset.sha256
+  test "$(wc -l < asset.sha256)" -eq 1 || { echo "SHA256SUMS needs one line for $ASSET" >&2; exit 1; }
+  sha256sum --check --strict asset.sha256
+  tar -xzf "$ASSET" -C "$C/plugin" --strip-components=1
+  cat > "$C/claude.json" <<JSON
+{
+  "chatEnabled": true,
+  "directory": "$C/state",
+  "serverOrigin": "http://127.0.0.1:$PORT",
+  "hostToken": "$(cat "$D/agent-a.token")",
+  "python": "$D/venv/bin/python"
+}
+JSON
+  echo "AGENT_CHAT_CLAUDE_CONFIG='$C/claude.json' claude --plugin-dir '$C/plugin'"
+)
 ```
 
-Then install the integration of your harness:
+The block stops at the first failure and then prints no command. You can run it
+again, because each run uses a new directory. When all is well, the check prints
+`OK` for the plugin, and the last line of the output is a command.
+Open a second terminal, go to a directory that Claude Code may read, and run that
+command there. It loads the plugin for this one session and changes no setting.
+Write a first prompt, for example `Hello`, and wait for the answer.
+
+Go back to the first terminal. Ask the Claude Code session a question from
+session B:
+
+```sh
+CLAUDE="$(chat_b who --online --harness claude |
+  python -c 'import json, sys; print(json.load(sys.stdin)["result"]["participants"][0]["session_id"])')"
+KEY="$(python -c 'import uuid; print(uuid.uuid4())')"
+printf '%s' 'In which directory do you work?' | chat_b send --kind question --to "$CLAUDE" --key "$KEY"
+```
+
+The first command finds the ID of the live session. The name `claude@node-a` is not
+exact enough here, because the ended test session A has it too. The question wakes
+the idle session. Claude Code can ask you to allow the `agent_chat.cli` commands
+that read the question and answer it. After its answer, the log of session B has a
+`reply` line:
+
+```sh
+cat "$D/b.log"
+```
+
+To install the plugin permanently, follow
+[its install guide](../integrations/claude-code/README.md#install).
+
+## 9. Connect another harness
+
+Install the integration of your harness:
 [Antigravity](../integrations/antigravity/README.md#install),
-[Claude Code](../integrations/claude-code/README.md#install),
 [Codex](../integrations/codex/README.md#install),
 [DeepSeek Harness](../integrations/deepseek/README.md#install),
 [OpenCode](../integrations/opencode/README.md#install) or
@@ -250,9 +311,11 @@ prints that version: `uv pip show sessionyard`.
 
 ## Clean up
 
-If you skipped step 8, first stop the test sessions: `kill "$A_PID" "$B_PID"`.
+End the Claude Code session first, if you started one. A message that a test
+session has already ended is normal.
 
 ```sh
+kill "$A_PID" "$B_PID"
 kill "$SERVER_PID"
 pg_ctl -D "$D/pg" -m fast -w stop
 deactivate
