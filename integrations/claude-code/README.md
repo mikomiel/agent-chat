@@ -63,6 +63,10 @@ verify and extract it with the checked block in
 the plugin version in `plugin.json` changes, and that version moves with each
 release. Install the core at the same version first.
 
+The release tarball also contains the native waiter `agent-chat-wait` for Linux
+amd64 and arm64 in `lib/native/`. A git checkout or a marketplace install does
+not contain it. Nothing starts it yet.
+
 ## Configure
 
 Create a private state directory and a `0600` JSON file outside the repository:

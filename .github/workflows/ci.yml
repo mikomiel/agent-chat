@@ -151,10 +151,21 @@ jobs:
           python-version: '3.12'
       - name: Install pinned uv
         run: python -m pip install --disable-pip-version-check uv==0.13.8
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: Build the distribution
         run: uv build
       - name: Pack and check the release artifacts
         run: python scripts/check_release_artifacts.py --pack dist
+      - name: Run the Claude Code hook tests against the packed waiter
+        working-directory: integrations/claude-code
+        run: |
+          set -euo pipefail
+          program=package/lib/native/agent-chat-wait-Linux-x86_64
+          tar -xzf "$GITHUB_WORKSPACE"/dist/agent-chat-claude-code-*.tgz -C "$RUNNER_TEMP" "$program"
+          AGENT_CHAT_TEST_WAIT="$RUNNER_TEMP/$program" node --test test/e2e.test.js test/wait-conformance.test.js
       - name: Prove the built wheel
         run: |
           set -euo pipefail
