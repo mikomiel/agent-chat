@@ -114,5 +114,6 @@ def logout(db: Connection[dict[str, Any]], actor: Actor) -> None:
     if actor.browser_session_hash is None:
         raise ChatError("UNAUTHENTICATED")
     with db.transaction():
-        lock_actor(db, actor, read=True)
+        # Exclusive: two logouts that share the row deadlock when both delete it.
+        lock_actor(db, actor, read=True, exclusive_session=True)
         db.execute("DELETE FROM agent_chat.browser_sessions WHERE token_hash = %s", (actor.browser_session_hash,))
