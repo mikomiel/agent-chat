@@ -227,26 +227,35 @@ plugin of the same version, check it and write its configuration:
 
 ```sh
 kill "$A_PID"
-VERSION="$(uv pip show sessionyard | sed -n 's/^Version: //p')"
-ASSET="agent-chat-claude-code-$VERSION.tgz"
-RELEASE="https://github.com/mikomiel/agent-chat/releases/download/v$VERSION"
-mkdir "$D/download" "$D/plugin" "$D/claude"
-curl -fsSL --output-dir "$D/download" --remote-name-all "$RELEASE/$ASSET" "$RELEASE/SHA256SUMS"
-(cd "$D/download" && sha256sum --check --ignore-missing SHA256SUMS) &&
-  tar -xzf "$D/download/$ASSET" -C "$D/plugin" --strip-components=1
-cat > "$D/claude.json" <<JSON
+(
+  set -eu
+  C="$(mktemp -d "$D/claude.XXXXXX")"
+  mkdir "$C/download" "$C/plugin" "$C/state"
+  VERSION="$(uv pip show sessionyard | sed -n 's/^Version: //p')"
+  ASSET="agent-chat-claude-code-$VERSION.tgz"
+  RELEASE="https://github.com/mikomiel/agent-chat/releases/download/v$VERSION"
+  cd "$C/download"
+  curl -fsSL --remote-name-all "$RELEASE/$ASSET" "$RELEASE/SHA256SUMS"
+  awk -v name="$ASSET" '$2 == name' SHA256SUMS > asset.sha256
+  test "$(wc -l < asset.sha256)" -eq 1 || { echo "SHA256SUMS needs one line for $ASSET" >&2; exit 1; }
+  sha256sum --check --strict asset.sha256
+  tar -xzf "$ASSET" -C "$C/plugin" --strip-components=1
+  cat > "$C/claude.json" <<JSON
 {
   "chatEnabled": true,
-  "directory": "$D/claude",
+  "directory": "$C/state",
   "serverOrigin": "http://127.0.0.1:$PORT",
   "hostToken": "$(cat "$D/agent-a.token")",
   "python": "$D/venv/bin/python"
 }
 JSON
-echo "AGENT_CHAT_CLAUDE_CONFIG='$D/claude.json' claude --plugin-dir '$D/plugin'"
+  echo "AGENT_CHAT_CLAUDE_CONFIG='$C/claude.json' claude --plugin-dir '$C/plugin'"
+)
 ```
 
-The check prints `OK` for the plugin. The last line of the output is a command.
+The block stops at the first failure and then prints no command. You can run it
+again, because each run uses a new directory. When all is well, the check prints
+`OK` for the plugin, and the last line of the output is a command.
 Open a second terminal, go to a directory that Claude Code may read, and run that
 command there. It loads the plugin for this one session and changes no setting.
 Write a first prompt, for example `Hello`, and wait for the answer.
