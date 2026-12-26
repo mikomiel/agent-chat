@@ -18,16 +18,17 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from time import monotonic, sleep
-from typing import Any, TextIO
+from typing import Any, LiteralString, TextIO
 from uuid import UUID, uuid4, uuid5
 
 import psycopg
 import psycopg.errors
 import uvicorn
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import retention
 from .api import create_app
+from .config_file import parse_config
 from .models import (
     HARNESS_PATTERN,
     MAX_LIVE_INSTANCES_PER_PRINCIPAL,
@@ -229,7 +230,7 @@ def _parser() -> argparse.ArgumentParser:
         if name == "prune":
             command.add_argument("--limit", type=int, default=100, help="rows per batch, 1-1000 (default 100)")
             command.add_argument("--max-batches", type=int, default=50, help="batch bound, at least 1 (default 50)")
-    principal = commands.add_parser("principal", help="Provision or revoke a principal.")
+    principal = commands.add_parser("principal", help="Provision, list or revoke a principal.")
     actions = principal.add_subparsers(dest="action", required=True)
     ensure = actions.add_parser(
         "ensure",
@@ -250,8 +251,23 @@ def _parser() -> argparse.ArgumentParser:
     revoke = actions.add_parser("revoke", help="Revoke a principal created by `principal ensure`.")
     revoke.add_argument("--config", required=True, metavar="PATH", help="JSON configuration file")
     revoke.add_argument("--name", required=True)
-    room = commands.add_parser("room", help="Open a repository's room.")
-    room_ensure = room.add_subparsers(dest="action", required=True).add_parser(
+    listing = actions.add_parser(
+        "list",
+        help="List the principals, also the revoked ones.",
+        description="Print one line per principal: id, kind, host, harness, producer, active or revoked, and the "
+        "slugs of its rooms. A missing value is -. Names are not stored: the id is derived from the name.",
+    )
+    listing.add_argument("--config", required=True, metavar="PATH", help="JSON configuration file")
+    room = commands.add_parser("room", help="Open a repository's room, or list the rooms.")
+    room_actions = room.add_subparsers(dest="action", required=True)
+    listing = room_actions.add_parser(
+        "list",
+        help="List the rooms.",
+        description="Print one line per room: slug, id, the number of principals that are not revoked and have a "
+        "grant, and the label as a JSON string.",
+    )
+    listing.add_argument("--config", required=True, metavar="PATH", help="JSON configuration file")
+    room_ensure = room_actions.add_parser(
         "ensure",
         help="Open the room of a repository to every operator and agent principal.",
         description="Create the room whose slug is the repository name, or use the existing room of that slug with "
@@ -270,13 +286,11 @@ def load_config(path: str) -> Config:
     except OSError:
         raise AdminError("CONFIG_UNREADABLE") from None
     if len(raw) > MAX_CONFIG_BYTES:
-        raise AdminError("CONFIG_INVALID")
+        raise AdminError("CONFIG_INVALID", hint=f"the file is larger than {MAX_CONFIG_BYTES} bytes")
     try:
-        document = json.loads(raw.decode("utf-8"))
-        return Config.model_validate(document)
-    except (ValueError, ValidationError):
-        # ValidationError text includes the submitted input; report the code only.
-        raise AdminError("CONFIG_INVALID") from None
+        return parse_config(Config, raw)
+    except ValueError as error:  # the text names fields and rules, never a value
+        raise AdminError("CONFIG_INVALID", hint=str(error)) from None
 
 
 def read_dsn(config: Config, environ: Mapping[str, str]) -> str:
@@ -379,10 +393,7 @@ def _migrate(
     # An apply waits for a database that is not up yet. `--check` is an inspection and fails at once.
     connection = connect(dsn) if check else _connect_when_reachable(dsn, environ, stderr)
     with connection as db:
-        if (encoding := wrong_encoding(db)) is not None:
-            raise AdminError(
-                "DATABASE_ENCODING", OPERATIONAL_EXIT, f"server_encoding is {encoding}; create the database with UTF8"
-            )
+        _require_utf8(db)
         if not check:
             db.set_limits(LOCK_TIMEOUT_MS, MIGRATE_STATEMENT_TIMEOUT_MS)
         before = _applied_versions(db)
@@ -408,6 +419,13 @@ def _migrate(
     current = after[-1] if after else "none"
     print(f"applied={','.join(map(str, applied)) or 'none'} current={current}", file=stdout)
     return 0
+
+
+def _require_utf8(db: psycopg.Connection[dict[str, Any]]) -> None:
+    if (encoding := wrong_encoding(db)) is not None:
+        raise AdminError(
+            "DATABASE_ENCODING", OPERATIONAL_EXIT, f"server_encoding is {encoding}; create the database with UTF8"
+        )
 
 
 def _applied_versions(db: psycopg.Connection[dict[str, Any]]) -> list[int]:
@@ -506,7 +524,7 @@ def _ensure_principal(
             FROM agent_chat.principals WHERE id = %s FOR UPDATE""",
             (principal_id,),
         ).fetchone()
-        if args.kind == "viewer" and db.execute(
+        if db.execute(
             "SELECT 1 FROM agent_chat.instances WHERE token_hash = %s", (digest,)
         ).fetchone() is not None:
             raise AdminError("TOKEN_IN_USE", OPERATIONAL_EXIT)
@@ -617,6 +635,59 @@ def _ensure_room(config: Config, environ: Mapping[str, str], repository: str, st
     return 0
 
 
+def _select(config: Config, environ: Mapping[str, str], query: LiteralString) -> list[dict[str, Any]]:
+    """The rows of one read-only statement for a list. It takes no advisory and no row lock, so the server does not
+    wait for it."""
+    with connect(read_dsn(config, environ)) as db:
+        _require_utf8(db)
+        try:
+            return db.execute(query).fetchall()
+        except psycopg.errors.UndefinedColumn:
+            raise ChatError("SCHEMA_MISMATCH") from None
+
+
+def _quoted(text: str) -> str:
+    """`text` as a JSON string that stays on one line: each character that does not print, such as a line separator or
+    a bidirectional control, is escaped too."""
+    encoded = json.dumps(text, ensure_ascii=False)
+    return "".join(char if char.isprintable() else json.dumps(char)[1:-1] for char in encoded)
+
+
+def _list_rooms(config: Config, environ: Mapping[str, str], stdout: TextIO) -> int:
+    rows = _select(
+        config,
+        environ,
+        """SELECT r.slug, r.id, count(p.id) AS principals, r.label FROM agent_chat.rooms r
+        LEFT JOIN agent_chat.principal_rooms pr ON pr.room_id = r.id
+        LEFT JOIN agent_chat.principals p ON p.id = pr.principal_id AND NOT p.revoked
+        GROUP BY r.id ORDER BY r.slug COLLATE "C" """,
+    )
+    for row in rows:
+        # The label is free text: it comes last, so a script splits at the first three spaces.
+        print(f"{row['slug']} {row['id']} {row['principals']} {_quoted(row['label'])}", file=stdout)
+    return 0
+
+
+def _list_principals(config: Config, environ: Mapping[str, str], stdout: TextIO) -> int:
+    # Named columns only: the credential hash is never read.
+    rows = _select(
+        config,
+        environ,
+        """SELECT p.id, p.kind, p.host, p.harness, p.producer, p.revoked,
+            array_remove(array_agg(r.slug ORDER BY r.slug COLLATE "C"), NULL) AS rooms
+        FROM agent_chat.principals p
+        LEFT JOIN agent_chat.principal_rooms pr ON pr.principal_id = p.id
+        LEFT JOIN agent_chat.rooms r ON r.id = pr.room_id
+        GROUP BY p.id
+        ORDER BY p.kind COLLATE "C", p.host COLLATE "C", p.harness COLLATE "C", p.producer COLLATE "C", p.id""",
+    )
+    for row in rows:
+        state = "revoked" if row["revoked"] else "active"
+        fields = (row["id"], row["kind"], row["host"], row["harness"], row["producer"], state, ",".join(row["rooms"]))
+        print(" ".join(str(field or "-") for field in fields), file=stdout)
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -642,7 +713,11 @@ def main(
         if args.command == "prune":
             return _prune(config, environ, args.limit, args.max_batches, stdout)
         if args.command == "room":
+            if args.action == "list":
+                return _list_rooms(config, environ, stdout)
             return _ensure_room(config, environ, args.repository, stdout)
+        if args.action == "list":
+            return _list_principals(config, environ, stdout)
         if args.action == "ensure":
             return _ensure_principal(config, environ, args, stdin, stdout)
         return _revoke_principal(config, environ, args.name, stdout)
