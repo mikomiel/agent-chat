@@ -13,6 +13,9 @@ import { CHAT_PREFIX } from "../lib/channel.js"
 // the product's Python worker is replaced: a small program that answers the
 // worker protocol and logs every request, so the test can see what was settled.
 const HOOK = fileURLToPath(new URL("../scripts/hook.js", import.meta.url))
+// AGENT_CHAT_TEST_WAIT names a program that replaces `node hook.js wait`; the same tests then hold for it.
+const WAITER = process.env.AGENT_CHAT_TEST_WAIT
+const command = name => (WAITER && name === "wait" ? [WAITER, []] : [process.execPath, [HOOK, name]])
 const RECEIVER = fileURLToPath(new URL("../scripts/receiver.js", import.meta.url))
 const ROOM = "33333333-3333-4333-8333-333333333333"
 const SESSION = "e2e-session-1"
@@ -69,7 +72,7 @@ const row = id => ({
 
 function hook(env, name, payload) {
   return new Promise(resolve => {
-    const child = spawn(process.execPath, [HOOK, name], { env, stdio: ["pipe", "pipe", "pipe"] })
+    const child = spawn(...command(name), { env, stdio: ["pipe", "pipe", "pipe"] })
     let stdout = ""
     let stderr = ""
     child.stdout.on("data", chunk => { stdout += chunk })
@@ -220,7 +223,7 @@ function fixture(extra = {}) {
 // The payload is sent only after the closed pipe is gone, so the order is fixed.
 function hookWithClosedOutput(env, name, payload, closed) {
   return new Promise(resolve => {
-    const child = spawn(process.execPath, [HOOK, name], { env, stdio: ["pipe", "pipe", "pipe"] })
+    const child = spawn(...command(name), { env, stdio: ["pipe", "pipe", "pipe"] })
     let seen = ""
     child[closed === "stdout" ? "stderr" : "stdout"].on("data", chunk => { seen += chunk })
     child.stdin.on("error", () => {})

@@ -38,6 +38,7 @@ from .models import (
 )
 from .protocol import token_digest, validate_origin
 from .storage import (
+    DEFAULT_POOL_MAX_SIZE,
     LOCK_TIMEOUT_MS,
     BoundedConnection,
     connect,
@@ -175,6 +176,7 @@ class Config(BaseModel):
     enabled: bool = False
     delivery_enabled: bool = False
     max_live_instances_per_principal: int = Field(default=MAX_LIVE_INSTANCES_PER_PRINCIPAL, ge=1, le=256)
+    pool_max_size: int = Field(default=DEFAULT_POOL_MAX_SIZE, ge=4, le=64)
     dsn_credential: str = Field(default="agent-chat-dsn", max_length=255, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
     @field_validator("public_origin")
@@ -305,7 +307,7 @@ def read_dsn(config: Config, environ: Mapping[str, str]) -> str:
         raise AdminError("DSN_CREDENTIAL_UNREADABLE") from None
     if len(raw) > MAX_CREDENTIAL_BYTES:
         raise AdminError("DSN_CREDENTIAL_UNREADABLE")
-    value = value.removesuffix("\n")
+    value = value.rstrip("\r\n")
     if not value:
         raise AdminError("DSN_CREDENTIAL_UNREADABLE")
     return value
@@ -324,6 +326,7 @@ def _serve(config: Config, environ: Mapping[str, str], stderr: TextIO) -> int:
         public_origin=config.public_origin,
         delivery_enabled=config.delivery_enabled,
         max_live_instances_per_principal=config.max_live_instances_per_principal,
+        pool_max_size=config.pool_max_size,
     )
     # proxy_headers=False is deliberate. Origin and CSRF checks compare against the configured public_origin
     # (RequestBoundary) and the login limit is global (browser.login, table agent_chat.login_guard), so no client

@@ -44,7 +44,7 @@ groups:
           severity: page
         annotations:
           summary: Agent Chat cannot read its database
-          description: Check first agent_chat_pool_slots_in_use. Near 16 the pool is full; near 0 PostgreSQL does not answer.
+          description: Check first agent_chat_pool_slots_in_use. Near pool_max_size (default 16) the pool is full; near 0 PostgreSQL does not answer.
 
       # The hold is shorter than the longest retry delay (15 minutes), because a claim hides the delivery for a moment.
       - alert: AgentChatDeliveryBacklog

@@ -14,9 +14,11 @@ from contextlib import ExitStack, closing, contextmanager
 from http.client import HTTPConnection
 from uuid import uuid4
 
+import anyio.to_thread
 import psycopg
 import pytest
 import uvicorn
+from fastapi.testclient import TestClient
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
@@ -340,6 +342,12 @@ def test_http_returns_503_database_unavailable_when_pool_exhausted(database, db)
             assert resp.status == 200
             resp.read()
         tracker.wait_completed(2)
+
+
+@pytest.mark.parametrize("pool_max_size, threads", [(4, 40), (64, 64)])
+def test_the_worker_thread_limit_is_never_below_the_pool_size(pool_max_size, threads):
+    with TestClient(create_app("", enabled=True, pool_max_size=pool_max_size)) as client:
+        assert client.portal.call(lambda: anyio.to_thread.current_default_thread_limiter().total_tokens) == threads
 
 
 def test_pool_sweeps_expired_older_entries_during_lifo_reuse(database, monkeypatch):
