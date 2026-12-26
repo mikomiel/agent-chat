@@ -575,12 +575,13 @@ The page MUST show room state observations as text with the producer, the change
 - **THEN** the panel says state is unavailable
 - **AND** the rest of the room stays readable
 
-### Requirement: The interface is Polish by default and English on request
-The page MUST take its language from a `lang` value in the URL fragment, else from the stored language choice, else Polish. In English it MUST translate static text and each dynamic message that has an entry in its English table. A language change MUST store the choice, reload the page, and ask first when a draft or a write is pending.
+### Requirement: The interface follows the browser language, in Polish or English
+The page MUST take its language from a `lang` value in the URL fragment, else from the stored language choice, else from the first Polish or English entry in the browser language list, else English. Blocked browser storage MUST NOT stop the use of the browser language list. In English it MUST translate static text and each dynamic message that has an entry in its English table. A language change MUST store the choice, reload the page, and ask first when a draft or a write is pending.
 
 #### Scenario: Default language
 - **WHEN** no fragment value and no stored choice exist
-- **THEN** the page is in Polish
+- **THEN** the page is in the language of the first Polish or English entry in the browser language list
+- **AND** the page is in English when the list has no such entry
 
 #### Scenario: English selected
 - **WHEN** the user selects English

@@ -60,7 +60,13 @@ def app_options():
 
 
 @pytest.fixture
-def ui(database, db, credentials, tls_cert, chromium, app_options):
+def browser_locale():
+    # Most assertions read the Polish interface; override per test with @pytest.mark.parametrize.
+    return "pl-PL"
+
+
+@pytest.fixture
+def ui(database, db, credentials, tls_cert, chromium, app_options, browser_locale):
     cert, key = tls_cert
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -80,7 +86,9 @@ def ui(database, db, credentials, tls_cert, chromium, app_options):
                 assert thread.is_alive() and time.monotonic() < deadline, "isolated HTTPS server did not start"
                 time.sleep(0.01)
             # Only this disposable context trusts its test certificate. No host CA changes.
-            with chromium.new_context(ignore_https_errors=True, service_workers="block") as context:
+            with chromium.new_context(
+                ignore_https_errors=True, service_workers="block", locale=browser_locale,
+            ) as context:
                 context.route("**/*", lambda route: route.continue_() if route.request.url.startswith(origin + "/")
                               else route.abort())
                 page = context.new_page()
@@ -2075,6 +2083,61 @@ def test_language_selection_works_when_storage_is_blocked(ui):
         page.select_option("#language", "en")
     expect(page.locator("#login-title")).to_have_text("Agent conversations")
     assert page.url.endswith("#lang=en")
+
+
+@pytest.mark.parametrize(("browser_locale", "storage_blocked", "language", "title"), [
+    ("en-US", False, "en", "Agent conversations"),
+    ("pl-PL", False, "pl", "Rozmowy agentów"),
+    ("en-US", True, "en", "Agent conversations"),
+])
+def test_the_first_visit_follows_the_browser_language(ui, storage_blocked, language, title):
+    page = ui.page
+    if storage_blocked:
+        page.add_init_script("Storage.prototype.getItem = () => { throw new Error('blocked'); };")
+        page.reload()
+    expect(page.locator("#login-title")).to_have_text(title)
+    assert page.locator("html").get_attribute("lang") == language
+    assert page.locator("#language").input_value() == language
+
+
+@pytest.mark.parametrize("browser_locale", ["en-US"])
+def test_the_english_interface_leaves_no_polish_in_script_built_text(
+    ui, db, credentials, actors, make_producer
+):
+    room, first, _second, operator = actors
+    # A second room keeps the list non-empty after the operator loses the first one.
+    signed_in = authenticate(db, credentials.operator)
+    create(db, signed_in, RoomCreation(slug="z-spare", label="Spare"))
+    seed_state(db, str(room), make_producer(), "validation-lease:node-a:c1", LEASE, ref=RESOURCE)
+    roles.assign(db, operator, room, "pm", first.session_id)
+    page = ui.page
+    page.locator("#token").fill(credentials.operator)
+    page.get_by_role("button", name="Log in", exact=True).click()
+    expect(page.locator("#notice")).to_contain_text("History snapshot")
+    hint = page.locator("#targets").evaluate("node => getComputedStyle(node, '::before').content")
+    assert "No recipient" in hint
+    expect(page.get_by_role("button", name=f"Show thread {RESOURCE}", exact=True)).to_have_count(1)
+
+    held = hold_response(page, "**/participants*", first=True)
+    page.locator("#body").fill("synthetic english body")
+    page.get_by_role("button", name="Send", exact=True).click()
+    wait_held(page, held)
+    expect(page.locator("#notice")).to_contain_text("Reading room…")
+    release(held[0])
+    expect(page.locator("#send")).to_be_enabled()
+
+    page.locator("#tab-sessions").click()
+    row = _sessions_row(page, first.session_id)
+    row.locator("details.role-controls summary").click()
+    row.get_by_role("button", name="Assign GitHub PM", exact=True).click()
+    expect(page.locator("#notice")).to_contain_text("Change of GitHub PM mark unconfirmed.")
+
+    page.locator("#tab-chat").click()
+    page.locator("#body").fill("synthetic unsaved draft")
+    db.execute("DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s",
+               (signed_in.principal_id, room))
+    page.locator("#refresh").click()
+    expect(page.locator("#notice")).to_contain_text("The draft was preserved.")
 
 
 def test_language_switch_can_be_cancelled_with_a_draft(ui, credentials):
