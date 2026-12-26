@@ -152,8 +152,9 @@ def lock_actor(
             binding = db.execute(
                 """
                 SELECT token_hash FROM agent_chat.browser_sessions
-                WHERE token_hash = %s AND principal_id = %s FOR UPDATE
-            """,
+                WHERE token_hash = %s AND principal_id = %s
+            """
+                + (" FOR SHARE" if read and not exclusive_session else " FOR UPDATE"),
                 (actor.browser_session_hash, actor.principal_id),
             ).fetchone()
             if binding is None:

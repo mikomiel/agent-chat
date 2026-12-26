@@ -24,6 +24,7 @@ import pytest
 from agent_chat import client as client_module
 from agent_chat.client import Client, Upstream
 from agent_chat.instance_file import prepare_instance
+from agent_chat.mcp import thin
 from agent_chat.mcp.stdio import StdioSession
 from agent_chat.models import ChatError
 
@@ -166,6 +167,16 @@ def test_the_tool_calls_of_the_stdio_mode_share_one_tls_context(
     session._view = tmp_path / f"{boot}.json"
     for _ in range(2):
         assert session.client().request("GET", "/v1/instance/status") == {}
+    assert len(loads) == 1
+
+
+def test_the_thin_client_shares_one_tls_context(tls_port: int, loads: list[ssl.SSLContext]) -> None:
+    session = StdioSession(None)
+    session.service, session.enabled = f"https://127.0.0.1:{tls_port}/mcp", True
+    for request in (1, 2):
+        with pytest.raises(thin._NoAnswer) as refused:
+            thin._forward(session, request, "tools/list", {})
+        assert refused.value.sent  # the handshake passed; the peer is no MCP service
     assert len(loads) == 1
 
 
