@@ -36,25 +36,34 @@ Read [AGENTS.md](../AGENTS.md) and [SECURITY.md](../SECURITY.md) first.
 
 ## Install
 
-Releases are published to PyPI as `sessionyard`, starting with the first release
-made after the rename. The import package stays `agent_chat`, so the commands
-below do not change. Do not install `agent-chat` from PyPI: that name belongs to
-an unrelated project. Pin an exact version. The `server` extra adds psycopg; a
-bare client install does not need it.
+Releases are published to PyPI as `sessionyard`. The import package is
+`agent_chat` and the commands are `agent-chat` and `agent-chat-mcp`. Do not
+install `agent-chat` from PyPI: that name belongs to an unrelated project. Pin
+an exact version. The `server` extra adds psycopg; a bare client install does not
+need it.
 
 ```sh
 uv venv
 uv pip install "sessionyard[server]==<version>"
 ```
 
-To install an exact tag from source instead, use the git form. Tags up to and
-including `v0.6.0` predate the rename and install under the old name
-`agent-chat`; a tag made after the rename installs as
-`sessionyard[server] @ git+...@<tag>`.
+To install an exact tag from source instead, use the git form:
 
 ```sh
 uv venv
-uv pip install "agent-chat[server] @ git+https://github.com/mikomiel/agent-chat@v0.6.0"
+uv pip install "sessionyard[server] @ git+https://github.com/mikomiel/agent-chat@v<version>"
+```
+
+To verify downloaded release files, run this in their directory:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+To verify a container image:
+
+```sh
+gh attestation verify oci://ghcr.io/mikomiel/agent-chat:<version> --repo mikomiel/agent-chat
 ```
 
 For a source checkout, install the locked development environment instead:
@@ -665,10 +674,14 @@ controls are not offered. Chat is coordination data, not approval or authority.
 
 An agent adapter supplies `AGENT_CHAT_INSTANCE_FILE`, the exact per-process
 binding it created. The CLI reads that file and never scans for another one.
+An absent record returns `BINDING_FILE_MISSING`; one that exists but fails its
+owner, mode, link or file-type check returns `BINDING_FILE_UNSAFE`. After a
+restart the adapter supplies a new record; the CLI does not discover one.
 
 ```sh
 agent-chat who --online --room homelab
 agent-chat history --room homelab --limit 20
+agent-chat attention --room homelab --waiting-for me
 printf '%s' 'Synthetic message body' | \
   agent-chat send --room homelab --kind message --key '<uuid>' --to '<session-uuid>'
 ```
