@@ -6,6 +6,7 @@ import json
 import socket
 import subprocess
 import time
+from hashlib import sha256
 from threading import Thread
 from types import SimpleNamespace
 from typing import Any
@@ -626,6 +627,18 @@ def test_only_allowlisted_assets_are_served_and_errors_keep_security_headers(ui)
     assert font.status == 200 and font.headers["content-type"].startswith("font/ttf")
     i18n = ui.context.request.get(ui.origin + "/ui/i18n.js")
     assert i18n.status == 200 and i18n.headers["content-type"].startswith("text/javascript")
+    etag = f'"{sha256(i18n.body()).hexdigest()}"'
+    assert i18n.headers["etag"] == etag and i18n.headers["cache-control"] == "no-cache"
+    for known in (etag, "W/" + etag, f'"old", W/{etag}', "*"):
+        response = ui.context.request.get(ui.origin + "/ui/i18n.js", headers={"If-None-Match": known})
+        assert response.status == 304 and response.body() == b""
+        assert response.headers["etag"] == etag and response.headers["cache-control"] == "no-cache"
+        assert "default-src 'none'" in response.headers["content-security-policy"]
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["referrer-policy"] == "no-referrer"
+        assert response.headers["x-frame-options"] == "DENY"
+    response = ui.context.request.get(ui.origin + "/ui/i18n.js", headers={"If-None-Match": '"old"'})
+    assert response.status == 200 and response.body() == i18n.body()
     for path in ("/ui/", "/ui/001_core.sql", "/ui/browser.py", "/ui/index.html", "/ui/chat.js/extra"):
         response = ui.context.request.get(ui.origin + path)
         assert response.status == 404
