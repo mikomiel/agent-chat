@@ -24,6 +24,7 @@ DEFAULT_RUNNER = "ubuntu-24.04"
 PINNED_ACTION = re.compile(r"^[^@]+@[0-9a-f]{40}$")
 LOCAL_RELEASE = "./.github/workflows/release-please.yml"
 SHARED_SCAN = "mikomiel/merge-guard/.github/workflows/reusable-public-content.yml"
+FORK_SCAN = "mikomiel/merge-guard/.github/workflows/fork-scan.yml"
 MERGE_GUARD_WORKFLOWS = {"merge-guard-review.yml": "gate", "merge-guard-merge.yml": "merge"}
 
 
@@ -466,8 +467,10 @@ def test_every_required_check_always_reports_on_a_pull_request() -> None:
 
 def reusable_workflow_is_allowed(uses: str) -> bool:
     """A workflow of this repository is addressed by path: it runs the default-branch file the
-    caller already trusts. The one workflow of another repository needs a full commit SHA."""
-    return uses == LOCAL_RELEASE or re.fullmatch(re.escape(SHARED_SCAN) + "@[0-9a-f]{40}", uses) is not None
+    caller already trusts. The two workflows of another repository need a full commit SHA."""
+    name, _, commit = uses.partition("@")
+    return uses == LOCAL_RELEASE or (name in (SHARED_SCAN, FORK_SCAN)
+                                     and re.fullmatch("[0-9a-f]{40}", commit) is not None)
 
 
 @pytest.mark.parametrize(
@@ -478,6 +481,7 @@ def reusable_workflow_is_allowed(uses: str) -> bool:
         f"{SHARED_SCAN}@{'a' * 39}",
         f"{SHARED_SCAN}@{'a' * 40}\n",
         SHARED_SCAN,
+        f"{FORK_SCAN}@main",
         f"mikomiel/merge-guard/.github/workflows/other.yml@{'a' * 40}",
         f"example/merge-guard/.github/workflows/reusable-public-content.yml@{'a' * 40}",
         "./.github/workflows/other.yml",
@@ -485,6 +489,7 @@ def reusable_workflow_is_allowed(uses: str) -> bool:
 )
 def test_another_reusable_workflow_reference_is_refused(uses: str) -> None:
     assert reusable_workflow_is_allowed(f"{SHARED_SCAN}@{'a' * 40}")
+    assert reusable_workflow_is_allowed(f"{FORK_SCAN}@{'a' * 40}")
     assert not reusable_workflow_is_allowed(uses)
 
 
