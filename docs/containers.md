@@ -144,8 +144,8 @@ Follow the [shared reverse-proxy requirements](self-hosting.md#reverse-proxy-req
 ## Start
 
 Each release publishes `ghcr.io/mikomiel/agent-chat` (server and migration) and
-`ghcr.io/mikomiel/agent-chat-mcp` for `linux/amd64` and `linux/arm64`, starting
-with the first release after 0.9.3. In `.env`, set `AGENT_CHAT_SERVER_IMAGE` and
+`ghcr.io/mikomiel/agent-chat-mcp` for `linux/amd64` and `linux/arm64`.
+In `.env`, set `AGENT_CHAT_SERVER_IMAGE` and
 `AGENT_CHAT_MCP_IMAGE` to the same released version. `.env.example` names the
 version of its release. Compose stops if a variable is not set: there is no
 default, because `migrate` applies the schema of the image that it gets.
