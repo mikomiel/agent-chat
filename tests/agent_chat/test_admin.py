@@ -70,41 +70,52 @@ def no_listener(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "overrides",
+    ("overrides", "hint"),
     [
-        {"unexpected": 1},
-        {"port": 80},
-        {"port": 65536},
-        {"port": "8443"},
-        {"port": True},
-        {"enabled": "yes"},
-        {"max_live_instances_per_principal": 0},
-        {"max_live_instances_per_principal": 257},
-        {"bind_host": ""},
-        {"public_origin": "http://chat.example.test"},
-        {"public_origin": "https://chat.example.test/path"},
-        {"public_origin": "https://chat.example.test:443"},
-        {"dsn_credential": "../dsn"},
-        {"dsn_credential": "sub/dsn"},
-        {"dsn_credential": ".hidden"},
-        {"dsn_credential": ""},
+        ({"unexpected": 1, "other": 2}, "unknown field"),
+        ({"port": 80}, "port: must be at least 1024"),
+        ({"port": 65536}, "port: must be at most 65535"),
+        ({"port": "8443"}, "port: must be an integer"),
+        ({"port": True}, "port: must be an integer"),
+        ({"enabled": "yes"}, "enabled: must be true or false"),
+        ({"max_live_instances_per_principal": 0}, "max_live_instances_per_principal: must be at least 1"),
+        ({"max_live_instances_per_principal": 257}, "max_live_instances_per_principal: must be at most 256"),
+        ({"bind_host": ""}, "bind_host: must have a length of at least 1"),
+        ({"public_origin": "http://chat.example.test"}, "public_origin: must be a canonical HTTPS origin"),
+        ({"public_origin": "https://chat.example.test/path"}, "public_origin: must be a canonical HTTPS origin"),
+        ({"public_origin": "https://chat.example.test:443"}, "public_origin: must be a canonical HTTPS origin"),
+        ({"dsn_credential": "../dsn"}, "dsn_credential: must match ^[A-Za-z0-9][A-Za-z0-9._-]*$"),
+        ({"dsn_credential": "sub/dsn"}, "dsn_credential: must match ^[A-Za-z0-9][A-Za-z0-9._-]*$"),
+        ({"dsn_credential": ".hidden"}, "dsn_credential: must match ^[A-Za-z0-9][A-Za-z0-9._-]*$"),
+        ({"dsn_credential": ""}, "dsn_credential: must match ^[A-Za-z0-9][A-Za-z0-9._-]*$"),
     ],
 )
-def test_invalid_configuration_is_a_coded_usage_failure(workdir, no_listener, overrides):
+def test_invalid_configuration_names_the_field_and_the_rule(workdir, no_listener, overrides, hint):
     code, out, err = run(["serve", "--config", write_config(workdir, **overrides)])
-    assert (code, out, err) == (2, "", "agent-chat-admin: CONFIG_INVALID\n")
+    assert (code, out, err) == (2, "", f"agent-chat-admin: CONFIG_INVALID ({hint})\n")
     assert no_listener == []
 
 
-def test_configuration_failures_do_not_echo_input(workdir):
+@pytest.mark.parametrize(
+    ("content", "hint"),
+    [
+        (
+            '{"bind_host": "127.0.0.1", "hunter2-key": "hunter2-marker", "port": "hunter2-port"}',
+            "port: must be an integer; unknown field",
+        ),
+        ('{"port": 8443}', "bind_host: is required"),
+        ("not json hunter2-marker", "the file is not valid JSON"),
+        ("[" * 60000, "the file is not valid JSON"),
+        ('{"bind_host": "127.0.0.1", "hunter2-key\\ud800": 1}', "unknown field"),
+        ('["hunter2-marker"]', "the file is not a JSON object"),
+        (" " * 65537, "the file is larger than 65536 bytes"),
+    ],
+    ids=["values-and-key-names", "missing", "not-json", "too-deep", "key-not-text", "not-an-object", "too-large"],
+)
+def test_configuration_failures_do_not_echo_input(workdir, content, hint):
     path = workdir / "config.json"
-    path.write_text('{"bind_host": "127.0.0.1", "port": 8443, "password": "hunter2-marker"}', encoding="utf-8")
-    code, out, err = run(["migrate", "--config", str(path)])
-    assert (code, out, err) == (2, "", "agent-chat-admin: CONFIG_INVALID\n")
-    path.write_text("not json hunter2-marker", encoding="utf-8")
-    assert run(["migrate", "--config", str(path)]) == (2, "", "agent-chat-admin: CONFIG_INVALID\n")
-    path.write_text("[]", encoding="utf-8")
-    assert run(["migrate", "--config", str(path)]) == (2, "", "agent-chat-admin: CONFIG_INVALID\n")
+    path.write_text(content, encoding="utf-8")
+    assert run(["migrate", "--config", str(path)]) == (2, "", f"agent-chat-admin: CONFIG_INVALID ({hint})\n")
 
 
 def test_missing_configuration_file_is_coded(workdir):
@@ -1258,6 +1269,79 @@ def test_viewer_ensure_reconciles_only_explicit_existing_room_grants(
     assert db.execute("SELECT * FROM agent_chat.sessions").fetchall() == []
 
 
+def listed(workdir: Path, database: str, what: str) -> tuple[int, str, str]:
+    return run([what, "list", "--config", write_config(workdir)], environ=write_dsn(workdir, database))
+
+
+def test_room_list_counts_active_grants_and_keeps_each_label_on_one_line(
+    workdir: Path, db: Connection[dict[str, Any]], database: str, make_viewer: Any,
+) -> None:
+    room = uuid4()
+    label = 'Zażółć "talk" \\ \n\u2028\u202e end'
+    db.execute("INSERT INTO agent_chat.rooms VALUES (%s, 'attic', %s)", (room, label))
+    make_viewer(room)
+    ensure(workdir, database, secrets.token_hex(32), *AGENT)
+    ensure(workdir, database, secrets.token_hex(32), *AGENT, name="gone")
+    revoke(workdir, database, "gone")
+
+    code, out, err = listed(workdir, database, "room")
+    assert (code, err) == (0, "")
+    assert out == (
+        f'attic {room} 1 "Zażółć \\"talk\\" \\\\ \\n\\u2028\\u202e end"\n'
+        'homelab 00000000-0000-4000-8000-000000000001 1 "Homelab"\n'
+    )
+    assert json.loads(out.splitlines()[0].split(" ", 3)[3]) == label
+
+
+def test_principal_list_shows_every_principal_and_no_credential(
+    workdir: Path, db: Connection[dict[str, Any]], database: str, make_viewer: Any,
+) -> None:
+    room = uuid4()
+    db.execute("INSERT INTO agent_chat.rooms VALUES (%s, 'attic', 'Attic')", (room,))
+    token = secrets.token_hex(32)
+    ensure(workdir, database, token, *AGENT)
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (expected_id("alpha"), room))
+    producer = ("--kind", "producer", "--host", "node-a", "--producer", "validation-lease")
+    ensure(workdir, database, secrets.token_hex(32), *producer, name="lease")
+    revoke(workdir, database, "lease")
+    viewer = make_viewer()
+
+    result = listed(workdir, database, "principal")
+    assert result == (0, (
+        f"{expected_id('alpha')} agent node-a pi - active attic,homelab\n"
+        f"{expected_id('lease')} producer node-a - validation-lease revoked homelab\n"
+        f"{viewer.principal} viewer - - - active -\n"
+    ), "")
+    assert token not in result[1] and sha256(token.encode()).hexdigest() not in result[1]
+
+
+@pytest.mark.parametrize("what", ["room", "principal"])
+def test_a_list_does_not_wait_for_the_locks_of_the_writers(
+    workdir: Path, db: Connection[dict[str, Any]], database: str, what: str,
+) -> None:
+    ensure(workdir, database, secrets.token_hex(32), *AGENT)
+    with connect(database) as holder, holder.transaction():
+        holder.execute("SELECT pg_advisory_xact_lock(%s)", (admin.PRINCIPAL_LOCK,))
+        holder.execute("SELECT 1 FROM agent_chat.principals FOR UPDATE")
+        holder.execute("SELECT 1 FROM agent_chat.rooms FOR UPDATE")
+        assert listed(workdir, database, what)[0] == 0
+
+
+@pytest.mark.parametrize("what", ["room", "principal"])
+def test_a_list_reports_database_failures_by_code(workdir: Path, database: str, what: str) -> None:
+    assert listed(workdir, SECRET_DSN, what) == (1, "", "agent-chat-admin: DATABASE_UNAVAILABLE\n")
+    assert listed(workdir, database, what) == (1, "", "agent-chat-admin: SCHEMA_MISSING (run migrate)\n")
+
+
+def test_principal_list_reports_an_older_schema_as_a_mismatch(
+    workdir: Path, database: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(storage, "MIGRATIONS", storage.MIGRATIONS[:1])
+    with connect(database) as old:
+        migrate(old)
+    assert listed(workdir, database, "principal") == (1, "", "agent-chat-admin: SCHEMA_MISMATCH\n")
+
+
 class UnreadableInput(io.StringIO):
     def read(self, size: int | None = -1, /) -> str:
         raise AssertionError("room ensure read stdin")
@@ -1473,8 +1557,12 @@ def test_agent_rotation_keeps_live_instances_and_revocation_refuses_them(
         authenticate(db, instance)
 
 
-def test_viewer_ensure_does_not_reclassify_an_instance_credential(
-    workdir: Path, db: Connection[dict[str, Any]], database: str, credentials: Any,
+@pytest.mark.parametrize("flags", [
+    ("--kind", "viewer", "--room"), ("--kind", "operator"), AGENT,
+    ("--kind", "producer", "--host", "node-a", "--producer", "validation-lease"),
+], ids=["viewer", "operator", "agent", "producer"])
+def test_ensure_does_not_reclassify_an_instance_credential(
+    workdir: Path, db: Connection[dict[str, Any]], database: str, credentials: Any, flags: tuple[str, ...],
 ) -> None:
     from agent_chat import sessions
     from agent_chat.models import Registration
@@ -1484,9 +1572,9 @@ def test_viewer_ensure_does_not_reclassify_an_instance_credential(
         native_session_id="synthetic-instance", boot_id=uuid4(),
         instance_token_hash=sha256(token.encode()).hexdigest(),
     ))
-    assert ensure(workdir, database, token, "--kind", "viewer", "--room", credentials.room) == (
-        1, "", "agent-chat-admin: TOKEN_IN_USE\n",
-    )
+    if flags[-1] == "--room":
+        flags = (*flags, credentials.room)
+    assert ensure(workdir, database, token, *flags) == (1, "", "agent-chat-admin: TOKEN_IN_USE\n")
     assert row(db) is None
     assert authenticate(db, token).instance_id is not None
 
@@ -1609,7 +1697,9 @@ def test_invalid_server_configuration_diagnostic_carries_the_error_priority(work
     config = write_config(workdir, enabled=True, public_origin="http://sentinel-config-secret.test/x")
     environ = write_dsn(workdir, SECRET_DSN)
     code, out, err = run_on_journal_stderr(["serve", "--config", config], workdir, environ=environ)
-    assert (code, out, err) == (2, "", "<3>agent-chat-admin: CONFIG_INVALID\n")
+    assert (code, out, err) == (
+        2, "", "<3>agent-chat-admin: CONFIG_INVALID (public_origin: must be a canonical HTTPS origin)\n",
+    )
     assert "sentinel" not in err and "secret" not in err
 
 

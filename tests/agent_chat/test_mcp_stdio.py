@@ -219,8 +219,12 @@ def test_a_custom_harness_name_is_provisioned_and_joins_a_session(record, tmp_pa
 
 def processes(root):
     """A process and its children, from /proc."""
-    children = [int(pid) for task in Path(f"/proc/{root}/task").glob("*/children") for pid in task.read_text().split()]
-    return [root, *children]
+    while True:
+        try:
+            tasks = [task.read_text() for task in Path(f"/proc/{root}/task").glob("*/children")]
+        except (FileNotFoundError, ProcessLookupError):  # a thread ended; its children moved
+            continue
+        return [root, *(int(pid) for task in tasks for pid in task.split())]
 
 
 def test_the_connection_key_stays_in_memory_and_a_call_names_only_this_session(
