@@ -37,6 +37,7 @@ from psycopg import sql
 from agent_chat import rooms
 from agent_chat.cli import REPLY_KEY_NAMESPACE, ROLE_CHOICES, SEND_KINDS, SORT_CHOICES, STATE_HEADER
 from agent_chat.client import Client as ChatClient
+from agent_chat.mcp import __main__ as mcp_main
 from agent_chat.mcp.app import SafeToolErrors, create_app, create_mcp
 from agent_chat.mcp.auth import AgentChatTokenVerifier, SingleHeaders, UpstreamUnavailable, _upstream_unavailable
 from agent_chat.mcp.config import Config
@@ -1719,3 +1720,22 @@ def test_a_field_that_a_selector_cannot_use_is_an_invalid_response(process_api, 
     with malformed_service(process_api, 200, "application/json", json.dumps(answer).encode()) as origin:
         refused = call(origin, key, "send", SEND | {"recipients": ["synthetic-label"]})
         assert refused == {"error": {"code": "INVALID_RESPONSE"}, "idempotency_key": SEND["key"]}
+
+
+@pytest.mark.parametrize(("content", "line"), [
+    (None, "CONFIG_UNREADABLE"),
+    (
+        '{"agent_chat_origin": "http://chat.example.test", "hunter2-key": "hunter2-marker"}',
+        "CONFIG_INVALID (agent_chat_origin: must be a canonical origin; unknown field)",
+    ),
+    ('{"port": "hunter2-marker"}', "CONFIG_INVALID (port: must be an integer; agent_chat_origin: is required)"),
+    ('"hunter2-marker"', "CONFIG_INVALID (the file is not a JSON object)"),
+], ids=["missing-file", "origin-and-key-name", "type-and-missing", "not-an-object"])
+def test_a_refused_configuration_is_named_without_its_values(tmp_path, capsys, monkeypatch, content, line):
+    # `main` configures the call log of the process; keep that away from the other tests.
+    monkeypatch.setattr(mcp_main, "CALL_LOG", logging.getLogger("synthetic-launcher"))
+    path = tmp_path / "mcp.json"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    assert mcp_main.main(["--config", str(path)]) == 2
+    assert capsys.readouterr() == ("", f"agent-chat-mcp: {line}\n")

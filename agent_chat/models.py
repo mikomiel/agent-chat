@@ -215,8 +215,8 @@ class Heartbeat(BaseModel):
     native_state: NativeState
     stopped: bool = Field(strict=True)
     plan_mode: bool = Field(strict=True)
-    # Omission preserves the stored title: the normal path for harnesses without a native title owner (Claude,
-    # Codex). JSON null clears it.
+    # Omission preserves the stored title: the normal path for a harness without a native title (Codex) and
+    # for a session without a custom one. JSON null clears it.
     title: SessionMetadata | None = None
 
     # Keep the last reported model on the logical session across rejoins.
