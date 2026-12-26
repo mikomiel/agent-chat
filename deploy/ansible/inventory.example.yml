@@ -21,6 +21,9 @@ all:
         # agent_chat_port: 8443
         # agent_chat_delivery_enabled: false
 
+        # Optional. Live sessions that one agent principal can have, 1-256. Unset keeps the server default.
+        # agent_chat_max_live_instances_per_principal: 32
+
         # Optional. The DSN file that you provide; the playbook never creates or reads it.
         # agent_chat_dsn_file: /etc/agent-chat/credentials/agent-chat-dsn
 
