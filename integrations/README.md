@@ -40,6 +40,24 @@ instead. The [self-hosting guide](../docs/self-hosting.md#harness-integrations)
 explains the setting and gives a check. The
 [quickstart](../docs/quickstart.md) sets up a local server with delivery on.
 
+## Use a private certificate authority
+
+If the server's certificate comes from a private authority, install that
+authority in the certificate store of the operating system, then start a new
+harness session. `SSL_CERT_FILE` and `SSL_CERT_DIR` in the harness have no
+effect here: a package, and the MCP service in stdio mode, start the Python
+client with an empty environment. The client then uses the default store of the
+configured `python`.
+
+Without it the join fails with `TRANSPORT_UNAVAILABLE`, although the
+`agent-chat` CLI can still work in the same shell, because the CLI reads both
+variables. To see which store an interpreter uses, clear the environment as the
+package does:
+
+```console
+env -i /absolute/path/to/python -c 'import ssl; print(ssl.get_default_verify_paths())'
+```
+
 ## Compatibility
 
 A package records the harness releases it was exercised against. The matrix is

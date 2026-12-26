@@ -48,6 +48,7 @@ def main(argv: list[str] | None = None) -> int:
         access_log=False,
         proxy_headers=False,
         server_header=False,
+        timeout_graceful_shutdown=10,
     )
     return 0
 
