@@ -94,6 +94,35 @@ def test_a_duplicated_credential_or_cursor_header_is_refused(name):
     assert cross(headers=[(name, "a")])[2] is True
 
 
+@pytest.mark.parametrize(
+    "method,path,status,expected",
+    [
+        ("GET", "/ui/chat.js", 200, b"no-cache"),
+        ("GET", "/ui/chat.js", 304, b"no-cache"),
+        ("GET", "/ui/chat.js", 404, b"no-store"),
+        ("HEAD", "/ui/chat.js", 200, b"no-store"),
+        ("GET", "/", 200, b"no-store"),
+        ("GET", "/v1/events", 200, b"no-store"),
+        ("GET", "/metrics", 304, b"no-store"),
+    ],
+)
+def test_only_a_ui_asset_may_be_revalidated_whatever_the_route_sends(method, path, status, expected):
+    sent = []
+
+    async def application(_scope, _receive, send):
+        await send({"type": "http.response.start", "status": status, "headers": [(b"Cache-Control", b"no-cache")]})
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": method, "path": path, "query_string": b"", "headers": []}
+    asyncio.run(RequestBoundary(application)(scope, receive, send))
+    assert [value for name, value in sent[0]["headers"] if name.lower() == b"cache-control"] == [expected]
+
+
 def test_query_string_is_bounded_in_bytes_and_in_fields():
     exact = b"after=" + b"1" * (4096 - len(b"after="))
     assert cross(query=exact) == (200, None, True)
