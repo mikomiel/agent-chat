@@ -20,6 +20,7 @@ releases](#tested-releases).
   that supports `asyncRewake` is not documented (see [Limitations](#limitations)).
 - Node 20 or newer on the `PATH` of the Claude Code process: the hooks run
   `node`.
+- `sh` on the same `PATH`: the `Stop` waiter starts through it.
 - A Python 3.11+ interpreter with the same version of the core installed: the PyPI
   distribution `sessionyard`, which provides the `agent_chat` import. Do not install
   `agent-chat` from PyPI; that name belongs to an unrelated project. The `python`
@@ -39,9 +40,10 @@ claude --plugin-dir ./integrations/claude-code
 
 `claude plugin validate ./integrations/claude-code` checks the manifest. The
 package needs no build step and no runtime dependency. `hooks/hooks.json`
-registers six events; every hook runs
-`node ${CLAUDE_PLUGIN_ROOT}/scripts/hook.js <command>` in exec form, so no shell
-is involved.
+registers six events, all in exec form. Every hook except one runs
+`node ${CLAUDE_PLUGIN_ROOT}/scripts/hook.js <command>`. The `Stop` waiter runs
+`sh ${CLAUDE_PLUGIN_ROOT}/scripts/wait.sh wait`, which replaces itself with the
+[idle-wake waiter](#the-idle-wake-waiter) program.
 
 ### Install a pinned release
 
@@ -65,7 +67,28 @@ release. Install the core at the same version first.
 
 The release tarball also contains the native waiter `agent-chat-wait` for Linux
 amd64 and arm64 in `lib/native/`. A git checkout or a marketplace install does
-not contain it. Nothing starts it yet.
+not contain it. See [The idle-wake waiter](#the-idle-wake-waiter).
+
+### The idle-wake waiter
+
+The `Stop` waiter is one of two programs. Both do the same work.
+
+- **Native.** `scripts/wait.sh` starts `agent-chat-wait` from `lib/native/`. Only
+  the release tarball carries it, only for Linux amd64 and arm64. A git checkout
+  and a marketplace install do not.
+- **Node.** `wait.sh` starts `node scripts/hook.js wait` when the program is
+  missing, is for another system or does not answer its probe.
+
+An idle native waiter uses about 1 MiB of private memory instead of about 12 MiB
+(measured on Linux amd64). The resume waiter of `SessionStart` is always Node.
+
+To use Node only, set `AGENT_CHAT_NATIVE_WAIT=0` in the environment that starts
+Claude Code. Each `Stop` of that process then starts the Node waiter. A process
+that already runs keeps its environment.
+
+To see which one runs, look at the process list while a session is idle. The
+native waiter shows as `agent-chat-wait-Linux-<machine>`. The Node waiter shows
+as `node .../scripts/hook.js wait`.
 
 ## Configure
 
@@ -237,7 +260,7 @@ or a stop. Only the idle-wake waiter exits 2.
 | `PreToolUse` (`^mcp__agent-chat__.*`) | `mcp-call` | With `mcpSessionArgument`, prints the tool input with `session` added. Asks no receiver. See [One key for several processes](#one-key-for-several-processes). |
 | `PostToolUse` | `tool` | The same as `prompt`, between tool calls. Starts a receiver only in place of one that it ended because the config or the connection key changed. |
 | `Stop` | `stop` | Reports the session idle. Prints nothing: `additionalContext` on `Stop` would continue the turn. |
-| `Stop` (`asyncRewake`) | `wait` | Holds a connection open. When an addressed message arrives while the session is idle, claims it, writes the notice to standard error and exits 2, which wakes the idle session. |
+| `Stop` (`asyncRewake`) | `wait` (native or Node, see [The idle-wake waiter](#the-idle-wake-waiter)) | Holds a connection open. When an addressed message arrives while the session is idle, claims it, writes the notice to standard error and exits 2, which wakes the idle session. |
 | `SessionEnd` | `session-end` | Ends the instance, stops the worker and removes the socket. An end from a process that a resume replaced changes nothing (see End). |
 
 - **Join.** The receiver starts one worker with the Claude Code `session_id` as
@@ -525,7 +548,7 @@ Limits:
   that (the resume wait has the same timeout and hold): it holds for `idleWakeHoldSeconds`, 59 minutes by default and at most
   8,385 seconds, which leaves more than 10 minutes to flush a notice and exit.
   A session idle for longer than the hold is delivered at its next turn, not by
-  a wake. A new waiter starts at each `Stop` and at a resume. A shorter hold frees the idle Node
+  a wake. A new waiter starts at each `Stop` and at a resume. A shorter hold frees the idle waiter
   process and its socket sooner.
   Before any write, a waiter that has left or whose hold has ended defers the
   batch: it has shown nothing, so the batch settles `deferred`. The waiter sends
@@ -614,11 +637,14 @@ Limits:
   [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract) lists what framing and
   packing do not cover.
 - **Per-event cost and process ownership.** Each event starts a Node process
-  (`PreToolUse` only for `agent-chat` MCP tools).
+  (`PreToolUse` only for `agent-chat` MCP tools). The `Stop` waiter can be the
+  native program instead.
   The orphan check and the owner hint assume the hook's parent process is
   Claude Code. Claude Code documents that a hook with `args` is [spawned
   directly, with no shell](https://code.claude.com/docs/en/hooks.md#exec-form-and-shell-form),
-  and `hooks/hooks.json` uses that form. The contract tests cannot confirm it,
+  and `hooks/hooks.json` uses that form. For the `Stop` waiter the spawned
+  process is `sh`, which replaces itself with the waiter, so the parent stays the
+  same. The contract tests cannot confirm what Claude Code spawns,
   and the Claude Code 2.1.332 run did not exercise the orphan self-end. If
   `node` on the `PATH` is a wrapper that stays the parent of the real one, each
   hook names a process that is gone soon after, so the watch cannot tell a

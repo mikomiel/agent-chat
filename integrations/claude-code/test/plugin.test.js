@@ -40,17 +40,20 @@ test("hooks cover exactly the lifecycle events the receiver protocol uses", () =
   )
 })
 
-test("every hook runs the packaged script in exec form from the plugin root", () => {
-  for (const { event, hook } of entries) {
+test("every hook runs a packaged script in exec form from the plugin root", () => {
+  for (const { event, hook, command } of entries) {
     assert.equal(hook.type, "command", event)
-    assert.equal(hook.command, "node", `${event} resolves node on PATH, with no shell`)
+    // Only the `Stop` waiter goes through `sh`: its launcher picks the native program or Node, and `exec`s it.
+    const [program, script] = event === "Stop" && command === "wait" ? ["sh", "wait.sh"] : ["node", "hook.js"]
+    assert.equal(hook.command, program, `${event}:${command} resolves ${program} on PATH, in exec form`)
     assert.equal(hook.args.length, 2, event)
-    assert.equal(hook.args[0], "${CLAUDE_PLUGIN_ROOT}/scripts/hook.js", event)
+    assert.equal(hook.args[0], `\${CLAUDE_PLUGIN_ROOT}/scripts/${script}`, event)
     assert.equal(typeof hook.timeout, "number", `${event} sets a timeout`)
     assert.equal("shell" in hook, false, event)
     assert.equal(JSON.stringify(hook).includes("AGENT_CHAT"), false, "a hook line carries no configuration or credential")
   }
   assert.equal(existsSync(`${root}scripts/hook.js`), true)
+  assert.equal(existsSync(`${root}scripts/wait.sh`), true)
   assert.equal(existsSync(`${root}scripts/receiver.js`), true)
   for (const [event, groups] of Object.entries(hooks)) {
     if (event === "PreToolUse") continue
