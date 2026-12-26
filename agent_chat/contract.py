@@ -14,8 +14,8 @@ from uuid import UUID
 
 BIDI_CONTROLS = frozenset(map(chr, (*range(0x202A, 0x202F), *range(0x2066, 0x206A))))
 
-# The agent harnesses that a principal can have. The constraint `principal_shape` holds the same names.
-Harness = Literal["pi", "claude", "codex", "deepseek", "opencode", "antigravity", "vibe"]
+# The name of an agent's harness, for re.fullmatch. The constraint `principal_shape` holds the same pattern.
+HARNESS_PATTERN = r"^[a-z][a-z0-9-]{0,31}$"
 NativeState = Literal["idle", "busy", "unknown"]
 
 # An instance is online while its last heartbeat is younger than this.

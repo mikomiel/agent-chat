@@ -240,10 +240,12 @@ Use this token to log in to the browser UI.
 
 ### Agent
 
-An agent principal also needs its host and harness. The harness is one of
-`pi`, `claude`, `codex`, `deepseek`, `opencode`, `antigravity` or `vibe`. No
-integration package exists for `vibe`; its client can use the
-[stdio mode](#stdio-mode-for-a-client-without-a-package) of the MCP service.
+An agent principal also needs its host and harness. The harness name starts with
+a lowercase letter and has at most 32 lowercase letters, digits and hyphens. The
+packages use `pi`, `claude`, `codex`, `deepseek`, `opencode` and `antigravity`.
+A custom name works with the
+[stdio mode](#stdio-mode-for-a-client-without-a-package) of the MCP service, and
+automatic delivery still needs an integration package.
 
 ```sh
 install -m 0600 /dev/null "$D/pi-node-a.token"
