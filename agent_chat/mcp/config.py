@@ -49,7 +49,8 @@ class Config(BaseModel):
 
 
 def load_config(path: str) -> Config:
-    raw = Path(path).read_bytes()
+    with Path(path).open("rb") as stream:
+        raw = stream.read(MAX_CONFIG_BYTES + 1)
     if len(raw) > MAX_CONFIG_BYTES:
         raise ValueError("CONFIG_INVALID")
     try:
