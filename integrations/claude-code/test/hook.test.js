@@ -521,7 +521,8 @@ test("a resume wait starts a missing receiver, waits as the Stop waiter does and
 })
 
 test("a resume wait passes on a mode that the input names", async () => {
-  const result = await run("resume-wait", { ...resumed, permission_mode: "plan" }, { frames: [{ cancelled: true }] })
+  const result = await run("resume-wait", { ...resumed, permission_mode: "plan", session_title: "my name" }, { frames: [{ cancelled: true }] })
+  assert.equal(result.sent[0].title, "my name")
   assert.equal(result.code, 0)
   assert.equal(result.sent[0].permission_mode, "plan")
 })

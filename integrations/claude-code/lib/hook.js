@@ -206,7 +206,7 @@ async function dispatch(name, { payload, config, where, io }) {
     // permission mode; one that it does name is passed on.
     case "resume-wait": {
       if (payload.source !== "resume") return 0
-      const resume = { resume: true, ...(mode === undefined ? {} : { permission_mode: mode }) }
+      const resume = { resume: true, ...(mode === undefined ? {} : { permission_mode: mode }), ...named }
       let first // one hold for both requests: a replaced receiver can take seconds to answer the first one
       return again(async () => {
         const link = await open(4_000)

@@ -831,11 +831,11 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     const watched = moves || first.owner_pid === owner
     const differs = setupDiffers(first)
     if (differs && !watched) return link.send({ context: null })
-    if (typeof first.title === "string") title = first.title
     if (watched && typeof first.setup_hash === "string") outdated = differs
     if (differs && !delivering) return retire(link)
     if (moves) adoptOwner(first.owner_pid)
     if (differs) return resume ? claiming.then(() => handle(first, link)) : onOtherSetup(first, link)
+    if (typeof first.title === "string") title = first.title // never one of another setup: its server is not this one
     switch (first.op) {
       case "wait": return onWait(first, link)
       case "start": return onStart(first, link)
