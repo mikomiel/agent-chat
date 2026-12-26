@@ -171,6 +171,9 @@ func TestCrashIsQuiet(t *testing.T) {
 		if _, err := containCrash(); err != nil {
 			t.Fatal(err)
 		}
+		if dumpable, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_GET_DUMPABLE, 0, 0); errno != 0 || dumpable != 0 {
+			t.Fatal(dumpable, errno)
+		}
 		go panic("a synthetic crash")
 		select {}
 	}

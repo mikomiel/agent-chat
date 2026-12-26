@@ -54,7 +54,7 @@ func Run() int {
 // without a core file, which could hold the host token.
 func containCrash() (*os.File, error) {
 	debug.SetTraceback("crash")
-	if err := syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{}); err != nil {
+	if err := forbidDump(); err != nil {
 		return nil, err
 	}
 	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
