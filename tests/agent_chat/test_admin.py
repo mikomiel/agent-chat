@@ -70,41 +70,52 @@ def no_listener(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "overrides",
+    ("overrides", "hint"),
     [
-        {"unexpected": 1},
-        {"port": 80},
-        {"port": 65536},
-        {"port": "8443"},
-        {"port": True},
-        {"enabled": "yes"},
-        {"max_live_instances_per_principal": 0},
-        {"max_live_instances_per_principal": 257},
-        {"bind_host": ""},
-        {"public_origin": "http://chat.example.test"},
-        {"public_origin": "https://chat.example.test/path"},
-        {"public_origin": "https://chat.example.test:443"},
-        {"dsn_credential": "../dsn"},
-        {"dsn_credential": "sub/dsn"},
-        {"dsn_credential": ".hidden"},
-        {"dsn_credential": ""},
+        ({"unexpected": 1, "other": 2}, "unknown field"),
+        ({"port": 80}, "port: must be at least 1024"),
+        ({"port": 65536}, "port: must be at most 65535"),
+        ({"port": "8443"}, "port: must be an integer"),
+        ({"port": True}, "port: must be an integer"),
+        ({"enabled": "yes"}, "enabled: must be true or false"),
+        ({"max_live_instances_per_principal": 0}, "max_live_instances_per_principal: must be at least 1"),
+        ({"max_live_instances_per_principal": 257}, "max_live_instances_per_principal: must be at most 256"),
+        ({"bind_host": ""}, "bind_host: must have a length of at least 1"),
+        ({"public_origin": "http://chat.example.test"}, "public_origin: must be a canonical HTTPS origin"),
+        ({"public_origin": "https://chat.example.test/path"}, "public_origin: must be a canonical HTTPS origin"),
+        ({"public_origin": "https://chat.example.test:443"}, "public_origin: must be a canonical HTTPS origin"),
+        ({"dsn_credential": "../dsn"}, "dsn_credential: must match ^[A-Za-z0-9][A-Za-z0-9._-]*$"),
+        ({"dsn_credential": "sub/dsn"}, "dsn_credential: must match ^[A-Za-z0-9][A-Za-z0-9._-]*$"),
+        ({"dsn_credential": ".hidden"}, "dsn_credential: must match ^[A-Za-z0-9][A-Za-z0-9._-]*$"),
+        ({"dsn_credential": ""}, "dsn_credential: must match ^[A-Za-z0-9][A-Za-z0-9._-]*$"),
     ],
 )
-def test_invalid_configuration_is_a_coded_usage_failure(workdir, no_listener, overrides):
+def test_invalid_configuration_names_the_field_and_the_rule(workdir, no_listener, overrides, hint):
     code, out, err = run(["serve", "--config", write_config(workdir, **overrides)])
-    assert (code, out, err) == (2, "", "agent-chat-admin: CONFIG_INVALID\n")
+    assert (code, out, err) == (2, "", f"agent-chat-admin: CONFIG_INVALID ({hint})\n")
     assert no_listener == []
 
 
-def test_configuration_failures_do_not_echo_input(workdir):
+@pytest.mark.parametrize(
+    ("content", "hint"),
+    [
+        (
+            '{"bind_host": "127.0.0.1", "hunter2-key": "hunter2-marker", "port": "hunter2-port"}',
+            "port: must be an integer; unknown field",
+        ),
+        ('{"port": 8443}', "bind_host: is required"),
+        ("not json hunter2-marker", "the file is not valid JSON"),
+        ("[" * 60000, "the file is not valid JSON"),
+        ('{"bind_host": "127.0.0.1", "hunter2-key\\ud800": 1}', "unknown field"),
+        ('["hunter2-marker"]', "the file is not a JSON object"),
+        (" " * 65537, "the file is larger than 65536 bytes"),
+    ],
+    ids=["values-and-key-names", "missing", "not-json", "too-deep", "key-not-text", "not-an-object", "too-large"],
+)
+def test_configuration_failures_do_not_echo_input(workdir, content, hint):
     path = workdir / "config.json"
-    path.write_text('{"bind_host": "127.0.0.1", "port": 8443, "password": "hunter2-marker"}', encoding="utf-8")
-    code, out, err = run(["migrate", "--config", str(path)])
-    assert (code, out, err) == (2, "", "agent-chat-admin: CONFIG_INVALID\n")
-    path.write_text("not json hunter2-marker", encoding="utf-8")
-    assert run(["migrate", "--config", str(path)]) == (2, "", "agent-chat-admin: CONFIG_INVALID\n")
-    path.write_text("[]", encoding="utf-8")
-    assert run(["migrate", "--config", str(path)]) == (2, "", "agent-chat-admin: CONFIG_INVALID\n")
+    path.write_text(content, encoding="utf-8")
+    assert run(["migrate", "--config", str(path)]) == (2, "", f"agent-chat-admin: CONFIG_INVALID ({hint})\n")
 
 
 def test_missing_configuration_file_is_coded(workdir):
@@ -343,13 +354,13 @@ def test_migrate_is_idempotent_on_a_fresh_database(workdir, database):
     environ = write_dsn(workdir, database)
     config = write_config(workdir)
     assert run(["migrate", "--config", config], environ=environ) == (
-        0, "applied=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15 current=15\n", ""
+        0, "applied=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 current=16\n", ""
     )
-    assert run(["migrate", "--config", config], environ=environ) == (0, "applied=none current=15\n", "")
+    assert run(["migrate", "--config", config], environ=environ) == (0, "applied=none current=16\n", "")
     with connect(database) as db:
         assert [row["version"] for row in db.execute(
             "SELECT version FROM agent_chat.schema_migrations ORDER BY version"
-        )] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        )] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
 
 
 def test_migrate_reports_a_schema_mismatch_by_code(workdir, database):
@@ -396,7 +407,7 @@ def test_a_reviewed_legacy_digest_is_accepted_and_left_in_place(workdir, databas
     config = write_config(workdir)
     assert run(["migrate", "--config", config], environ=environ)[0] == 0
     _record_legacy_digests(database)
-    assert run(["migrate", "--config", config], environ=environ) == (0, "applied=none current=15\n", "")
+    assert run(["migrate", "--config", config], environ=environ) == (0, "applied=none current=16\n", "")
     with connect(database) as db:
         recorded = {
             row["version"]: row["digest"]
@@ -451,7 +462,9 @@ def test_a_legacy_prefix_still_applies_the_pending_migrations(workdir, database,
             "UPDATE agent_chat.schema_migrations SET digest = %s WHERE version = 9",
             (_REVIEWED_LEGACY_DIGESTS[9],),
         )
-    assert run(["migrate", "--config", config], environ=environ) == (0, "applied=10,11,12,13,14,15 current=15\n", "")
+    assert run(["migrate", "--config", config], environ=environ) == (
+        0, "applied=10,11,12,13,14,15,16 current=16\n", ""
+    )
     with connect(database) as db:
         recorded = {row["version"]: row["digest"]
                     for row in db.execute("SELECT version, digest FROM agent_chat.schema_migrations")}
@@ -462,6 +475,7 @@ def test_a_legacy_prefix_still_applies_the_pending_migrations(workdir, database,
     assert recorded[13] == _digest("013_delivery_attempts.sql")
     assert recorded[14] == _digest("014_antigravity_vibe_harness_admission.sql")
     assert recorded[15] == _digest("015_connection_key.sql")
+    assert recorded[16] == _digest("016_open_harness_names.sql")
 
 
 def test_an_interior_gap_in_the_ledger_is_refused(workdir, database):
@@ -499,7 +513,7 @@ def test_migrate_check_lists_every_pending_file_with_its_digest_and_creates_noth
     assert (code, err) == (0, "")
     lines = [f"{version} {name} sha256={_digest(name)}" for version, name in enumerate(storage.MIGRATIONS, 1)]
     # The reviewed digest is the sha256 of the exact pending lines, each followed by a newline.
-    assert out.splitlines() == ["pending=15", *lines, _reviewed(*lines)]
+    assert out.splitlines() == ["pending=16", *lines, _reviewed(*lines)]
     with connect(database) as db:
         assert db.execute("SELECT 1 FROM pg_namespace WHERE nspname = 'agent_chat'").fetchone() is None
 
@@ -520,8 +534,9 @@ def test_migrate_check_lists_only_the_pending_files_and_applies_none_of_them(wor
     name14 = "014_antigravity_vibe_harness_admission.sql"
     line14 = f"14 {name14} sha256={_digest(name14)}"
     line15 = f"15 015_connection_key.sql sha256={_digest('015_connection_key.sql')}"
-    lines = (line9, line10, line11, line12, line13, line14, line15)
-    assert out.splitlines() == ["pending=7", *lines, _reviewed(*lines)]
+    line16 = f"16 016_open_harness_names.sql sha256={_digest('016_open_harness_names.sql')}"
+    lines = (line9, line10, line11, line12, line13, line14, line15, line16)
+    assert out.splitlines() == ["pending=8", *lines, _reviewed(*lines)]
     with connect(database) as db:
         assert [row["version"] for row in db.execute("SELECT version FROM agent_chat.schema_migrations")] == [
             1, 2, 3, 4, 5, 6, 7, 8,
@@ -529,7 +544,9 @@ def test_migrate_check_lists_only_the_pending_files_and_applies_none_of_them(wor
         table = db.execute("SELECT to_regclass('agent_chat.room_pm') AS name").fetchone()
         assert table is not None and table["name"] is None
     # What the check listed is what the apply then runs.
-    assert run(["migrate", "--config", config], environ=environ) == (0, "applied=9,10,11,12,13,14,15 current=15\n", "")
+    assert run(["migrate", "--config", config], environ=environ) == (
+        0, "applied=9,10,11,12,13,14,15,16 current=16\n", ""
+    )
 
 
 def _reviewed_digest(environ, config):
@@ -593,8 +610,8 @@ def test_migrate_applies_when_the_reviewed_digest_matches_the_pending_set(workdi
         storage.migrate(db)
     (digest,) = _reviewed_digest(environ, config)
     code, out, err = _apply_reviewed(environ, config, digest)
-    assert (code, out, err) == (0, "applied=9,10,11,12,13,14,15 current=15\n", "")
-    assert _schema_state(database) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    assert (code, out, err) == (0, "applied=9,10,11,12,13,14,15,16 current=16\n", "")
+    assert _schema_state(database) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
 
 
 def test_migrate_refuses_a_mismatching_reviewed_digest_without_running_any_ddl(workdir, database):
@@ -638,7 +655,7 @@ def test_migrate_refuses_a_reviewed_digest_once_the_pending_set_was_applied_else
     assert run(["migrate", "--config", config], environ=environ)[0] == 0
     code, out, err = _apply_reviewed(environ, config, digest)
     assert (code, out, err) == (1, "", "agent-chat-admin: REVIEW_MISMATCH\n")
-    assert _schema_state(database) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    assert _schema_state(database) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
 
 
 @pytest.mark.parametrize("value", ["", "abc", "A" * 64, "g" * 64, "0" * 63, "0" * 65])
@@ -803,9 +820,9 @@ def pending_statement(workdir, database, monkeypatch):
     monkeypatch.setattr(storage, "STATEMENT_TIMEOUT_MS", 300)
 
     def migrate_with(sql):
-        (copy / "016_synthetic.sql").write_text(sql, encoding="utf-8")
+        (copy / "017_synthetic.sql").write_text(sql, encoding="utf-8")
         monkeypatch.setattr(storage, "__file__", str(copy / "storage.py"))
-        monkeypatch.setattr(storage, "MIGRATIONS", (*storage.MIGRATIONS, "016_synthetic.sql"))
+        monkeypatch.setattr(storage, "MIGRATIONS", (*storage.MIGRATIONS, "017_synthetic.sql"))
         return run(argv, environ=environ)
 
     return migrate_with
@@ -817,7 +834,7 @@ def test_migrate_statement_outlasts_the_request_limit_and_keeps_the_lock_limit(p
         current_setting('statement_timeout') AS statement, current_setting('lock_timeout') AS lock;
         SELECT pg_sleep(0.6);"""
     )
-    assert result == (0, "applied=16 current=16\n", "")
+    assert result == (0, "applied=17 current=17\n", "")
     with connect(database) as db:
         assert db.execute("SELECT * FROM agent_chat.synthetic_limits").fetchall() == [
             {"statement": "10min", "lock": "3s"}
@@ -828,7 +845,7 @@ def test_migrate_statement_timeout_has_its_own_code_and_applies_nothing(pending_
     monkeypatch.setattr(admin, "MIGRATE_STATEMENT_TIMEOUT_MS", 200)
     result = pending_statement("CREATE TABLE agent_chat.synthetic (id integer); SELECT pg_sleep(30);")
     assert result == (1, "", "agent-chat-admin: MIGRATE_TIMEOUT (statement)\n")
-    assert _schema_state(database) == list(range(1, 16))
+    assert _schema_state(database) == list(range(1, 17))
     with connect(database) as db:
         found = db.execute("SELECT to_regclass('agent_chat.synthetic') AS name").fetchone()
         assert found is not None and found["name"] is None
@@ -840,7 +857,7 @@ def test_migrate_lock_timeout_has_its_own_code(pending_statement, database, monk
         holder.execute("LOCK TABLE agent_chat.rooms IN ACCESS SHARE MODE")
         result = pending_statement("ALTER TABLE agent_chat.rooms ADD COLUMN synthetic integer;")
     assert result == (1, "", "agent-chat-admin: MIGRATE_TIMEOUT (lock wait)\n")
-    assert _schema_state(database) == list(range(1, 16))
+    assert _schema_state(database) == list(range(1, 17))
 
 
 # Principal provisioning. A name maps to uuid5(PRINCIPAL_NAMESPACE, name); the schema stores no name.
@@ -1050,7 +1067,11 @@ def test_token_and_digest_never_appear_in_output(workdir, db, database):
         ("--kind", "agent", "--host", "node-a"),
         ("--kind", "agent", "--harness", "pi"),
         ("--kind", "agent", "--host", "Bad_Host", "--harness", "pi"),
-        ("--kind", "agent", "--host", "node-a", "--harness", "vim"),
+        ("--kind", "agent", "--host", "node-a", "--harness", ""),
+        ("--kind", "agent", "--host", "node-a", "--harness", "Cursor"),
+        ("--kind", "agent", "--host", "node-a", "--harness", "1cursor"),
+        ("--kind", "agent", "--host", "node-a", "--harness", "a" * 33),
+        ("--kind", "agent", "--host", "node-a", "--harness", "cursor\n"),
         ("--kind", "operator", "--host", "node-a"),
         ("--kind", "operator", "--harness", "pi"),
         ("--kind", "producer", "--host", "node-a"),
@@ -1246,6 +1267,79 @@ def test_viewer_ensure_reconciles_only_explicit_existing_room_grants(
     assert browser.authenticate_cookie(db, session.token).principal_id == expected_id("alpha")
     assert db.execute("SELECT * FROM agent_chat.rooms ORDER BY id").fetchall() == before_rooms
     assert db.execute("SELECT * FROM agent_chat.sessions").fetchall() == []
+
+
+def listed(workdir: Path, database: str, what: str) -> tuple[int, str, str]:
+    return run([what, "list", "--config", write_config(workdir)], environ=write_dsn(workdir, database))
+
+
+def test_room_list_counts_active_grants_and_keeps_each_label_on_one_line(
+    workdir: Path, db: Connection[dict[str, Any]], database: str, make_viewer: Any,
+) -> None:
+    room = uuid4()
+    label = 'Zażółć "talk" \\ \n\u2028\u202e end'
+    db.execute("INSERT INTO agent_chat.rooms VALUES (%s, 'attic', %s)", (room, label))
+    make_viewer(room)
+    ensure(workdir, database, secrets.token_hex(32), *AGENT)
+    ensure(workdir, database, secrets.token_hex(32), *AGENT, name="gone")
+    revoke(workdir, database, "gone")
+
+    code, out, err = listed(workdir, database, "room")
+    assert (code, err) == (0, "")
+    assert out == (
+        f'attic {room} 1 "Zażółć \\"talk\\" \\\\ \\n\\u2028\\u202e end"\n'
+        'homelab 00000000-0000-4000-8000-000000000001 1 "Homelab"\n'
+    )
+    assert json.loads(out.splitlines()[0].split(" ", 3)[3]) == label
+
+
+def test_principal_list_shows_every_principal_and_no_credential(
+    workdir: Path, db: Connection[dict[str, Any]], database: str, make_viewer: Any,
+) -> None:
+    room = uuid4()
+    db.execute("INSERT INTO agent_chat.rooms VALUES (%s, 'attic', 'Attic')", (room,))
+    token = secrets.token_hex(32)
+    ensure(workdir, database, token, *AGENT)
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (expected_id("alpha"), room))
+    producer = ("--kind", "producer", "--host", "node-a", "--producer", "validation-lease")
+    ensure(workdir, database, secrets.token_hex(32), *producer, name="lease")
+    revoke(workdir, database, "lease")
+    viewer = make_viewer()
+
+    result = listed(workdir, database, "principal")
+    assert result == (0, (
+        f"{expected_id('alpha')} agent node-a pi - active attic,homelab\n"
+        f"{expected_id('lease')} producer node-a - validation-lease revoked homelab\n"
+        f"{viewer.principal} viewer - - - active -\n"
+    ), "")
+    assert token not in result[1] and sha256(token.encode()).hexdigest() not in result[1]
+
+
+@pytest.mark.parametrize("what", ["room", "principal"])
+def test_a_list_does_not_wait_for_the_locks_of_the_writers(
+    workdir: Path, db: Connection[dict[str, Any]], database: str, what: str,
+) -> None:
+    ensure(workdir, database, secrets.token_hex(32), *AGENT)
+    with connect(database) as holder, holder.transaction():
+        holder.execute("SELECT pg_advisory_xact_lock(%s)", (admin.PRINCIPAL_LOCK,))
+        holder.execute("SELECT 1 FROM agent_chat.principals FOR UPDATE")
+        holder.execute("SELECT 1 FROM agent_chat.rooms FOR UPDATE")
+        assert listed(workdir, database, what)[0] == 0
+
+
+@pytest.mark.parametrize("what", ["room", "principal"])
+def test_a_list_reports_database_failures_by_code(workdir: Path, database: str, what: str) -> None:
+    assert listed(workdir, SECRET_DSN, what) == (1, "", "agent-chat-admin: DATABASE_UNAVAILABLE\n")
+    assert listed(workdir, database, what) == (1, "", "agent-chat-admin: SCHEMA_MISSING (run migrate)\n")
+
+
+def test_principal_list_reports_an_older_schema_as_a_mismatch(
+    workdir: Path, database: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(storage, "MIGRATIONS", storage.MIGRATIONS[:1])
+    with connect(database) as old:
+        migrate(old)
+    assert listed(workdir, database, "principal") == (1, "", "agent-chat-admin: SCHEMA_MISMATCH\n")
 
 
 class UnreadableInput(io.StringIO):
@@ -1463,8 +1557,12 @@ def test_agent_rotation_keeps_live_instances_and_revocation_refuses_them(
         authenticate(db, instance)
 
 
-def test_viewer_ensure_does_not_reclassify_an_instance_credential(
-    workdir: Path, db: Connection[dict[str, Any]], database: str, credentials: Any,
+@pytest.mark.parametrize("flags", [
+    ("--kind", "viewer", "--room"), ("--kind", "operator"), AGENT,
+    ("--kind", "producer", "--host", "node-a", "--producer", "validation-lease"),
+], ids=["viewer", "operator", "agent", "producer"])
+def test_ensure_does_not_reclassify_an_instance_credential(
+    workdir: Path, db: Connection[dict[str, Any]], database: str, credentials: Any, flags: tuple[str, ...],
 ) -> None:
     from agent_chat import sessions
     from agent_chat.models import Registration
@@ -1474,9 +1572,9 @@ def test_viewer_ensure_does_not_reclassify_an_instance_credential(
         native_session_id="synthetic-instance", boot_id=uuid4(),
         instance_token_hash=sha256(token.encode()).hexdigest(),
     ))
-    assert ensure(workdir, database, token, "--kind", "viewer", "--room", credentials.room) == (
-        1, "", "agent-chat-admin: TOKEN_IN_USE\n",
-    )
+    if flags[-1] == "--room":
+        flags = (*flags, credentials.room)
+    assert ensure(workdir, database, token, *flags) == (1, "", "agent-chat-admin: TOKEN_IN_USE\n")
     assert row(db) is None
     assert authenticate(db, token).instance_id is not None
 
@@ -1599,7 +1697,9 @@ def test_invalid_server_configuration_diagnostic_carries_the_error_priority(work
     config = write_config(workdir, enabled=True, public_origin="http://sentinel-config-secret.test/x")
     environ = write_dsn(workdir, SECRET_DSN)
     code, out, err = run_on_journal_stderr(["serve", "--config", config], workdir, environ=environ)
-    assert (code, out, err) == (2, "", "<3>agent-chat-admin: CONFIG_INVALID\n")
+    assert (code, out, err) == (
+        2, "", "<3>agent-chat-admin: CONFIG_INVALID (public_origin: must be a canonical HTTPS origin)\n",
+    )
     assert "sentinel" not in err and "secret" not in err
 
 
@@ -1671,7 +1771,7 @@ def refuse_connections(monkeypatch, times=None):
     return attempts
 
 
-APPLIED_ALL = "applied=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15 current=15\n"
+APPLIED_ALL = "applied=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 current=16\n"
 
 
 def test_migrate_waits_for_a_database_that_becomes_reachable(workdir, database, clock, monkeypatch):

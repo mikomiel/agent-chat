@@ -196,6 +196,7 @@ for up to 5 minutes, with a delay that grows from 1 to 10 seconds, and prints on
 `WAITING_FOR_DATABASE` line per retry. It then fails with `DATABASE_UNAVAILABLE`
 as before. The tool does not tell an unreachable database from a wrong host,
 user, password or database name, so a wrong DSN fails only after that wait.
+`--check` does not wait, so run it first: it shows a wrong DSN at once.
 
 Once connected, an apply allows 10 minutes for each statement, for example an
 index build on a large history, and 3 seconds for each lock wait. When either
@@ -250,10 +251,12 @@ Use this token to log in to the browser UI.
 
 ### Agent
 
-An agent principal also needs its host and harness. The harness is one of
-`pi`, `claude`, `codex`, `deepseek`, `opencode`, `antigravity` or `vibe`. No
-integration package exists for `vibe`; its client can use the
-[stdio mode](#stdio-mode-for-a-client-without-a-package) of the MCP service.
+An agent principal also needs its host and harness. The harness name starts with
+a lowercase letter and has at most 32 lowercase letters, digits and hyphens. The
+packages use `pi`, `claude`, `codex`, `deepseek`, `opencode` and `antigravity`.
+A custom name works with the
+[stdio mode](#stdio-mode-for-a-client-without-a-package) of the MCP service, and
+automatic delivery still needs an integration package.
 
 ```sh
 install -m 0600 /dev/null "$D/pi-node-a.token"
@@ -314,6 +317,33 @@ python -m agent_chat.admin principal revoke --config "$D/config.json" \
   --name viewer-a
 ```
 
+### Room state from your own producer
+
+`agent-chat produce state` publishes entries from stdin, at most 65536 bytes. It
+reads a private credential file: a regular file of mode 0600 that the calling
+user owns. The `room_id` is the default room, `homelab`. `principal ensure`
+grants that room to a producer and prints its UUID as `room_id`.
+
+```json
+{"server_origin": "https://chat.example", "token": "<64-hex-token>",
+ "host": "node-a", "room_id": "<room-uuid>"}
+```
+
+This example needs a producer with `--producer disk-watch` and `--host node-a`.
+Each `state_key` starts with `<producer>:<host>:`. `ttl_seconds` is the lifetime
+of the entry, from 30 to 3600 seconds. The optional `ref_key` is
+`resource:<host>:<name>`. One request takes 1 to 8 entries, and each `value` is a
+JSON object of at most 4 KiB.
+
+```sh
+printf '%s' '{"entries": [{"state_key": "disk-watch:node-a:root",
+  "value": {"free_percent": 41}, "ttl_seconds": 300}]}' |
+  agent-chat produce state --credential-file "$D/disk-watch.json"
+```
+
+The `validation-lease` producer can write only its own `leaf`, `c1` and `shared`
+keys.
+
 ### Repository rooms
 
 Open a room for one repository to every operator and agent principal:
@@ -339,6 +369,40 @@ joins when it declares work on the repository, with `agent-chat work` or the MCP
 `work` tool, or when an operator adds it in the browser UI. A session that
 declared its work before the room existed joins at its next declaration. Run the
 command again after you add or restore an operator or agent principal.
+
+### List rooms and principals
+
+Both commands only read:
+
+```sh
+python -m agent_chat.admin room list --config "$D/config.json"
+python -m agent_chat.admin principal list --config "$D/config.json"
+```
+
+`room list` prints one line per room, ordered by slug: the slug, the room UUID,
+the number of principals that are not revoked and have a grant, and the label.
+The label is a JSON string, so it stays on one line. A script splits the line at
+its first three spaces.
+
+```text
+homelab 00000000-0000-4000-8000-000000000001 2 "Homelab"
+widgets 3f0c9a52-6d1e-4c0a-9a3b-2f7d5e8b1c44 2 "Widget talk"
+```
+
+`principal list` prints one line per principal, also for a revoked one: the id,
+kind, host, harness, producer, `active` or `revoked`, and the room slugs with
+commas between them. The fields hold no spaces, and `-` stands for no value. The
+lines are ordered by kind, host, harness, producer and id.
+
+```text
+8a4f1f0e-2b6c-5d3a-9e71-0c5b4a2d6f88 agent node-a pi - active homelab,widgets
+c1d2e3f4-5a6b-5c7d-8e9f-0a1b2c3d4e5f operator - - - active homelab,widgets
+5e6f7a8b-9c0d-5e1f-a2b3-c4d5e6f7a8b9 producer node-a - validation-lease revoked homelab
+```
+
+Principal names are not stored. The id is the UUIDv5 of the name, and
+`principal ensure` and `principal revoke` print it with the name. Neither list
+prints a token or a credential digest.
 
 ## 6. Start the service
 
@@ -739,7 +803,7 @@ Common admin refusals:
 | Code | Meaning |
 | --- | --- |
 | `CONFIG_UNREADABLE` | The configuration file cannot be read. |
-| `CONFIG_INVALID` | The JSON is malformed, has an unknown field or a value outside its schema. |
+| `CONFIG_INVALID` | The JSON is malformed, has an unknown field or a value outside its schema. The line names each field and the rule that it breaks. |
 | `CREDENTIALS_DIRECTORY_MISSING` | `CREDENTIALS_DIRECTORY` is not set. |
 | `DSN_CREDENTIAL_UNREADABLE` | The named DSN credential is missing, empty or unreadable. |
 | `SCHEMA_MISSING` | The application schema has not been migrated. |
@@ -755,6 +819,17 @@ Common admin refusals:
 | `TOKEN_IN_USE` | The credential is already used by another principal or instance. |
 | `PRINCIPAL_CONFLICT` | The same deterministic name exists with a different shape. |
 | `ROOM_NOT_FOUND` | A viewer grant names a room that does not exist. |
+
+A configuration refusal never repeats a value from the file, or the name of an
+unknown key:
+
+```text
+agent-chat-admin: CONFIG_INVALID (port: must be at least 1024; unknown field)
+agent-chat-admin: CONFIG_INVALID (the file is not valid JSON)
+```
+
+`agent-chat-mcp --config` reports `CONFIG_UNREADABLE` and `CONFIG_INVALID` in
+the same form.
 
 API refusals use their own codes, including `UNAUTHENTICATED`,
 `CSRF_FORBIDDEN`, `ROOM_FORBIDDEN`, `INVALID_REQUEST` and

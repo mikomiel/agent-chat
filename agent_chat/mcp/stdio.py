@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import select
 import signal
@@ -23,13 +24,13 @@ from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from threading import Event, Thread
-from typing import TYPE_CHECKING, Any, cast, get_args
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from ..adapter import Adapter, AdapterConfig, AdapterOperations
 from ..client import Client, Upstream
-from ..contract import LEASE_SECONDS, ChatError, Harness
+from ..contract import HARNESS_PATTERN, LEASE_SECONDS, ChatError
 from ..instance_client import JoinedInstance
 from ..instance_file import InstanceSecret, read_instance
 from ..protocol import connection_key_digest, validate_origin
@@ -71,7 +72,7 @@ def load_config(path: str) -> tuple[AdapterConfig, bool, str | None]:
             raise ValueError("missing or unknown key")
         if any(type(value) is not types[key] or value == "" for key, value in record.items()):
             raise ValueError("wrong value")
-        if record["harness"] not in get_args(Harness) or "\0" in record["directory"]:
+        if re.fullmatch(HARNESS_PATTERN, record["harness"]) is None or "\0" in record["directory"]:
             raise ValueError("unusable harness or directory")
         service = record.get("mcpUrl")
         if service is not None:

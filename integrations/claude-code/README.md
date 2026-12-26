@@ -261,7 +261,12 @@ or a stop. Only the idle-wake waiter exits 2.
   The latch is the one of Fail closed below: the first hook shows one
   `systemMessage`, and a waiter is answered at once.
 - **Presence.** A heartbeat every 30 seconds, and one on every state change,
-  carries `native_state`, `stopped` and `plan_mode`. It carries no title.
+  carries `native_state`, `stopped` and `plan_mode`. For a session with a custom
+  title it also carries `title`, from `session_title` of the last session start
+  or prompt that named one. A rename shows with the next prompt. The title is
+  cut to 128 characters and 512 bytes, without control or bidirectional
+  characters. A title set with the title tool is replaced by the next heartbeat
+  of such a session. Without a custom title the server keeps the stored title.
 - **Delivery.** The receiver claims only when a consumer asks: a `prompt` or
   `tool` hook while the session is busy, or a registered waiter while it is
   idle. It never claims in Plan Mode, while stopped or in an unknown state, and
@@ -568,8 +573,6 @@ Limits:
   double; no Claude Code session has shown a notice. As for a delivery, the
   hook's receipt means the text was flushed, not read, and a receipt is marked
   at that point.
-- **No title.** `session_title` reaches hooks only for a custom-titled session
-  and is not forwarded. The server keeps the stored title.
 - **Large retry batches.** A retry batch is claimed whole, up to 16 messages.
   At body cap 0, 16 frames and the adapter's own lines take 7,095 bytes in the
   receiver test fixtures, and 7,719 bytes when every header field is at its

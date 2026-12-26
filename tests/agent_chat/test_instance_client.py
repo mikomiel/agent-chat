@@ -276,9 +276,9 @@ def test_a_principal_of_a_later_harness_registers_an_instance(peer, db, harness)
     assert instance_client.status(joined)["online"] is True
 
 
-def test_an_unknown_harness_is_refused_before_any_file_or_network_activity(peer, db):
+def test_a_harness_name_that_is_not_a_slug_is_refused_before_any_file_or_network_activity(peer, db):
     with pytest.raises(ChatError, match="INVALID_REQUEST"):
-        peer.join(harness="vim")
+        peer.join(harness="cursor\n")
     assert list(peer.directory.iterdir()) == [] and peer.state.calls == []
     assert db.execute("SELECT count(*) AS n FROM agent_chat.instances").fetchone()["n"] == 0
 
