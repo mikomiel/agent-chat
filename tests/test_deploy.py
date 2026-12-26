@@ -277,6 +277,53 @@ def test_compose_migrate_does_not_inherit_the_server_healthcheck():
     assert _compose()["services"]["migrate"]["healthcheck"] == {"disable": True}
 
 
+def _trial() -> dict:
+    # The defaults of the variables, as Compose resolves them without an .env file.
+    raw = (DEPLOY / "trial" / "compose.yaml").read_text()
+    return yaml.safe_load(re.sub(r"\$\{\w+:-([^}]+)\}", r"\1", raw))
+
+
+def test_trial_publishes_only_the_tls_proxy_and_only_on_loopback():
+    services = _trial()["services"]
+    assert {name for name, service in services.items() if "ports" in service} == {"caddy"}
+    assert services["caddy"]["ports"] == ["127.0.0.1:18443:18443", "127.0.0.1:18080:18080"]
+    # The port without TLS serves only the API of the adapters.
+    assert "reverse_proxy /v1/* agent-chat:8443" in services["caddy"]["environment"]["TRIAL_CADDYFILE"]
+    assert services["caddy"]["environment"]["NO_PROXY"] == "agent-chat"
+    for service in services.values():
+        assert service.get("network_mode") in (None, "none")
+        assert service["read_only"] is True
+        assert service["cap_drop"] == ["ALL"]
+        assert service["security_opt"] == ["no-new-privileges:true"]
+
+
+def test_trial_database_without_a_password_is_reachable_only_through_the_socket_volume():
+    compose = _trial()
+    postgres = compose["services"]["postgres"]
+    assert postgres["environment"]["POSTGRES_HOST_AUTH_METHOD"] == "trust"
+    assert postgres["network_mode"] == "none"
+    mounts = {
+        name for name, service in compose["services"].items() if "postgres-socket" in str(service.get("volumes"))
+    }
+    assert mounts == {"postgres", "agent-chat"}
+    assert compose["volumes"] == {"postgres-data": None, "postgres-socket": None}
+    assert "password" not in str(compose["services"]).lower()
+
+
+def test_trial_runs_the_released_server_image_with_a_valid_configuration():
+    # One container migrates and serves, so both steps run one image. release-please rewrites the default version.
+    server = _trial()["services"]["agent-chat"]
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    assert server["image"] == f"ghcr.io/mikomiel/agent-chat:{version}"
+    assert f":-{version}}} # x-release-please-version\n" in (DEPLOY / "trial" / "compose.yaml").read_text()
+    assert "ProxyHandler({})" in server["healthcheck"]["test"][1]
+    script = server["command"][0]
+    assert script.index("admin migrate") < script.index("admin serve")
+    config = ServerConfig.model_validate(json.loads(server["environment"]["TRIAL_CONFIG"]))
+    assert config.public_origin == "https://localhost:18443"
+    assert config.enabled and config.delivery_enabled
+
+
 def test_example_configs_validate_with_the_product_models():
     server = json.loads((DEPLOY / "config" / "server.example.json").read_text())
     mcp = json.loads((DEPLOY / "config" / "mcp.example.json").read_text())
