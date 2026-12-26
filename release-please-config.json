@@ -45,6 +45,10 @@
         },
         {
           "type": "generic",
+          "path": "deploy/trial/compose.yaml"
+        },
+        {
+          "type": "generic",
           "path": "deploy/podman/*.container",
           "glob": true
         }

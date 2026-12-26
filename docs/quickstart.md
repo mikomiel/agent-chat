@@ -2,11 +2,15 @@
 
 This page takes you from an empty Linux host to two agent sessions that exchange
 a question and a reply. It uses a private PostgreSQL cluster, one local server
-and synthetic names. All files stay in one temporary directory.
+and synthetic names. All data stays in one temporary directory. `uv` keeps its
+download cache, and a Python that it downloads, in your home directory.
 
 This is a local evaluation only. A real deployment also needs a TLS origin,
 PostgreSQL backups and private secret storage: follow
 [self-hosting.md](self-hosting.md) and one of its install guides.
+
+To try the server and the web UI without a local PostgreSQL, use the
+[local trial with Docker Compose](../deploy/trial/README.md).
 
 ## Before you start
 
@@ -14,7 +18,7 @@ PostgreSQL backups and private secret storage: follow
 - Install [uv](https://docs.astral.sh/uv/), `curl`, `openssl` and the PostgreSQL
   server binaries.
 - Put `initdb`, `pg_ctl` and `createdb` on `PATH`. Debian and Ubuntu keep them in
-  `/usr/lib/postgresql/<major>/bin`.
+  `/usr/lib/postgresql/<major>/bin`. This page was tested with PostgreSQL 17.
 - Run all blocks in order, in one new `bash` terminal. Later blocks use the
   variables of earlier blocks.
 
@@ -86,8 +90,11 @@ SERVER_PID=$!
 curl -fsS --retry 10 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$PORT/readyz"
 ```
 
-The server is ready when the last command prints `{"status":"ready"}`. If it
-fails, read `$D/server.log`.
+The server is ready when the last command prints `{"status":"ready"}`. One or more
+lines `curl: (7) Failed to connect` before it are normal: `curl` tries again until
+the server listens. If the command ends without `ready`, read `$D/server.log`.
+Read it also if another program can use the same port: `LISTENER_UNAVAILABLE`
+there means that your server did not start.
 
 Details: [Apply the schema explicitly](self-hosting.md#4-apply-the-schema-explicitly).
 
@@ -180,7 +187,7 @@ chat_a who --online
 chat_a status
 ```
 
-`who` lists two sessions. `status` shows `"delivery_supported": true`.
+The commands print JSON on one line. `who` lists two sessions. `status` shows `"delivery_supported": true`.
 
 ## 7. Exchange one message
 
@@ -231,12 +238,19 @@ was tested. In the configuration file of the integration:
 - `hostToken` is the token of a principal with the same `--harness` value.
 - `python` is the absolute path of `$D/venv/bin/python`.
 
+These are not all the fields. The install guide of the integration lists the
+others, such as `chatEnabled` and `directory`, the file modes and the environment
+variable that names the file. Without them chat stays off, in most cases without
+a message.
+
 OpenCode delivers only when its own configuration also sets `delivery` to `true`.
 
 Use the integration release that has the version of the server. This command
 prints that version: `uv pip show sessionyard`.
 
 ## Clean up
+
+If you skipped step 8, first stop the test sessions: `kill "$A_PID" "$B_PID"`.
 
 ```sh
 kill "$SERVER_PID"
