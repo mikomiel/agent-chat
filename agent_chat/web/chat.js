@@ -909,7 +909,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       if (key) {
         const show = text("button", t("Pokaż wątek"), "show-thread");
         show.type = "button";
-        show.setAttribute("aria-label", `Pokaż wątek ${key}`);
+        show.setAttribute("aria-label", t("Pokaż wątek {key}", { key }));
         show.addEventListener("click", () => filterThread(key));
         group.append(" ", show);
       }
@@ -1480,7 +1480,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       success: () => assigned
         ? t("Potwierdzono: {label} ma {session}. Znacznik nie nadaje uprawnień.", { label, session })
         : t("Potwierdzono: znacznik {label} zdjęty z {session}.", { label, session }),
-      label: `znacznika ${label}`,
+      label: t("znacznika {role}", { role: label }),
     });
     if (result && view === "sessions") requestSessions(sessionsPage?.pages);
   }
@@ -1625,7 +1625,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     const rows = Array.isArray(sessionsPage.participants) ? sessionsPage.participants : [];
     const ordered = [...rows].sort((a, b) => {
       if (a.online !== b.online) return a.online ? -1 : 1;
-      return sessionName(a).localeCompare(sessionName(b), "pl");
+      return sessionName(a).localeCompare(sessionName(b), UI_LOCALE);
     });
     const body = el("sessions-table").querySelector("tbody");
     const visible = new Set();
@@ -1722,7 +1722,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       syncComposer();
       return;
     }
-    el("notice").textContent = saved ? `${saved} Odczyt pokoju…` : t("Odczyt pokoju…");
+    el("notice").textContent = saved ? `${saved} ${t("Odczyt pokoju…")}` : t("Odczyt pokoju…");
     await read(async () => {
       await Promise.all([participants(current), history(current), roomState(current), attention(current)]);
       if (current === generation) {
@@ -1773,7 +1773,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       clearRoom();
       selectThread(null);
       el("notice").textContent = t("Wybrany pokój nie jest już dostępny. Wybierz pokój z listy.") +
-        (composerDraft() ? " Szkic został zachowany." : "");
+        (composerDraft() ? ` ${t("Szkic został zachowany.")}` : "");
     }
     markRooms();
     el("room").value = selectedRoom;
@@ -2244,5 +2244,6 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   // pagehide has already locked the page, so a bfcache restore reloads like a first load: it selects a room
   // and holds no draft. Only the in-page Refresh control preserves the room and the draft.
   window.addEventListener("pageshow", (event) => { if (event.persisted) start(); });
+  el("targets").dataset.empty = t("Bez odbiorcy: wiadomość ogólna, nie budzi sesji. Odbiorcę wybierzesz przyciskiem „Wybierz” przy uczestniku.");
   start();
 })();

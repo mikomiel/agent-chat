@@ -29,6 +29,7 @@ from .models import (
     LaneDeclaration,
     Publication,
     Reply,
+    StateUpsert,
     TitleDeclaration,
 )
 from .producer import produce, read_credential
@@ -294,9 +295,9 @@ def parser() -> Parser:
             command.add_argument("--clear", action="store_true", help="Clear the work declaration")
     producer = commands.add_parser("produce", allow_abbrev=False)
     producer.command_name = "produce"
-    producer.add_argument("producer", choices=("validation-lease",))
+    producer.add_argument("producer", choices=("validation-lease", "state"), help="state reads its entries on stdin")
     producer.add_argument("--credential-file", type=Path, required=True)
-    producer.add_argument("--lease-script", type=Path, required=True)
+    producer.add_argument("--lease-script", type=Path, help="Required by validation-lease")
     producer.add_argument("--lock-file", type=absolute_path)
     return root
 
@@ -598,10 +599,24 @@ def main() -> int:
         previous = signal.signal(signal.SIGALRM, _deadline)
         signal.setitimer(signal.ITIMER_REAL, CLI_REQUEST_SECONDS)
         if args.command == "produce":
+            # argparse cannot require a flag for one choice only; refuse before the credential is read.
+            if args.producer == "validation-lease" and args.lease_script is None:
+                raise invalid_arguments("missing required arguments: --lease-script; see `agent-chat produce --help`")
+            if args.producer == "state" and (args.lease_script is not None or args.lock_file is not None):
+                raise invalid_arguments("--lease-script and --lock-file apply only to validation-lease")
             credential = read_credential(args.credential_file)
             token = credential.token
             client = _AlarmBoundClient(credential.server_origin, credential.token)
-            output = {"result": produce(credential, args.lease_script, args.lock_file, client=client)}
+            if args.producer == "state":
+                if sys.stdin.isatty():
+                    raise ChatError("STDIN_REQUIRED")
+                content = sys.stdin.buffer.read(65537)
+                if len(content) > 65536:
+                    raise ChatError("INVALID_REQUEST")
+                payload = StateUpsert.model_validate_json(content).model_dump(mode="json")
+                output = {"result": client.request("POST", f"/v1/rooms/{credential.room_id}/state", payload)}
+            else:
+                output = {"result": produce(credential, args.lease_script, args.lock_file, client=client)}
         else:
             filename = os.environ.get("AGENT_CHAT_INSTANCE_FILE")
             if not filename:

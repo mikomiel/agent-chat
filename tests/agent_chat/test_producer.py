@@ -1,9 +1,11 @@
 """The real producer CLI forwards only advisory lease observations, with a private producer token."""
 
+import io
 import json
 import os
 import sys
 import time
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -253,3 +255,74 @@ def test_cli_rejects_unsafe_credentials_without_running_script_or_sending(tmp_pa
     code, output = invoke(monkeypatch, capsys, credential, path)
     assert (code, output) == (1, {"error": {"code": "PRODUCER_CREDENTIAL_UNSAFE"}})
     assert not marker.exists()
+
+
+def produce_state(monkeypatch, capsys, credential, stdin, *arguments):
+    monkeypatch.setattr(sys, "argv", [
+        "agent-chat", "produce", "state", "--credential-file", str(credential), *arguments,
+    ])
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin)) if isinstance(stdin, bytes) else stdin)
+    result = cli.main()
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "a" * 64 not in captured.out
+    return result, json.loads(captured.out)
+
+
+def test_cli_publishes_the_state_entries_from_stdin_and_prints_the_response(
+    tmp_path, monkeypatch, capsys, process_api, make_producer, credentials, db
+):
+    principal = make_producer(producer="disk-watch")
+    credential = write_credential(tmp_path, process_api.origin, principal.token, credentials.room)
+    entry = {"state_key": "disk-watch:node-a:root", "value": {"free_percent": 41}, "ttl_seconds": 300}
+    code, output = produce_state(monkeypatch, capsys, credential, json.dumps({"entries": [entry]}).encode())
+    row = db.execute("SELECT state_key, value, observed_at, expires_at FROM agent_chat.room_state").fetchone()
+    assert (row["state_key"], row["value"]) == (entry["state_key"], entry["value"])
+    assert code == 0 and set(output) == {"result"}
+    (published,) = output["result"]["entries"]
+    assert set(published) == {"state_key", "changed", "observed_at", "expires_at"}
+    assert (published["state_key"], published["changed"]) == (entry["state_key"], True)
+    assert (row["expires_at"] - row["observed_at"]).total_seconds() == 300
+
+
+def test_cli_state_refuses_unusable_stdin_without_sending(tmp_path, monkeypatch, capsys):
+    calls = []
+
+    def request(_client, *arguments):
+        calls.append(arguments)
+        return {"entries": []}
+
+    monkeypatch.setattr(cli._AlarmBoundClient, "request", request)
+    credential = write_credential(tmp_path)
+    entry = {"state_key": "disk-watch:node-a:root", "value": {}, "ttl_seconds": 30}
+    valid = json.dumps({"entries": [entry]}).encode()
+    terminal = SimpleNamespace(isatty=lambda: True)
+    assert produce_state(monkeypatch, capsys, credential, terminal) == (2, {"error": {"code": "STDIN_REQUIRED"}})
+    for stdin in (
+        b"", b"not json", b"\xff", b"[]", b'{"entries": []}',
+        json.dumps({"entries": [{**entry, "ttl_seconds": 29}]}).encode(), valid.ljust(65537),
+    ):
+        assert produce_state(monkeypatch, capsys, credential, stdin) == (2, {"error": {"code": "INVALID_REQUEST"}})
+    assert not calls
+    assert produce_state(monkeypatch, capsys, credential, valid.ljust(65536))[0] == 0
+    assert len(calls) == 1
+
+
+def test_lease_flags_stay_required_for_validation_lease_and_refused_for_state(tmp_path, monkeypatch, capsys):
+    # The refusal comes before the credential read: the named file does not exist.
+    absent = tmp_path / "absent.json"
+    for flag in ("--lease-script", "--lock-file"):
+        code, output = produce_state(monkeypatch, capsys, absent, b"", flag, str(tmp_path / "lease"))
+        assert (code, output["error"]["hint"]) == (2, "--lease-script and --lock-file apply only to validation-lease")
+    monkeypatch.setattr(sys, "argv", ["agent-chat", "produce", "validation-lease", "--credential-file", str(absent)])
+    assert cli.main() == 2
+    assert json.loads(capsys.readouterr().out) == {"error": {
+        "code": "INVALID_ARGUMENTS",
+        "hint": "missing required arguments: --lease-script; see `agent-chat produce --help`",
+    }}
+    # The flags may still precede the producer name.
+    monkeypatch.setattr(sys, "argv", [
+        "agent-chat", "produce", "--credential-file", str(absent), "--lease-script", str(absent), "validation-lease",
+    ])
+    assert cli.main() == 1
+    assert json.loads(capsys.readouterr().out) == {"error": {"code": "PRODUCER_CREDENTIAL_UNSAFE"}}

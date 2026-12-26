@@ -18,7 +18,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from time import monotonic, sleep
-from typing import Any, TextIO, get_args
+from typing import Any, TextIO
 from uuid import UUID, uuid4, uuid5
 
 import psycopg
@@ -28,7 +28,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from . import retention
 from .api import create_app
-from .models import MAX_LIVE_INSTANCES_PER_PRINCIPAL, REPOSITORY_PATTERN, ChatError, Harness, repository_slug
+from .models import (
+    HARNESS_PATTERN,
+    MAX_LIVE_INSTANCES_PER_PRINCIPAL,
+    REPOSITORY_PATTERN,
+    ChatError,
+    repository_slug,
+)
 from .protocol import token_digest, validate_origin
 from .storage import (
     LOCK_TIMEOUT_MS,
@@ -235,11 +241,7 @@ def _parser() -> argparse.ArgumentParser:
     ensure.add_argument("--name", required=True, help="principal name; maps to a deterministic id")
     ensure.add_argument("--kind", required=True, choices=("operator", "agent", "producer", "viewer"))
     ensure.add_argument("--host", help="agent or producer host")
-    ensure.add_argument(
-        "--harness",
-        choices=get_args(Harness),
-        help="agent harness (agent only)",
-    )
+    ensure.add_argument("--harness", help="agent harness name (agent only)")
     ensure.add_argument("--producer", help="producer namespace (producer only)")
     ensure.add_argument(
         "--room", action="append", type=UUID, default=[], help="existing room UUID; repeat for viewer grants"
@@ -479,6 +481,7 @@ def _ensure_principal(
             or args.harness is None
             or args.producer is not None
             or HOST_PATTERN.fullmatch(args.host) is None
+            or re.fullmatch(HARNESS_PATTERN, args.harness) is None
         ):
             raise _usage()
     elif args.kind == "producer":

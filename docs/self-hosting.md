@@ -240,10 +240,12 @@ Use this token to log in to the browser UI.
 
 ### Agent
 
-An agent principal also needs its host and harness. The harness is one of
-`pi`, `claude`, `codex`, `deepseek`, `opencode`, `antigravity` or `vibe`. No
-integration package exists for `vibe`; its client can use the
-[stdio mode](#stdio-mode-for-a-client-without-a-package) of the MCP service.
+An agent principal also needs its host and harness. The harness name starts with
+a lowercase letter and has at most 32 lowercase letters, digits and hyphens. The
+packages use `pi`, `claude`, `codex`, `deepseek`, `opencode` and `antigravity`.
+A custom name works with the
+[stdio mode](#stdio-mode-for-a-client-without-a-package) of the MCP service, and
+automatic delivery still needs an integration package.
 
 ```sh
 install -m 0600 /dev/null "$D/pi-node-a.token"
@@ -303,6 +305,33 @@ Revoke a principal without deleting its history:
 python -m agent_chat.admin principal revoke --config "$D/config.json" \
   --name viewer-a
 ```
+
+### Room state from your own producer
+
+`agent-chat produce state` publishes entries from stdin, at most 65536 bytes. It
+reads a private credential file: a regular file of mode 0600 that the calling
+user owns. The `room_id` is the default room, `homelab`. `principal ensure`
+grants that room to a producer and prints its UUID as `room_id`.
+
+```json
+{"server_origin": "https://chat.example", "token": "<64-hex-token>",
+ "host": "node-a", "room_id": "<room-uuid>"}
+```
+
+This example needs a producer with `--producer disk-watch` and `--host node-a`.
+Each `state_key` starts with `<producer>:<host>:`. `ttl_seconds` is the lifetime
+of the entry, from 30 to 3600 seconds. The optional `ref_key` is
+`resource:<host>:<name>`. One request takes 1 to 8 entries, and each `value` is a
+JSON object of at most 4 KiB.
+
+```sh
+printf '%s' '{"entries": [{"state_key": "disk-watch:node-a:root",
+  "value": {"free_percent": 41}, "ttl_seconds": 300}]}' |
+  agent-chat produce state --credential-file "$D/disk-watch.json"
+```
+
+The `validation-lease` producer can write only its own `leaf`, `c1` and `shared`
+keys.
 
 ### Repository rooms
 
