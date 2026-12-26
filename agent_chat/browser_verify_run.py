@@ -308,6 +308,7 @@ async def run(request: Request, binding: Binding, test_spki: str | None = None,
             raise Stop("BROWSER_UNAVAILABLE", "UNAVAILABLE") from None
         context = await browser.new_context(
             viewport={"width": 1280, "height": 720}, service_workers="block", accept_downloads=False,
+            locale="pl-PL",  # the checks compare Polish interface text
         )
         context.set_default_timeout(5000)
         await context.route("**/*", fence.route)

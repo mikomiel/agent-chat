@@ -672,7 +672,7 @@ li[data-harness="pi"] .message-avatar, li[data-harness="deepseek"] .message-avat
   gap: 4px;
   min-width: 0;
 }
-.target-list:empty::before { content: "Bez odbiorcy: wiadomość ogólna, nie budzi sesji. Odbiorcę wybierzesz przyciskiem „Wybierz” przy uczestniku."; color: var(--muted-strong); }
+.target-list:empty::before { content: attr(data-empty); color: var(--muted-strong); }
 .target-list:empty ~ #clear-targets { display: none; }
 .target-list li {
   display: flex;

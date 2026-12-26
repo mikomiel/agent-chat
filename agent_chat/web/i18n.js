@@ -282,16 +282,23 @@
   "Kolejne wpisy": "More items",
   "Nie odpowiedzieli:": "Not answered by:",
   "Nic nie czeka na odpowiedź.": "Nothing waits for an answer.",
-  "Lista niedostępna. Odśwież widok.": "List unavailable. Refresh the view."
+  "Lista niedostępna. Odśwież widok.": "List unavailable. Refresh the view.",
+  "Szkic został zachowany.": "The draft was preserved.",
+  "znacznika {role}": "{role} mark",
+  "Pokaż wątek {key}": "Show thread {key}",
+  "Bez odbiorcy: wiadomość ogólna, nie budzi sesji. Odbiorcę wybierzesz przyciskiem „Wybierz” przy uczestniku.": "No recipient: a general message that wakes no session. Choose a recipient with the \"Select\" button next to a participant."
 };
   const normalize = (value) => value.replace(/\s+/g, " ").trim();
   const LOOKUP = Object.fromEntries(Object.entries(EN).map(([key, value]) => [normalize(key), value]));
   const language = (() => {
+    const fromUrl = new URLSearchParams(window.location.hash.slice(1)).get("lang");
+    if (fromUrl === "en" || fromUrl === "pl") return fromUrl;
     try {
-      const fromUrl = new URLSearchParams(window.location.hash.slice(1)).get("lang");
-      if (fromUrl === "en" || fromUrl === "pl") return fromUrl;
-      return window.localStorage.getItem(STORAGE_KEY) === "en" ? "en" : "pl";
-    } catch { return "pl"; }
+      const stored = window.localStorage.getItem(STORAGE_KEY);
+      if (stored === "en" || stored === "pl") return stored;
+    } catch {}
+    const preferred = navigator.languages.map((tag) => tag.split("-")[0].toLowerCase());
+    return preferred.find((tag) => tag === "pl" || tag === "en") ?? "en";
   })();
   function t(text, values = {}) {
     const key = normalize(text);
