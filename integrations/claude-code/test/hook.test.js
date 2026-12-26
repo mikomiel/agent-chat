@@ -137,6 +137,21 @@ test("a start and a turn name the hook's parent process, so a resumed session mo
   }
 })
 
+test("a start and a prompt pass a usable session_title on, and leave an unusable one out", async () => {
+  for (const name of ["session-start", "prompt"]) {
+    for (const [session_title, title] of [
+      ["  auth\n\u202erefactor\ud800 ", "auth refactor\ufffd"],
+      ["\u{1f600}".repeat(200), "\u{1f600}".repeat(128)],
+      [" \u0007\u200f ", undefined],
+      [7, undefined],
+    ]) {
+      const result = await run(name, { ...base, session_title })
+      assert.equal(result.calls[0].title, title, name)
+      assert.equal("title" in result.calls[0], title !== undefined, name)
+    }
+  }
+})
+
 test("a mode Claude Code did not report is left out of the request, never guessed", async () => {
   const { permission_mode: _omitted, ...payload } = base
   for (const unusable of [payload, { ...base, permission_mode: 7 }, { ...base, permission_mode: null }]) {

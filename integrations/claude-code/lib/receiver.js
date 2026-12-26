@@ -112,6 +112,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let shown = 0 // counts the starts that dropped the earlier receipt; a receipt for text sent before the newest one is not kept
   let native = "unknown" // idle | busy | plan | unknown, from the last hook event
   let stopped = true // clears on the first turn event; Claude Code reports no stop
+  let title // the newest custom title that a start or a prompt named
   let failure = null // the fail-closed latch: the reason
   let failureShown = false
   let deliveryOff = false // the newest pending answer was DELIVERY_DISABLED
@@ -181,14 +182,14 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     return native === "idle" ? null : "unknown"
   }
 
-  // No title: hooks see `session_title` only for a custom-titled session, and this
-  // version does not forward it. Omitting the field preserves the stored title.
+  // Without a title from a hook the field is left out, which preserves the stored title.
   function heartbeatState() {
     const state = chatState()
     return {
       native_state: state === null ? "idle" : state === "busy" ? "busy" : "unknown",
       stopped: state === "plan" ? stopped : ![null, "busy"].includes(state),
       plan_mode: state === "plan",
+      ...(title === undefined ? {} : { title }),
     }
   }
 
@@ -830,6 +831,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     const watched = moves || first.owner_pid === owner
     const differs = setupDiffers(first)
     if (differs && !watched) return link.send({ context: null })
+    if (typeof first.title === "string") title = first.title
     if (watched && typeof first.setup_hash === "string") outdated = differs
     if (differs && !delivering) return retire(link)
     if (moves) adoptOwner(first.owner_pid)

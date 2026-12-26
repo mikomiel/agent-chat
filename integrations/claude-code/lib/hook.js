@@ -54,6 +54,23 @@ const fits = text => text.length <= MAX_OUTPUT_BYTES && Buffer.byteLength(text, 
 const sinceOf = io => io.since ?? sinceReader(process.platform)
 const lapsed = (reply, io) => Number.isFinite(reply.write_by) && sinceOf(io)() >= reply.write_by
 
+// agent_chat.models.Heartbeat: <=128 characters, <=512 UTF-8 bytes, no control
+// or bidirectional characters. An unusable advisory title is omitted. The rules
+// of `safeTitle` in the Pi package; a lone surrogate, which the worker refuses, is replaced too.
+const BIDI = /[\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
+function safeTitle(value) {
+  if (typeof value !== "string") return undefined
+  const cleaned = value.toWellFormed().replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(BIDI, "").replace(/\s+/g, " ").trim()
+  let out = ""
+  let characters = 0
+  for (const character of cleaned) {
+    if (characters >= 128 || Buffer.byteLength(out + character, "utf8") > 512) break
+    out += character
+    characters += 1
+  }
+  return out.trim() || undefined
+}
+
 async function readPayload(stream) {
   const chunks = []
   let size = 0
@@ -156,6 +173,9 @@ async function dispatch(name, { payload, config, where, io }) {
   let startedReceiver = false
   const key = connectionKey(io.env)
   const setup = { setup_hash: setupHash(config, key.hash) }
+  // Claude Code names `session_title` at SessionStart and UserPromptSubmit, and only for a session with a custom title.
+  const title = safeTitle(payload.session_title)
+  const named = title === undefined ? {} : { title }
   const open = startMs => (startMs
     ? connectOrStart(where, {
       start: () => { startedReceiver = true; io.startReceiver(config, payload.session_id, key.hash) }, connectImpl: io.connect, startMs,
@@ -171,12 +191,12 @@ async function dispatch(name, { payload, config, where, io }) {
     const link = await open(startMs)
     const waitMs = Math.min(REPLY_MS, LIMITS_MS[name] - EXIT_MS - Math.ceil(mono() - began))
     const patience = Math.min(PATIENCE_MS, waitMs - REPLY_MARGIN_MS)
-    const request = { op: "turn", permission_mode: mode, patience_ms: patience, owner_pid: io.ppid(), ...setup, ...(startedReceiver ? { wait_ms: patience } : {}) }
+    const request = { op: "turn", permission_mode: mode, patience_ms: patience, owner_pid: io.ppid(), ...setup, ...(startedReceiver ? { wait_ms: patience } : {}), ...named }
     return converse(link, event, request, waitMs, io)
   }
   switch (name) {
     case "session-start":
-      return again(async () => converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: io.ppid(), ...setup }, 8_000, io, key.notice))
+      return again(async () => converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: io.ppid(), ...setup, ...named }, 8_000, io, key.notice))
     case "prompt": return again(() => turn("UserPromptSubmit", 2_500))
     case "tool": return again(repeat => turn("PostToolUse", repeat ? 2_500 : 0))
     case "stop": return quiet(await open(0), { op: "stop", permission_mode: mode, owner_pid: io.ppid(), ...setup }, 3_500)

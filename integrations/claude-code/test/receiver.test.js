@@ -817,6 +817,24 @@ test("a stop event reports idle and starts no delivery", async () => {
   assert.deepEqual(hook.sent, [{ ok: true }])
 })
 
+test("a title from a start or a prompt stays in every later heartbeat, and an unchanged one sends none", async () => {
+  const r = await rig()
+  const states = () => r.worker.ops("heartbeat").map(entry => entry.state)
+  await r.begin()
+  await r.op(turn({ title: "first name" }))
+  assert.equal(states().at(-1).title, "first name")
+  const sent = states().length
+  await r.op(turn({ title: "first name" }))
+  assert.equal(states().length, sent, "the same state and title")
+  await r.op(turn({ title: "second name" }))
+  assert.equal(states().length, sent + 1)
+  await r.op({ op: "stop", permission_mode: "default" }) // neither a tool hook nor a Stop names a title
+  assert.equal(states().at(-1).title, "second name")
+  await r.op({ op: "start", wait_ms: 0, title: "third name" })
+  await r.op({ op: "stop", permission_mode: "default" }) // a start reports no state; the next report has its title
+  assert.equal(states().at(-1).title, "third name")
+})
+
 async function idle(r) {
   await r.begin()
   await r.op(turn())
