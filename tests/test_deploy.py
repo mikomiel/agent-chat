@@ -348,6 +348,7 @@ SERVER_VALUES = {
     "agent_chat_port": "8443",  # a fact holds a number as a string; the templates convert it
     "agent_chat_public_origin": "https://chat.example.invalid",
     "agent_chat_delivery_enabled": False,
+    "agent_chat_max_live_instances_per_principal": "",
     "agent_chat_mcp_port": "8951",
     "agent_chat_mcp_public_origin": "https://mcp.example.invalid",
     "agent_chat_mcp_enable_writes": False,
@@ -595,6 +596,26 @@ def test_ansible_playbook_refuses_require_session_for_a_release_that_does_not_kn
     guide = (ROOT / "docs" / "ansible.md").read_text().splitlines()
     row = next(line for line in guide if line.startswith("| `agent_chat_mcp_require_session`"))
     assert "0.13.0 or newer" in row
+
+
+def test_ansible_server_template_writes_the_live_instance_limit_only_when_it_is_set():
+    assert "max_live_instances_per_principal" not in _render("server.json.j2", SERVER_VALUES)
+    server = _render("server.json.j2", {**SERVER_VALUES, "agent_chat_max_live_instances_per_principal": "256"})
+    assert ServerConfig.model_validate(server).max_live_instances_per_principal == 256
+
+
+def test_ansible_playbook_refuses_the_live_instance_limit_out_of_range_or_for_an_older_release():
+    # The real task was run with ansible-core 2.22: a value is refused with 0.10.0 and accepted with 0.11.0, 0 and
+    # 257 are refused, and an unset variable is accepted with 0.7.0.
+    task = _task("Check the variables")["ansible.builtin.assert"]
+    name = "agent_chat_max_live_instances_per_principal"
+    for condition in (
+        f"{name} | string == '' or {name} | int >= 1",
+        f"{name} | string == '' or {name} | int <= 256",
+        f"{name} | string == '' or agent_chat_version[1:] is version('0.11.0', '>=')",
+    ):
+        assert condition in task["that"], condition
+    assert f"{name} needs release 0.11.0 or newer" in _flat(task["fail_msg"])
 
 
 def test_ansible_playbook_requires_a_release_tag_and_never_pins_one():
@@ -1256,6 +1277,10 @@ MATCH_SAMPLES = {
     ("agent_chat_port", "agent_chat_mcp_port", "agent_chat_prune_limit", "agent_chat_prune_max_batches"): (
         ("1", "8443"),
         ("", "-1", "1.5", "1 --max-batches 9", "1\n2"),
+    ),
+    ("agent_chat_max_live_instances_per_principal",): (
+        ("", "1", "256"),
+        ("-1", "1.5", "None", "1\n2"),
     ),
     ("agent_chat_dsn_file",): (
         ("/etc/agent-chat/credentials/agent-chat-dsn", "/run/keys/dsn.v2"),

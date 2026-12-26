@@ -64,8 +64,9 @@ contain no message bodies, identities, tokens, headers or query values.
   above, 0 when it did not. At 0 those gauges are absent, and the other server
   metrics are still current.
 - `agent_chat_pool_slots_in_use` - database connections in use when the scrape
-  arrived, at most 16. Near 16 with `agent_chat_database_up` at 0, the pool is
-  full; near 0, the database does not answer.
+  arrived, at most `pool_max_size` (default 16). Near that value with
+  `agent_chat_database_up` at 0, the pool is full; near 0, the database does not
+  answer.
 - `agent_chat_pool_acquire_timeouts_total` - requests, SSE polls and scrapes
   that got no database connection within 1 second.
 - `agent_chat_mcp_tool_calls_total` — MCP calls by allowlisted tool name and

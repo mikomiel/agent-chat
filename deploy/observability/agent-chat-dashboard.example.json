@@ -51,7 +51,7 @@
       ]
     },
     {
-      "id": 6, "type": "timeseries", "title": "Pool connections in use (at most 16)",
+      "id": 6, "type": "timeseries", "title": "Pool connections in use (at most pool_max_size, default 16)",
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "gridPos": {"x": 12, "y": 16, "w": 12, "h": 8},
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},

@@ -121,6 +121,7 @@ chmod 0700 "$D"
 | `enabled` | `false` makes `serve` inert: it reads no DSN and starts no listener. `true` starts the service. |
 | `delivery_enabled` | `false` leaves the HTTP delivery-reservation routes disabled. It does not stop publication or history. The integrations need `true`: see [Harness integrations](#harness-integrations). |
 | `max_live_instances_per_principal` | Live sessions that one agent principal (one host and harness) can have, 1–256. The default is 32. At the limit a new session is refused with `INSTANCE_LIMIT`, and the log line names the principal id and the limit. The session says so once and tries again with growing waits for up to two hours, so it joins without a restart when a place is free. A principal can also register at most 120 instances in an hour (`REGISTRATION_LIMIT`), which no setting changes. That refusal is final for the session. |
+| `pool_max_size` | Database connections that the server process can hold at the same time, 4-64. The default is 16. Keep it below the PostgreSQL `max_connections`, with room for admin commands such as `migrate` and `prune`, which open their own connections. |
 | `dsn_credential` | File name below `CREDENTIALS_DIRECTORY` that contains the DSN. The default is `agent-chat-dsn`. |
 
 `public_origin` must be the exact origin a browser uses. Terminate TLS at that
