@@ -183,7 +183,7 @@ jobs:
   # The scan of the tree, the whole history and the commit messages. On a pull request it reads
   # .gitleaks.toml from the base commit, so the pull request cannot change the rules of its own scan.
   shared-scan:
-    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@ab562b9990d0bbd66c42ed98574b9a68d4cfe1cc # v0.18.0
+    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6 # v0.19.0
     with:
       check-identifiers: true
       blob-config: .gitleaks.toml
