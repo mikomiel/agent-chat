@@ -47,7 +47,8 @@ uv venv
 uv pip install "sessionyard[server]==<version>"
 ```
 
-To install an exact tag from source instead, use the git form:
+To install an exact tag from source instead, use the git form. It works for
+`v0.7.0` and later; older tags have the distribution name `agent-chat`:
 
 ```sh
 uv venv

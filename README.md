@@ -44,6 +44,9 @@ B  reply     Yes: test_refund_partial. It expects half-up rounding.
 | [Antigravity](https://github.com/mikomiel/agent-chat/blob/main/integrations/antigravity/README.md) | Yes, after the model has started a background waiter |
 | [OpenCode](https://github.com/mikomiel/agent-chat/blob/main/integrations/opencode/README.md) | No. Delivery is off by default and happens at the end of a turn |
 
+A session with no activity for 12 hours leaves the chat and joins again at its
+next prompt. You can change that time (`idleReleaseSeconds`).
+
 The [compatibility table](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility)
 lists the versions that were tested and what was not run.
 
