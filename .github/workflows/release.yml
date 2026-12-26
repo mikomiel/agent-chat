@@ -53,6 +53,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: Pack and check the integrations
         run: python scripts/check_release_artifacts.py --pack --integrations-only assets
       - name: Leave the checksums to release-finalize

@@ -19,7 +19,9 @@ it and a ``*.tgz`` or ``SHA256SUMS`` there that is not a regular file (checked
 with ``lstat`` before anything in it is read, so a fifo cannot block it). It
 creates the copied ``LICENSE`` exclusively and replaces ``SHA256SUMS`` instead
 of writing through it, so no write can reach a file outside the directories it
-names.
+names. Into the ``claude-code`` copy it also builds the native waiter for Linux
+amd64 and arm64 with ``go``, adds the licence of the Go distribution, and runs
+``probe`` on the program that fits the build host.
 
 The checks:
 
@@ -40,7 +42,9 @@ The checks:
   or a truncated stream is reported as unreadable;
 * each tarball carries ``package.json`` at the product version, every declared
   entry point, the repository ``LICENSE`` byte for byte, every tracked file of
-  its directory except ``test/``, and nothing else;
+  its directory except ``test/``, and nothing else; only the ``claude-code``
+  tarball also carries the two native programs, with mode 0755, and
+  ``lib/native/LICENSE-Go``;
 * each tarball member is a regular file or a directory (not a link, device or
   fifo), has a canonical path under ``package/`` (no ``.``, ``..`` or empty
   segment, no backslash, no leading slash, no trailing slash on a file, at most
@@ -63,6 +67,7 @@ import gzip
 import hashlib
 import json
 import os
+import platform
 import posixpath
 import re
 import shutil
@@ -95,6 +100,14 @@ SUMS_LINE = re.compile(r"(?P<digest>[0-9a-f]{64})  (?P<name>[A-Za-z0-9._+-]+)")
 BLOCK = 512
 # Member types after which tarfile reads no data block: link, symlink, device, directory, fifo.
 HEADER_ONLY = (b"1", b"2", b"3", b"4", b"5", b"6")
+# The one package with a native program, and what the pack step adds to it: the waiter per `uname -s`-`uname -m`
+# target (the value is its GOARCH) and the licence of the Go standard library that the program contains.
+NATIVE_HARNESS = "claude-code"
+NATIVE_PROGRAMS = {
+    "lib/native/agent-chat-wait-Linux-x86_64": "amd64",
+    "lib/native/agent-chat-wait-Linux-aarch64": "arm64",
+}
+GO_LICENSE = "lib/native/LICENSE-Go"
 
 
 def project_version(root: Path) -> str:
@@ -170,6 +183,37 @@ def stage_package(directory: Path, scratch: Path, license_file: Path) -> Path:
     return staged
 
 
+def build_waiters(root: Path, staged: Path) -> None:
+    """Build the native waiter and copy the Go licence into the staged copy, never into the checkout."""
+    go = shutil.which("go")
+    if go is None:
+        raise SystemExit("go is not on PATH; it is needed to build the native waiter")
+    native = Path(GO_LICENSE).parent
+    try:
+        (staged / native).mkdir(parents=True)
+    except FileExistsError:
+        source = root / INTEGRATIONS / staged.name / native
+        raise SystemExit(f"{source} exists; only the pack step fills that directory") from None
+    fixed = {"CGO_ENABLED": "0", "GOTOOLCHAIN": "local", "GOFLAGS": "-mod=readonly", "GOOS": "linux"}
+    environment = {**os.environ, **fixed}
+    goroot = subprocess.run(
+        [go, "env", "GOROOT"], cwd=root, env=environment, capture_output=True, text=True, check=True, timeout=60
+    ).stdout.strip()
+    (staged / GO_LICENSE).write_bytes((Path(goroot) / LICENSE).read_bytes())
+    for name, arch in NATIVE_PROGRAMS.items():
+        # -trimpath and -buildvcs=false keep the bytes independent of the checkout path and the git state.
+        build = [go, "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", str(staged / name)]
+        subprocess.run(
+            [*build, "./cmd/agent-chat-wait"], cwd=root, env={**environment, "GOARCH": arch}, check=True, timeout=600
+        )
+        (staged / name).chmod(0o755)
+    host = f"lib/native/agent-chat-wait-{platform.system()}-{platform.machine()}"
+    if host in NATIVE_PROGRAMS:
+        probe = subprocess.run([str(staged / host), "probe"], capture_output=True, text=True, check=False, timeout=60)
+        if probe.returncode != 0 or probe.stdout != "agent-chat-wait\n":
+            raise SystemExit(f"{host} probe returned {probe.returncode} and {probe.stdout!r}, not 'agent-chat-wait'")
+
+
 def require_regular(path: Path) -> None:
     """Stop unless ``path`` is a regular file. ``lstat`` never opens it, so a fifo cannot block this."""
     if not stat.S_ISREG(os.lstat(path).st_mode):
@@ -227,6 +271,8 @@ def pack(root: Path, dist: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="agent-chat-pack-") as scratch:
         for directory in package_directories(root):
             staged = stage_package(directory, Path(scratch), license_file)
+            if directory.name == NATIVE_HARNESS:
+                build_waiters(root, staged)
             subprocess.run(
                 [npm, "pack", str(staged), "--pack-destination", str(dist), "--silent"],
                 check=True,
@@ -333,6 +379,7 @@ class Contents(NamedTuple):
     directories: set[str]
     package: dict
     license: bytes | None
+    modes: dict[str, int]
 
 
 def is_canonical(name: str) -> bool:
@@ -467,19 +514,20 @@ def read_tarball(path: Path, errors: list[str]) -> Contents:
             return handle.read() if handle is not None else None
 
         manifest, license_text = read("package.json"), read(LICENSE)
+        modes = {name: member.mode & 0o7777 for name, member in wanted.items()}
     if manifest is None:
         errors.append(f"{path.name}: no package.json at the package root")
-        return Contents(files, directories, {}, license_text)
+        return Contents(files, directories, {}, license_text, modes)
     package = json.loads(manifest.decode("utf-8"))
     if not isinstance(package, dict):
         raise ValueError("package.json is not a JSON object")
-    return Contents(files, directories, package, license_text)
+    return Contents(files, directories, package, license_text, modes)
 
 
 def check_tarball(path: Path, harness: str, version: str, tracked: Sequence[str], license_text: bytes) -> list[str]:
     errors: list[str] = []
     try:
-        files, directories, package, shipped_license = read_tarball(path, errors)
+        files, directories, package, shipped_license, modes = read_tarball(path, errors)
     except UNREADABLE as error:
         return [f"{path.name}: cannot read the archive: {error}"]
     if package.get("name") != f"agent-chat-{harness}":
@@ -496,6 +544,14 @@ def check_tarball(path: Path, harness: str, version: str, tracked: Sequence[str]
     if not expected:
         errors.append(f"{path.name}: git tracks no file under {prefix}")
     expected.add(LICENSE)
+    programs = NATIVE_PROGRAMS if harness == NATIVE_HARNESS else {}
+    if programs:
+        expected.update(programs, [GO_LICENSE])
+    errors.extend(
+        f"{path.name}: {name} has mode {modes[name]:04o}, not 0755"
+        for name in programs
+        if name in modes and modes[name] != 0o755
+    )
     errors.extend(f"{path.name}: missing {name}" for name in sorted(expected - files))
     errors.extend(f"{path.name}: unexpected {name}" for name in sorted(files - expected))
     # A directory member is only the parent of a file that belongs here; one named like a file does not count.

@@ -208,9 +208,9 @@ Recovery when the `release-please` job itself failed:
   workflow file, because the token has no Workflows permission.
 
 To check the packages locally, run the script over a `uv build` output directory:
-`python3 scripts/check_release_artifacts.py --pack <dist-dir>`. The CI `build`
-job does the same, so a missing or misplaced integration file fails a pull
-request and not a release.
+`python3 scripts/check_release_artifacts.py --pack <dist-dir>`. It needs `npm` and
+the Go version that `go.mod` names. The CI `build` job does the same, so a missing
+or misplaced integration file fails a pull request and not a release.
 
 One-time setup by the repository and PyPI maintainers:
 
