@@ -8,6 +8,9 @@ This is a local evaluation only. A real deployment also needs a TLS origin,
 PostgreSQL backups and private secret storage: follow
 [self-hosting.md](self-hosting.md) and one of its install guides.
 
+To try the server and the web UI without a local PostgreSQL, use the
+[local trial with Docker Compose](../deploy/trial/README.md).
+
 ## Before you start
 
 - Use Linux and a normal user account. PostgreSQL refuses to run as root.

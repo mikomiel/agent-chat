@@ -1,0 +1,124 @@
+# LOCAL TRIAL ONLY, NOT FOR PRODUCTION: no backup, no retention job, no trusted certificate.
+# For a real deployment, use ../compose.yaml and docs/containers.md. README.md has the commands.
+name: agent-chat-trial
+
+services:
+  # PostgreSQL has no network and no password. The only way in is the Unix socket in a volume that only the
+  # services of this file mount. `trust` thus gives access to nobody else, and there is no secret to keep.
+  postgres:
+    image: docker.io/library/postgres:18.7-alpine
+    user: "70:70" # postgres in this image
+    network_mode: none
+    environment:
+      POSTGRES_USER: agent_chat
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - postgres-socket:/var/run/postgresql
+    healthcheck:
+      # Loopback, not the socket: the temporary server of the first start listens only on the socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U agent_chat"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  # One container migrates and then serves, so the schema and the server always have one version.
+  agent-chat:
+    image: ghcr.io/mikomiel/agent-chat:${AGENT_CHAT_VERSION:-0.17.0} # x-release-please-version
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CREDENTIALS_DIRECTORY: /tmp
+      TRIAL_CONFIG: >-
+        {"bind_host": "0.0.0.0", "port": 8443, "enabled": true, "delivery_enabled": true,
+        "public_origin": "https://localhost:${AGENT_CHAT_TRIAL_HTTPS_PORT:-18443}"}
+    # The server reads its configuration and its DSN from files. The container writes them to its own /tmp, so
+    # there is no bind mount that a private umask makes unreadable for UID 10001. Neither file holds a secret.
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        echo "host=/run/postgresql user=agent_chat dbname=agent_chat" > /tmp/agent-chat-dsn
+        echo "$$TRIAL_CONFIG" > /tmp/config.json
+        python -m agent_chat.admin migrate --config /tmp/config.json
+        exec python -m agent_chat.admin serve --config /tmp/config.json
+    volumes:
+      - postgres-socket:/run/postgresql:ro
+    healthcheck:
+      # The container engine can pass an HTTP proxy of the host. This probe ignores it.
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import urllib.request as u;
+          u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8443/readyz', timeout=2)"
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  # The browser login works only on an HTTPS origin, so the trial needs a TLS end. The adapters accept only a
+  # trusted certificate or HTTP on 127.0.0.1, so a second port serves the API without TLS. A browser login on
+  # that port is not possible: the server refuses its origin.
+  caddy:
+    image: docker.io/library/caddy:2.11.9-alpine
+    user: "10001:10001"
+    depends_on:
+      agent-chat:
+        condition: service_healthy
+    environment:
+      # The container engine can pass an HTTP proxy of the host. Caddy must not use it for the server.
+      NO_PROXY: agent-chat
+      TRIAL_CADDYFILE: |
+        {
+          admin off
+          auto_https disable_redirects
+          skip_install_trust
+        }
+        https://localhost:${AGENT_CHAT_TRIAL_HTTPS_PORT:-18443} {
+          tls internal
+          reverse_proxy agent-chat:8443
+        }
+        http://127.0.0.1:${AGENT_CHAT_TRIAL_HTTP_PORT:-18080} {
+          reverse_proxy /v1/* agent-chat:8443
+          redir / https://localhost:${AGENT_CHAT_TRIAL_HTTPS_PORT:-18443}
+        }
+        http://localhost:${AGENT_CHAT_TRIAL_HTTP_PORT:-18080} {
+          redir https://localhost:${AGENT_CHAT_TRIAL_HTTPS_PORT:-18443}
+        }
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        echo "$$TRIAL_CADDYFILE" > /tmp/Caddyfile
+        exec caddy run --config /tmp/Caddyfile --adapter caddyfile
+    ports:
+      - "127.0.0.1:${AGENT_CHAT_TRIAL_HTTPS_PORT:-18443}:${AGENT_CHAT_TRIAL_HTTPS_PORT:-18443}"
+      - "127.0.0.1:${AGENT_CHAT_TRIAL_HTTP_PORT:-18080}:${AGENT_CHAT_TRIAL_HTTP_PORT:-18080}"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+      - /config:rw,noexec,nosuid,size=16m,mode=1777
+      - /data:rw,noexec,nosuid,size=16m,mode=1777
+    cap_drop:
+      - ALL
+    # The caddy binary has this file capability. Without it in the bounding set, the binary does not start.
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  postgres-data:
+  postgres-socket:

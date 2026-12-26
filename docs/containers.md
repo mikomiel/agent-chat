@@ -12,7 +12,8 @@ It deliberately uses two external dependencies:
 
 The stack does not bundle PostgreSQL, Traefik, or a SQLite fallback. Agent Chat
 supports PostgreSQL only; its migrations and coordination semantics depend on
-PostgreSQL.
+PostgreSQL. To try the product on one computer without these dependencies, use
+the [local trial](../deploy/trial/README.md), which is not for production.
 
 The Compose project starts three short-lived or long-lived services:
 

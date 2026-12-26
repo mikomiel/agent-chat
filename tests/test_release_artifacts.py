@@ -120,6 +120,7 @@ def test_release_please_bumps_the_uv_lock_and_the_integration_manifests() -> Non
         {"type": "json", "path": "integrations/*/.codex-plugin/plugin.json", "glob": True, "jsonpath": "$.version"},
         {"type": "json", "path": "integrations/*/plugin.json", "glob": True, "jsonpath": "$.version"},
         {"type": "generic", "path": "deploy/.env.example"},
+        {"type": "generic", "path": "deploy/trial/compose.yaml"},
         {"type": "generic", "path": "deploy/podman/*.container", "glob": True},
     ]
 
