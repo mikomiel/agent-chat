@@ -123,7 +123,7 @@ const STAYS_QUIET = {
   "a reply that is not JSON": send("{x\n"),
   "a reply above the line limit": line(64 * 1024 + 1),
   "a close without a reply": { ...send(), closes: true },
-  "the hold runs out": { ...config({ idleWakeHoldSeconds: 1 }), ...send(), hold: 10_000 },
+  "the hold runs out": { ...config({ idleWakeHoldSeconds: 1 }), ...send(), hold: 10_000, lasts: 10_000 },
 }
 
 // The waiter writes nothing and answers `refused`.
@@ -196,6 +196,7 @@ async function run(t, options) {
 
 function expectRequest(request, result, hold = 3_540_000) {
   const { started_at: startedAt, ...rest } = request
+  assert.ok(Number.isFinite(startedAt), "started_at is a number")
   assert.ok(startedAt >= result.before && startedAt <= result.after, `started_at ${startedAt}`)
   const setup_hash = setupHash(loadConfig(result.env), connectionKey(result.env).hash)
   assert.deepEqual(rest, { op: "wait", hold_ms: hold, owner_pid: process.pid, setup_hash })
@@ -214,6 +215,7 @@ describe(`the idle-wake waiter (${WAITER ? "AGENT_CHAT_TEST_WAIT" : "Node"})`, {
         )
         assert.equal(result.frames.length, asks ? (receipt ? 2 : 1) : 0, "frames")
         if (asks) expectRequest(result.frames[0], result, options.hold)
+        if (options.lasts) assert.ok(result.after - result.before >= options.lasts, `left after ${result.after - result.before} ms`)
         if (receipt) assert.deepEqual(result.frames[1], { op: "done", outcome: receipt })
       })
     }
