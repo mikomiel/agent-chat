@@ -138,7 +138,7 @@ lists all of them.
 | `agent_chat_prune_limit` | `100` | Rows per retention batch, 1-1000. |
 | `agent_chat_prune_max_batches` | `50` | Batches per retention run, at least 1. |
 | `agent_chat_mcp_enabled` | `false` | Installs and starts the MCP service. `false` stops and disables an installed one. Either change installs another virtual environment and activates it like an upgrade, so the server restarts too. |
-| `agent_chat_mcp_public_origin` | none, required with MCP | HTTPS origin of the MCP hostname on your reverse proxy, in the same form as `agent_chat_public_origin`. The MCP service adds this host name to the loopback names it accepts. |
+| `agent_chat_mcp_public_origin` | none, required with MCP | HTTPS origin of the MCP hostname on your reverse proxy, in the same form as `agent_chat_public_origin`. A request with a browser `Origin` header must carry exactly this origin. |
 | `agent_chat_mcp_port` | `8951` | MCP port, 1024-65535. Must differ from `agent_chat_port` when MCP is enabled. |
 | `agent_chat_mcp_enable_writes` | `false` | Adds the coordination write tools to MCP. |
 | `agent_chat_mcp_require_session` | `false` | Refuses an MCP call that has a connection key and names no session. It is a condition for [one key for several processes](self-hosting.md#one-key-for-several-processes). `true` needs release 0.13.0 or newer: the play refuses it for an older `agent_chat_version` before it changes the host. The playbook must come from release 0.14.0 or newer, also when it installs 0.13.0: an older playbook ignores this variable without a message. |
@@ -270,9 +270,11 @@ reach:
   itself. The services have no access list of their own, so let a host firewall
   admit the proxy only.
 
-Keep `passHostHeader: true`: the MCP service checks the host name. Keep
-`/metrics` off the public routers as the example does; both services answer it
-without authentication, so scrape it from the private network only.
+The MCP service does not check the `Host` header. It checks the bearer, which is
+a connection key or an instance token, and the `Origin` header of a request that
+has one. Keep `/metrics` off the public routers as the example does; both
+services answer it without authentication, so scrape it from the private network
+only.
 
 ## Upgrade and roll back
 
