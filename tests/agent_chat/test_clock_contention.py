@@ -163,6 +163,63 @@ def test_concurrent_reads_of_same_instance_do_not_block_each_other(
         assert ending.result(timeout=5) == 1
 
 
+def _cookie_actor(db, make_viewer, room):
+    return browser.authenticate_cookie(db, browser.login(db, make_viewer(room).token).token)
+
+
+def test_concurrent_reads_of_one_cookie_do_not_block_each_other(db, database, actors, make_viewer):
+    actor = _cookie_actor(db, make_viewer, actors[0])
+
+    def read():
+        with connect(database) as reader:
+            return rooms.visible(reader, actor, read=True)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.transaction():
+            rooms.visible(db, actor, read=True)
+            done, _ = wait({reading := pool.submit(read)}, timeout=SETTLE_BOUND)
+            assert done, "a read of the same cookie waited behind an open read"
+        assert reading.result()
+
+
+def test_logout_waits_for_an_open_read_and_refuses_the_next(db, database, actors, make_viewer, lock_wait):
+    actor = _cookie_actor(db, make_viewer, actors[0])
+
+    def log_out():
+        with connect(database) as writer:
+            browser.logout(writer, actor)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.transaction():
+            rooms.visible(db, actor, read=True)
+            leaving = pool.submit(log_out)
+            lock_wait("agent_chat.browser_sessions", timeout=5)
+            assert not leaving.done()
+        leaving.result(timeout=5)
+    with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
+        rooms.visible(db, actor, read=True)
+
+
+def test_concurrent_logouts_of_one_cookie_do_not_deadlock(db, database, actors, make_viewer, lock_wait):
+    actor = _cookie_actor(db, make_viewer, actors[0])
+
+    def log_out():
+        with connect(database) as writer:
+            try:
+                browser.logout(writer, actor)
+            except ChatError as error:
+                return error.code
+            return "logged_out"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        # The open read holds both logouts at the row, so that they always overlap.
+        with db.transaction():
+            rooms.visible(db, actor, read=True)
+            leaving = [pool.submit(log_out) for _ in range(2)]
+            lock_wait("agent_chat.browser_sessions", count=2, timeout=5)
+        assert sorted(item.result(timeout=5) for item in leaving) == ["UNAUTHENTICATED", "logged_out"]
+
+
 def test_pending_handles_concurrent_revocation_and_prune_cleanly(
     db, database, actors, actor_factory, lock_wait, monkeypatch
 ):
