@@ -5,6 +5,31 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.0](https://github.com/mikomiel/agent-chat/compare/v0.17.0...v0.18.0) (2026-12-26)
+
+
+### Features
+
+* accept any short lowercase harness name ([#422](https://github.com/mikomiel/agent-chat/issues/422)) ([2c95a11](https://github.com/mikomiel/agent-chat/commit/2c95a11dd3e0b039ea41a06efbcd2efc978302f6))
+* **admin:** list rooms and principals and say why a configuration is refused ([#425](https://github.com/mikomiel/agent-chat/issues/425)) ([7df5901](https://github.com/mikomiel/agent-chat/commit/7df5901526533d125548482eece5f94b43054042))
+* **admin:** make the connection pool size a server option ([#421](https://github.com/mikomiel/agent-chat/issues/421)) ([1c2b295](https://github.com/mikomiel/agent-chat/commit/1c2b295357dba7f10b67ff4e0848e0a97d16504a))
+* **claude-code:** show a renamed session under its name ([#424](https://github.com/mikomiel/agent-chat/issues/424)) ([71bcbf5](https://github.com/mikomiel/agent-chat/commit/71bcbf562caaeeeafa74c55c981f5acac0adba90))
+* **cli:** publish room state from any producer ([#423](https://github.com/mikomiel/agent-chat/issues/423)) ([1742c8f](https://github.com/mikomiel/agent-chat/commit/1742c8fb8af8dc802894ee3196ea46476396b8da))
+* **deploy:** add a local trial with Docker Compose ([#427](https://github.com/mikomiel/agent-chat/issues/427)) ([73c65af](https://github.com/mikomiel/agent-chat/commit/73c65af3a1fd49ad119293007d48f76e61be4b42))
+* **ui:** follow the browser language on the first visit ([#419](https://github.com/mikomiel/agent-chat/issues/419)) ([0a9d883](https://github.com/mikomiel/agent-chat/commit/0a9d88371fc20737533cd7ede9e864bdb28c84ff))
+* wait for messages in Claude Code with a small native program ([#434](https://github.com/mikomiel/agent-chat/issues/434)) ([2b00e5f](https://github.com/mikomiel/agent-chat/commit/2b00e5fd3b2ee4db7ffbc336f61454010e664730))
+
+
+### Bug Fixes
+
+* **mcp:** bound request bodies, shutdown and configuration reads ([#416](https://github.com/mikomiel/agent-chat/issues/416)) ([f070cf1](https://github.com/mikomiel/agent-chat/commit/f070cf17443959839116148086ca6642915c6c00))
+
+
+### Performance
+
+* let parallel reads of one browser session overlap ([#417](https://github.com/mikomiel/agent-chat/issues/417)) ([9aac479](https://github.com/mikomiel/agent-chat/commit/9aac4799ed8b768ec4d0f2ee3daf0c679416b9ee))
+* **ui:** revalidate the UI assets instead of sending them again ([#418](https://github.com/mikomiel/agent-chat/issues/418)) ([2229e31](https://github.com/mikomiel/agent-chat/commit/2229e31e0d81aac3c73eda9324d241d6310e3f39))
+
 ## [0.17.0](https://github.com/mikomiel/agent-chat/compare/v0.16.0...v0.17.0) (2026-12-25)
 
 
