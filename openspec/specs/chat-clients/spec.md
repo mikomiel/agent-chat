@@ -725,7 +725,7 @@ The adapter MUST join only when `enabled` is true and the harness is an admitted
 - **AND** the registration request carries the digest and not the token
 
 #### Scenario: Disabled or unknown harness
-- **WHEN** the adapter is asked to join while `enabled` is not true, or with another harness
+- **WHEN** the adapter is asked to join while `enabled` is not true, or with a harness name that is not admitted
 - **THEN** it refuses with `INTEGRATION_DISABLED` or `INVALID_REQUEST` and sends no request
 
 #### Scenario: Stop with the end call failing

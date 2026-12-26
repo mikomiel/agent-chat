@@ -33,6 +33,7 @@ from agent_chat.mcp.tools import READ_TOOL_NAMES, RETRY_HINT, WRITE_TOOL_NAMES, 
 from agent_chat.metrics import Metrics
 from agent_chat.models import ChatError, Heartbeat
 
+from .test_admin import ensure
 from .test_mcp import serve_mcp
 
 HOST_TOKEN = "a" * 64
@@ -205,10 +206,25 @@ def test_a_client_that_hangs_up_ends_the_session_without_a_traceback(served_reco
     assert db.execute("SELECT ended_at FROM agent_chat.instances").fetchone()["ended_at"] is not None
 
 
+def test_a_custom_harness_name_is_provisioned_and_joins_a_session(record, tmp_path, process_api, database, db):
+    token = "c" * 64
+    (tmp_path / "credentials").mkdir()
+    flags = ("--kind", "agent", "--host", "node-a", "--harness", "cursor")
+    assert ensure(tmp_path, database, token, *flags)[0] == 0
+    changed = {**record, "serverOrigin": process_api.origin, "hostToken": token, "harness": "cursor"}
+    with serve(write(tmp_path, changed), tmp_path) as server:
+        server.joined()
+    assert db.execute("SELECT label FROM agent_chat.sessions").fetchone()["label"].startswith("cursor@node-a/")
+
+
 def processes(root):
     """A process and its children, from /proc."""
-    children = [int(pid) for task in Path(f"/proc/{root}/task").glob("*/children") for pid in task.read_text().split()]
-    return [root, *children]
+    while True:
+        try:
+            tasks = [task.read_text() for task in Path(f"/proc/{root}/task").glob("*/children")]
+        except (FileNotFoundError, ProcessLookupError):  # a thread ended; its children moved
+            continue
+        return [root, *(int(pid) for task in tasks for pid in task.split())]
 
 
 def test_the_connection_key_stays_in_memory_and_a_call_names_only_this_session(
@@ -485,7 +501,7 @@ def no_worker(monkeypatch):
 
 @pytest.mark.parametrize("change", [
     {"serverOrigin": None}, {"python": "/usr/bin/python3"}, {"chatEnabled": 1}, {"hostToken": ""},
-    {"serverOrigin": 7}, {"harness": "vim"}, {"directory": "bindings"}, {"directory": "/bindings\0"},
+    {"serverOrigin": 7}, {"harness": "cursor\n"}, {"directory": "bindings"}, {"directory": "/bindings\0"},
     {"writes": "true"}, {"mcpUrl": 7}, {"mcpUrl": "http://mcp.example.invalid/mcp"},
     {"mcpUrl": "https://mcp.example.invalid/mcp?key=1"}, {"mcpUrl": "https://user@mcp.example.invalid/mcp"},
 ])
