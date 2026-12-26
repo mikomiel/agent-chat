@@ -51,8 +51,8 @@ Install PostgreSQL server binaries and the pinned Playwright Chromium before
 running the suite. Set `PG_TEST_BIN_DIR` if PostgreSQL is outside the normal
 search path. The suite reports a failure when either prerequisite is missing.
 
-Before a push, also run the secret scan. Use the Gitleaks version of the pinned
-merge-guard release, 8.30.1 for v0.19.0. Without `pipefail`, a failed `git log` gives
+Before a push, also run the secret scan. Use Gitleaks 8.30.1 or the version
+that the pinned merge-guard release uses. Without `pipefail`, a failed `git log` gives
 an empty text, and the scan passes.
 
 ```sh
