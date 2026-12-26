@@ -181,8 +181,8 @@ async function dispatch(name, { payload, config, where, io }) {
       start: () => { startedReceiver = true; io.startReceiver(config, payload.session_id, key.hash) }, connectImpl: io.connect, startMs,
     })
     : io.connect(where.socket))
-  // Every hook names its parent. hooks/hooks.json uses the exec form (`args`), which runs node with no
-  // shell, so that is Claude Code. A session resumed in a new process reattaches to the old receiver, which must then watch
+  // Every hook names its parent. hooks/hooks.json uses the exec form (`args`) and scripts/wait.sh replaces
+  // itself, so no shell stays between: that is Claude Code. A session resumed in a new process reattaches to the old receiver, which must then watch
   // the new one and ignore a late end from the old one (`handle` in lib/receiver.js).
   // Only the prompt that started the receiver waits for its join (`wait_ms`), so that this turn already has the new binding.
   const mono = io.mono ?? (() => performance.now())
