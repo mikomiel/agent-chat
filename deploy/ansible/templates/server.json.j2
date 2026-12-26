@@ -4,5 +4,8 @@
   "public_origin": {{ agent_chat_public_origin | tojson }},
   "enabled": true,
   "delivery_enabled": {{ agent_chat_delivery_enabled | tojson }},
+{% if agent_chat_max_live_instances_per_principal %}
+  "max_live_instances_per_principal": {{ agent_chat_max_live_instances_per_principal | int }},
+{% endif %}
   "dsn_credential": "agent-chat-dsn"
 }

@@ -89,6 +89,7 @@
         agent_chat_bind_host: "{{ agent_chat_bind_host | default('127.0.0.1') }}"
         agent_chat_port: "{{ agent_chat_port | default(8443) }}"
         agent_chat_delivery_enabled: "{{ agent_chat_delivery_enabled | default(false) }}"
+        agent_chat_max_live_instances_per_principal: "{{ agent_chat_max_live_instances_per_principal | default('') }}"
         agent_chat_dsn_file: "{{ agent_chat_dsn_file | default('/etc/agent-chat/credentials/agent-chat-dsn') }}"
         agent_chat_prune_limit: "{{ agent_chat_prune_limit | default(100) }}"
         agent_chat_prune_max_batches: "{{ agent_chat_prune_max_batches | default(50) }}"
@@ -117,6 +118,10 @@
           - agent_chat_port | int >= 1024
           - agent_chat_port | int <= 65535
           - agent_chat_delivery_enabled is boolean
+          - agent_chat_max_live_instances_per_principal | string is match('^([0-9]+)?$')
+          - agent_chat_max_live_instances_per_principal | string == '' or agent_chat_max_live_instances_per_principal | int >= 1
+          - agent_chat_max_live_instances_per_principal | string == '' or agent_chat_max_live_instances_per_principal | int <= 256
+          - agent_chat_max_live_instances_per_principal | string == '' or agent_chat_version[1:] is version('0.11.0', '>=')
           - agent_chat_dsn_file is match('^/[A-Za-z0-9._/-]+$')
           - not agent_chat_dsn_file is search('/\.{1,2}(/|$)')
           - not agent_chat_dsn_file is search(agent_chat_written_paths)
@@ -145,6 +150,7 @@
           -e '{"agent_chat_mcp_enabled": true}'. An origin has no :443 and a port of at most 65535;
           the MCP port differs from the server port. Releases before 0.7.0 are not on PyPI as sessionyard.
           agent_chat_mcp_require_session: true needs release 0.13.0 or newer.
+          agent_chat_max_live_instances_per_principal needs release 0.11.0 or newer.
           The path in agent_chat_dsn_file is absolute, has no segment . or .., and sits outside the paths
           that the play writes: the install tree, the live configuration files and the systemd configuration.
         quiet: true
