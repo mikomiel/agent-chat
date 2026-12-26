@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ..config_file import parse_config
 from ..models import ChatError
 from ..protocol import validate_origin
 
@@ -49,10 +49,11 @@ class Config(BaseModel):
 
 
 def load_config(path: str) -> Config:
-    raw = Path(path).read_bytes()
+    with Path(path).open("rb") as stream:
+        raw = stream.read(MAX_CONFIG_BYTES + 1)
     if len(raw) > MAX_CONFIG_BYTES:
-        raise ValueError("CONFIG_INVALID")
+        raise ValueError(f"CONFIG_INVALID (the file is larger than {MAX_CONFIG_BYTES} bytes)")
     try:
-        return Config.model_validate(json.loads(raw.decode("utf-8")))
-    except (ValueError, UnicodeError, ValidationError):
-        raise ValueError("CONFIG_INVALID") from None
+        return parse_config(Config, raw)
+    except ValueError as error:  # the text names fields and rules, never a value
+        raise ValueError(f"CONFIG_INVALID ({error})") from None

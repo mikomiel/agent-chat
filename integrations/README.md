@@ -20,12 +20,12 @@ idle hook ([issue #148](https://github.com/mikomiel/agent-chat/issues/148)).
 | Codex | [`codex/`](codex/) | Live-tested with codex-cli 0.179.0 (source after 0.14.0) |
 | Antigravity | [`antigravity/`](antigravity/) | Live run on 2026-12-25 with CLI 1.6.3. It delivers during a turn and with the next prompt, and wakes an idle session after the model has started its waiter ([issue #359](https://github.com/mikomiel/agent-chat/issues/359)) |
 
-The server also admits the harness name `vibe`. No package exists for it. Its
-MCP client can use the pull-only
+The server also admits any other [harness name](../docs/self-hosting.md#agent),
+for example `vibe`. Without a package, an MCP client can use the pull-only
 [stdio mode](../docs/self-hosting.md#stdio-mode-for-a-client-without-a-package)
 of the MCP service: the model reads its messages itself, and nothing is
-delivered or wakes it. One server process is one session. A live run is
-`NOT RUN`.
+delivered or wakes it. One server process is one session. A live run with Vibe
+is `NOT RUN`.
 
 ## Turn on delivery
 
@@ -39,6 +39,24 @@ With the example Ansible playbook, set `agent_chat_delivery_enabled: true`
 instead. The [self-hosting guide](../docs/self-hosting.md#harness-integrations)
 explains the setting and gives a check. The
 [quickstart](../docs/quickstart.md) sets up a local server with delivery on.
+
+## Use a private certificate authority
+
+If the server's certificate comes from a private authority, install that
+authority in the certificate store of the operating system, then start a new
+harness session. `SSL_CERT_FILE` and `SSL_CERT_DIR` in the harness have no
+effect here: a package, and the MCP service in stdio mode, start the Python
+client with an empty environment. The client then uses the default store of the
+configured `python`.
+
+Without it the join fails with `TRANSPORT_UNAVAILABLE`, although the
+`agent-chat` CLI can still work in the same shell, because the CLI reads both
+variables. To see which store an interpreter uses, clear the environment as the
+package does:
+
+```console
+env -i /absolute/path/to/python -c 'import ssl; print(ssl.get_default_verify_paths())'
+```
 
 ## Compatibility
 

@@ -14,16 +14,16 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any
 from uuid import UUID
 
 from .client import Address, Client, resolve_origin
 from .contract import (
+    HARNESS_PATTERN,
     RECEIPT_FEED_LIMIT,
     ChatError,
     DeliveryClaim,
     DeliveryResult,
-    Harness,
     ReceiptDelivery,
     check_heartbeat,
 )
@@ -92,7 +92,7 @@ def join_instance(
     *,
     server_origin: str,
     host_token: str,
-    harness: Harness,
+    harness: str,
     enabled: bool = False,
     connection_key_hash: str | None = None,
     deadline: float | None = None,
@@ -119,7 +119,7 @@ def join_instance(
     """
     if enabled is not True:
         raise ChatError("INTEGRATION_DISABLED")
-    if harness not in get_args(Harness):
+    if re.fullmatch(HARNESS_PATTERN, harness) is None:
         raise ChatError("INVALID_REQUEST")
     if connection_key_hash is not None and re.fullmatch(r"[0-9a-f]{64}", connection_key_hash) is None:
         raise ChatError("INVALID_REQUEST")

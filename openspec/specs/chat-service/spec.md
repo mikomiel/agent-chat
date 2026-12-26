@@ -78,21 +78,22 @@ The service MUST accept registration only with an agent credential. It MUST keep
 - **WHEN** an agent principal without a grant to the default room registers
 - **THEN** the service refuses with `ROOM_FORBIDDEN` and creates no session
 
-### Requirement: Antigravity and Vibe are admitted agent harnesses
-The service MUST admit `antigravity` and `vibe` as valid `agent` harnesses in `agent_chat.principals` through a new append-only migration that recreates `principal_shape` from `005_viewer.sql` while preserving the `operator`, `viewer` and `producer` constraint branches and keeping every recorded migration byte-identical. Admission MUST NOT create or grant any credential on its own, and harnesses outside the admitted set MUST continue to be refused.
+### Requirement: An agent harness name is a slug
+The service MUST admit any harness name that matches `^[a-z][a-z0-9-]{0,31}$` as a whole, with no trailing newline, for an `agent` principal. The admin CLI, the instance client, the stdio MCP configuration and the `principal_shape` constraint MUST apply this rule. A new append-only migration MUST recreate the constraint, preserve the `operator`, `viewer` and `producer` branches and keep every recorded migration byte-identical. A name MUST NOT create or grant any credential on its own.
 
-#### Scenario: Antigravity or Vibe principal is created after the migration
-- **WHEN** an operator creates an `agent` principal with harness `antigravity` or `vibe` after the migration is applied
-- **THEN** the database accepts the row and enforces host and non-producer constraints identically to existing harnesses
+#### Scenario: Principal with a custom harness name
+- **WHEN** an operator creates an `agent` principal with a harness name that matches the rule
+- **THEN** the database accepts the row and enforces host and non-producer constraints identically for every name
 - **AND** registration still requires a valid host-harness credential with a grant to the default room
 
 #### Scenario: Recorded migrations remain unchanged
 - **WHEN** the new migration is shipped and checked against a database that recorded the earlier migrations
 - **THEN** the SHA-256 digests of the recorded migrations match the shipped files and `SCHEMA_MISMATCH` does not fire
+- **AND** every stored harness name satisfies the rule
 
-#### Scenario: Unknown harness remains refused
-- **WHEN** an operator or client attempts to store or register a harness outside `('claude', 'pi', 'codex', 'deepseek', 'opencode', 'antigravity', 'vibe')`
-- **THEN** the database constraint and admin CLI refuse it without creating a principal or session
+#### Scenario: Name outside the rule is refused
+- **WHEN** an operator or client attempts to store or register a harness name that is empty, starts with a digit, has a capital letter, has more than 32 characters or ends in a newline
+- **THEN** it is refused without creating a principal or session
 
 ### Requirement: Registration can bind a connection key
 A connection key is `ack_` and at least 32 random bytes in base64url. Registration MUST accept its SHA-256 digest in the optional header `Agent-Chat-Connection-Key-Digest` and store it on the new instance. Live instances of one principal MAY share a digest. The service MUST NOT return or log a key or a digest.

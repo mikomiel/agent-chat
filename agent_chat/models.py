@@ -24,6 +24,7 @@ from .contract import (
     unique_ids,
 )
 from .contract import DELIVERY_REASONS as DELIVERY_REASONS
+from .contract import HARNESS_PATTERN as HARNESS_PATTERN
 from .contract import HTTP_ERROR_STATUS as HTTP_ERROR_STATUS
 from .contract import JOIN_REJOIN_CODES as JOIN_REJOIN_CODES
 from .contract import LEASE_SECONDS as LEASE_SECONDS
@@ -35,7 +36,6 @@ from .contract import REJOIN_EPISODE_S as REJOIN_EPISODE_S
 from .contract import REJOIN_JITTER_MIN as REJOIN_JITTER_MIN
 from .contract import REJOIN_PER_HOUR as REJOIN_PER_HOUR
 from .contract import ChatError as ChatError
-from .contract import Harness as Harness
 
 # Agent replies a thread accepts before an operator reply resets the count.
 REPLY_LIMIT = 6
@@ -215,8 +215,8 @@ class Heartbeat(BaseModel):
     native_state: NativeState
     stopped: bool = Field(strict=True)
     plan_mode: bool = Field(strict=True)
-    # Omission preserves the stored title: the normal path for harnesses without a native title owner (Claude,
-    # Codex). JSON null clears it.
+    # Omission preserves the stored title: the normal path for a harness without a native title (Codex) and
+    # for a session without a custom one. JSON null clears it.
     title: SessionMetadata | None = None
 
     # Keep the last reported model on the logical session across rejoins.

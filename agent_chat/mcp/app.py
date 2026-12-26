@@ -9,7 +9,6 @@ import time
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -240,10 +239,6 @@ class OriginGuard:
 
 def create_app(config: Config):
     """Return the stateless Streamable HTTP ASGI app with an Origin guard."""
-    allowed_hosts = {config.bind_host, "127.0.0.1", "localhost", "::1"}
-    if config.public_origin is not None:
-        allowed_hosts.add(urlsplit(config.public_origin).hostname)
-    allowed_hosts = sorted(host for host in allowed_hosts if host)
     metrics = Metrics()
     auth = AgentChatTokenVerifier(config.agent_chat_origin, allow_service_http=True)
     mcp = create_mcp(partial(bearer_client, config, auth.upstream), config.enable_writes, metrics, auth=auth)
@@ -252,6 +247,6 @@ def create_app(config: Config):
     app = mcp.http_app(
         path="/mcp",
         stateless_http=True,
-        allowed_hosts=allowed_hosts,
+        max_request_body_size=131072,  # the limit of the Agent Chat service
     )
     return HealthEndpoints(OriginGuard(app, config.public_origin), config, metrics)

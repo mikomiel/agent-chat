@@ -9,9 +9,11 @@ import logging
 import re
 import secrets
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
+import sys
 import time
 from contextlib import closing, contextmanager
 from hashlib import sha256
@@ -35,6 +37,7 @@ from psycopg import sql
 from agent_chat import rooms
 from agent_chat.cli import REPLY_KEY_NAMESPACE, ROLE_CHOICES, SEND_KINDS, SORT_CHOICES, STATE_HEADER
 from agent_chat.client import Client as ChatClient
+from agent_chat.mcp import __main__ as mcp_main
 from agent_chat.mcp.app import SafeToolErrors, create_app, create_mcp
 from agent_chat.mcp.auth import AgentChatTokenVerifier, SingleHeaders, UpstreamUnavailable, _upstream_unavailable
 from agent_chat.mcp.config import Config
@@ -261,11 +264,11 @@ TOOL_CALL = json.dumps(
 UPSTREAM_UNAVAILABLE_LINE = "code=UPSTREAM_UNAVAILABLE route=unmatched status=503 exc=UpstreamUnavailable"
 
 
-def post_tool_call(origin, token, extra=None):
+def post_tool_call(origin, token, extra=None, *, body=TOOL_CALL):
     """One raw `tools/call` of `status`: the HTTP status, the response headers and the body."""
     with closing(HTTPConnection("127.0.0.1", int(origin.rsplit(":", 1)[1]), timeout=8)) as connection:
         connection.request(
-            "POST", "/mcp", body=TOOL_CALL,
+            "POST", "/mcp", body=body,
             headers={
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream",
@@ -756,6 +759,46 @@ def test_invalid_origin_is_rejected(process_api):
             )
             response = connection.getresponse()
             assert response.status == 403
+
+
+def test_a_body_above_128_kib_is_refused_and_the_largest_send_reaches_the_tool(process_api, key):
+    # Each control character takes 6 bytes of JSON.
+    recipients = [str(uuid4()) for _ in range(16)]
+    largest = {"body": "\x01" * 16384, "recipients": recipients, "kind": "question", "key": str(uuid4())}
+    with serve_mcp(process_api, enable_writes=True) as origin:
+        assert post_tool_call(origin, key, body=TOOL_CALL.ljust(131072 + 1))[0] == 413
+        # The key has not joined, so this is the answer of the service to the tool.
+        assert call(origin, key, "send", largest)["error"]["code"] == "NOT_JOINED"
+
+
+def test_sigterm_ends_the_http_service_while_a_request_stalls(tmp_path, key):
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        port = reserved.getsockname()[1]
+    config = tmp_path / "mcp.json"
+    config.write_text(json.dumps({"port": port, "agent_chat_origin": "http://127.0.0.1:1"}))
+    process = subprocess.Popen([sys.executable, "-m", "agent_chat.mcp", "--config", str(config)])
+    try:
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                stalled = socket.create_connection(("127.0.0.1", port), timeout=5)
+                break
+            except ConnectionRefusedError:
+                assert process.poll() is None and time.monotonic() < deadline, "MCP server did not start"
+                time.sleep(0.05)
+        with stalled:
+            stalled.sendall(
+                b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer %s\r\n"
+                b"Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n"
+                b"Content-Length: 100\r\nExpect: 100-continue\r\n\r\n" % key.encode()
+            )
+            assert stalled.recv(64).startswith(b"HTTP/1.1 100 ")  # the service now waits for the body
+            process.send_signal(signal.SIGTERM)
+            assert process.wait(timeout=20) in (0, -signal.SIGTERM)
+    finally:
+        process.kill()
+        process.wait()
 
 
 WRITE_TOOLS = [
@@ -1677,3 +1720,22 @@ def test_a_field_that_a_selector_cannot_use_is_an_invalid_response(process_api, 
     with malformed_service(process_api, 200, "application/json", json.dumps(answer).encode()) as origin:
         refused = call(origin, key, "send", SEND | {"recipients": ["synthetic-label"]})
         assert refused == {"error": {"code": "INVALID_RESPONSE"}, "idempotency_key": SEND["key"]}
+
+
+@pytest.mark.parametrize(("content", "line"), [
+    (None, "CONFIG_UNREADABLE"),
+    (
+        '{"agent_chat_origin": "http://chat.example.test", "hunter2-key": "hunter2-marker"}',
+        "CONFIG_INVALID (agent_chat_origin: must be a canonical origin; unknown field)",
+    ),
+    ('{"port": "hunter2-marker"}', "CONFIG_INVALID (port: must be an integer; agent_chat_origin: is required)"),
+    ('"hunter2-marker"', "CONFIG_INVALID (the file is not a JSON object)"),
+], ids=["missing-file", "origin-and-key-name", "type-and-missing", "not-an-object"])
+def test_a_refused_configuration_is_named_without_its_values(tmp_path, capsys, monkeypatch, content, line):
+    # `main` configures the call log of the process; keep that away from the other tests.
+    monkeypatch.setattr(mcp_main, "CALL_LOG", logging.getLogger("synthetic-launcher"))
+    path = tmp_path / "mcp.json"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    assert mcp_main.main(["--config", str(path)]) == 2
+    assert capsys.readouterr() == ("", f"agent-chat-mcp: {line}\n")

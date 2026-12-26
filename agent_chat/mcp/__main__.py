@@ -37,8 +37,11 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config = load_config(args.config)
-    except (OSError, ValueError):
-        print("agent-chat-mcp: CONFIG_INVALID", file=sys.stderr)
+    except OSError:
+        print("agent-chat-mcp: CONFIG_UNREADABLE", file=sys.stderr)
+        return 2
+    except ValueError as error:  # `load_config` names the code, the field and the rule, never a value
+        print(f"agent-chat-mcp: {error}", file=sys.stderr)
         return 2
     uvicorn.run(
         create_app(config),
@@ -48,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
         access_log=False,
         proxy_headers=False,
         server_header=False,
+        timeout_graceful_shutdown=10,
     )
     return 0
 
