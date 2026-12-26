@@ -711,8 +711,9 @@ processed it.
 
 ### Reverse-proxy requirements
 
-Use a TLS certificate the clients trust. The proxy must preserve
-`Authorization`, `Agent-Chat-Native-Session`, `Host` and `Origin` for MCP. The
+Use a TLS certificate the clients trust. For a private authority, see
+[Use a private certificate authority](../integrations/README.md#use-a-private-certificate-authority).
+The proxy must preserve `Authorization`, `Agent-Chat-Native-Session`, `Host` and `Origin` for MCP. The
 MCP endpoint checks the bearer itself. Keep Basic Auth, response buffering and short
 response-header timeouts off this route. Keep `/metrics` off public routes.
 
