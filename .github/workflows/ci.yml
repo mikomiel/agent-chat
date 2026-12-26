@@ -117,6 +117,26 @@ jobs:
         working-directory: integrations/antigravity
         run: node --test
 
+  go:
+    name: go
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # tidy, verify, gofmt, vet, race tests and one cross-build for each target.
+      - uses: mikomiel/merge-guard/actions/go-check@3e031d464fdf07864b9c9b696ad8a18d9330d5d3 # main after v0.18.0
+        with:
+          targets: |
+            linux/amd64
+            linux/arm64
+
   build:
     name: build
     runs-on: ubuntu-24.04

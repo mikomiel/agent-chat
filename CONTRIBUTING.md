@@ -38,6 +38,15 @@ ignores `# type: ignore` comments. Fix a diagnostic in the code; use a
 `# ty: ignore[rule]` with a one-line reason only for a genuine checker
 limitation.
 
+For a change to the Go code, also run these with the Go version of `go.mod`. The
+race test needs a C compiler:
+
+```sh
+gofmt -l .
+go vet ./...
+go test -race ./...
+```
+
 Install PostgreSQL server binaries and the pinned Playwright Chromium before
 running the suite. Set `PG_TEST_BIN_DIR` if PostgreSQL is outside the normal
 search path. The suite reports a failure when either prerequisite is missing.
