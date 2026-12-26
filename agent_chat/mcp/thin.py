@@ -19,7 +19,7 @@ from threading import Lock, Thread
 from typing import Any, TypeGuard
 from urllib.parse import quote, urlsplit
 
-from ..client import _DeadlineWatchdog, _tls_context
+from ..client import _DeadlineWatchdog
 from ..contract import ChatError
 from ..protocol import NATIVE_SESSION_HEADER
 from . import (
@@ -114,7 +114,7 @@ def _forward(session: StdioSession, request_id: Any, method: str, params: dict[s
     url = urlsplit(session.service)
     assert url.hostname is not None
     if url.scheme == "https":
-        connection = http.client.HTTPSConnection(url.hostname, url.port or 443, context=_tls_context())
+        connection = http.client.HTTPSConnection(url.hostname, url.port or 443, context=session._upstream.context())
     else:
         connection = http.client.HTTPConnection(url.hostname, url.port or 80)
     connection.timeout = CONNECT_SECONDS
