@@ -80,6 +80,8 @@ def no_listener(monkeypatch):
         ({"enabled": "yes"}, "enabled: must be true or false"),
         ({"max_live_instances_per_principal": 0}, "max_live_instances_per_principal: must be at least 1"),
         ({"max_live_instances_per_principal": 257}, "max_live_instances_per_principal: must be at most 256"),
+        ({"pool_max_size": 3}, "pool_max_size: must be at least 4"),
+        ({"pool_max_size": 65}, "pool_max_size: must be at most 64"),
         ({"bind_host": ""}, "bind_host: must have a length of at least 1"),
         ({"public_origin": "http://chat.example.test"}, "public_origin: must be a canonical HTTPS origin"),
         ({"public_origin": "https://chat.example.test/path"}, "public_origin: must be a canonical HTTPS origin"),
@@ -170,6 +172,13 @@ def test_empty_credential_file_is_rejected(workdir, no_listener):
     assert (code, err) == (2, "agent-chat-admin: DSN_CREDENTIAL_UNREADABLE\n")
 
 
+def test_a_crlf_line_ending_of_the_credential_file_is_not_part_of_the_dsn(workdir):
+    uri = "postgresql://chat@db.example.invalid/agent_chat"
+    (workdir / "credentials" / "agent-chat-dsn").write_bytes(f"{uri}\r\n".encode())
+    environ = {"CREDENTIALS_DIRECTORY": str(workdir / "credentials")}
+    assert admin.read_dsn(admin.load_config(write_config(workdir)), environ) == uri
+
+
 def test_dsn_is_read_only_from_the_credential_file(workdir, no_listener):
     # A DSN in the environment or argv is never consulted.
     environ = {"DATABASE_URL": SECRET_DSN, "DSN": SECRET_DSN, "AGENT_CHAT_DSN": SECRET_DSN}
@@ -190,7 +199,7 @@ def test_serve_enabled_starts_one_uvicorn_listener_with_the_pinned_options(workd
     environ = write_dsn(workdir, SECRET_DSN)
     config = write_config(
         workdir, enabled=True, delivery_enabled=True, bind_host="127.0.0.2", port=9443,
-        public_origin="https://chat.example.test", max_live_instances_per_principal=256,
+        public_origin="https://chat.example.test", max_live_instances_per_principal=256, pool_max_size=64,
     )
     code, out, err = run(["serve", "--config", config], environ=environ)
     assert (code, out, err) == (0, "", "")
@@ -200,7 +209,7 @@ def test_serve_enabled_starts_one_uvicorn_listener_with_the_pinned_options(workd
             SECRET_DSN,
             {
                 "enabled": True, "public_origin": "https://chat.example.test", "delivery_enabled": True,
-                "max_live_instances_per_principal": 256,
+                "max_live_instances_per_principal": 256, "pool_max_size": 64,
             },
         )
     ]
