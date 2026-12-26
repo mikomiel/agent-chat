@@ -161,11 +161,20 @@ class RequestBoundary:
 
         async def private_send(message: Message) -> None:
             if message["type"] == "http.response.start":
+                security = SECURITY_HEADERS
+                # The UI assets are public package files with an ETag, so a browser may keep them and revalidate.
+                # The boundary chooses the value itself: a route cannot relax no-store with its own header.
+                if (
+                    scope["method"] == "GET"
+                    and scope["path"].startswith("/ui/")
+                    and message["status"] in (200, 304)
+                ):
+                    security = {**SECURITY_HEADERS, "cache-control": "no-cache"}
                 message["headers"] = [
                     (name, value)
                     for name, value in message["headers"]
                     if name.decode("latin-1").lower() not in SECURITY_HEADERS
-                ] + [(name.encode("ascii"), value.encode("ascii")) for name, value in SECURITY_HEADERS.items()]
+                ] + [(name.encode("ascii"), value.encode("ascii")) for name, value in security.items()]
             await send(message)
 
         await self.app(scope, buffered_receive, private_send)
