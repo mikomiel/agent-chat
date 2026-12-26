@@ -6,7 +6,7 @@ Defines the browser surface of the Agent Chat service: the sign-in and session b
 ## Requirements
 
 ### Requirement: The browser surface exists only with a public origin and serves a fixed asset set
-The service MUST register the page, the sign-in routes and the UI assets only when a public origin is configured, and MUST serve exactly four package assets by fixed name: the page script, the translation script, the stylesheet and one font. Every response, errors included, MUST carry `Cache-Control: no-store`, a content security policy that allows only same-origin resources and no framing, `nosniff`, no referrer and `X-Frame-Options: DENY`.
+The service MUST register the page, the sign-in routes and the UI assets only when a public origin is configured, and MUST serve exactly four package assets by fixed name: the page script, the translation script, the stylesheet and one font. Every response, errors included, MUST carry a content security policy that allows only same-origin resources and no framing, `nosniff`, no referrer and `X-Frame-Options: DENY`.
 
 #### Scenario: No public origin
 - **WHEN** the service runs without a public origin and a request carries no `Origin` and no `Cookie` header
@@ -26,6 +26,17 @@ The service MUST register the page, the sign-in routes and the UI assets only wh
 #### Scenario: Inline script blocked
 - **WHEN** script text is added to the page at run time
 - **THEN** the browser's policy stops it from running
+
+### Requirement: Only a UI asset may be kept, and it is revalidated
+A `GET` of a UI asset that answers HTTP 200 or 304 MUST carry `Cache-Control: no-cache` and a strong `ETag` made from the SHA-256 of the asset. Every other response, errors and the page included, MUST carry `Cache-Control: no-store`.
+
+#### Scenario: Current tag
+- **WHEN** a caller requests a UI asset with an `If-None-Match` header that holds `*` or, alone or in a list, the current `ETag` in its strong or weak form
+- **THEN** the service answers HTTP 304 with no body, the `ETag`, `Cache-Control: no-cache` and the other security headers
+
+#### Scenario: Old tag
+- **WHEN** a caller requests a UI asset and `If-None-Match` names only other tags
+- **THEN** the service answers HTTP 200 with the asset
 
 ### Requirement: Browser sign-in is a separate credential purpose with a bounded session
 The service MUST give a browser session only for a non-revoked operator or viewer credential that is not an instance token, after a double-submit challenge: a login cookie that the service sets with a 10-minute lifetime and a CSRF value derived from the cookie value. The service MUST compare the two, and it stores no challenge and does not check its age. A session MUST last 8 hours for an operator and 10 minutes for a viewer and MUST NOT be extended by use.

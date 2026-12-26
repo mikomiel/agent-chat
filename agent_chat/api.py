@@ -9,6 +9,7 @@ import time
 import weakref
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from hashlib import sha256
 from http import HTTPStatus
 from importlib.resources import files
 from typing import Annotated, Any, Literal
@@ -248,23 +249,35 @@ def create_app(
         return browser.authenticate_cookie(db, cookie)
 
     if public_origin is not None:
+        # No generic directory mount, path joining from arbitrary input or index listing.
+        assets: dict[str, tuple[bytes, str, str]] = {}
+        for name, media_type in (
+            ("chat.js", "text/javascript"),
+            ("i18n.js", "text/javascript"),
+            ("chat.css", "text/css"),
+            ("Manrope-Variable.ttf", "font/ttf"),
+        ):
+            content = files("agent_chat").joinpath("web", name).read_bytes()
+            assets[name] = (content, media_type, f'"{sha256(content).hexdigest()}"')
 
         @app.get("/")
         def viewer():
             return Response(files("agent_chat").joinpath("web/index.html").read_bytes(), media_type="text/html")
 
         @app.get("/ui/{asset}")
-        def viewer_asset(asset: str):
-            # No generic directory mount, path joining from arbitrary input or index listing.
-            assets = {
-                "chat.js": "text/javascript",
-                "i18n.js": "text/javascript",
-                "chat.css": "text/css",
-                "Manrope-Variable.ttf": "font/ttf",
-            }
+        def viewer_asset(asset: str, request: Request):
             if asset not in assets:
                 raise ChatError("NOT_FOUND")
-            return Response(files("agent_chat").joinpath("web", asset).read_bytes(), media_type=assets[asset])
+            content, media_type, etag = assets[asset]
+            # Weak comparison: a compressing proxy can turn the strong tag into a weak one.
+            known = {
+                tag.strip().removeprefix("W/")
+                for value in request.headers.getlist("if-none-match")
+                for tag in value.split(",")
+            }
+            if etag in known or "*" in known:
+                return Response(status_code=304, headers={"ETag": etag})
+            return Response(content, media_type=media_type, headers={"ETag": etag})
 
         @app.get("/v1/login")
         def login_challenge(response: Response):
