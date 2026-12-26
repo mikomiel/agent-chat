@@ -1,4 +1,4 @@
-"""Migrations 003 and 014, the admitted harness names. Admission alone grants no credential and no authority."""
+"""Migrations 003, 014 and 016, the admitted harness names. Admission alone grants no credential and no authority."""
 
 import secrets
 from uuid import uuid4
@@ -9,7 +9,7 @@ import pytest
 from agent_chat import storage
 from agent_chat.storage import connect, migrate
 
-ADMITTED = ["claude", "pi", "codex", "deepseek", "opencode", "antigravity", "vibe"]
+ADMITTED = ["claude", "pi", "codex", "deepseek", "opencode", "antigravity", "vibe", "my-agent-2", "a" * 32]
 
 
 def insert_agent(db, harness, *, host="node-a"):
@@ -30,8 +30,8 @@ def test_every_admitted_harness_can_be_stored_for_an_agent(db, harness):
     assert db.execute("SELECT harness FROM agent_chat.principals").fetchone() == {"harness": harness}
 
 
-@pytest.mark.parametrize("harness", ["vim", "", "DeepSeek", "OpenCode", "deepseek ", "opencode\n", "gemini"])
-def test_an_unknown_harness_is_still_refused(db, harness):
+@pytest.mark.parametrize("harness", ["", "DeepSeek", "Cursor", "1cursor", "a" * 33, "deepseek ", "cursor\n"])
+def test_a_name_that_is_not_a_slug_is_refused(db, harness):
     with pytest.raises(psycopg.errors.CheckViolation):
         insert_agent(db, harness)
     assert db.execute("SELECT count(*) AS n FROM agent_chat.principals").fetchone()["n"] == 0
@@ -69,7 +69,7 @@ def test_003_migrates_a_database_at_002_keeps_its_rows_and_reapplies_as_a_no_op(
         digests = client.execute(
             "SELECT version, digest FROM agent_chat.schema_migrations ORDER BY version"
         ).fetchall()
-        assert [row["version"] for row in digests] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        assert [row["version"] for row in digests] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
         migrate(client)
         assert (
             client.execute("SELECT version, digest FROM agent_chat.schema_migrations ORDER BY version").fetchall()
@@ -82,10 +82,10 @@ def test_003_migrates_a_database_at_002_keeps_its_rows_and_reapplies_as_a_no_op(
         insert_agent(client, "deepseek")
         insert_agent(client, "opencode")
         with pytest.raises(psycopg.errors.CheckViolation):
-            insert_agent(client, "vim")
+            insert_agent(client, "Vim")
 
 
-def test_014_adds_two_names_and_keeps_the_rows_and_the_viewer(database, monkeypatch):
+def test_014_adds_two_names_016_opens_the_rule_and_both_keep_the_rows(database, monkeypatch):
     with connect(database) as client:
         with monkeypatch.context() as patch:
             patch.setattr(storage, "MIGRATIONS", storage.MIGRATIONS[:13])
@@ -93,12 +93,18 @@ def test_014_adds_two_names_and_keeps_the_rows_and_the_viewer(database, monkeypa
         insert_agent(client, "opencode")
         with pytest.raises(psycopg.errors.CheckViolation):
             insert_agent(client, "vibe")
-        migrate(client)
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "MIGRATIONS", storage.MIGRATIONS[:14])
+            migrate(client)
         insert_agent(client, "vibe")
         insert_agent(client, "antigravity")
+        with pytest.raises(psycopg.errors.CheckViolation):
+            insert_agent(client, "cursor")
+        migrate(client)
+        insert_agent(client, "cursor")
         client.execute(
             "INSERT INTO agent_chat.principals(id, credential_hash, kind) VALUES (%s, %s, 'viewer')",
             (uuid4(), secrets.token_hex(32)),
         )
         stored = {row["harness"] for row in client.execute("SELECT harness FROM agent_chat.principals")}
-        assert stored == {"opencode", "vibe", "antigravity", None}
+        assert stored == {"opencode", "vibe", "antigravity", "cursor", None}

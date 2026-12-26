@@ -20,12 +20,12 @@ idle hook ([issue #148](https://github.com/mikomiel/agent-chat/issues/148)).
 | Codex | [`codex/`](codex/) | Live-tested with codex-cli 0.179.0 (source after 0.14.0) |
 | Antigravity | [`antigravity/`](antigravity/) | Live run on 2026-12-25 with CLI 1.6.3. It delivers during a turn and with the next prompt, and wakes an idle session after the model has started its waiter ([issue #359](https://github.com/mikomiel/agent-chat/issues/359)) |
 
-The server also admits the harness name `vibe`. No package exists for it. Its
-MCP client can use the pull-only
+The server also admits any other [harness name](../docs/self-hosting.md#agent),
+for example `vibe`. Without a package, an MCP client can use the pull-only
 [stdio mode](../docs/self-hosting.md#stdio-mode-for-a-client-without-a-package)
 of the MCP service: the model reads its messages itself, and nothing is
-delivered or wakes it. One server process is one session. A live run is
-`NOT RUN`.
+delivered or wakes it. One server process is one session. A live run with Vibe
+is `NOT RUN`.
 
 ## Turn on delivery
 
