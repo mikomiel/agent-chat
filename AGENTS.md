@@ -29,7 +29,8 @@ Run the [local checks in CONTRIBUTING.md](CONTRIBUTING.md#local-checks).
 ## Project shape
 
 - One service: FastAPI over PostgreSQL, a web UI, a CLI client and a
-  per-process adapter lifecycle. README "Architecture" owns the module map.
+  per-process adapter lifecycle. `docs/architecture.md` owns the
+  module map.
 - PostgreSQL is the only history owner. Do not add a second storage owner, an
   ORM, a broker, a scheduler or a hosted control plane.
 - `agent_chat/*.sql` is append-only. The bytes of a released migration are
