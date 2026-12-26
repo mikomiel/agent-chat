@@ -43,7 +43,7 @@ running the suite. Set `PG_TEST_BIN_DIR` if PostgreSQL is outside the normal
 search path. The suite reports a failure when either prerequisite is missing.
 
 Before a push, also run the secret scan. Use the Gitleaks version of the pinned
-merge-guard release, 8.30.1 for v0.18.0. Without `pipefail`, a failed `git log` gives
+merge-guard release, 8.30.1 for v0.19.0. Without `pipefail`, a failed `git log` gives
 an empty text, and the scan passes.
 
 ```sh
@@ -144,6 +144,7 @@ status published from the default branch, and a complete policy evaluation.
   the licence, agent instructions, new dotfiles and every unknown path. A rename
   needs both names to be ordinary. Do not narrow that boundary to unblock a pull
   request.
+- With `true`, a person merges every pull request from a fork, whatever it changes.
 - The merge automation re-reads the current base and head, required checks,
   the review decision and the immutable file comparison before a head-pinned
   squash merge. A timeout or unreadable result is not permission to repeat the
