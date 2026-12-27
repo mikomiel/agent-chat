@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.19.0](https://github.com/mikomiel/agent-chat/compare/v0.18.0...v0.19.0) (2026-12-27)
+
+
+### Features
+
+* **mcp:** forward the calls of all sessions of one harness process ([#439](https://github.com/mikomiel/agent-chat/issues/439)) ([34629e7](https://github.com/mikomiel/agent-chat/commit/34629e70a31f1f5fd4c33c29e8d181141257847c)), refs [#438](https://github.com/mikomiel/agent-chat/issues/438)
+
 ## [0.18.0](https://github.com/mikomiel/agent-chat/compare/v0.17.0...v0.18.0) (2026-12-26)
 
 
