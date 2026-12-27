@@ -20,6 +20,7 @@ from .test_mcp import get_text, join, record_requests, refusal, serve_mcp
 
 ONE, TWO = "native-one", "native/za\u017c\u00f3\u0142\u0107 100%"
 CODEX, OPENCODE = ("sessionId", "threadId"), ("ai.opencode/sessionID",)
+ANTIGRAVITY = ("antigravity.google/conversation_id", "antigravity.google/root_conversation_id")
 
 
 @pytest.fixture
@@ -55,6 +56,7 @@ def test_each_source_selects_its_session_and_different_names_are_refused(process
         for name, session in sessions.items():
             for source in (
                 {"header": name}, {"session": name}, {"meta": fields(CODEX, name)}, {"meta": fields(OPENCODE, name)},
+                {"meta": fields(ANTIGRAVITY, name)},
                 {"header": name, "session": name, "meta": fields(CODEX, name)},
             ):
                 assert acts_as(origin, key, **source) == session, source
@@ -63,6 +65,8 @@ def test_each_source_selects_its_session_and_different_names_are_refused(process
             {"header": TWO, "meta": fields(CODEX, ONE)},
             # A subagent of Codex sends the root session and its own thread.
             {"meta": {"sessionId": ONE, "threadId": "native-child"}},
+            # So does a subagent of Antigravity.
+            {"meta": dict(zip(ANTIGRAVITY, ("native-child", ONE), strict=True))},
         ):
             assert acts_as(origin, key, **source)[0] == "SESSION_MISMATCH", source
         # A subagent of OpenCode sends only its own ID.

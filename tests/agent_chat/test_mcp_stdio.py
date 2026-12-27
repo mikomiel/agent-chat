@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import signal
 import socket
 import subprocess
@@ -26,7 +27,7 @@ import pytest
 from agent_chat import adapter
 from agent_chat.adapter import Adapter
 from agent_chat.instance_file import read_instance
-from agent_chat.mcp import stdio, thin
+from agent_chat.mcp import INSTRUCTIONS, stdio, thin
 from agent_chat.mcp.app import create_mcp
 from agent_chat.mcp.auth import AgentChatTokenVerifier
 from agent_chat.mcp.tools import READ_TOOL_NAMES, RETRY_HINT, WRITE_TOOL_NAMES, _run
@@ -34,7 +35,7 @@ from agent_chat.metrics import Metrics
 from agent_chat.models import ChatError, Heartbeat
 
 from .test_admin import ensure
-from .test_mcp import serve_mcp
+from .test_mcp import join, serve_mcp
 
 HOST_TOKEN = "a" * 64
 
@@ -82,15 +83,15 @@ def until(probe, seconds=20.0):
 
 
 class Server:
-    """`agent-chat-mcp --stdio` as an MCP client runs it. It keeps everything the process writes."""
+    """`agent-chat-mcp` in a stdio mode as an MCP client runs it. It keeps everything the process writes."""
 
-    def __init__(self, config, log):
+    def __init__(self, log, arguments, environment):
         self.output, self.log, self.sequence, self.calls = "", log, 0, 0
         with log.open("wb") as errors:
             self.process = subprocess.Popen(
-                [sys.executable, "-m", "agent_chat.mcp", "--stdio"], text=True, stderr=errors,
+                [sys.executable, "-m", "agent_chat.mcp", *arguments], text=True, stderr=errors,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                env={} if config is None else {stdio.CONFIG_VARIABLE: str(config)},
+                env=environment,
             )
         self.initialized = self.ask("initialize", protocolVersion="2025-06-18", capabilities={},
                  clientInfo={"name": "synthetic", "version": "0"})
@@ -129,8 +130,10 @@ class Server:
 
 
 @contextmanager
-def serve(config, tmp_path):
-    server = Server(config, tmp_path / "stderr.log")
+def serve(config, tmp_path, *, arguments=("--stdio",), environment=None):
+    if config is not None:
+        environment = {stdio.CONFIG_VARIABLE: str(config)}
+    server = Server(tmp_path / "stderr.log", arguments, environment or {})
     with server.process:
         try:
             yield server
@@ -453,6 +456,68 @@ def test_a_disabled_session_with_a_shared_service_stays_thin_and_sends_nothing(r
 def test_the_thin_client_answers_with_a_protocol_version_that_it_knows(requested, answered):
     request = {"id": 1, "method": "initialize", "params": {"protocolVersion": requested}}
     assert thin._answer(stdio.StdioSession(None), request)["result"]["protocolVersion"] == answered
+
+
+def forward(url, tmp_path, key):
+    environment = {} if key is None else {"AGENT_CHAT_CONNECTION_KEY": key}
+    return serve(None, tmp_path, arguments=("--forward", url), environment=environment)
+
+
+def test_one_forward_process_serves_each_session_of_its_key(process_api, credentials, tmp_path):
+    key = "ack_" + secrets.token_urlsafe(32)
+    sessions = {name: join(process_api, credentials, name, key)[1] for name in ("native-one", "native-two")}
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        port = reserved.getsockname()[1]
+
+    def call(name, conversation, root=None, **arguments):
+        meta = {
+            "antigravity.google/conversation_id": conversation,
+            "antigravity.google/root_conversation_id": root or conversation,
+        }
+        return server.ask("tools/call", name=name, arguments=arguments, _meta=meta)["structuredContent"]
+
+    with forward(f"http://127.0.0.1:{port}/mcp", tmp_path, key) as server:
+        assert server.initialized["instructions"] == INSTRUCTIONS
+        assert {tool["name"] for tool in server.ask("tools/list")["tools"]} == READ_TOOL_NAMES | WRITE_TOOL_NAMES
+        assert call("status", "native-one")["error"]["code"] == "TRANSPORT_UNAVAILABLE"
+        with serve_mcp(process_api, enable_writes=True, require_session=True, port=port):
+            tools = server.ask("tools/list")["tools"]
+            assert not [tool["name"] for tool in tools if "session" in tool["inputSchema"]["properties"]]
+            for name, session in sessions.items():
+                # The argument would name another session, but only the harness names one.
+                for other in sessions:
+                    assert call("status", name, session=other)["session_id"] == session
+                assert call("send", name, body=f"reflected {key}", key=str(uuid4()))["sender"]["session_id"] == session
+            assert call("status", "native-child", root="native-one")["error"]["code"] == "SESSION_MISMATCH"
+            assert server.call("status", session="native-one")["error"]["code"] == "SESSION_REQUIRED"
+            assert "[REDACTED]" in json.dumps(call("history", "native-one"))
+        with serve_mcp(process_api, port=port):  # the service's own setting decides about writes
+            assert {tool["name"] for tool in server.ask("tools/list")["tools"]} == READ_TOOL_NAMES
+        assert "pydantic" not in Path(f"/proc/{server.process.pid}/maps").read_text()
+        server.process.stdin.close()
+        assert server.process.wait(timeout=15) == 0
+    assert key not in server.output + server.log.read_text()
+
+
+@pytest.mark.parametrize("key", [None, "ack_malformed"])
+def test_a_forward_process_without_a_usable_key_lists_its_tools_and_sends_nothing(tmp_path, key):
+    with socket.create_server(("127.0.0.1", 0)) as service:
+        service.setblocking(False)
+        with forward(f"http://127.0.0.1:{service.getsockname()[1]}/mcp", tmp_path, key) as server:
+            assert {tool["name"] for tool in server.ask("tools/list")["tools"]} == READ_TOOL_NAMES | WRITE_TOOL_NAMES
+            assert server.call("status")["error"]["code"] == "INTEGRATION_DISABLED"
+        with pytest.raises(BlockingIOError):
+            service.accept()
+
+
+@pytest.mark.parametrize("url", ["http://mcp.example.invalid/mcp", "https://mcp.example.invalid/mcp?key=1"])
+def test_a_forward_url_that_is_not_usable_is_refused_without_its_value(url):
+    refused = subprocess.run(
+        [sys.executable, "-m", "agent_chat.mcp", "--forward", url], env={}, capture_output=True, text=True, timeout=20
+    )
+    assert refused.returncode == 2 and refused.stdout == ""
+    assert refused.stderr.startswith("agent-chat-mcp: CONFIG_INVALID: ") and "example" not in refused.stderr
 
 
 def serve_with(run):

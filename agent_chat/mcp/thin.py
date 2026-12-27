@@ -1,8 +1,10 @@
-"""The thin form of the stdio mode: JSON-RPC between stdin/stdout and the shared MCP service.
+"""The thin stdio client: JSON-RPC between stdin/stdout and the shared MCP service.
 
 This process answers the handshake itself, so a client starts also while the service is down, and keeps the two things
-that the service cannot know: the pull-only instructions and whether this session may write. Everything else that it
-forwards is one HTTP request with the connection key of the session. It loads neither FastMCP nor pydantic.
+that the service cannot know: the instructions and whether this session may write. Everything else that it forwards is
+one HTTP request with the connection key of the session. It loads neither FastMCP nor pydantic.
+
+A `ForwardSession` has no `native_session_id`: its calls name their session in `params._meta`.
 """
 
 from __future__ import annotations
@@ -25,14 +27,15 @@ from ..protocol import NATIVE_SESSION_HEADER
 from . import (
     CALL_LOG,
     CONNECTION_HINTS,
-    PULL_INSTRUCTIONS,
     RETRY_HINT,
     canonical_uuid,
     log_call,
     product_version,
     registered_tool_names,
 )
-from .stdio import StdioSession
+from .stdio import ForwardSession, StdioSession
+
+Session = StdioSession | ForwardSession
 
 CONNECT_SECONDS = 3.0
 # Longer than the service takes for one tool call.
@@ -106,7 +109,7 @@ def _member(method: str, message: dict[str, Any]) -> dict[str, Any]:
     raise ValueError("unusable answer")
 
 
-def _forward(session: StdioSession, request_id: Any, method: str, params: dict[str, Any]) -> dict[str, Any]:
+def _forward(session: Session, request_id: Any, method: str, params: dict[str, Any]) -> dict[str, Any]:
     """The `result` or `error` member of the service's answer to one request."""
     assert session.service is not None
     if not session.enabled:  # a disabled session sends no request
@@ -118,6 +121,13 @@ def _forward(session: StdioSession, request_id: Any, method: str, params: dict[s
     else:
         connection = http.client.HTTPConnection(url.hostname, url.port or 80)
     connection.timeout = CONNECT_SECONDS
+    headers = {
+        "Authorization": "Bearer " + session.key,
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+    if session.native_session_id is not None:  # also for a service that refuses a call which names no session
+        headers[NATIVE_SESSION_HEADER] = quote(session.native_session_id, safe="")
     sent = False
     watchdog = None
     try:
@@ -130,13 +140,7 @@ def _forward(session: StdioSession, request_id: Any, method: str, params: dict[s
             "POST",
             url.path or "/",
             body=json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}).encode(),
-            headers={
-                "Authorization": "Bearer " + session.key,
-                "Accept": "application/json, text/event-stream",
-                "Content-Type": "application/json",
-                # Also for a service that refuses a call which names no session.
-                NATIVE_SESSION_HEADER: quote(session.native_session_id, safe=""),
-            },
+            headers=headers,
         )
         # A redirect is not followed, so the key reaches no other destination.
         response = connection.getresponse()
@@ -186,18 +190,24 @@ def _code(result: dict[str, Any]) -> str | None:
     return code if ERROR_CODE.fullmatch(code) else "INTERNAL_ERROR"
 
 
-def _call(session: StdioSession, request_id: Any, params: dict[str, Any]) -> dict[str, Any]:
+def _offered(session: Session, name: str) -> bool:
+    return session.native_session_id is None or name in registered_tool_names(session.writes)
+
+
+def _call(session: Session, request_id: Any, params: dict[str, Any]) -> dict[str, Any]:
     name = str(params.get("name"))
-    allowed = registered_tool_names(session.writes)
     started = time.monotonic()
-    if name not in allowed:
+    if not _offered(session, name):
         answer = {"result": _failure("UNKNOWN_TOOL")}
     else:
-        # The service finds the session by the key alone, so a name from the client would only contradict it.
+        # This process or the harness names the session, so an argument could only contradict that.
         arguments = {key: value for key, value in (params.get("arguments") or {}).items() if key != "session"}
+        call = {"name": name, "arguments": arguments}
+        if session.native_session_id is None and "_meta" in params:
+            call["_meta"] = params["_meta"]
         try:
             session.binding()
-            answer = _forward(session, request_id, "tools/call", {"name": name, "arguments": arguments})
+            answer = _forward(session, request_id, "tools/call", call)
         except ChatError as error:
             answer = {"result": _failure(error.code)}
         except _NoAnswer as error:
@@ -210,11 +220,12 @@ def _call(session: StdioSession, request_id: Any, params: dict[str, Any]) -> dic
             else:
                 answer = {"result": _failure("TRANSPORT_UNAVAILABLE", NO_ANSWER)}
     result = answer.get("result")
-    log_call(name if name in allowed else "unknown", "INTERNAL_ERROR" if result is None else _code(result), started)
+    known = name in registered_tool_names(session.writes)
+    log_call(name if known else "unknown", "INTERNAL_ERROR" if result is None else _code(result), started)
     return answer
 
 
-def _tools(session: StdioSession, request_id: Any) -> dict[str, Any]:
+def _tools(session: Session, request_id: Any) -> dict[str, Any]:
     """The service's tool list, or this installation's, cut to what this session may call."""
     try:
         tools = _forward(session, request_id, "tools/list", {})["result"]["tools"]
@@ -223,14 +234,13 @@ def _tools(session: StdioSession, request_id: Any) -> dict[str, Any]:
             [sys.executable, "-I", "-c", LIST_TOOLS], env={}, capture_output=True, timeout=ANSWER_SECONDS, check=True
         )
         tools = json.loads(listed.stdout)
-    allowed = registered_tool_names(session.writes)
-    tools = [tool for tool in tools if tool["name"] in allowed]
+    tools = [tool for tool in tools if _offered(session, tool["name"])]
     for tool in tools:
         tool["inputSchema"].get("properties", {}).pop("session", None)
     return {"result": {"tools": tools}}
 
 
-def _answer(session: StdioSession, request: dict[str, Any]) -> dict[str, Any]:
+def _answer(session: Session, request: dict[str, Any]) -> dict[str, Any]:
     request_id, method = request["id"], request["method"]
     params = {key: value for key, value in (request.get("params") or {}).items() if key != "_meta"}
     if method == "initialize":
@@ -239,14 +249,14 @@ def _answer(session: StdioSession, request: dict[str, Any]) -> dict[str, Any]:
             "protocolVersion": requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[-1],
             "capabilities": {"tools": {}, "resources": {}},
             "serverInfo": {"name": "agent-chat", "version": product_version()},
-            "instructions": PULL_INSTRUCTIONS,
+            "instructions": session.instructions,
         }}
     if method == "ping":
         return {"result": {}}
     if method == "tools/list":
         return _tools(session, request_id)
     if method == "tools/call":
-        return _call(session, request_id, params)
+        return _call(session, request_id, request.get("params") or {})
     if method in RESOURCE_METHODS:
         try:
             return _forward(session, request_id, method, params)
@@ -255,7 +265,7 @@ def _answer(session: StdioSession, request: dict[str, Any]) -> dict[str, Any]:
     return {"error": {"code": -32601, "message": "Method not found"}}
 
 
-def serve(session: StdioSession, stop: Callable[[], None]) -> None:
+def serve(session: Session, stop: Callable[[], None]) -> None:
     """Answer each request in its own thread until stdin closes; `stop` ends the process when stdout has no reader."""
     writing = Lock()
 
