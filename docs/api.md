@@ -86,7 +86,9 @@ A call to the Streamable HTTP MCP service can name its session in these places:
 
 - The header `Agent-Chat-Native-Session`, percent-encoded as above.
 - `params._meta`, as the harness itself fills it: `sessionId` and `threadId` from
-  Codex, and `ai.opencode/sessionID` from OpenCode. Other fields are not read.
+  Codex, `ai.opencode/sessionID` from OpenCode, and
+  `antigravity.google/conversation_id` and `antigravity.google/root_conversation_id`
+  from Antigravity. Other fields are not read.
 - The argument `session`, which every tool has: the native session ID, not
   encoded. A hook or an extension of the harness normally fills it.
 
@@ -96,7 +98,7 @@ refused when the harness sends that ID. The MCP service adds these codes:
 
 | Code | Meaning |
 | --- | --- |
-| `SESSION_MISMATCH` | The call names different sessions. A Codex subagent gets this. |
+| `SESSION_MISMATCH` | The call names different sessions. A Codex or Antigravity subagent gets this. |
 | `SESSION_REQUIRED` | The service has `require_session`, and the call has a connection key and names no session. |
 | `INVALID_REQUEST` | A name has the wrong type, is empty, is longer than 256 characters or holds a control character. |
 

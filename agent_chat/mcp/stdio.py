@@ -6,6 +6,8 @@ code that says why there is none.
 
 With `mcpUrl` in its file the process serves no tool itself: `thin` forwards the calls to that shared MCP service,
 under a connection key that lives in this process only. So this module imports neither FastMCP nor pydantic.
+
+`ForwardSession` is the other user of `thin`: it joins nothing, and each call names its own session.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ from ..contract import HARNESS_PATTERN, LEASE_SECONDS, ChatError
 from ..instance_client import JoinedInstance
 from ..instance_file import InstanceSecret, read_instance
 from ..protocol import connection_key_digest, validate_origin
-from . import PULL_INSTRUCTIONS
+from . import INSTRUCTIONS, PULL_INSTRUCTIONS
 
 if TYPE_CHECKING:
     from ..models import Heartbeat
@@ -49,6 +51,16 @@ STOP_SECONDS = 5.0
 # The keys of the private file and their types. They follow the records of the integration packages.
 _REQUIRED = {"chatEnabled": bool, "serverOrigin": str, "hostToken": str, "harness": str, "directory": str}
 _OPTIONAL = {"writes": bool, "mcpUrl": str}
+
+
+def service_origin(service: str) -> str:
+    """The origin of the URL of a shared MCP service; ValueError or ChatError for a URL that is not usable."""
+    parts = urlsplit(service)
+    origin = f"{parts.scheme}://{parts.netloc}"
+    validate_origin(origin)
+    if parts.query or parts.fragment:
+        raise ValueError("unusable service URL")
+    return origin
 
 
 def load_config(path: str) -> tuple[AdapterConfig, bool, str | None]:
@@ -76,10 +88,7 @@ def load_config(path: str) -> tuple[AdapterConfig, bool, str | None]:
             raise ValueError("unusable harness or directory")
         service = record.get("mcpUrl")
         if service is not None:
-            parts = urlsplit(service)
-            validate_origin(f"{parts.scheme}://{parts.netloc}")
-            if parts.query or parts.fragment:
-                raise ValueError("unusable service URL")
+            service_origin(service)
         return AdapterConfig(
             directory=Path(record["directory"]),
             server_origin=record["serverOrigin"],
@@ -211,6 +220,8 @@ class _WorkerOperations:
 class StdioSession:
     """The one session of this process. Without a usable configuration it starts nothing and sends nothing."""
 
+    instructions = PULL_INSTRUCTIONS
+
     def __init__(self, path: str | None) -> None:
         self.writes = False
         #: False until a usable file enables chat. A disabled session sends no request.
@@ -282,8 +293,7 @@ class StdioSession:
     def redact(self, result: dict[str, Any], earlier: tuple[str, ...] = ()) -> dict[str, Any]:
         """`result` of the shared service without the key, `earlier` and what `hidden` gives now."""
         assert self.service is not None
-        parts = urlsplit(self.service)
-        return Client(f"{parts.scheme}://{parts.netloc}", self.key, hidden=(*earlier, *self.hidden())).redact(result)
+        return Client(service_origin(self.service), self.key, hidden=(*earlier, *self.hidden())).redact(result)
 
     def close(self) -> None:
         self._stopping.set()
@@ -307,9 +317,44 @@ class StdioSession:
         operations.close()
 
 
-def serve() -> None:
-    """Serve MCP on stdin and stdout until the client closes either or a signal comes, then end the session."""
-    session = StdioSession(os.environ.get(CONFIG_VARIABLE))
+class ForwardSession:
+    """What `thin` needs to forward the calls of every session of one harness process.
+
+    The process joins nothing. The integration package of the harness registers the digest of `key`, and each call
+    names its session in the `params._meta` that the harness sets. Without a well-formed key nothing is sent.
+    """
+
+    instructions = INSTRUCTIONS
+    #: None: `thin` names no session itself, passes `_meta` on and lets the service decide which tools there are.
+    native_session_id = None
+    writes = True
+
+    def __init__(self, service: str, key: str) -> None:
+        self._origin = service_origin(service)
+        self.service = service
+        self.key = key
+        self.enabled = connection_key_digest(key) is not None
+        self._upstream = Upstream()
+
+    def binding(self) -> None:
+        if not self.enabled:
+            raise ChatError("INTEGRATION_DISABLED")
+
+    def hidden(self) -> tuple[str, ...]:
+        return ()
+
+    def redact(self, result: dict[str, Any], _earlier: tuple[str, ...] = ()) -> dict[str, Any]:
+        return Client(self._origin, self.key).redact(result) if self.enabled else result
+
+    def close(self) -> None:
+        pass
+
+
+def serve(session: StdioSession | ForwardSession | None = None) -> None:
+    """Serve MCP on stdin and stdout until the client closes either or a signal comes, then end the session.
+
+    Without `session` it is the one that the private file of `CONFIG_VARIABLE` describes."""
+    session = session or StdioSession(os.environ.get(CONFIG_VARIABLE))
 
     def stop(_signum: int, _frame: Any) -> None:
         # The thread that reads stdin cannot be interrupted, and a normal exit would wait for it.

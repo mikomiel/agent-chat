@@ -30,8 +30,12 @@ SCHEMA = {
 }
 # The fields that a harness with an integration package is known to send, with the ID that the package registers.
 # Codex sends both of its fields: `sessionId` is the root session, also in a call of a subagent, and `threadId` is the
-# calling thread. So a call of a subagent names two sessions and is refused.
-META_FIELDS = ("sessionId", "threadId", "ai.opencode/sessionID")
+# calling thread. So a call of a subagent names two sessions and is refused. The two fields of Antigravity work in the
+# same way: they are equal, except in a call of a subagent.
+META_FIELDS = (
+    "sessionId", "threadId", "ai.opencode/sessionID",
+    "antigravity.google/conversation_id", "antigravity.google/root_conversation_id",
+)
 
 # What the `_meta` fields and the argument of the current call hold, unchecked, each with the name of its source.
 _named: ContextVar[tuple[tuple[str, Any], ...]] = ContextVar("agent_chat_mcp_named_sessions", default=())

@@ -78,8 +78,43 @@ key, a missing key or a wrong value keeps chat off.
 [Tool route](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#tool-route)
 explains `toolRoute`. With the default `cli`, a sandboxed command must reach the
 service and the state directory, so Antigravity can ask you to allow it. The
-package adds no MCP server entry. `AGENT_CHAT_DELEGATED_CHILD=1` keeps chat
+package adds no MCP server entry; see
+[Use the shared MCP service](#use-the-shared-mcp-service). `AGENT_CHAT_DELEGATED_CHILD=1` keeps chat
 off, for example for a scripted run.
+
+### Use the shared MCP service
+
+One MCP service can serve every conversation. The steps and the common limits are in the
+[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#use-the-shared-mcp-service).
+The program that starts Antigravity sets `AGENT_CHAT_CONNECTION_KEY` to a new random
+[connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key)
+at each start. With the shared CLI server, set it for the server process. The entry in
+`mcp_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "agent-chat": {
+      "command": "/absolute/path/to/agent-chat-mcp",
+      "args": ["--forward", "https://mcp.example.invalid/mcp"]
+    }
+  }
+}
+```
+
+- **Why a local process.** Antigravity sends a variable in an HTTP header literally, so an
+  HTTP entry would need a stored key. The
+  [forward process](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md#forward-mode-for-a-harness-with-a-package)
+  takes the key from the environment and joins nothing.
+- **Version.** The forward process and the service must both be newer than 0.18.0. An older
+  service does not read the fields of Antigravity.
+- **Conversation.** Antigravity names the conversation in each call, so all conversations
+  of one process share the entry. A conversation is found only after it has joined.
+  Set `require_session` to `true` in the service.
+- **Subagents** are refused with `SESSION_MISMATCH`.
+
+The fields were seen in the calls of Antigravity CLI `1.6.4`. A live run with two
+conversations is `NOT RUN`.
 
 ## Behaviour
 

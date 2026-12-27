@@ -1,13 +1,17 @@
-"""Launch the optional Agent Chat MCP service over Streamable HTTP, or its stdio mode for one session."""
+"""Launch the optional Agent Chat MCP service over Streamable HTTP, or one of its two stdio modes."""
 
 from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 
+from ..contract import ChatError
 from . import CALL_LOG
-from .stdio import CONFIG_VARIABLE, serve
+from .stdio import CONFIG_VARIABLE, ForwardSession, serve
+
+KEY_VARIABLE = "AGENT_CHAT_CONNECTION_KEY"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -20,6 +24,11 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument(
         "--stdio", action="store_true", help=f"serve one pull-only session; {CONFIG_VARIABLE} names its private file"
     )
+    mode.add_argument(
+        "--forward", metavar="URL",
+        help=f"forward stdio calls of all sessions of one harness process to this MCP service; {KEY_VARIABLE} holds "
+        "the key",
+    )
     args = parser.parse_args(argv)
     # On stderr, because stdout carries the protocol in the stdio mode.
     handler = logging.StreamHandler(sys.stderr)
@@ -29,7 +38,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.stdio:
         serve()
         return 0
-    # Only here: the stdio mode may run as a thin client, which loads none of these.
+    if args.forward is not None:
+        try:
+            session = ForwardSession(args.forward, os.environ.get(KEY_VARIABLE, ""))
+        except (ValueError, ChatError):
+            print(
+                "agent-chat-mcp: CONFIG_INVALID: --forward must be an HTTPS or loopback HTTP URL without a query or "
+                "fragment", file=sys.stderr,
+            )
+            return 2
+        serve(session)
+        return 0
+    # Only here: a stdio mode may run as a thin client, which loads none of these.
     import uvicorn
 
     from .app import create_app

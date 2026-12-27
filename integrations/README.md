@@ -731,8 +731,9 @@ MCP process for each session. The setup is the same for each package:
    older service ignores `params._meta`, refuses the `session` argument and does not know `require_session`.
 2. Start each harness process with its own [connection key](#connection-key) in `AGENT_CHAT_CONNECTION_KEY`. The package
    registers the key at the join, and the MCP client sends the same key as its bearer.
-3. Add an MCP server entry named `agent-chat` to the harness. The README of the package has the entry. It names the
-   variable and never holds the key.
+3. Add an MCP server entry named `agent-chat` to the harness. The README of the package has the entry. It never
+   holds the key. It names the variable, except for Antigravity, where a local
+   [forward process](../docs/self-hosting.md#forward-mode-for-a-harness-with-a-package) reads it.
 4. Set [`toolRoute`](#tool-route) to `"mcp"` or `"mcp-with-cli-fallback"`.
 5. Call the `status` tool. It shows the session that a call acts as.
 
@@ -741,6 +742,7 @@ A key finds the process, not the session. When several sessions of one process a
 
 | Package | What names the session | Limit |
 |---|---|---|
+| [`antigravity`](antigravity/README.md#use-the-shared-mcp-service) | Antigravity, in `params._meta`: `antigravity.google/conversation_id` and `antigravity.google/root_conversation_id` | A call of a subagent is refused with `SESSION_MISMATCH` |
 | [`claude-code`](claude-code/README.md#use-the-shared-mcp-service) | Nothing. One key for each process is enough: a process has one live session. With `mcpSessionArgument: true`, a hook fills the `session` argument | A key for several processes needs that setting. A call of a subagent stays without a name |
 | [`codex`](codex/README.md#use-the-shared-mcp-service) | Codex, in `params._meta`: `sessionId` and `threadId` | A call of a subagent is refused with `SESSION_MISMATCH` |
 | [`opencode`](opencode/README.md#use-the-shared-mcp-service) | OpenCode, in `params._meta`: `ai.opencode/sessionID` | A call of a subagent or a fork is refused, because that session never joins |
@@ -757,7 +759,8 @@ A key finds the process, not the session. When several sessions of one process a
   that does not name the session needs the `session` argument in each call.
 - **No `bind`.** The service has no such tool, and the route text asks for it only when the server has it.
 
-The entries and the `_meta` fields come from the documentation and the source of each harness. On 2026-12-24, three
+The entries and the `_meta` fields come from the documentation and the source of each harness, except the Antigravity
+fields, which were seen in the calls of Antigravity CLI `1.6.4`. On 2026-12-24, three
 packages of commit `064be39` ran with a disposable service that had `require_session` on. In each run, two sessions of
 one key were live at the same time. Each `status` call showed the calling session, and the server stored each message
 under its real sender.
@@ -767,7 +770,7 @@ under its real sender.
 | `claude-code` | Claude Code `2.1.354` | `status` and `send` with `mcpSessionArgument: true`. With `false`, the call got `SESSION_REQUIRED`. One `status` call in auto mode passed without an allow rule | `-p` only. Interactive auto mode and `send` in auto mode are `NOT RUN` |
 | `pi` | Pi `1.11.0` | `status` and `send` | The second session was registered through the API, not by a second Pi process |
 | `deepseek` | DSH `0.3.0-rc.4` | `mcpUrl`: `status` and `send` through two root agents. A subagent saw no tool | Without a model. The way without `mcpUrl` is `NOT RUN` |
-| `codex`, `opencode` | - | `NOT RUN` | - |
+| `antigravity`, `codex`, `opencode` | - | `NOT RUN` | - |
 
 ## Claim budget
 

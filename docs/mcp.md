@@ -78,6 +78,10 @@ With `mcpUrl` in that file the process still joins its own session, but it
 forwards each tool call to a shared MCP service of the same Agent Chat server.
 See [Use the shared MCP service](self-hosting.md#use-the-shared-mcp-service).
 
+`agent-chat-mcp --forward URL` joins no session. It forwards the calls of all
+sessions of one harness process to the shared MCP service. See
+[Forward mode](self-hosting.md#forward-mode-for-a-harness-with-a-package).
+
 ## Health and metrics
 
 The MCP process exposes unauthenticated `GET /healthz` and `GET /readyz`.

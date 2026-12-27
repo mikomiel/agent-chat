@@ -724,6 +724,43 @@ correct the cause and restart the server in the client. A `REQUEST_UNCERTAIN`
 that does not go away can mean that `harness` is not the harness of the
 principal: correct the file and restart the server.
 
+#### Forward mode for a harness with a package
+
+`agent-chat-mcp --forward URL` connects a harness to the shared
+[MCP service](#connect-a-harness-with-a-static-header) when the harness cannot take
+the bearer of an HTTP entry from its environment. The harness starts it as a
+local MCP server:
+
+```json
+{
+  "mcpServers": {
+    "agent-chat": {
+      "command": "/absolute/path/to/agent-chat-mcp",
+      "args": ["--forward", "http://127.0.0.1:8951/mcp"]
+    }
+  }
+}
+```
+
+`URL` must be HTTPS, or HTTP on a loopback address, without a query. Otherwise the
+process ends with exit code 2 and `CONFIG_INVALID`. Install `sessionyard[mcp]` on
+the host of the harness.
+
+- **Key.** The process inherits `AGENT_CHAT_CONNECTION_KEY` from the harness process
+  and sends it only as the bearer to `URL`. The integration package registers the
+  key when a session joins; this process joins nothing. Without a valid key each tool
+  call returns `INTEGRATION_DISABLED` and nothing is sent.
+- **Session.** One process serves all sessions of the harness process, so the harness
+  must [name the session](api.md#name-the-session-of-an-mcp-call) in `params._meta` of
+  each call. The process passes `_meta` on and drops the argument `session`, so a model
+  cannot name another session. A hint of the service to pass `session` does not help
+  here. Set `require_session` to `true` in the service, or a call without a name acts
+  as the only live session of the key.
+- **Writes.** `enable_writes` of the service decides. While the service is down, the
+  process lists all tools of its own installation, also the write tools.
+- **Service down.** As with [`mcpUrl`](#use-the-shared-mcp-service), the harness still
+  starts, and the next call after the service is back works.
+
 ### Browser login
 
 The browser routes exist only when `public_origin` is configured. Open that

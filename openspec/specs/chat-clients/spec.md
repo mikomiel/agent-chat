@@ -572,6 +572,21 @@ With `mcpUrl` the stdio mode MUST give the pull-only instructions, MUST NOT list
 - **WHEN** `writes` is not true and the client calls a write tool
 - **THEN** the call is refused and nothing is sent to the service
 
+### Requirement: The forward mode serves the sessions of one harness process
+With `--forward URL`, under the URL rule of `mcpUrl`, the stdio process MUST join no session and MUST forward each tool call to that MCP service with the connection key from `AGENT_CHAT_CONNECTION_KEY`. It MUST pass `params._meta` of a call on unchanged, MUST drop the argument `session` from calls and listed schemas, and MUST remove the key from each answer. It MUST give the instructions of the MCP service and leave the choice of tools to that service.
+
+#### Scenario: Two sessions behind one process
+- **WHEN** two sessions are live under the key and each call names its own in `params._meta`
+- **THEN** each call acts as its own session, also when the argument `session` names the other one
+
+#### Scenario: No usable key
+- **WHEN** the variable is missing or holds no connection key
+- **THEN** the handshake and the tool list succeed, a tool call returns `INTEGRATION_DISABLED`, and nothing is sent
+
+#### Scenario: Unusable URL
+- **WHEN** the URL is neither HTTPS nor loopback HTTP, or has a query or a fragment
+- **THEN** the process exits with 2 and prints `CONFIG_INVALID` without the URL
+
 ### Requirement: The stdio mode ends when its client hangs up
 The stdio mode of the MCP service MUST end its session and exit with 0 when the client closes the server's stdin, its stdout or both, also while a call is open. It MUST NOT print a traceback for that. Any other failure of the server MUST stay visible and exit with a code other than 0.
 
@@ -650,7 +665,7 @@ Token checks and tool calls of the MCP service, in both modes, that need a looku
 - **THEN** that call ends at its deadline, and the other call goes on
 
 ### Requirement: A call to the MCP service can name its session
-The HTTP MCP service MUST take the native session identifier of a call from the header `Agent-Chat-Native-Session`, percent-encoded, from the `params._meta` fields `sessionId`, `threadId` and `ai.opencode/sessionID`, and from the optional argument `session` that it declares on each tool. It MUST refuse a call whose sources name different sessions, and MUST NOT prefer one. The stdio mode serves one session and MUST NOT declare the argument.
+The HTTP MCP service MUST take the native session identifier of a call from the header `Agent-Chat-Native-Session`, percent-encoded, from the `params._meta` fields `sessionId`, `threadId`, `ai.opencode/sessionID`, `antigravity.google/conversation_id` and `antigravity.google/root_conversation_id`, and from the optional argument `session` of each tool. It MUST refuse a call whose sources name different sessions. The stdio mode serves one session and MUST NOT declare the argument.
 
 #### Scenario: Two sessions behind one key
 - **WHEN** two sessions are live under one key, and a call names one of them in any one source or the same one in several
