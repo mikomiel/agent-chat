@@ -11,7 +11,9 @@ import ast
 import hashlib
 import importlib.util
 import json
+import os
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -418,42 +420,6 @@ RELEASED_MIGRATION_DIGESTS: dict[int, tuple[str, str]] = {
 }
 
 
-def _const_str(node: ast.AST) -> str | None:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left, right = _const_str(node.left), _const_str(node.right)
-        if left is not None and right is not None:
-            return left + right
-    if isinstance(node, ast.JoinedStr):
-        parts: list[str] = []
-        for value in node.values:
-            if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                parts.append(value.value)
-            elif isinstance(value, ast.FormattedValue):
-                inner = _const_str(value.value)
-                if inner is None:
-                    return None
-                parts.append(inner)
-            else:
-                return None
-        return "".join(parts)
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "join"
-        and len(node.args) == 1
-        and not node.keywords
-        and isinstance(node.args[0], (ast.List, ast.Tuple))
-    ):
-        sep = _const_str(node.func.value)
-        if sep is not None:
-            items = [_const_str(elt) for elt in node.args[0].elts]
-            if all(item is not None for item in items):
-                return sep.join(item for item in items if item is not None)
-    return None
-
-
 def _references_pytest_plugins(source: bytes) -> bool:
     tree = ast.parse(source)
     for node in ast.walk(tree):
@@ -479,8 +445,7 @@ def _references_pytest_plugins(source: bytes) -> bool:
             return True
         if isinstance(node, (ast.Global, ast.Nonlocal)) and "pytest_plugins" in node.names:
             return True
-        folded = _const_str(node)
-        if folded is not None and "pytest_plugins" in folded:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and "pytest_plugins" in node.value:
             return True
     return False
 
@@ -497,9 +462,6 @@ def _references_pytest_plugins(source: bytes) -> bool:
         (b"def __getattr__(name):\n    return ['x'] if name == 'pytest_plugins' else None\n", True),
         (b"import sys\nsys.modules[__name__].pytest_plugins = ['x']\n", True),
         (b"g = globals()\ng['pytest_plugins'] = ['x']\n", True),
-        (b"globals()['pytest' + '_plugins'] = ['x']\n", True),
-        (b"globals()[f\"{'pytest'}_plugins\"] = ['x']\n", True),
-        (b"globals()[''.join(['pytest', '_plugins'])] = ['x']\n", True),
         (b"exec(\"pytest_plugins = ['x']\")\n", True),
         (b'# -*- coding: raw_unicode_escape -*-\nglobals()[r"\\u0070ytest_plugins"] = ["x"]\n', True),
         (b"def test_ok():\n    assert True\n", False),
@@ -507,6 +469,91 @@ def _references_pytest_plugins(source: bytes) -> bool:
 )
 def test_references_pytest_plugins_catches_binding_forms(snippet: bytes, expected: bool) -> None:
     assert _references_pytest_plugins(snippet) is expected
+
+
+def test_runtime_conftest_blocks_dynamic_pytest_plugins(tmp_path: Path) -> None:
+    """Verify the human-only root conftest fails closed on dynamic `pytest_plugins` registration."""
+    assert policy_module().sensitive("tests/conftest.py") is True
+    with (ROOT / ".github" / "merge-guard.toml").open("rb") as source:
+        ordinary = tomllib.load(source)["paths"]["ordinary"]
+    assert Path("tests/conftest.py") not in {path.relative_to(ROOT) for pat in ordinary for path in ROOT.glob(pat)}
+
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\ntestpaths = ["tests"]\naddopts = ["--import-mode=importlib"]\n',
+        encoding="utf-8",
+    )
+    pkg = tmp_path / "agent_chat"
+    tests_dir = tmp_path / "tests" / "agent_chat"
+    pkg.mkdir(parents=True)
+    tests_dir.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "sample_plugin.py").write_text(
+        "def pytest_configure(config):\n    config._sample_plugin_loaded = True\n",
+        encoding="utf-8",
+    )
+    (tests_dir / "test_check_marker.py").write_text(
+        "def test_plugin_was_loaded(request):\n"
+        "    assert getattr(request.config, '_sample_plugin_loaded', False) is True\n",
+        encoding="utf-8",
+    )
+    dyn_test = tests_dir / "test_b_dyn.py"
+    dyn_test.write_text(
+        'globals()["pytest" + str("_plugins")] = ["agent_chat.sample_plugin"]\n'
+        "def test_ok():\n    assert True\n",
+        encoding="utf-8",
+    )
+    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+
+    def run_pytest(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", *args],
+            cwd=tmp_path,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+
+    # Positive control: without tests/conftest.py the dynamic plugin declaration is honored.
+    control = run_pytest()
+    assert control.returncode == 0, control.stdout + control.stderr
+
+    (tmp_path / "tests" / "conftest.py").write_bytes((ROOT / "tests" / "conftest.py").read_bytes())
+
+    for args in ((), ("-n", "2")):
+        blocked = run_pytest(*args)
+        assert blocked.returncode != 0
+        assert "pytest_plugins is forbidden" in blocked.stdout + blocked.stderr
+
+    dyn_test.write_text(
+        "def __getattr__(name):\n"
+        "    if name == 'pytest_plugins':\n"
+        "        return ['agent_chat.sample_plugin']\n"
+        "    raise AttributeError(name)\n"
+        "def test_ok():\n    assert True\n",
+        encoding="utf-8",
+    )
+    via_getattr = run_pytest()
+    assert via_getattr.returncode != 0
+    assert "pytest_plugins is forbidden" in via_getattr.stdout + via_getattr.stderr
+
+    # Stateful __getattr__ returning None first must never trigger a second lookup.
+    dyn_test.write_text(
+        "_calls = 0\n"
+        "def __getattr__(name):\n"
+        "    global _calls\n"
+        "    if name == 'pytest_plugins':\n"
+        "        _calls += 1\n"
+        "        return None if _calls == 1 else ['agent_chat.sample_plugin']\n"
+        "    raise AttributeError(name)\n"
+        "def test_ok():\n    assert True\n",
+        encoding="utf-8",
+    )
+    via_stateful = run_pytest()
+    out = via_stateful.stdout + via_stateful.stderr
+    assert via_stateful.returncode != 0
+    assert "test_plugin_was_loaded" in out and "AssertionError" in out
 
 
 def test_no_hidden_or_instruction_file_is_where_the_policy_has_a_wildcard() -> None:
@@ -578,7 +625,10 @@ def test_validation_ci_is_read_only_and_runs_the_declared_checks() -> None:
     for job in jobs.values():
         assert job.get("permissions") is None
     commands = [step["run"] for step in jobs["checks"]["steps"] if "run" in step]
-    guard_cmd = "uv run python -m pytest -q tests/test_workflow_policy.py"
+    guard_cmd = (
+        "uv run python -m pytest -q tests/test_workflow_policy.py tests/test_pr_policy.py "
+        "tests/test_shared_copies.py tests/test_estate_identifier_scan.py"
+    )
     lint_cmd = "uv run ruff check --config ruff.toml --no-respect-gitignore ."
     ty_cmd = "uv run ty check --no-respect-ignore-files"
     test_cmd = "uv run python -m pytest -q -n 4 --durations=15"

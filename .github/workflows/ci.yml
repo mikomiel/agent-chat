@@ -46,7 +46,7 @@ jobs:
         # would leave main stale while CI stayed green; this fails that release PR instead.
         run: uv lock --check
       - name: Policy and migration invariants
-        run: uv run python -m pytest -q tests/test_workflow_policy.py
+        run: uv run python -m pytest -q tests/test_workflow_policy.py tests/test_pr_policy.py tests/test_shared_copies.py tests/test_estate_identifier_scan.py
       - name: Install pinned Playwright Chromium
         run: uv run python -m playwright install --with-deps chromium
       - name: Lint
@@ -82,7 +82,7 @@ jobs:
       - name: Sync the locked environment
         run: uv sync --frozen
       - name: Policy and migration invariants
-        run: uv run python -m pytest -q tests/test_workflow_policy.py
+        run: uv run python -m pytest -q tests/test_workflow_policy.py tests/test_pr_policy.py tests/test_shared_copies.py tests/test_estate_identifier_scan.py
       - name: Install pinned Playwright Chromium
         run: uv run python -m playwright install --with-deps chromium
       - name: Lint
