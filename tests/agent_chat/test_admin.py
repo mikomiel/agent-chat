@@ -371,13 +371,13 @@ def test_migrate_is_idempotent_on_a_fresh_database(workdir, database):
     environ = write_dsn(workdir, database)
     config = write_config(workdir)
     assert run(["migrate", "--config", config], environ=environ) == (
-        0, "applied=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 current=16\n", ""
+        0, "applied=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17 current=17\n", ""
     )
-    assert run(["migrate", "--config", config], environ=environ) == (0, "applied=none current=16\n", "")
+    assert run(["migrate", "--config", config], environ=environ) == (0, "applied=none current=17\n", "")
     with connect(database) as db:
         assert [row["version"] for row in db.execute(
             "SELECT version FROM agent_chat.schema_migrations ORDER BY version"
-        )] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        )] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
 
 
 def test_migrate_reports_a_schema_mismatch_by_code(workdir, database):
@@ -424,7 +424,7 @@ def test_a_reviewed_legacy_digest_is_accepted_and_left_in_place(workdir, databas
     config = write_config(workdir)
     assert run(["migrate", "--config", config], environ=environ)[0] == 0
     _record_legacy_digests(database)
-    assert run(["migrate", "--config", config], environ=environ) == (0, "applied=none current=16\n", "")
+    assert run(["migrate", "--config", config], environ=environ) == (0, "applied=none current=17\n", "")
     with connect(database) as db:
         recorded = {
             row["version"]: row["digest"]
@@ -480,7 +480,7 @@ def test_a_legacy_prefix_still_applies_the_pending_migrations(workdir, database,
             (_REVIEWED_LEGACY_DIGESTS[9],),
         )
     assert run(["migrate", "--config", config], environ=environ) == (
-        0, "applied=10,11,12,13,14,15,16 current=16\n", ""
+        0, "applied=10,11,12,13,14,15,16,17 current=17\n", ""
     )
     with connect(database) as db:
         recorded = {row["version"]: row["digest"]
@@ -493,6 +493,7 @@ def test_a_legacy_prefix_still_applies_the_pending_migrations(workdir, database,
     assert recorded[14] == _digest("014_antigravity_vibe_harness_admission.sql")
     assert recorded[15] == _digest("015_connection_key.sql")
     assert recorded[16] == _digest("016_open_harness_names.sql")
+    assert recorded[17] == _digest("017_delivery_attempt_messages.sql")
 
 
 def test_an_interior_gap_in_the_ledger_is_refused(workdir, database):
@@ -530,7 +531,7 @@ def test_migrate_check_lists_every_pending_file_with_its_digest_and_creates_noth
     assert (code, err) == (0, "")
     lines = [f"{version} {name} sha256={_digest(name)}" for version, name in enumerate(storage.MIGRATIONS, 1)]
     # The reviewed digest is the sha256 of the exact pending lines, each followed by a newline.
-    assert out.splitlines() == ["pending=16", *lines, _reviewed(*lines)]
+    assert out.splitlines() == ["pending=17", *lines, _reviewed(*lines)]
     with connect(database) as db:
         assert db.execute("SELECT 1 FROM pg_namespace WHERE nspname = 'agent_chat'").fetchone() is None
 
@@ -552,8 +553,9 @@ def test_migrate_check_lists_only_the_pending_files_and_applies_none_of_them(wor
     line14 = f"14 {name14} sha256={_digest(name14)}"
     line15 = f"15 015_connection_key.sql sha256={_digest('015_connection_key.sql')}"
     line16 = f"16 016_open_harness_names.sql sha256={_digest('016_open_harness_names.sql')}"
-    lines = (line9, line10, line11, line12, line13, line14, line15, line16)
-    assert out.splitlines() == ["pending=8", *lines, _reviewed(*lines)]
+    line17 = f"17 017_delivery_attempt_messages.sql sha256={_digest('017_delivery_attempt_messages.sql')}"
+    lines = (line9, line10, line11, line12, line13, line14, line15, line16, line17)
+    assert out.splitlines() == ["pending=9", *lines, _reviewed(*lines)]
     with connect(database) as db:
         assert [row["version"] for row in db.execute("SELECT version FROM agent_chat.schema_migrations")] == [
             1, 2, 3, 4, 5, 6, 7, 8,
@@ -562,7 +564,7 @@ def test_migrate_check_lists_only_the_pending_files_and_applies_none_of_them(wor
         assert table is not None and table["name"] is None
     # What the check listed is what the apply then runs.
     assert run(["migrate", "--config", config], environ=environ) == (
-        0, "applied=9,10,11,12,13,14,15,16 current=16\n", ""
+        0, "applied=9,10,11,12,13,14,15,16,17 current=17\n", ""
     )
 
 
@@ -627,8 +629,8 @@ def test_migrate_applies_when_the_reviewed_digest_matches_the_pending_set(workdi
         storage.migrate(db)
     (digest,) = _reviewed_digest(environ, config)
     code, out, err = _apply_reviewed(environ, config, digest)
-    assert (code, out, err) == (0, "applied=9,10,11,12,13,14,15,16 current=16\n", "")
-    assert _schema_state(database) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    assert (code, out, err) == (0, "applied=9,10,11,12,13,14,15,16,17 current=17\n", "")
+    assert _schema_state(database) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
 
 
 def test_migrate_refuses_a_mismatching_reviewed_digest_without_running_any_ddl(workdir, database):
@@ -672,7 +674,7 @@ def test_migrate_refuses_a_reviewed_digest_once_the_pending_set_was_applied_else
     assert run(["migrate", "--config", config], environ=environ)[0] == 0
     code, out, err = _apply_reviewed(environ, config, digest)
     assert (code, out, err) == (1, "", "agent-chat-admin: REVIEW_MISMATCH\n")
-    assert _schema_state(database) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    assert _schema_state(database) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
 
 
 @pytest.mark.parametrize("value", ["", "abc", "A" * 64, "g" * 64, "0" * 63, "0" * 65])
@@ -837,9 +839,9 @@ def pending_statement(workdir, database, monkeypatch):
     monkeypatch.setattr(storage, "STATEMENT_TIMEOUT_MS", 300)
 
     def migrate_with(sql):
-        (copy / "017_synthetic.sql").write_text(sql, encoding="utf-8")
+        (copy / "018_synthetic.sql").write_text(sql, encoding="utf-8")
         monkeypatch.setattr(storage, "__file__", str(copy / "storage.py"))
-        monkeypatch.setattr(storage, "MIGRATIONS", (*storage.MIGRATIONS, "017_synthetic.sql"))
+        monkeypatch.setattr(storage, "MIGRATIONS", (*storage.MIGRATIONS, "018_synthetic.sql"))
         return run(argv, environ=environ)
 
     return migrate_with
@@ -851,7 +853,7 @@ def test_migrate_statement_outlasts_the_request_limit_and_keeps_the_lock_limit(p
         current_setting('statement_timeout') AS statement, current_setting('lock_timeout') AS lock;
         SELECT pg_sleep(0.6);"""
     )
-    assert result == (0, "applied=17 current=17\n", "")
+    assert result == (0, "applied=18 current=18\n", "")
     with connect(database) as db:
         assert db.execute("SELECT * FROM agent_chat.synthetic_limits").fetchall() == [
             {"statement": "10min", "lock": "3s"}
@@ -862,7 +864,7 @@ def test_migrate_statement_timeout_has_its_own_code_and_applies_nothing(pending_
     monkeypatch.setattr(admin, "MIGRATE_STATEMENT_TIMEOUT_MS", 200)
     result = pending_statement("CREATE TABLE agent_chat.synthetic (id integer); SELECT pg_sleep(30);")
     assert result == (1, "", "agent-chat-admin: MIGRATE_TIMEOUT (statement)\n")
-    assert _schema_state(database) == list(range(1, 17))
+    assert _schema_state(database) == list(range(1, 18))
     with connect(database) as db:
         found = db.execute("SELECT to_regclass('agent_chat.synthetic') AS name").fetchone()
         assert found is not None and found["name"] is None
@@ -874,7 +876,7 @@ def test_migrate_lock_timeout_has_its_own_code(pending_statement, database, monk
         holder.execute("LOCK TABLE agent_chat.rooms IN ACCESS SHARE MODE")
         result = pending_statement("ALTER TABLE agent_chat.rooms ADD COLUMN synthetic integer;")
     assert result == (1, "", "agent-chat-admin: MIGRATE_TIMEOUT (lock wait)\n")
-    assert _schema_state(database) == list(range(1, 17))
+    assert _schema_state(database) == list(range(1, 18))
 
 
 # Principal provisioning. A name maps to uuid5(PRINCIPAL_NAMESPACE, name); the schema stores no name.
@@ -1857,7 +1859,7 @@ def refuse_connections(monkeypatch, times=None):
     return attempts
 
 
-APPLIED_ALL = "applied=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 current=16\n"
+APPLIED_ALL = "applied=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17 current=17\n"
 
 
 def test_migrate_waits_for_a_database_that_becomes_reachable(workdir, database, clock, monkeypatch):
