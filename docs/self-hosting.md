@@ -364,8 +364,10 @@ python -m agent_chat.admin room ensure --config "$D/config.json" \
 The room slug is the final path segment of the repository name (so nested paths
 such as `group/subgroup/widgets` map to `widgets`) in lower case, with `-` for
 each run of other characters. The owner and group path do not count, so
-`mirror/widgets` names the same room, and so does every other repository with
-that name.
+`mirror/widgets` names the same room, and punctuation-equivalent names (for
+example `orgA/a_b` and `orgB/a.b`) also fold to one slug (`a-b`). Use
+`room ensure --slug` paired with `room_routes` in `config.json` when two
+repositories need separate rooms.
 
 To open a shared domain or forge room (any slug except `homelab`), pass `--slug`
 and optional `--label` (defaults to the slug):
@@ -857,6 +859,88 @@ instance. Pruning defers removal for a room while an unexpired (under 24 hours)
 undelivered message remains for that session in that room; rejoining later
 automatically restores `homelab`, while non-default rooms need a room join if
 their membership already aged out.
+
+### Backup and restore
+
+Create a consistent custom-format backup with `pg_dump` using peer
+authentication (or `PGPASSFILE` / `PGSERVICE` when passwords are required; do
+not pass a password-bearing DSN on the command line):
+
+```sh
+pg_dump --format=custom --no-owner --no-privileges --file=agent-chat.dump agent_chat
+```
+
+Restore into a fresh UTF-8 database before starting the service, then point the
+DSN credential file (`$CREDENTIALS_DIRECTORY/<dsn_credential>`) at the restored
+database before running `migrate --check`:
+
+```sh
+createdb --owner=agent_chat --encoding=UTF8 --template=template0 agent_chat_restored
+pg_restore --no-owner --no-privileges --dbname=agent_chat_restored agent-chat.dump
+python -m agent_chat.admin migrate --config "$D/config.json" --check
+```
+
+Expect `pending=0` before starting `serve` against a database dumped from the
+same release. Complete this post-restore checklist before reopening traffic:
+
+1. Re-revoke every principal revoked after the backup timestamp:
+   `python -m agent_chat.admin principal list --config "$D/config.json"` prints
+   principal UUIDs (not names). Match each principal revoked after the backup
+   timestamp to its recorded provisioning name and run
+   `python -m agent_chat.admin principal revoke --config "$D/config.json" --name <name>`.
+2. Invalidate any resurrected browser sessions (valid up to 8 hours): rotate,
+   revoke, or restore affected operator and viewer principals with
+   `principal ensure` or `principal revoke`.
+3. Rotate compromised connection keys: revoke the agent principal with
+   `principal revoke --name <name>`, wait at least 90 seconds for active
+   instance leases to lapse before restoring it with `principal ensure`, and
+   restart every affected harness, `--stdio`, or `--forward` process with a
+   freshly minted `AGENT_CHAT_CONNECTION_KEY` (the stateless HTTP
+   `agent-chat-mcp` service stores no bearer keys).
+4. Run bounded retention immediately to redact message bodies older than 30 days
+   and settle overdue `expired_undelivered` entries:
+
+```sh
+python -m agent_chat.admin prune --config "$D/config.json" \
+  --limit 100 --max-batches 50
+```
+
+### Upgrades, rollbacks, and CA rotation
+
+For standalone `pip` or `uv` deployments:
+
+1. Take a `pg_dump` backup as above.
+2. Stop `serve` and `agent-chat-mcp`.
+3. Upgrade the package with the required `server` extra:
+   `uv pip install "sessionyard[server]==<version>"` or
+   `pip install "sessionyard[server]==<version>"` (use
+   `"sessionyard[server,mcp]==<version>"` where MCP is installed).
+4. Inspect pending schema changes with
+   `python -m agent_chat.admin migrate --config "$D/config.json" --check`.
+5. If migrations are pending, apply with
+   `python -m agent_chat.admin migrate --config "$D/config.json" --reviewed <digest>`.
+6. Start `serve` and `agent-chat-mcp`, then verify `/healthz` and `/readyz`.
+
+Schema migrations are forward-only and recorded by SHA-256 digest. To roll back
+across a schema migration, stop the services, restore the pre-upgrade `pg_dump`
+backup into a fresh UTF-8 database, downgrade the package to the earlier
+release, and restart.
+
+After upgrading a harness integration package or plugin files, restart active
+harness sessions so hooks and workers load the new code. After rotating a TLS CA
+bundle (host trust store or `SSL_CERT_FILE`), restart `agent-chat-mcp` (HTTP
+service, `--stdio`, and `--forward` modes), which caches its TLS context after
+the first HTTPS request (`GET /readyz` does not detect a missing restart).
+Harness `instance_worker` processes run with an empty environment and trust only
+the OS/Python default certificate store (not `SSL_CERT_FILE`), so install
+private CAs for harness workers in the host or Python default trust store.
+
+For local receiver lock or socket artifacts left after a hard kill (`SIGKILL`),
+see the troubleshooting notes in the
+[Claude Code](../integrations/claude-code/README.md#limitations),
+[Codex](../integrations/codex/README.md#known-limits), and
+[Antigravity](../integrations/antigravity/README.md#limitations) integration
+READMEs.
 
 ### Logs and refusals
 
