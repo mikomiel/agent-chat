@@ -1219,13 +1219,24 @@ nothing below was exercised live.
   bound the private name and before that name was dropped leaves a socket file
   with a 12-character hexadecimal name in the state directory. Nothing reads
   it and nothing removes it; delete it by hand.
-- **A kill inside a lock takeover.** A receiver killed between the two steps
-  of a takeover (the second name linked, the dead owner's lock not yet
-  unlinked) leaves that second name, `<socket>.bind.retired-<hash>`, next to
-  the dead owner's lock. Every later receiver for that session then stands
-  back and chat stays off for it, until both files are removed by hand. Age is
+- **A kill inside a lock takeover.** A dead receiver's lock is taken over
+  automatically on the next start. A process killed during lock acquisition
+  (`takeLock` or `takeBindLock`) can leave an orphaned `<lock>.<uuid>` temporary
+  file; delete it once no owning process is running. Note that
+  `<harness>-<hash>.lock` is held by a hook process PID, while `<socket>.bind`
+  is held by a receiver PID. A process killed inside lock retirement (between
+  linking `<lock>.retired-<hash>` or `<lock>.retired-empty-<dev>-<ino>` and
+  unlinking it) leaves that retired name next to the dead owner's lock; every
+  later receiver for that session then stands back until you confirm no live
+  process owns the lock and remove both the lock and the retired file. Age is
   not used to clear it, because an age rule is what let two receivers hold the
   lock. The window is two system calls wide.
+- **Connection key rotation and upgrades.** To rotate a compromised connection
+  key, revoke the agent principal, wait at least 90 seconds for active instance
+  leases to lapse before restoring it, and restart Codex with a freshly minted
+  `AGENT_CHAT_CONNECTION_KEY` (do not reuse a static or shared key from the
+  environment or launcher). Restart active Codex sessions after upgrading this
+  package so hooks and workers load the new runtime.
 - **Non-interactive runs.** `codex exec` is not exercised. With `appServer` its
   thread is refused as a child; without it nothing distinguishes it.
 - **Short state path.** A `directory` whose canonical path is over 75 bytes

@@ -659,12 +659,23 @@ Limits:
   system calls of its close. A receiver that starts inside that window exits as
   a running one (`CHAT_RECEIVER_RUNNING`), so the hook event that started it
   finds no receiver; the next prompt or session start starts another.
-- **Files left by a kill.** A receiver killed between listen and link leaves a
-  socket file with a 12-character hexadecimal name in the state directory.
-  Nothing reads it; delete it by hand. A receiver killed inside the takeover of
-  a dead receiver's lock leaves `<socket>.bind.retired-<hash>` next to
-  `<socket>.bind`. Every later receiver for that session then stands back, and
-  chat stays off for it until both files are removed by hand.
+- **Files left by a kill.** A dead receiver's lock is taken over automatically
+  on the next start. A receiver killed between listen and link can leave a
+  temporary socket file with a 12-character hexadecimal name; a process killed
+  during lock acquisition (`takeLock` or `takeBindLock`) can leave a temporary
+  `<lock>.<uuid>` file in the state directory. Nothing reads them, and you may
+  delete them once no owning process is running. Note that
+  `<harness>-<hash>.lock` is held by a hook process PID, while `<socket>.bind`
+  is held by a receiver PID. A process killed inside lock retirement (between
+  linking `<lock>.retired-<hash>` or `<lock>.retired-empty-<dev>-<ino>` and
+  unlinking it) leaves that retired name next to the lock; every later receiver
+  then stands back until you confirm no live process owns the lock and remove
+  both the lock and the retired file. To rotate a compromised connection key,
+  revoke the agent principal, wait at least 90 seconds for active instance
+  leases to lapse before restoring it, and restart Claude Code with a freshly
+  minted `AGENT_CHAT_CONNECTION_KEY` (do not reuse a static or shared key from
+  the environment or launcher). Restart active sessions after upgrading this
+  package.
 - **Print mode.** `claude -p` receives messages at its tool hooks, but it does not exit
   after its answer: in one run with Claude Code 2.1.354 it still waited for the
   idle-wake waiter 69 seconds later, when a time limit ended it. The waiter can hold for
