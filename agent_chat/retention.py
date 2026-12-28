@@ -5,7 +5,7 @@ from typing import Any
 from psycopg import Connection
 
 from . import deliveries, events
-from .models import WAKE_WINDOW_SECONDS, ChatError
+from .models import DELIVERY_MAX_AGE_SECONDS, WAKE_WINDOW_SECONDS, ChatError
 
 
 def prune(db: Connection[dict[str, Any]], limit: int = 100) -> dict[str, int]:
@@ -24,7 +24,9 @@ def prune(db: Connection[dict[str, Any]], limit: int = 100) -> dict[str, int]:
         #   inserts referencing `session_id`.
         # Age out memberships first so a session whose instance is ended below keeps its membership for this pass:
         # a message addressed to the session stays acceptable for a week after its last heartbeat. The 168 hours
-        # (seven days) far exceed the lease; rejoining recreates the row (`INSERT ... ON CONFLICT DO NOTHING`).
+        # (seven days) far exceed the lease; rejoining recreates `homelab` (`INSERT ... ON CONFLICT DO NOTHING`).
+        # Defer removal for a room that still holds an unexpired (<24h) undelivered message so a returning session
+        # does not lose access to non-default rooms before claiming it.
         memberships = db.execute(
             """
             DELETE FROM agent_chat.memberships WHERE (room_id, session_id) IN (
@@ -35,10 +37,24 @@ def prune(db: Connection[dict[str, Any]], limit: int = 100) -> dict[str, int]:
                 ) seen ON true
                 WHERE NOT COALESCE(seen.open, false)
                   AND COALESCE(seen.last_seen <= clock_timestamp() - interval '168 hours', true)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM agent_chat.recipients r
+                      JOIN agent_chat.messages msg ON msg.id = r.message_id
+                      WHERE r.session_id = m.session_id
+                        AND msg.room_id = m.room_id
+                        AND msg.kind IN ('question', 'consultation', 'reply')
+                        AND msg.body IS NOT NULL
+                        AND msg.expires_at > clock_timestamp()
+                        AND r.handed_at IS NULL
+                        AND r.acknowledged_at IS NULL
+                        AND r.replying_message_id IS NULL
+                        AND r.uncertainty_reason IS NULL
+                        AND r.stored_at > clock_timestamp() - make_interval(secs => %s)
+                  )
                 ORDER BY seen.last_seen NULLS FIRST, m.room_id, m.session_id LIMIT %s FOR UPDATE OF m SKIP LOCKED
             )
         """,
-            (limit,),
+            (DELIVERY_MAX_AGE_SECONDS, limit),
         ).rowcount
         # End instances whose heartbeat lapsed a day ago, before reconcile, so the same pass settles their attempts.
         # A live worker heartbeats every 30 seconds against a 90 second lease; only dead processes match.
