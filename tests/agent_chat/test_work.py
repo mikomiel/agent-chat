@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -11,9 +12,10 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 
-from agent_chat import feed, rooms
-from agent_chat.models import LEASE_SECONDS, Publication
+from agent_chat import feed, rooms, sessions
+from agent_chat.models import LEASE_SECONDS, ChatError, Publication, WorkDeclaration
 from agent_chat.publication import publish
 from agent_chat.retention import prune
 
@@ -116,7 +118,7 @@ def test_an_ended_instance_reports_no_work(http_api: Any, credentials: Any) -> N
     [
         {},
         {"repositories": None},
-        {"repositories": {"gitlab": ["owner/repo"]}},
+        {"repositories": {"bitbucket": ["owner/repo"]}},
         {"repositories": {"forgejo": ["not-a-repository"]}},
         {"repositories": {"forgejo": ["owner/repo#1"]}},
         {"repositories": {"forgejo": ["owner/repo"] * 17}},
@@ -314,3 +316,148 @@ def test_an_operator_join_of_the_same_session_does_not_deadlock_a_declaration(
         assert status == 200 and [item["slug"] for item in body["rooms"]] == ["homelab", "widgets"]
         assert joined.result(timeout=8)[0] == 200
     assert _joined(db) == ["homelab", "widgets"]
+
+
+def test_gitlab_nested_work_declaration_and_roster_filter(http_api: Any, db: Any, credentials: Any) -> None:
+    room = _room(db, "service", credentials.principal)
+    token = _instance(http_api, credentials, "worker-gitlab")
+    repositories = {"gitlab": ["group/subgroup/service"]}
+    status, body = _declare(http_api, token, repositories)
+    assert status == 200 and body["repositories"] == repositories
+    assert [item["slug"] for item in body["rooms"]] == ["homelab", "service"]
+    assert body["rooms"][1]["id"] == room
+    status, own = http_api("GET", "/v1/instance/status", token=token)
+    assert status == 200 and own["repositories"] == repositories
+    status, page = http_api(
+        "GET",
+        f"/v1/rooms/{credentials.room}/participants?repository=group/subgroup/service",
+        token=token,
+    )
+    assert status == 200 and [row["session_id"] for row in page["participants"]] == [own["session_id"]]
+
+
+def test_room_routes_group_repositories_and_forges_with_precedence(
+    db: Any, database: str, credentials: Any
+) -> None:
+    from starlette.testclient import TestClient
+
+    from agent_chat.api import create_app
+    from agent_chat.models import RoomRoute
+
+    _room(db, "team-a", credentials.principal)
+    _room(db, "github", credentials.principal)
+    _room(db, "widgets", credentials.principal)
+    _room(db, "other", credentials.principal)
+    app = create_app(
+        database,
+        enabled=True,
+        room_routes={
+            "team-a": RoomRoute(repositories=["acme/widgets", "acme/docs"]),
+            "github": RoomRoute(forges=["github"]),
+        },
+    )
+    token = secrets.token_hex(32)
+    with TestClient(app) as client:
+        reg = client.post(
+            "/v1/sessions",
+            headers={"Authorization": f"Bearer {credentials.agent}"},
+            json={
+                "native_session_id": "worker-routed",
+                "boot_id": str(uuid4()),
+                "instance_token_hash": sha256(token.encode()).hexdigest(),
+            },
+        )
+        assert reg.status_code == 200
+        # Explicit repo route beats forge catch-all (acme/widgets under github joins team-a, not github or widgets).
+        resp = client.post(
+            "/v1/instance/work",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"repositories": {"github": ["acme/widgets"]}},
+        )
+        assert resp.status_code == 200
+        assert [item["slug"] for item in resp.json()["rooms"]] == ["homelab", "team-a"]
+
+        # Forge catch-all applies when no explicit repo route matches.
+        resp = client.post(
+            "/v1/instance/work",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"repositories": {"github": ["acme/app"]}},
+        )
+        assert resp.status_code == 200
+        assert [item["slug"] for item in resp.json()["rooms"]] == ["homelab", "github", "team-a"]
+
+        # Explicit repo route matches regardless of forge (gitlab), and unrouted repos fall back to repository_slug.
+        resp = client.post(
+            "/v1/instance/work",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"repositories": {"gitlab": ["acme/docs", "acme/other"]}},
+        )
+        assert resp.status_code == 200
+        assert [item["slug"] for item in resp.json()["rooms"]] == ["homelab", "github", "other", "team-a"]
+
+
+def test_resolve_work_rooms_pure() -> None:
+    from agent_chat.models import RoomRoute, resolve_work_rooms
+
+    routes = {
+        "team-a": RoomRoute(repositories=["Acme/App", "acme/web"]),
+        "github": RoomRoute(forges=["github"]),
+    }
+    assert resolve_work_rooms({"github": ["acme/app"]}, routes) == {"team-a"}
+    assert resolve_work_rooms({"github": ["acme/other"]}, routes) == {"github"}
+    assert resolve_work_rooms({"gitlab": ["group/sub/widgets"]}, routes) == {"widgets"}
+    assert resolve_work_rooms({"gitlab": ["acme/web"]}, routes) == {"team-a"}
+    assert resolve_work_rooms({"forgejo": ["acme/tools"]}, {}) == {"tools"}
+
+
+def _nested_work_payload(suffix_len: int, first_github_extra: int = 0) -> dict[str, list[str]]:
+    prefix = f"{'a' * 40}/{'b' * 40}"
+    github = [f"{prefix}/repo-{i:02d}-{'c' * (suffix_len + (first_github_extra if i == 0 else 0))}" for i in range(16)]
+    gitlab = [f"{prefix}/repo-{i:02d}-{'c' * suffix_len}" for i in range(16)]
+    return {"github": github, "gitlab": gitlab}
+
+
+def test_work_declaration_size_limit_uses_jsonb_text_length() -> None:
+    oversized = _nested_work_payload(34)
+    assert len(json.dumps(oversized, ensure_ascii=True, separators=(",", ":")).encode("utf-8")) == 4087
+    assert len(json.dumps(oversized, ensure_ascii=True, separators=(", ", ": ")).encode("utf-8")) == 4120
+    with pytest.raises(ValidationError, match="larger than 4 KiB"):
+        WorkDeclaration(repositories=oversized)
+
+    at_limit = _nested_work_payload(33, first_github_extra=8)
+    assert len(json.dumps(at_limit, ensure_ascii=True, separators=(", ", ": ")).encode("utf-8")) == 4096
+    assert WorkDeclaration(repositories=at_limit).repositories["github"][0].endswith("c" * 41)
+
+    one_over = _nested_work_payload(33, first_github_extra=9)
+    assert len(json.dumps(one_over, ensure_ascii=True, separators=(", ", ": ")).encode("utf-8")) == 4097
+    with pytest.raises(ValidationError, match="larger than 4 KiB"):
+        WorkDeclaration(repositories=one_over)
+
+
+def test_work_declaration_size_limit_matches_database_jsonb_bound(
+    http_api: Any, db: Any, credentials: Any
+) -> None:
+    token = _instance(http_api, credentials, "worker-size-bound")
+    at_limit = _nested_work_payload(33, first_github_extra=8)
+    status, body = _declare(http_api, token, at_limit)
+    assert status == 200
+    stored = db.execute(
+        "SELECT octet_length(repositories::text) AS n FROM agent_chat.instances WHERE id = %s",
+        (body["instance_id"],),
+    ).fetchone()["n"]
+    assert stored == 4096
+
+    for payload in (_nested_work_payload(33, first_github_extra=9), _nested_work_payload(34)):
+        status, err = _declare(http_api, token, payload)
+        assert (status, err["error"]["code"]) == (422, "INVALID_REQUEST")
+
+
+def test_declare_work_translates_residual_check_violation(db: Any, actors: Any) -> None:
+    _room, first, _second, _operator = actors
+    payload = _nested_work_payload(34)
+    oversized = WorkDeclaration.model_construct(
+        repositories={"github": tuple(payload["github"]), "gitlab": tuple(payload["gitlab"])}
+    )
+    with pytest.raises(ChatError) as exc:
+        sessions.declare_work(db, first, oversized)
+    assert exc.value.code == "INVALID_REQUEST"

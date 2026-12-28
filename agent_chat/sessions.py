@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 from uuid import UUID, uuid4
 
 from psycopg import Connection
-from psycopg.errors import UniqueViolation
+from psycopg.errors import CheckViolation, UniqueViolation
 from psycopg.types.json import Jsonb
 
 from . import deliveries, events
@@ -21,9 +22,10 @@ from .models import (
     Heartbeat,
     LaneDeclaration,
     Registration,
+    RoomRoute,
     TitleDeclaration,
     WorkDeclaration,
-    repository_slug,
+    resolve_work_rooms,
 )
 from .protocol import session_label
 from .rooms import visible
@@ -259,38 +261,48 @@ def declare_title(db: Connection[dict[str, Any]], actor: Actor, request: TitleDe
         return row
 
 
-def declare_work(db: Connection[dict[str, Any]], actor: Actor, request: WorkDeclaration) -> dict[str, Any]:
-    """Set or clear the live instance's work map and join the granted rooms of the declared repositories. It creates
-    no room or grant, and no declaration removes a membership. `rooms` lists every joined room."""
-    with db.transaction():
-        lock_agent(db, actor)
-        row = db.execute(
-            """
-            UPDATE agent_chat.instances SET repositories = %s::jsonb
-            WHERE id = %s
-            RETURNING id AS instance_id, repositories
+def declare_work(
+    db: Connection[dict[str, Any]],
+    actor: Actor,
+    request: WorkDeclaration,
+    *,
+    room_routes: Mapping[str, RoomRoute] | None = None,
+) -> dict[str, Any]:
+    """Set or clear the live instance's work map and join the granted rooms resolved for the declared repositories.
+    It creates no room or grant, and no declaration removes a membership. `rooms` lists every joined room."""
+    try:
+        with db.transaction():
+            lock_agent(db, actor)
+            row = db.execute(
+                """
+                UPDATE agent_chat.instances SET repositories = %s::jsonb
+                WHERE id = %s
+                RETURNING id AS instance_id, repositories
+                """,
+                (Jsonb(request.repositories), actor.instance_id),
+            ).fetchone()
+            assert row is not None
+            wanted = resolve_work_rooms(request.repositories, room_routes)
+            # Lock every grant before the first membership, as `rooms.visible` and `auth._lock_room_grants` do.
+            granted = db.execute(
+                """
+                SELECT r.id, r.slug FROM agent_chat.rooms r JOIN agent_chat.principal_rooms pr ON pr.room_id = r.id
+                WHERE pr.principal_id = %s ORDER BY r.id FOR SHARE OF pr
             """,
-            (Jsonb(request.repositories), actor.instance_id),
-        ).fetchone()
-        assert row is not None
-        wanted = {repository_slug(name) for names in request.repositories.values() for name in names}
-        # Lock every grant before the first membership, as `rooms.visible` and `auth._lock_room_grants` do.
-        granted = db.execute(
-            """
-            SELECT r.id, r.slug FROM agent_chat.rooms r JOIN agent_chat.principal_rooms pr ON pr.room_id = r.id
-            WHERE pr.principal_id = %s ORDER BY r.id FOR SHARE OF pr
-        """,
-            (actor.principal_id,),
-        ).fetchall()
-        for room in granted:
-            if room["slug"] in wanted:
-                db.execute(
-                    "INSERT INTO agent_chat.memberships VALUES (%s, %s) ON CONFLICT DO NOTHING",
-                    (room["id"], actor.session_id),
-                )
-        # Also refuses a lease that expired during the lock waits above, which rolls the whole declaration back.
-        row["rooms"] = visible(db, actor)
-        return row
+                (actor.principal_id,),
+            ).fetchall()
+            for room in granted:
+                if room["slug"] in wanted:
+                    db.execute(
+                        "INSERT INTO agent_chat.memberships VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                        (room["id"], actor.session_id),
+                    )
+            # Also refuses a lease that expired during the lock waits above, which rolls the whole declaration back.
+            row["rooms"] = visible(db, actor)
+            return row
+    except CheckViolation:
+        # A declaration the model's size estimate admitted but the database's jsonb text form refused.
+        raise ChatError("INVALID_REQUEST") from None
 
 
 def declare_lane(db: Connection[dict[str, Any]], actor: Actor, request: LaneDeclaration) -> dict[str, Any]:

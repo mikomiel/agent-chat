@@ -341,8 +341,8 @@ The service MUST list the default room first when the caller may read it, then t
 - **WHEN** a caller may read the default room and a room whose slug sorts before it
 - **THEN** the room list names the default room first
 
-### Requirement: One administration command opens a repository's room
-`room ensure --repository OWNER/NAME` MUST use the room whose slug is the repository name in lower case, with each run of characters outside `a-z` and `0-9` written as one `-` and none at either end. It MUST create the room when none has that slug, and MUST grant it to every operator and agent principal that is not revoked. It MUST NOT change an existing room's label, remove a grant, grant a viewer or a producer, or create a membership. A repeat that adds nothing MUST report `unchanged`.
+### Requirement: One administration command opens a repository or named room
+`room ensure` MUST require mutually exclusive `--repository REPOSITORY` or `--slug SLUG`. With `--repository REPOSITORY`, where `REPOSITORY` is `OWNER/NAME` or nested `GROUP/SUBGROUP/NAME` (up to 3 subgroup segments), it MUST use the room whose slug is the normalised final path segment (lower case, with each run of characters outside `a-z` and `0-9` written as one `-` and none at either end), MUST refuse `--label`, and MUST NOT change an existing room's label. With `--slug SLUG`, it MUST require a valid room slug other than `homelab`, MAY accept `--label LABEL` (1 to 128 characters, no control characters; defaulting to `SLUG` on creation), and when `--label` is explicitly passed with a value that differs from an existing room's label it MUST update the label and report `updated`. In both modes it MUST create the room when none has that slug, MUST grant it to every operator and agent principal that is not revoked, MUST NOT remove a grant, grant a viewer or a producer, or create a membership, and MUST report `unchanged` on a repeat that changes nothing.
 
 #### Scenario: First run
 - **WHEN** an administrator names a repository and no room has its slug
@@ -352,6 +352,12 @@ The service MUST list the default room first when the caller may read it, then t
 - **WHEN** a room with that slug exists, also when an operator created it or the repository has another owner
 - **THEN** the command grants that room and keeps its label
 - **AND** it creates no second room
+
+#### Scenario: Named room created, relabelled, and repeated
+- **WHEN** an administrator runs `room ensure --slug team-a --label "Team A"` for a missing room, repeats it unchanged, and later runs it with `--label "Team Alpha"`
+- **THEN** the first run creates the room with label `Team A`, grants non-revoked operator and agent principals, and reports `created`
+- **AND** the identical repeat changes nothing and reports `unchanged`
+- **AND** the new `--label` updates the room's label to `Team Alpha` and reports `updated`
 
 #### Scenario: Repeat
 - **WHEN** the command runs again and every operator and agent principal that is not revoked holds the grant
@@ -365,9 +371,16 @@ The service MUST list the default room first when the caller may read it, then t
 - **WHEN** the command runs while viewer and producer principals exist
 - **THEN** neither gets a grant to the room
 
-#### Scenario: Invalid repository name
-- **WHEN** the name is not `OWNER/NAME`, or its slug is empty or longer than 63 characters
+#### Scenario: Invalid room ensure arguments
+- **WHEN** the command omits both `--repository` and `--slug`, passes both, passes `--label` with `--repository`, passes a repository that is not `OWNER/NAME` or nested subgroup form (up to 3 subgroup segments), passes a repository whose derived slug is empty or longer than 63 characters, passes `--slug homelab` or an invalid slug, or passes an invalid `--label`
 - **THEN** the command refuses with `USAGE` and writes nothing
+
+### Requirement: Work-declaration room routes are validated by configuration
+Configuration MAY set `room_routes` (default `{}`), which `serve` MUST pass to the HTTP application to map room slugs to `repositories` and `forges` lists. `serve` MUST refuse to start with `CONFIG_INVALID` when any key is `homelab` or not a valid room slug, when a route names neither `repositories` nor `forges`, when a repository does not match `owner/name` or nested subgroup form (up to 3 subgroup segments), or when a forge is not `forgejo`, `github` or `gitlab`.
+
+#### Scenario: Invalid room_routes configuration
+- **WHEN** `room_routes` configures `homelab`, an invalid room slug key, an empty route, a malformed repository path, or an unknown forge such as `bitbucket`
+- **THEN** `serve` refuses with `CONFIG_INVALID` and starts no listener
 
 ### Requirement: Replay is ordered and gap-free
 History MUST expose the retained message events of a room, and the event stream the committed events of every kind, in cursor order. The service MUST serialize event-writing operations so that positions follow commit order, a reader never sees a later position before an earlier one, and a reader that resumes from its last cursor cannot miss an event.

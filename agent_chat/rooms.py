@@ -227,8 +227,8 @@ def participants(
               AND (%(harness)s::text IS NULL OR p.harness = %(harness)s)
               AND (%(host)s::text IS NULL OR p.host = %(host)s)
               AND (%(repository)s::text IS NULL OR (liveness.online
-                   AND ((i.repositories -> 'forgejo') ? %(repository)s::text
-                        OR (i.repositories -> 'github') ? %(repository)s::text)))
+                   AND EXISTS (SELECT 1 FROM jsonb_each(i.repositories) AS entry
+                               WHERE entry.value ? %(repository)s::text)))
               AND (%(ref)s::text IS NULL OR EXISTS (
                    SELECT 1 FROM agent_chat.threads t JOIN agent_chat.messages x ON x.thread_id = t.id
                    WHERE t.room_id = %(room)s AND t.ref_key = %(ref)s AND x.sender_session_id = s.id

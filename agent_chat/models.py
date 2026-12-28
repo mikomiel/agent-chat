@@ -5,6 +5,7 @@ What the instance worker needs too is in `contract.py`, which loads no pydantic,
 
 import json
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -103,8 +104,13 @@ REF_KEY_PATTERN = (
 # Deliberately looser than the gate's lane reference; the gate stays the only exact owner of that grammar.
 LANE_PATTERN = r"^[A-Za-z0-9_./-]{1,80}::[A-Za-z0-9-]{1,40}$"
 LANE_MAX_LENGTH = 120
-# A work declaration names at most these many `owner/name` repositories, bounded by the stored JSON text too.
-REPOSITORY_PATTERN = r"^[A-Za-z0-9_.-]{1,40}/[A-Za-z0-9_.-]{1,80}$"
+# Supported forge names for work declarations and room routing.
+FORGES = ("forgejo", "github", "gitlab")
+Forge = Literal["forgejo", "github", "gitlab"]
+ROOM_SLUG_PATTERN = r"^[a-z0-9][a-z0-9-]{0,62}$"
+# A work declaration names at most these many `owner/name` (or nested `group/sub/name`) repositories,
+# bounded by the stored JSON text too.
+REPOSITORY_PATTERN = r"^[A-Za-z0-9_.-]{1,40}(?:/[A-Za-z0-9_.-]{1,40}){0,3}/[A-Za-z0-9_.-]{1,80}$"
 MAX_REPOSITORIES_PER_FORGE = 16
 MAX_REPOSITORIES = 32
 WORK_BYTES = 4096
@@ -112,8 +118,8 @@ PR_REF = re.compile(r"^pr:(?P<repository>[A-Za-z0-9_.-]{1,40}/[A-Za-z0-9_.-]{1,8
 
 
 def repository_slug(repository: str) -> str:
-    """The slug of a repository's room: its name without the owner, which can differ between forges."""
-    return re.sub(r"[^a-z0-9]+", "-", repository.partition("/")[2].lower()).strip("-")
+    """The slug of a repository's room: its final path segment without owner or group prefix."""
+    return re.sub(r"[^a-z0-9]+", "-", repository.rpartition("/")[2].lower()).strip("-")
 
 
 def pr_ref_parts(ref: str) -> tuple[str, int] | None:
@@ -243,7 +249,7 @@ class WorkDeclaration(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     # Required: an omitted map is not a silent clear.
-    repositories: dict[Literal["forgejo", "github"], tuple[str, ...]]
+    repositories: dict[Forge, tuple[str, ...]]
 
     @field_validator("repositories")
     @classmethod
@@ -255,15 +261,75 @@ class WorkDeclaration(BaseModel):
                 raise ValueError(f"at most {MAX_REPOSITORIES_PER_FORGE} repositories per forge")
             for repository in repositories:
                 if not re.fullmatch(REPOSITORY_PATTERN, repository):
-                    raise ValueError("a repository must be owner/name")
+                    raise ValueError("a repository must be owner/name or group/subgroup/name")
             total += len(repositories)
             bounded[forge] = tuple(sorted(set(repositories)))
         if total > MAX_REPOSITORIES:
             raise ValueError(f"at most {MAX_REPOSITORIES} repositories")
-        rendered = json.dumps(bounded, ensure_ascii=True, separators=(",", ":"))
+        # PostgreSQL measures the jsonb text form, which separates with ", " and ": ".
+        rendered = json.dumps(bounded, ensure_ascii=True, separators=(", ", ": "))
         if len(rendered.encode("utf-8")) > WORK_BYTES:
             raise ValueError("the declaration is larger than 4 KiB")
         return bounded
+
+
+class RoomRoute(BaseModel):
+    """Maps explicit repositories or whole forges into one granted room slug."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    repositories: list[str] = Field(default_factory=list)
+    forges: list[Forge] = Field(default_factory=list)
+
+    @field_validator("repositories")
+    @classmethod
+    def valid_repositories(cls, value: list[str]) -> list[str]:
+        for repository in value:
+            if not re.fullmatch(REPOSITORY_PATTERN, repository):
+                raise ValueError("a repository must be owner/name or group/subgroup/name")
+        return sorted(set(value))
+
+    @field_validator("forges")
+    @classmethod
+    def valid_forges(cls, value: list[Forge]) -> list[Forge]:
+        return sorted(set(value))
+
+    @model_validator(mode="after")
+    def non_empty(self) -> "RoomRoute":
+        if not self.repositories and not self.forges:
+            raise ValueError("must name at least one repository or forge")
+        return self
+
+
+def resolve_work_rooms(
+    repositories: Mapping[Forge, Iterable[str]],
+    room_routes: Mapping[str, RoomRoute] | None = None,
+) -> set[str]:
+    """Resolve declared repositories to room slugs.
+
+    Precedence per declared repository:
+    1. Explicit ``repositories`` match (case-insensitive, regardless of forge).
+    2. Catch-all ``forges`` match for that repository's forge.
+    3. Normalized repository name (``repository_slug``).
+    """
+    repo_to_rooms: dict[str, set[str]] = {}
+    forge_to_rooms: dict[str, set[str]] = {}
+    for slug, route in (room_routes or {}).items():
+        for repo in route.repositories:
+            repo_to_rooms.setdefault(repo.lower(), set()).add(slug)
+        for forge in route.forges:
+            forge_to_rooms.setdefault(forge, set()).add(slug)
+    wanted: set[str] = set()
+    for forge, names in repositories.items():
+        for name in names:
+            matched = repo_to_rooms.get(name.lower())
+            if matched:
+                wanted.update(matched)
+            elif forge in forge_to_rooms:
+                wanted.update(forge_to_rooms[forge])
+            else:
+                wanted.add(repository_slug(name))
+    return wanted
 
 
 class Resolution(BaseModel):
@@ -327,7 +393,7 @@ class Login(BaseModel):
 class RoomCreation(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    slug: str = Field(strict=True, pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+    slug: str = Field(strict=True, pattern=ROOM_SLUG_PATTERN)
     label: str = Field(strict=True, min_length=1, max_length=128, pattern=r"^[^\x00-\x1f\x7f]+$")
 
     @field_validator("label")

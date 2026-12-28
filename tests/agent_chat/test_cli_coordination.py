@@ -163,9 +163,15 @@ def test_state_prints_the_untrusted_header_only_on_success(cli, process_api, cre
 
 
 def test_work_declares_both_forges_and_clears(cli):
-    declared = cli.run("work", "--forgejo", "owner/project", "--github", "owner/project")
+    declared = cli.run(
+        "work", "--forgejo", "owner/project", "--github", "owner/project", "--gitlab", "group/sub/project"
+    )
     assert declared.code == 0
-    expected = {"forgejo": ["owner/project"], "github": ["owner/project"]}
+    expected = {
+        "forgejo": ["owner/project"],
+        "github": ["owner/project"],
+        "gitlab": ["group/sub/project"],
+    }
     assert declared.json["result"]["repositories"] == expected
     assert cli.run("status").json["result"]["repositories"] == expected
     cleared = cli.run("work", "--clear")

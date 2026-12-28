@@ -24,7 +24,7 @@ from uuid import UUID, uuid4, uuid5
 import psycopg
 import psycopg.errors
 import uvicorn
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from . import retention
 from .api import create_app
@@ -33,7 +33,10 @@ from .models import (
     HARNESS_PATTERN,
     MAX_LIVE_INSTANCES_PER_PRINCIPAL,
     REPOSITORY_PATTERN,
+    ROOM_SLUG_PATTERN,
     ChatError,
+    RoomCreation,
+    RoomRoute,
     repository_slug,
 )
 from .protocol import token_digest, validate_origin
@@ -178,6 +181,17 @@ class Config(BaseModel):
     max_live_instances_per_principal: int = Field(default=MAX_LIVE_INSTANCES_PER_PRINCIPAL, ge=1, le=256)
     pool_max_size: int = Field(default=DEFAULT_POOL_MAX_SIZE, ge=4, le=64)
     dsn_credential: str = Field(default="agent-chat-dsn", max_length=255, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    room_routes: dict[str, RoomRoute] = Field(default_factory=dict)
+
+    @field_validator("room_routes")
+    @classmethod
+    def valid_room_routes(cls, value: dict[str, RoomRoute]) -> dict[str, RoomRoute]:
+        for slug in value:
+            if re.fullmatch(ROOM_SLUG_PATTERN, slug) is None:
+                raise ValueError("keys must be valid room slugs")
+            if slug == HOMELAB_ROOM:
+                raise ValueError("cannot route homelab")
+        return value
 
     @field_validator("public_origin")
     @classmethod
@@ -271,13 +285,16 @@ def _parser() -> argparse.ArgumentParser:
     listing.add_argument("--config", required=True, metavar="PATH", help="JSON configuration file")
     room_ensure = room_actions.add_parser(
         "ensure",
-        help="Open the room of a repository to every operator and agent principal.",
-        description="Create the room whose slug is the repository name, or use the existing room of that slug with "
-        "its retained history, and grant it to every operator and agent principal that is not revoked. Repeat it "
-        "after adding a principal.",
+        help="Open a repository or named room to every operator and agent principal.",
+        description="Create the room for a repository name or explicit slug, or use the existing room of that slug "
+        "with its retained history, and grant it to every operator and agent principal that is not revoked. Repeat "
+        "it after adding a principal.",
     )
     room_ensure.add_argument("--config", required=True, metavar="PATH", help="JSON configuration file")
-    room_ensure.add_argument("--repository", required=True, metavar="OWNER/NAME", help="the slug ignores the owner")
+    target = room_ensure.add_mutually_exclusive_group(required=True)
+    target.add_argument("--repository", metavar="OWNER/NAME", help="the slug ignores the owner and group path")
+    target.add_argument("--slug", metavar="SLUG", help="explicit room slug; refuses homelab")
+    room_ensure.add_argument("--label", metavar="LABEL", help="display label (only with --slug; defaults to SLUG)")
     return parser
 
 
@@ -327,6 +344,7 @@ def _serve(config: Config, environ: Mapping[str, str], stderr: TextIO) -> int:
         delivery_enabled=config.delivery_enabled,
         max_live_instances_per_principal=config.max_live_instances_per_principal,
         pool_max_size=config.pool_max_size,
+        room_routes=config.room_routes,
     )
     # proxy_headers=False is deliberate. Origin and CSRF checks compare against the configured public_origin
     # (RequestBoundary) and the login limit is global (browser.login, table agent_chat.login_guard), so no client
@@ -614,19 +632,52 @@ def _revoke_principal(config: Config, environ: Mapping[str, str], name: str, std
     return 0
 
 
-def _ensure_room(config: Config, environ: Mapping[str, str], repository: str, stdout: TextIO) -> int:
-    slug = repository_slug(repository)
-    # 63 is the longest slug that the rooms table accepts; a repository name can be longer.
-    if re.fullmatch(REPOSITORY_PATTERN, repository) is None or not 1 <= len(slug) <= 63:
+def _ensure_room(
+    config: Config,
+    environ: Mapping[str, str],
+    stdout: TextIO,
+    *,
+    repository: str | None = None,
+    slug: str | None = None,
+    label: str | None = None,
+) -> int:
+    if (repository is None) == (slug is None):
         raise _usage()
+    if repository is not None:
+        if label is not None:
+            raise _usage()
+        target_slug = repository_slug(repository)
+        # 63 is the longest slug that the rooms table accepts; a repository name can be longer.
+        if re.fullmatch(REPOSITORY_PATTERN, repository) is None or not 1 <= len(target_slug) <= 63:
+            raise _usage()
+        target_label = target_slug
+        update_label = False
+    else:
+        assert slug is not None
+        if slug == HOMELAB_ROOM:
+            raise _usage()
+        target_label = slug if label is None else label
+        try:
+            validated = RoomCreation(slug=slug, label=target_label)
+        except ValidationError:
+            raise _usage() from None
+        target_slug = validated.slug
+        target_label = validated.label
+        update_label = label is not None
     with connect(read_dsn(config, environ)) as db, db.transaction():
         # The lock of `principal ensure` and `principal revoke`: no principal changes while the grants are chosen.
         db.execute("SELECT pg_advisory_xact_lock(%s)", (PRINCIPAL_LOCK,))
         created = db.execute(
             "INSERT INTO agent_chat.rooms(id, slug, label) VALUES (%s, %s, %s) ON CONFLICT (slug) DO NOTHING",
-            (uuid4(), slug, slug),
+            (uuid4(), target_slug, target_label),
         ).rowcount
-        room = db.execute("SELECT id FROM agent_chat.rooms WHERE slug = %s", (slug,)).fetchone()
+        label_updated = 0
+        if not created and update_label:
+            label_updated = db.execute(
+                "UPDATE agent_chat.rooms SET label = %s WHERE slug = %s AND label IS DISTINCT FROM %s",
+                (target_label, target_slug, target_label),
+            ).rowcount
+        room = db.execute("SELECT id FROM agent_chat.rooms WHERE slug = %s", (target_slug,)).fetchone()
         assert room is not None  # inserted above or already there; no code deletes a room
         granted = db.execute(
             """INSERT INTO agent_chat.principal_rooms(principal_id, room_id)
@@ -634,7 +685,8 @@ def _ensure_room(config: Config, environ: Mapping[str, str], repository: str, st
             ON CONFLICT DO NOTHING""",
             (room["id"],),
         ).rowcount
-    print(f"{slug} {room['id']} {'created' if created else 'updated' if granted else 'unchanged'}", file=stdout)
+    outcome = "created" if created else "updated" if (label_updated or granted) else "unchanged"
+    print(f"{target_slug} {room['id']} {outcome}", file=stdout)
     return 0
 
 
@@ -718,7 +770,7 @@ def main(
         if args.command == "room":
             if args.action == "list":
                 return _list_rooms(config, environ, stdout)
-            return _ensure_room(config, environ, args.repository, stdout)
+            return _ensure_room(config, environ, stdout, repository=args.repository, slug=args.slug, label=args.label)
         if args.action == "list":
             return _list_principals(config, environ, stdout)
         if args.action == "ensure":

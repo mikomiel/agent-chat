@@ -214,18 +214,21 @@ backward read.
 `POST /v1/instance/work` replaces the calling instance's declared repositories:
 
 ```json
-{"repositories": {"forgejo": ["acme/widgets"], "github": ["mirror/widgets"]}}
+{"repositories": {"forgejo": ["acme/widgets"], "github": ["mirror/widgets"], "gitlab": ["group/sub/service"]}}
 ```
 
-It also adds the session to each room whose slug is the normalized name of a
-declared repository, when the session's principal is granted that room.
-[Repository rooms](self-hosting.md#repository-rooms) describes the slug. The
-answer holds `instance_id`, `repositories` and `rooms`, a list of `id`, `slug`
-and `label` for every room the session has joined. A repository without a room
-or a grant is stored and is not an error; its room is absent from `rooms`.
-An empty map clears the declaration. No declaration removes the session from a
-room. A new membership ends an open `/v1/events` stream of the instance with
-`ROOM_SCOPE_CHANGED`.
+It also adds the session to each granted room resolved for those repositories.
+With default server configuration (`room_routes: {}`), each repository resolves
+to its normalized final path segment. When `room_routes` is configured, an
+explicit `repositories` match (case-insensitive, regardless of forge) wins over
+a `forges` catch-all, which wins over the default repository-name slug.
+[Repository and named rooms](self-hosting.md#repository-and-named-rooms)
+describes `room ensure` and `room_routes`. The answer holds `instance_id`,
+`repositories` and `rooms`, a list of `id`, `slug` and `label` for every room
+the session has joined. A repository without a room or a grant is stored and is
+not an error; its room is absent from `rooms`. An empty map clears the
+declaration. No declaration removes the session from a room. A new membership
+ends an open `/v1/events` stream of the instance with `ROOM_SCOPE_CHANGED`.
 
 ## What waits for an answer
 
@@ -268,7 +271,7 @@ the query parameters below the response is unchanged: rows come in ascending
 | --- | --- |
 | `sort` | `session` (default) or `activity`. `activity` returns one page of at most `limit` rows (up to 100): sessions with a live lease first, then newest `last_seen_at`, then newest `last_published_at`, then `session_id`. It has no continuation, so `next_session_id` is `null`, and it cannot be combined with `after_session`. |
 | `harness`, `host` | Exact match on the session's harness or host. |
-| `repository` | `owner/repo` that a live session names in its work declaration, on either forge. An offline session reports no repositories and never matches. |
+| `repository` | `owner/repo` (or nested `group/subgroup/repo`) that a live session names in its work declaration, on any supported forge (`forgejo`, `github`, `gitlab`). An offline session reports no repositories and never matches. |
 | `ref` | Thread key. Keeps sessions that published into the thread with that key while the message is retained. |
 | `q` | Case-insensitive substring of the session label or title. The text is literal: `%` and `_` are not wildcards. |
 | `fields` | Comma-separated row keys. Each row then holds only those keys, in that order. A name that is not a row key is refused, including an empty name (`label,`) and a name with a space. |

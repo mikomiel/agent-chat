@@ -194,6 +194,7 @@ _RULES = {
     ),
     "forgejo": _Rule(lambda value: _fits(WorkDeclaration, repositories={"forgejo": value}), _REPOSITORIES),
     "github": _Rule(lambda value: _fits(WorkDeclaration, repositories={"github": value}), _REPOSITORIES),
+    "gitlab": _Rule(lambda value: _fits(WorkDeclaration, repositories={"gitlab": value}), _REPOSITORIES),
 }
 
 
@@ -626,21 +627,26 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
     def work(
         forgejo: Annotated[list[str] | None, Field(description="OWNER/REPO names on Forgejo")] = None,
         github: Annotated[list[str] | None, Field(description="OWNER/REPO names on GitHub")] = None,
+        gitlab: Annotated[
+            list[str] | None, Field(description="OWNER/REPO or GROUP/SUBGROUP/REPO names on GitLab")
+        ] = None,
         clear: Clear = False,
     ) -> dict[str, Any]:
-        """Declare the repositories this session works on, or clear the declaration. Also joins the rooms of these
-        repositories that this session's principal is granted; the answer lists the joined rooms. `clear` keeps
-        them."""
-        repositories: dict[Literal["forgejo", "github"], list[str]] = {}
+        """Declare the repositories this session works on, or clear the declaration. Also joins the rooms resolved
+        for these repositories that this session's principal is granted; the answer lists the joined rooms. `clear`
+        keeps them."""
+        repositories: dict[Literal["forgejo", "github", "gitlab"], list[str]] = {}
         if forgejo:
             repositories["forgejo"] = forgejo
         if github:
             repositories["github"] = github
+        if gitlab:
+            repositories["gitlab"] = gitlab
 
         def call(client: Client) -> dict[str, Any]:
             if clear == bool(repositories):
-                raise _refusal("pass clear, or at least one of forgejo and github, but not both")
-            _check(forgejo=forgejo, github=github)
+                raise _refusal("pass clear, or at least one of forgejo, github and gitlab, but not both")
+            _check(forgejo=forgejo, github=github, gitlab=gitlab)
             declaration = WorkDeclaration(repositories=repositories)
             return _write(client, "/v1/instance/work", declaration.model_dump(mode="json"), "instance_id")
         return _run(connect, call)
