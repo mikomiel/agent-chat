@@ -1434,6 +1434,87 @@ def test_revoked_connection_key_cannot_be_reused_by_another_principal(workdir, d
         assert (old_key_resp_2.status_code, old_key_resp_2.json()["error"]["code"]) == (409, "NOT_JOINED")
 
 
+def test_revoke_and_recovery_reconcile_open_delivery_attempts(workdir, db, database, credentials):
+    token = secrets.token_hex(32)
+    rotated = secrets.token_hex(32)
+    ensure(workdir, database, token, *AGENT, name="alpha")
+    app = create_app(database, enabled=True, delivery_enabled=True)
+    with TestClient(app) as client:
+        def register_ready(principal_token: str) -> tuple[str, str, str]:
+            inst_token = secrets.token_hex(32)
+            reg = client.post(
+                "/v1/sessions",
+                headers={"Authorization": f"Bearer {principal_token}"},
+                json={
+                    "native_session_id": "alpha-reconcile",
+                    "boot_id": str(uuid4()),
+                    "instance_token_hash": sha256(inst_token.encode()).hexdigest(),
+                },
+            )
+            assert reg.status_code == 200
+            hb = client.post(
+                "/v1/instance/heartbeat",
+                headers={"Authorization": f"Bearer {inst_token}"},
+                json={"native_state": "idle", "stopped": False, "plan_mode": False},
+            )
+            assert hb.status_code == 200
+            return inst_token, reg.json()["session_id"], reg.json()["instance_id"]
+
+        def publish_and_claim(inst_token: str, session_id: str) -> tuple[str, str]:
+            msg = client.post(
+                f"/v1/rooms/{credentials.room}/messages",
+                headers={"Authorization": f"Bearer {credentials.operator}", "Idempotency-Key": str(uuid4())},
+                json={"kind": "question", "body": "check reconcile", "recipients": [session_id]},
+            )
+            assert msg.status_code == 200
+            msg_id = msg.json()["id"]
+            claimed = client.post(
+                "/v1/instance/deliveries/claim",
+                headers={"Authorization": f"Bearer {inst_token}", "Idempotency-Key": str(uuid4())},
+                json={"messages": [msg_id]},
+            )
+            assert claimed.status_code == 200
+            return msg_id, claimed.json()["attempt"]["id"]
+
+        def assert_expired(msg_id: str, attempt_id: str) -> None:
+            assert db.execute(
+                "SELECT outcome, reason FROM agent_chat.delivery_attempts WHERE id = %s", (attempt_id,)
+            ).fetchone() == {"outcome": "uncertain", "reason": "claim_expired"}
+            assert db.execute(
+                "SELECT uncertainty_reason FROM agent_chat.recipients WHERE message_id = %s AND session_id = %s",
+                (msg_id, session_id),
+            ).fetchone() == {"uncertainty_reason": "claim_expired"}
+
+        inst_token_1, session_id, inst_id_1 = register_ready(token)
+        msg_1, attempt_1 = publish_and_claim(inst_token_1, session_id)
+        assert revoke(workdir, database, name="alpha")[0] == 0
+        inst_row = db.execute(
+            "SELECT ended_at, native_state, stopped, plan_mode FROM agent_chat.instances WHERE id = %s", (inst_id_1,)
+        ).fetchone()
+        assert inst_row is not None and inst_row["ended_at"] is not None
+        assert (inst_row["native_state"], inst_row["stopped"], inst_row["plan_mode"]) == ("unknown", True, True)
+        assert_expired(msg_1, attempt_1)
+
+        assert ensure(workdir, database, token, *AGENT, name="alpha")[1].endswith(" restored\n")
+        inst_token_2, _, _ = register_ready(token)
+        status_resp = client.get("/v1/instance/status", headers={"Authorization": f"Bearer {inst_token_2}"})
+        assert status_resp.status_code == 200 and (status_resp.json()["pending"], status_resp.json()["uncertain"]) == (
+            0, 1
+        )
+        msg_2, attempt_2 = publish_and_claim(inst_token_2, session_id)
+        db.execute("UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (expected_id("alpha"),))
+        assert ensure(workdir, database, rotated, *AGENT, name="alpha")[1].endswith(" rotated\n")
+        assert_expired(msg_2, attempt_2)
+
+        # Retry after a partial failure or pre-ended instance still reconciles open attempts.
+        inst_token_3, _, inst_id_3 = register_ready(rotated)
+        msg_3, attempt_3 = publish_and_claim(inst_token_3, session_id)
+        db.execute("UPDATE agent_chat.instances SET ended_at = clock_timestamp() WHERE id = %s", (inst_id_3,))
+        db.execute("UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (expected_id("alpha"),))
+        assert revoke(workdir, database, name="alpha")[1].endswith(" already_revoked\n")
+        assert_expired(msg_3, attempt_3)
+
+
 def test_principal_commands_before_migrate_report_a_missing_schema(workdir, database):
     code, out, err = ensure(workdir, database, secrets.token_hex(32), *AGENT)
     assert (code, out) == (1, "")
