@@ -125,6 +125,30 @@ def budget(db: Connection[dict[str, Any]], session: UUID) -> dict[str, Any]:
     }
 
 
+# One definition of a recipient row eligible for delivery, shared by `pending()` and `_claim()`.
+# Joins on `r` (`agent_chat.recipients`), `m` (`agent_chat.messages`), `t` (`agent_chat.threads`),
+# `e` (`agent_chat.events`), `member` (`agent_chat.memberships`) and `grant_row` (`agent_chat.principal_rooms`),
+# plus `CONSULTATION`.
+_ELIGIBLE_RECIPIENT_FROM_WHERE = (
+    """
+    FROM agent_chat.recipients r JOIN agent_chat.messages m ON m.id = r.message_id
+    JOIN agent_chat.threads t ON t.id = m.thread_id
+    JOIN agent_chat.events e ON e.message_id = m.id AND e.kind = 'message'
+    JOIN agent_chat.memberships member ON member.room_id = m.room_id AND member.session_id = r.session_id
+    JOIN agent_chat.principal_rooms grant_row ON grant_row.room_id = m.room_id
+                                             AND grant_row.principal_id = %(principal)s
+    """
+    + CONSULTATION
+    + """
+    WHERE r.session_id = %(session)s AND m.kind IN ('question', 'consultation', 'reply')
+      AND m.body IS NOT NULL AND m.expires_at > clock_timestamp() AND consultation.open
+      AND r.handed_at IS NULL AND r.acknowledged_at IS NULL AND r.replying_message_id IS NULL
+      AND r.uncertainty_reason IS NULL
+      AND r.stored_at > clock_timestamp() - make_interval(secs => %(max_age)s)
+    """
+)
+
+
 def pending(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
     """Read candidates, not a reservation or receipt; never advance a history cursor."""
     with db.transaction():
@@ -138,33 +162,26 @@ def pending(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
             require_live(db, actor)
             return response
         # A candidate whose allowance is spent is dropped before the limit, so it never starves the other class.
-        # A retry batch is charged as a whole: to `direct` only when every member's thread is direct now.
+        # A retry batch is charged as a whole: to `direct` only when every surviving member's thread is direct now.
         rows = db.execute(
             """
             WITH eligible AS MATERIALIZED (
                 SELECT r.message_id, r.delivery_batch_id, e.position, octet_length(m.body) AS body_bytes,
                        thread_class.direct
-                FROM agent_chat.recipients r JOIN agent_chat.messages m ON m.id = r.message_id
-                JOIN agent_chat.threads t ON t.id = m.thread_id
-                JOIN agent_chat.events e ON e.message_id = m.id AND e.kind = 'message'
-                JOIN agent_chat.memberships member ON member.room_id = m.room_id AND member.session_id = r.session_id
-                JOIN agent_chat.principal_rooms grant_row ON grant_row.room_id = m.room_id
-                                                         AND grant_row.principal_id = %(principal)s
             """
-            + CONSULTATION
+            + _ELIGIBLE_RECIPIENT_FROM_WHERE
             + """
-                WHERE r.session_id = %(session)s AND m.kind IN ('question', 'consultation', 'reply')
-                  AND m.body IS NOT NULL AND m.expires_at > clock_timestamp() AND consultation.open
-                  AND r.handed_at IS NULL AND r.acknowledged_at IS NULL AND r.replying_message_id IS NULL
-                  AND r.uncertainty_reason IS NULL
-                  AND r.stored_at > clock_timestamp() - make_interval(secs => %(max_age)s)
             )
-            SELECT eligible.message_id, eligible.body_bytes, eligible.direct, b.message_ids, batch.sizes AS batch_sizes
+            SELECT eligible.message_id, eligible.body_bytes, eligible.direct,
+                   batch.message_ids AS message_ids, batch.sizes AS batch_sizes
             FROM eligible
             LEFT JOIN agent_chat.delivery_batches b ON b.id = eligible.delivery_batch_id
             LEFT JOIN LATERAL (
-                SELECT jsonb_object_agg(x.message_id::text, x.body_bytes) AS sizes, bool_and(x.direct) AS direct
-                FROM eligible x WHERE x.message_id = ANY(b.message_ids)
+                SELECT array_agg(x.message_id ORDER BY item.ord) AS message_ids,
+                       jsonb_object_agg(x.message_id::text, x.body_bytes) AS sizes,
+                       bool_and(x.direct) AS direct
+                FROM unnest(b.message_ids) WITH ORDINALITY AS item(id, ord)
+                JOIN eligible x ON x.message_id = item.id AND x.delivery_batch_id = b.id
             ) batch ON true
             """
             + RETRY
@@ -174,11 +191,8 @@ def pending(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
                 WHERE a.session_id = %(session)s AND a.outcome IS NULL AND a.expires_at > clock_timestamp()
                   AND i.ended_at IS NULL AND i.heartbeat_at > clock_timestamp() - make_interval(secs => %(lease)s)
             ) AND CASE WHEN COALESCE(batch.direct, eligible.direct) THEN %(open_direct)s ELSE %(open_other)s END
-            AND (b.id IS NULL OR (
-                retry.refusal IS NULL
-                AND NOT EXISTS (SELECT 1 FROM unnest(b.message_ids) AS item(id)
-                                WHERE NOT EXISTS (SELECT 1 FROM eligible x WHERE x.message_id = item.id))
-            )) ORDER BY eligible.position LIMIT 16
+            AND (b.id IS NULL OR (retry.refusal IS NULL AND batch.message_ids IS NOT NULL))
+            ORDER BY eligible.position LIMIT 16
             """,
             {
                 **consultation_params(),
@@ -200,7 +214,7 @@ def pending(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
                 if not ids:
                     ids = row["message_ids"]
                     retry = True
-                    # Every member of a retry batch is in `eligible` (the NOT EXISTS above), so it has a size.
+                    # Every member of `batch.message_ids` came from `eligible`, so it has a size.
                     sizes = {str(item): row["batch_sizes"][str(item)] for item in ids}
                 break  # never mix or split an existing batch
             # A new batch never mixes allowances: the first candidate's class decides it.
@@ -322,17 +336,28 @@ def _finish(
         (outcome, reason, attempt["id"]),
     ).fetchone()
     assert updated is not None
+    exhausted = False
+    if outcome in ("failed", "deferred"):
+        retry_row = db.execute(
+            "SELECT retry.refusal FROM agent_chat.delivery_batches b" + RETRY + "WHERE b.id = %(batch)s",
+            {**retry_params(), "batch": attempt["batch_id"]},
+        ).fetchone()
+        exhausted = retry_row is not None and retry_row["refusal"] == "DELIVERY_EXHAUSTED"
     changed = db.execute(
         """
         UPDATE agent_chat.recipients r SET
             handed_at = CASE WHEN %s = 'handed' THEN COALESCE(r.handed_at, %s) ELSE r.handed_at END,
-            uncertainty_reason = CASE WHEN %s = 'uncertain' THEN COALESCE(r.uncertainty_reason, %s)
-                                      ELSE r.uncertainty_reason END
+            uncertainty_reason = CASE
+                WHEN %s = 'uncertain' THEN COALESCE(r.uncertainty_reason, %s)
+                WHEN %s AND r.handed_at IS NULL AND r.acknowledged_at IS NULL AND r.replying_message_id IS NULL
+                    THEN COALESCE(r.uncertainty_reason, 'delivery_exhausted')
+                ELSE r.uncertainty_reason
+            END
         FROM agent_chat.messages m WHERE m.id = r.message_id AND r.delivery_batch_id = %s
           AND m.body IS NOT NULL AND m.expires_at > clock_timestamp()
         RETURNING r.message_id, r.session_id, m.room_id
     """,
-        (outcome, updated["completed_at"], outcome, reason, attempt["batch_id"]),
+        (outcome, updated["completed_at"], outcome, reason, exhausted, attempt["batch_id"]),
     ).fetchall()
     _append_receipts(db, changed)
     if outcome == "handed":
@@ -449,8 +474,40 @@ def _claim(
         ).fetchone()
         # A recipient naming a batch that is gone is a stored inconsistency, not a caller error: refuse it
         # with the same code as a mismatched batch instead of letting an AssertionError become INTERNAL_ERROR.
-        if batch is None or tuple(batch["message_ids"]) != request.messages:
+        if batch is None:
             raise ChatError("DELIVERY_BATCH_CONFLICT")
+        if tuple(batch["message_ids"]) != request.messages:
+            if batch["refusal"] is not None:
+                raise ChatError("DELIVERY_BATCH_CONFLICT")
+            requested = set(request.messages)
+            expected_order = [mid for mid in batch["message_ids"] if mid in requested]
+            if tuple(expected_order) != request.messages:
+                raise ChatError("DELIVERY_BATCH_CONFLICT")
+            omitted = [mid for mid in batch["message_ids"] if mid not in requested]
+            still_eligible = db.execute(
+                "SELECT r.message_id"
+                + _ELIGIBLE_RECIPIENT_FROM_WHERE
+                + "AND r.message_id = ANY(%(omitted)s::uuid[]) LIMIT 1",
+                {
+                    **consultation_params(),
+                    "principal": actor.principal_id,
+                    "session": actor.session_id,
+                    "omitted": omitted,
+                    "max_age": DELIVERY_MAX_AGE_SECONDS,
+                },
+            ).fetchone()
+            if still_eligible is not None:
+                raise ChatError("DELIVERY_BATCH_CONFLICT")
+            db.execute(
+                "UPDATE agent_chat.recipients SET delivery_batch_id = NULL "
+                "WHERE session_id = %s AND delivery_batch_id = %s AND message_id = ANY(%s::uuid[])",
+                (actor.session_id, batch_id, omitted),
+            )
+            # Earlier attempts are already settled before a retry can shrink the batch, so updating in place is safe.
+            db.execute(
+                "UPDATE agent_chat.delivery_batches SET message_ids = %s WHERE id = %s",
+                (list(request.messages), batch_id),
+            )
         # A batch with no attempt has nothing to continue; retention keeps one alive only while it has attempts,
         # so its DELIVERY_CLOSED is defence in depth rather than an assertion that would surface as INTERNAL_ERROR.
         if batch["refusal"] is not None:

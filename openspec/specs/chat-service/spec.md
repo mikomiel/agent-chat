@@ -593,15 +593,24 @@ The service MUST offer a batch again, and admit its claim, only after its last a
 #### Scenario: Three counted attempts
 - **WHEN** three attempts of a batch ended `failed`, or `deferred` with reason `offline`, `unknown` or `stale_binding`
 - **THEN** the pending view and the pending gauge leave the batch out
+- **AND** eligible recipients of the batch are settled immediately with uncertainty reason `delivery_exhausted` and a receipt event
 - **AND** a claim is refused with `DELIVERY_EXHAUSTED` unless an earlier refusal such as `DELIVERY_BLOCKED` applies
+
+#### Scenario: Ineligible member leaves remaining batch siblings deliverable
+- **WHEN** a deferred or failed retry batch holds multiple messages and one becomes ineligible (for example acknowledged, expired or blocked by its thread's consultation limit)
+- **THEN** the pending view and the pending gauge continue to report the remaining eligible members in canonical sorted batch order
+- **AND** claiming all remaining eligible members detaches the ineligible member and advances the batch retry attempt without returning `DELIVERY_BATCH_CONFLICT`
+- **AND** claiming a subset that omits any still-eligible member is refused with `DELIVERY_BATCH_CONFLICT`
 
 #### Scenario: Counted and uncounted attempts mixed
 - **WHEN** a batch ends `failed`, `deferred` `busy`, `failed`, `deferred` `busy` and `failed` in turn
 - **THEN** it is offered again after each of the first four and is exhausted after the fifth
 
 #### Scenario: Entry past the age limit
-- **WHEN** a batch with fewer than three counted attempts holds an entry stored more than 24 hours ago
+- **WHEN** a batch with fewer than three counted attempts holds only entries stored more than 24 hours ago
 - **THEN** the pending view leaves the batch out and a claim is refused as for any expired entry
+- **WHEN** a multi-message batch holds both an entry stored more than 24 hours ago and a younger eligible entry
+- **THEN** the pending view omits only the aged entry and keeps the eligible sibling offered
 
 #### Scenario: Upgrade with batches that deferrals exhausted
 - **WHEN** a database holds a batch, younger than 24 hours, that three `busy` deferrals exhausted before this rule, and the operator migrates

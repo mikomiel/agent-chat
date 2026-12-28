@@ -1045,8 +1045,11 @@ def test_pending_is_bounded_read_only_and_returns_whole_retry_batches(process_ap
         assert pending() == messages[16:]
     time.sleep(1.05)
     assert set(pending()) == set(messages[:16])
-    # Processing one member makes the whole immutable retry batch ineligible.
+    # Acknowledging one member leaves the remaining eligible siblings of the retry batch offered.
     assert process_api.request("POST", f"/v1/messages/{messages[0]}/ack", {}, token)[0] == 200
+    assert set(pending()) == set(messages[1:16])
+    retried = claim(process_api, token, messages[1:16])[1]
+    assert result(process_api, token, retried["attempt"], "handed")[0] == 200
     assert pending() == messages[16:]
 
 
@@ -1366,7 +1369,7 @@ def test_pending_reports_body_sizes_and_the_retry_marker(process_api, credential
     again = pending()
     assert set(again["messages"]) == set(messages)
     assert again["retry"] is True
-    assert again["sizes"] == fresh["sizes"]  # every member of the immutable batch, with its size
+    assert again["sizes"] == fresh["sizes"]  # every eligible member of the retry batch, with its size
 
 
 def test_an_empty_pending_carries_no_sizes(process_api, target):
@@ -1691,3 +1694,129 @@ def test_claim_and_result_replays_refuse_when_lease_lapses_mid_call(
                 db, actor, UUID(admitted["attempt"]["id"]), models.DeliveryResult(outcome="handed")
             )
     assert fired
+
+
+def test_acknowledged_sibling_detaches_and_leaves_remaining_batch_deliverable(
+    process_api, credentials, target, send, db
+):
+    token, binding = target
+    first, second, third = (question(process_api, credentials, send, binding)["id"] for _ in range(3))
+    status, admitted = claim(process_api, token, [first, second, third])
+    assert status == 200 and result(process_api, token, admitted["attempt"], "deferred", "busy")[0] == 200
+    assert process_api.request("POST", f"/v1/messages/{first}/ack", {}, token)[0] == 200
+    # During backoff, claiming the surviving subset is still refused without detaching the acknowledged member.
+    with backoff_held_open(db, admitted["attempt"]["id"]):
+        refusal(claim(process_api, token, [second, third]), 409, "DELIVERY_BATCH_CONFLICT")
+        assert (
+            db.execute(
+                "SELECT delivery_batch_id FROM agent_chat.recipients WHERE message_id = %s AND session_id = %s",
+                (first, binding["session_id"]),
+            ).fetchone()["delivery_batch_id"]
+            is not None
+        )
+    backdate(db, 3600)
+    expected_survivors = sorted([second, third])
+    assert offered(process_api, token) == expected_survivors
+    assert gauge(process_api) == 2
+    assert gauge(process_api, "agent_chat_delivery_oldest_pending_seconds") >= 0
+    # Omitting a still-eligible sibling (third) must still conflict.
+    refusal(claim(process_api, token, [second]), 409, "DELIVERY_BATCH_CONFLICT")
+    status, retried = claim(process_api, token, expected_survivors)
+    assert status == 200 and retried["attempt"]["ordinal"] == 2
+    assert (
+        db.execute(
+            "SELECT delivery_batch_id FROM agent_chat.recipients WHERE message_id = %s AND session_id = %s",
+            (first, binding["session_id"]),
+        ).fetchone()["delivery_batch_id"]
+        is None
+    )
+    batch_ids = db.execute(
+        "SELECT message_ids FROM agent_chat.delivery_batches WHERE id = %s",
+        (retried["attempt"]["batch_id"],),
+    ).fetchone()["message_ids"]
+    assert [str(item) for item in batch_ids] == expected_survivors
+    assert result(process_api, token, retried["attempt"], "handed")[0] == 200
+    assert (offered(process_api, token), gauge(process_api)) == ([], 0)
+
+
+def test_consultation_limit_on_sibling_leaves_remaining_batch_deliverable(
+    process_api, credentials, target, send, db
+):
+    token, binding = target
+    blocked = question(process_api, credentials, send, binding)
+    survivor = question(process_api, credentials, send, binding)
+    status, pair = claim(process_api, token, [blocked["id"], survivor["id"]])
+    assert status == 200 and result(process_api, token, pair["attempt"], "deferred", "busy")[0] == 200
+    backdate(db, 3600)
+    assert (offered(process_api, token), gauge(process_api)) == (sorted([blocked["id"], survivor["id"]]), 2)
+    db.execute(
+        "UPDATE agent_chat.threads SET agent_replies = %s WHERE id = %s",
+        (DIRECT_REPLY_LIMIT, blocked["thread_id"]),
+    )
+    assert (offered(process_api, token), gauge(process_api)) == ([survivor["id"]], 1)
+    refusal(claim(process_api, token, [blocked["id"], survivor["id"]]), 409, "CONSULTATION_LIMIT")
+    assert (
+        db.execute(
+            "SELECT uncertainty_reason FROM agent_chat.recipients WHERE message_id = %s AND session_id = %s",
+            (blocked["id"], binding["session_id"]),
+        ).fetchone()["uncertainty_reason"]
+        is None
+    )
+    status, retried = claim(process_api, token, [survivor["id"]])
+    assert status == 200 and retried["attempt"]["ordinal"] == 2
+    assert (
+        db.execute(
+            "SELECT delivery_batch_id FROM agent_chat.recipients WHERE message_id = %s AND session_id = %s",
+            (blocked["id"], binding["session_id"]),
+        ).fetchone()["delivery_batch_id"]
+        is None
+    )
+    batch_ids = db.execute(
+        "SELECT message_ids FROM agent_chat.delivery_batches WHERE id = %s",
+        (retried["attempt"]["batch_id"],),
+    ).fetchone()["message_ids"]
+    assert [str(item) for item in batch_ids] == [survivor["id"]]
+
+
+@pytest.mark.parametrize("counted", [("deferred", "offline"), ("failed", "native_unavailable")])
+def test_exhausted_batch_marks_uncertainty_immediately_and_updates_gauges(
+    process_api, credentials, target, send, db, counted
+):
+    token, binding = target
+    message = question(process_api, credentials, send, binding)["id"]
+    acked = question(process_api, credentials, send, binding)["id"]
+    attempts(process_api, token, db, [message, acked], [counted] * 2)
+    status, third = claim(process_api, token, [message, acked])
+    assert status == 200 and third["attempt"]["ordinal"] == 3
+    # Acking a sibling while attempt 3 is in flight must not stamp delivery_exhausted on that sibling.
+    assert process_api.request("POST", f"/v1/messages/{acked}/ack", {}, token)[0] == 200
+    events_before = db.execute(
+        "SELECT count(*) AS n FROM agent_chat.events WHERE kind = 'receipt' AND message_id = %s",
+        (message,),
+    ).fetchone()["n"]
+    assert result(process_api, token, third["attempt"], *counted)[0] == 200
+    events_after = db.execute(
+        "SELECT count(*) AS n FROM agent_chat.events WHERE kind = 'receipt' AND message_id = %s",
+        (message,),
+    ).fetchone()["n"]
+    assert events_after - events_before == 1
+    assert offered(process_api, token) == []
+    assert gauge(process_api, "agent_chat_delivery_pending") == 0
+    assert gauge(process_api, "agent_chat_delivery_uncertain") == 1
+    rows = {
+        str(r["message_id"]): r["uncertainty_reason"]
+        for r in db.execute(
+            "SELECT message_id, uncertainty_reason FROM agent_chat.recipients WHERE session_id = %s",
+            (binding["session_id"],),
+        ).fetchall()
+    }
+    assert rows == {message: "delivery_exhausted", acked: None}
+    history_status, history = process_api.request("GET", f"/v1/rooms/{credentials.room}/history", token=token)
+    assert history_status == 200
+    rec = next(
+        m["receipts"][0] for m in history["messages"] if m["id"] == message
+    )
+    assert rec["uncertainty_reason"] == "delivery_exhausted"
+    status_code, status_body = process_api.request("GET", "/v1/instance/status", token=token)
+    assert status_code == 200 and status_body["pending"] == 0 and status_body["uncertain"] == 1
+    refusal(claim(process_api, token, [message, acked]), 409, "DELIVERY_EXHAUSTED")

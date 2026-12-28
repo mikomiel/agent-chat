@@ -823,13 +823,6 @@ def create_app(
             + """
                    WHERE b.id IN (SELECT delivery_batch_id FROM eligible)
                      AND (retry.refusal IS NULL OR retry.refusal = 'DELIVERY_BACKOFF')
-                     AND NOT EXISTS (
-                       SELECT 1 FROM unnest(b.message_ids) AS item(id)
-                        WHERE NOT EXISTS (
-                          SELECT 1 FROM eligible e
-                           WHERE e.message_id = item.id AND e.session_id = b.session_id
-                        )
-                     )
                 )
                 -- A batch in its retry delay is not claimable, so only the age includes it.
                 SELECT count(*) FILTER (WHERE retry.refusal IS NULL) AS pending,
