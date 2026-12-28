@@ -360,8 +360,7 @@ def _load_postgres_binaries():
     return module
 
 
-@pytest.fixture(scope="session")
-def postgres_cluster():
+def _resolve_postgres_binaries() -> Path:
     configured = os.environ.get("PG_TEST_BIN_DIR")
     initdb = str(Path(configured) / "initdb") if configured else shutil.which("initdb")
     # Order: PG_TEST_BIN_DIR, then PATH, then the highest Debian
@@ -375,6 +374,11 @@ def postgres_cluster():
     for name in ("initdb", "postgres"):
         if not (binaries / name).is_file():
             pytest.fail(f"configured PostgreSQL executable missing: {name}")
+    return binaries
+
+
+@contextmanager
+def _start_postgres_cluster(binaries: Path, *, fsync: bool = False):
     # A lowered-UID child cannot traverse the suite's root-only TMPDIR, so only
     # the root-drop path gives it a separate private root under /tmp; do not
     # relax the suite directory permissions. Everyone else keeps the data
@@ -439,9 +443,9 @@ def postgres_cluster():
                     "unix_socket_permissions=0700",
                     "-c",
                     "shared_buffers=16MB",
-                    # The cluster is deleted after the run, so nothing needs to survive a host crash.
+                    # The cluster is deleted after the run, so fsync stays off unless a test explicitly requests it.
                     "-c",
-                    "fsync=off",
+                    "fsync=on" if fsync else "fsync=off",
                     "-c",
                     "max_connections=20",
                     "-c",
@@ -474,6 +478,18 @@ def postgres_cluster():
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=5)
+
+
+@pytest.fixture(scope="session")
+def postgres_cluster():
+    with _start_postgres_cluster(_resolve_postgres_binaries(), fsync=False) as dsn:
+        yield dsn
+
+
+@pytest.fixture(scope="session")
+def postgres_cluster_fsync():
+    with _start_postgres_cluster(_resolve_postgres_binaries(), fsync=True) as dsn:
+        yield dsn
 
 
 def _drop_database(admin, dsn, name, budget):

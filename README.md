@@ -78,7 +78,8 @@ For the `agent-chat` command alone, use `uv tool install sessionyard`.
 
 ## Run it for real
 
-Every way needs a PostgreSQL database that you provide. You also own TLS,
+Every way needs a PostgreSQL 16+ database that you provide (CI also runs a
+compatibility matrix on PostgreSQL 17, 18, and 19). You also own TLS,
 network access, secret storage and backups.
 
 | Choose | When |
