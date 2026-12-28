@@ -90,6 +90,14 @@ def no_listener(monkeypatch):
         ({"dsn_credential": "sub/dsn"}, "dsn_credential: must match ^[A-Za-z0-9][A-Za-z0-9._-]*$"),
         ({"dsn_credential": ".hidden"}, "dsn_credential: must match ^[A-Za-z0-9][A-Za-z0-9._-]*$"),
         ({"dsn_credential": ""}, "dsn_credential: must match ^[A-Za-z0-9][A-Za-z0-9._-]*$"),
+        ({"room_routes": {"homelab": {"forges": ["github"]}}}, "room_routes: cannot route homelab"),
+        ({"room_routes": {"BAD_SLUG": {"forges": ["github"]}}}, "room_routes: keys must be valid room slugs"),
+        ({"room_routes": {"team-a": {}}}, "room_routes: must name at least one repository or forge"),
+        (
+            {"room_routes": {"team-a": {"repositories": ["not-a-repo"]}}},
+            "room_routes: a repository must be owner/name or group/subgroup/name",
+        ),
+        ({"room_routes": {"team-a": {"forges": ["bitbucket"]}}}, "room_routes: has an invalid value"),
     ],
 )
 def test_invalid_configuration_names_the_field_and_the_rule(workdir, no_listener, overrides, hint):
@@ -1365,6 +1373,19 @@ def ensure_room(workdir: Path, database: str, repository: str) -> tuple[int, str
     return code, out.getvalue(), err.getvalue()
 
 
+def ensure_named_room(
+    workdir: Path, database: str, slug: str, label: str | None = None
+) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    argv = ["room", "ensure", "--config", write_config(workdir), "--slug", slug]
+    if label is not None:
+        argv.extend(["--label", label])
+    code = admin.main(
+        argv, stdin=UnreadableInput(), stdout=out, stderr=err, environ=write_dsn(workdir, database)
+    )
+    return code, out.getvalue(), err.getvalue()
+
+
 def granted(db: Connection[dict[str, Any]], slug: str) -> set[UUID]:
     rows = db.execute(
         """SELECT pr.principal_id FROM agent_chat.principal_rooms pr JOIN agent_chat.rooms r ON r.id = pr.room_id
@@ -1375,7 +1396,7 @@ def granted(db: Connection[dict[str, Any]], slug: str) -> set[UUID]:
 
 @pytest.mark.parametrize(("repository", "slug"), [
     ("acme/widgets", "widgets"), ("mirror/Widgets", "widgets"), ("acme/widgets.example", "widgets-example"),
-    ("acme/_big__Widget.-kit.", "big-widget-kit"), ("acme/...", ""),
+    ("acme/_big__Widget.-kit.", "big-widget-kit"), ("group/sub/widgets", "widgets"), ("acme/...", ""),
 ])
 def test_repository_slug_is_the_normalised_name_without_the_owner(repository: str, slug: str) -> None:
     assert repository_slug(repository) == slug
@@ -1424,13 +1445,69 @@ def test_room_ensure_opens_an_existing_room_and_keeps_its_label(
 
 
 @pytest.mark.parametrize(
-    "repository", ["widgets", "acme/widgets/extra", "acme/wid gets", "acme/...", "acme/" + "w" * 64]
+    "repository", ["widgets", "acme/a/b/c/d/extra", "acme/wid gets", "acme/...", "acme/" + "w" * 64]
 )
 def test_room_ensure_refuses_a_name_without_a_valid_slug(
     workdir: Path, db: Connection[dict[str, Any]], database: str, repository: str,
 ) -> None:
     assert ensure_room(workdir, database, repository) == (2, "", "agent-chat-admin: USAGE (see --help)\n")
     assert db.execute("SELECT slug FROM agent_chat.rooms").fetchall() == [{"slug": "homelab"}]
+
+
+def test_room_ensure_slug_creates_updates_label_and_is_idempotent(
+    workdir: Path, db: Connection[dict[str, Any]], database: str, credentials: Any,
+) -> None:
+    code, out, err = ensure_named_room(workdir, database, "github", "GitHub Repositories")
+    room = db.execute("SELECT id, label FROM agent_chat.rooms WHERE slug = 'github'").fetchone()
+    assert room is not None and room["label"] == "GitHub Repositories"
+    assert (code, out, err) == (0, f"github {room['id']} created\n", "")
+    assert ensure_named_room(workdir, database, "github", "GitHub Repositories") == (
+        0, f"github {room['id']} unchanged\n", ""
+    )
+    assert ensure_named_room(workdir, database, "github") == (0, f"github {room['id']} unchanged\n", "")
+    assert ensure_named_room(workdir, database, "github", "GitHub Repos") == (
+        0, f"github {room['id']} updated\n", ""
+    )
+    assert db.execute("SELECT label FROM agent_chat.rooms WHERE id = %s", (room["id"],)).fetchone() == {
+        "label": "GitHub Repos"
+    }
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--slug", "homelab", "--label", "Home"],
+        ["--slug", "BAD_SLUG"],
+        ["--slug", "github", "--label", "line\nbreak"],
+        ["--repository", "acme/widgets", "--label", "Widgets"],
+        ["--repository", "acme/widgets", "--slug", "widgets"],
+        [],
+    ],
+    ids=["homelab", "bad-slug", "control-label", "label-with-repo", "both-modes", "no-mode"],
+)
+def test_room_ensure_refuses_invalid_named_room_arguments(
+    workdir: Path, db: Connection[dict[str, Any]], database: str, args: list[str],
+) -> None:
+    code, out, err = run(
+        ["room", "ensure", "--config", write_config(workdir), *args],
+        environ=write_dsn(workdir, database),
+    )
+    assert (code, out, err) == (2, "", "agent-chat-admin: USAGE (see --help)\n")
+    assert db.execute("SELECT slug FROM agent_chat.rooms").fetchall() == [{"slug": "homelab"}]
+
+
+def test_valid_room_routes_configuration_parses(workdir: Path) -> None:
+    path = write_config(
+        workdir,
+        room_routes={
+            "team-a": {"repositories": ["acme/app", "acme/web"]},
+            "github": {"forges": ["github"]},
+        },
+    )
+    loaded = admin.load_config(path)
+    assert set(loaded.room_routes) == {"team-a", "github"}
+    assert loaded.room_routes["team-a"].repositories == ["acme/app", "acme/web"]
+    assert loaded.room_routes["github"].forges == ["github"]
 
 
 def test_a_second_operator_can_mute_a_session_that_is_in_a_repository_room(

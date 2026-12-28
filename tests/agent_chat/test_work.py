@@ -116,7 +116,7 @@ def test_an_ended_instance_reports_no_work(http_api: Any, credentials: Any) -> N
     [
         {},
         {"repositories": None},
-        {"repositories": {"gitlab": ["owner/repo"]}},
+        {"repositories": {"bitbucket": ["owner/repo"]}},
         {"repositories": {"forgejo": ["not-a-repository"]}},
         {"repositories": {"forgejo": ["owner/repo#1"]}},
         {"repositories": {"forgejo": ["owner/repo"] * 17}},
@@ -314,3 +314,95 @@ def test_an_operator_join_of_the_same_session_does_not_deadlock_a_declaration(
         assert status == 200 and [item["slug"] for item in body["rooms"]] == ["homelab", "widgets"]
         assert joined.result(timeout=8)[0] == 200
     assert _joined(db) == ["homelab", "widgets"]
+
+
+def test_gitlab_nested_work_declaration_and_roster_filter(http_api: Any, db: Any, credentials: Any) -> None:
+    room = _room(db, "service", credentials.principal)
+    token = _instance(http_api, credentials, "worker-gitlab")
+    repositories = {"gitlab": ["group/subgroup/service"]}
+    status, body = _declare(http_api, token, repositories)
+    assert status == 200 and body["repositories"] == repositories
+    assert [item["slug"] for item in body["rooms"]] == ["homelab", "service"]
+    assert body["rooms"][1]["id"] == room
+    status, own = http_api("GET", "/v1/instance/status", token=token)
+    assert status == 200 and own["repositories"] == repositories
+    status, page = http_api(
+        "GET",
+        f"/v1/rooms/{credentials.room}/participants?repository=group/subgroup/service",
+        token=token,
+    )
+    assert status == 200 and [row["session_id"] for row in page["participants"]] == [own["session_id"]]
+
+
+def test_room_routes_group_repositories_and_forges_with_precedence(
+    db: Any, database: str, credentials: Any
+) -> None:
+    from starlette.testclient import TestClient
+
+    from agent_chat.api import create_app
+    from agent_chat.models import RoomRoute
+
+    _room(db, "team-a", credentials.principal)
+    _room(db, "github", credentials.principal)
+    _room(db, "widgets", credentials.principal)
+    _room(db, "other", credentials.principal)
+    app = create_app(
+        database,
+        enabled=True,
+        room_routes={
+            "team-a": RoomRoute(repositories=["acme/widgets", "acme/docs"]),
+            "github": RoomRoute(forges=["github"]),
+        },
+    )
+    token = secrets.token_hex(32)
+    with TestClient(app) as client:
+        reg = client.post(
+            "/v1/sessions",
+            headers={"Authorization": f"Bearer {credentials.agent}"},
+            json={
+                "native_session_id": "worker-routed",
+                "boot_id": str(uuid4()),
+                "instance_token_hash": sha256(token.encode()).hexdigest(),
+            },
+        )
+        assert reg.status_code == 200
+        # Explicit repo route beats forge catch-all (acme/widgets under github joins team-a, not github or widgets).
+        resp = client.post(
+            "/v1/instance/work",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"repositories": {"github": ["acme/widgets"]}},
+        )
+        assert resp.status_code == 200
+        assert [item["slug"] for item in resp.json()["rooms"]] == ["homelab", "team-a"]
+
+        # Forge catch-all applies when no explicit repo route matches.
+        resp = client.post(
+            "/v1/instance/work",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"repositories": {"github": ["acme/app"]}},
+        )
+        assert resp.status_code == 200
+        assert [item["slug"] for item in resp.json()["rooms"]] == ["homelab", "github", "team-a"]
+
+        # Explicit repo route matches regardless of forge (gitlab), and unrouted repos fall back to repository_slug.
+        resp = client.post(
+            "/v1/instance/work",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"repositories": {"gitlab": ["acme/docs", "acme/other"]}},
+        )
+        assert resp.status_code == 200
+        assert [item["slug"] for item in resp.json()["rooms"]] == ["homelab", "github", "other", "team-a"]
+
+
+def test_resolve_work_rooms_pure() -> None:
+    from agent_chat.models import RoomRoute, resolve_work_rooms
+
+    routes = {
+        "team-a": RoomRoute(repositories=["Acme/App", "acme/web"]),
+        "github": RoomRoute(forges=["github"]),
+    }
+    assert resolve_work_rooms({"github": ["acme/app"]}, routes) == {"team-a"}
+    assert resolve_work_rooms({"github": ["acme/other"]}, routes) == {"github"}
+    assert resolve_work_rooms({"gitlab": ["group/sub/widgets"]}, routes) == {"widgets"}
+    assert resolve_work_rooms({"gitlab": ["acme/web"]}, routes) == {"team-a"}
+    assert resolve_work_rooms({"forgejo": ["acme/tools"]}, {}) == {"tools"}

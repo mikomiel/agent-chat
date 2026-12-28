@@ -7,7 +7,7 @@ import logging
 import secrets
 import time
 import weakref
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager
 from hashlib import sha256
 from http import HTTPStatus
@@ -59,6 +59,7 @@ from .models import (
     Resolution,
     RoleMark,
     RoomCreation,
+    RoomRoute,
     StateUpsert,
     TitleDeclaration,
     WorkDeclaration,
@@ -100,6 +101,7 @@ def create_app(
     stream_poll: float = 1,
     pool_max_size: int = DEFAULT_POOL_MAX_SIZE,
     pool_acquire_timeout: float = DEFAULT_POOL_ACQUIRE_TIMEOUT_SECONDS,
+    room_routes: Mapping[str, RoomRoute] | None = None,
 ) -> FastAPI:
     if not enabled:
         raise ChatError("INTEGRATION_DISABLED")
@@ -420,7 +422,9 @@ def create_app(
         selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
     ):
-        return sessions.declare_work(db, authenticate(db, token, connection=selector), payload)
+        return sessions.declare_work(
+            db, authenticate(db, token, connection=selector), payload, room_routes=room_routes
+        )
 
     @app.post("/v1/instance/end")
     def end(

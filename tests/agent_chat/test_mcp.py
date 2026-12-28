@@ -951,6 +951,7 @@ def test_write_tools_declare_title_lane_work_and_mute(process_api, credentials, 
         assert "error" not in call(origin, token, "lane", {"lane": "project::0123456789ab-0123"})
         assert "error" not in call(origin, token, "lane", {"clear": True})
         assert "error" not in call(origin, token, "work", {"github": ["owner/repo"]})
+        assert "error" not in call(origin, token, "work", {"gitlab": ["group/sub/repo"]})
         assert "error" not in call(origin, token, "work", {"clear": True})
         assert "error" not in call(origin, token, "mute")
         assert "error" not in call(origin, token, "unmute")
@@ -1208,7 +1209,8 @@ def test_a_refused_argument_is_named_with_its_rule_and_never_echoed(
          "bidirectional characters"),
         ("title", {}, "pass exactly one of text and clear"),
         ("work", {"github": [marker]}, "github must be a list of at most 16 OWNER/REPO names"),
-        ("work", {}, "pass clear, or at least one of forgejo and github, but not both"),
+        ("work", {"gitlab": [marker]}, "gitlab must be a list of at most 16 OWNER/REPO names"),
+        ("work", {}, "pass clear, or at least one of forgejo, github and gitlab, but not both"),
     ]
     with serve_mcp(process_api, enable_writes=True) as origin:
         seen = record_requests(monkeypatch)

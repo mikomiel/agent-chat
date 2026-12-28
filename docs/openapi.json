@@ -1085,7 +1085,8 @@
             "propertyNames": {
               "enum": [
                 "forgejo",
-                "github"
+                "github",
+                "gitlab"
               ]
             },
             "title": "Repositories",
@@ -3882,7 +3883,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "pattern": "^[A-Za-z0-9_.-]{1,40}/[A-Za-z0-9_.-]{1,80}$",
+                  "pattern": "^[A-Za-z0-9_.-]{1,40}(?:/[A-Za-z0-9_.-]{1,40}){0,3}/[A-Za-z0-9_.-]{1,80}$",
                   "type": "string"
                 },
                 {

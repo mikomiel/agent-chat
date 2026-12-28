@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -21,9 +22,10 @@ from .models import (
     Heartbeat,
     LaneDeclaration,
     Registration,
+    RoomRoute,
     TitleDeclaration,
     WorkDeclaration,
-    repository_slug,
+    resolve_work_rooms,
 )
 from .protocol import session_label
 from .rooms import visible
@@ -259,9 +261,15 @@ def declare_title(db: Connection[dict[str, Any]], actor: Actor, request: TitleDe
         return row
 
 
-def declare_work(db: Connection[dict[str, Any]], actor: Actor, request: WorkDeclaration) -> dict[str, Any]:
-    """Set or clear the live instance's work map and join the granted rooms of the declared repositories. It creates
-    no room or grant, and no declaration removes a membership. `rooms` lists every joined room."""
+def declare_work(
+    db: Connection[dict[str, Any]],
+    actor: Actor,
+    request: WorkDeclaration,
+    *,
+    room_routes: Mapping[str, RoomRoute] | None = None,
+) -> dict[str, Any]:
+    """Set or clear the live instance's work map and join the granted rooms resolved for the declared repositories.
+    It creates no room or grant, and no declaration removes a membership. `rooms` lists every joined room."""
     with db.transaction():
         lock_agent(db, actor)
         row = db.execute(
@@ -273,7 +281,7 @@ def declare_work(db: Connection[dict[str, Any]], actor: Actor, request: WorkDecl
             (Jsonb(request.repositories), actor.instance_id),
         ).fetchone()
         assert row is not None
-        wanted = {repository_slug(name) for names in request.repositories.values() for name in names}
+        wanted = resolve_work_rooms(request.repositories, room_routes)
         # Lock every grant before the first membership, as `rooms.visible` and `auth._lock_room_grants` do.
         granted = db.execute(
             """

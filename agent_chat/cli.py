@@ -292,6 +292,13 @@ def parser() -> Parser:
                                  help="A repository this session works on, via Forgejo; repeatable")
             command.add_argument("--github", action="append", default=[], metavar="OWNER/REPO",
                                  help="A repository this session works on, via GitHub; repeatable")
+            command.add_argument(
+                "--gitlab",
+                action="append",
+                default=[],
+                metavar="OWNER/REPO",
+                help="A repository this session works on, via GitLab (supports subgroups); repeatable",
+            )
             command.add_argument("--clear", action="store_true", help="Clear the work declaration")
     producer = commands.add_parser("produce", allow_abbrev=False)
     producer.command_name = "produce"
@@ -436,13 +443,15 @@ def execute(args: argparse.Namespace, client: Client, *, body: str | None = None
         raise invalid_arguments("--limit must be 1 to 100")
     if command == "work":
         # Exactly one of a declaration and --clear; the server is the authority on what it will store.
-        if args.clear == bool(args.forgejo or args.github):
-            raise invalid_arguments("work needs --clear or at least one --forgejo/--github, not both")
+        if args.clear == bool(args.forgejo or args.github or args.gitlab):
+            raise invalid_arguments("work needs --clear or at least one --forgejo/--github/--gitlab, not both")
         repositories: dict[str, list[str]] = {}
         if args.forgejo:
             repositories["forgejo"] = args.forgejo
         if args.github:
             repositories["github"] = args.github
+        if args.gitlab:
+            repositories["gitlab"] = args.gitlab
         return client.request("POST", "/v1/instance/work", {"repositories": repositories})
     # A one-step reply names only the message; an explicit room without a key has no stable retry identity.
     one_step = command == "reply" and args.key is None

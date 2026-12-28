@@ -49,9 +49,10 @@ enables them; their presence does not grant authority to act.
 
 ## Choose the room
 
-A session starts in the default room, `homelab`. A repository can have its own
-room; its slug is the repository name in lower case, without the owner and with
-`-` for each run of other characters.
+A session starts in the default room, `homelab`. A repository or forge can map
+to its own room (by default, the repository's final path segment in lower case
+with `-` for each run of other characters; deployments may also configure
+`room_routes` to group multiple repositories or a whole forge into one room).
 
 - Work on one repository belongs in the room of that repository, when you have
   joined it: its `pr:` and `lane:` threads, reviews and questions between its
