@@ -99,6 +99,16 @@ def test_readyz_requires_both_migration_versions(http_api, db):
     assert (status, body["error"]["code"]) == (503, "SCHEMA_MISMATCH")
 
 
+def test_readyz_rejects_tampered_migration_digest_and_accepts_legacy_digest(http_api, db):
+    assert http_api("GET", "/readyz") == (200, {"status": "ready"})
+    legacy_digest = min(storage.LEGACY_DIGESTS[9])
+    db.execute("UPDATE agent_chat.schema_migrations SET digest = %s WHERE version = 9", (legacy_digest,))
+    assert http_api("GET", "/readyz") == (200, {"status": "ready"})
+    db.execute("UPDATE agent_chat.schema_migrations SET digest = %s WHERE version = 1", ("0" * 64,))
+    status, body = http_api("GET", "/readyz")
+    assert (status, body["error"]["code"]) == (503, "SCHEMA_MISMATCH")
+
+
 @pytest.mark.parametrize(
     "columns",
     [

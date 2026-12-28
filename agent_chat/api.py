@@ -70,11 +70,11 @@ from .storage import (
     CONNECT_TIMEOUT_SECONDS,
     DEFAULT_POOL_ACQUIRE_TIMEOUT_SECONDS,
     DEFAULT_POOL_MAX_SIZE,
-    MIGRATIONS,
     BoundedConnection,
     ConnectionPool,
     PoolSlot,
     connect,
+    schema_current,
     wrong_encoding,
 )
 
@@ -353,17 +353,11 @@ def create_app(
         # Readiness requires the application schema, not merely a reachable PostgreSQL.
         # Bound client-side I/O to match connect_timeout on reused pooled sockets.
         with db.io_timeout(CONNECT_TIMEOUT_SECONDS):
-            found = db.execute(
-                """
-            SELECT 1 FROM agent_chat.event_clock WHERE singleton
-            AND (SELECT array_agg(version ORDER BY version) FROM agent_chat.schema_migrations) = %s::integer[]
-        """,
-                (list(range(1, len(MIGRATIONS) + 1)),),
-            ).fetchone()
-        if found is None:
-            raise ChatError("SCHEMA_MISMATCH")
+            ready_schema = schema_current(db)
         if wrong_encoding(db) is not None:
             raise ChatError("DATABASE_ENCODING")
+        if not ready_schema:
+            raise ChatError("SCHEMA_MISMATCH")
         return {"status": "ready"}
 
     @app.post("/v1/sessions")

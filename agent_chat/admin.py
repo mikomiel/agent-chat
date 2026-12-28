@@ -292,7 +292,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     room_ensure.add_argument("--config", required=True, metavar="PATH", help="JSON configuration file")
     target = room_ensure.add_mutually_exclusive_group(required=True)
-    target.add_argument("--repository", metavar="OWNER/NAME", help="the slug ignores the owner and group path")
+    target.add_argument(
+        "--repository",
+        metavar="OWNER/NAME",
+        help="the slug ignores owner/group prefix; separator-equivalent names share one room (use --slug with "
+        "room_routes to separate them)",
+    )
     target.add_argument("--slug", metavar="SLUG", help="explicit room slug; refuses homelab")
     room_ensure.add_argument("--label", metavar="LABEL", help="display label (only with --slug; defaults to SLUG)")
     return parser
@@ -417,7 +422,6 @@ def _migrate(
         _require_utf8(db)
         if not check:
             db.set_limits(LOCK_TIMEOUT_MS, MIGRATE_STATEMENT_TIMEOUT_MS)
-        before = _applied_versions(db)
         try:
             pending = migrate(db, check=check, reviewed=reviewed)
         except (psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable) as error:
@@ -436,7 +440,7 @@ def _migrate(
                 print(f"reviewed={review_digest(pending)}", file=stdout)
             return 0
         after = _applied_versions(db)
-    applied = [version for version in after if version not in before]
+    applied = [entry["version"] for entry in pending]
     current = after[-1] if after else "none"
     print(f"applied={','.join(map(str, applied)) or 'none'} current={current}", file=stdout)
     return 0

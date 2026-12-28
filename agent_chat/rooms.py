@@ -21,22 +21,26 @@ def visible(db: Connection[dict[str, Any]], actor: Actor, *, read: bool = False)
             """
             SELECT r.id, r.slug, r.label FROM agent_chat.rooms r
             JOIN agent_chat.principal_rooms pr ON pr.room_id = r.id
-            WHERE pr.principal_id = %s ORDER BY r.slug <> 'homelab', r.slug FOR SHARE OF r, pr
+            WHERE pr.principal_id = %s ORDER BY r.id FOR SHARE OF r, pr
         """,
             (actor.principal_id,),
         ).fetchall()
         if access in ("operator", "viewer"):
             require_current(db, actor, access)
-            return granted
-        # Keep grant-before-membership lock order, as authorize_room does. A stream
+            return sorted(granted, key=lambda row: (row["slug"] != "homelab", row["slug"]))
+        # Keep grant-before-membership lock order in room_id order, as authorize_room does. A stream
         # batch must not lose its authorization between listing rooms and reading events.
         memberships = db.execute(
-            "SELECT room_id FROM agent_chat.memberships WHERE session_id = %s FOR SHARE", (actor.session_id,)
+            "SELECT room_id FROM agent_chat.memberships WHERE session_id = %s ORDER BY room_id FOR SHARE",
+            (actor.session_id,),
         ).fetchall()
         # Grant and membership locks can block; refuse an expired lease only once they are held.
         require_current(db, actor, access)
         joined = {row["room_id"] for row in memberships}
-        return [row for row in granted if row["id"] in joined]
+        return sorted(
+            (row for row in granted if row["id"] in joined),
+            key=lambda row: (row["slug"] != "homelab", row["slug"]),
+        )
 
 
 def create(db: Connection[dict[str, Any]], actor: Actor, request: RoomCreation) -> dict[str, Any]:
