@@ -93,6 +93,39 @@ jobs:
         # The browser tests exercise Chromium more than the interpreter; `checks` runs them on the primary version.
         run: uv run python -m pytest -q -n 4 --durations=15 -m "not browser"
 
+  checks-postgres:
+    name: checks-postgres-${{ matrix.pg }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['17', '18', '19']
+    env:
+      PG_TEST_BIN_DIR: /usr/lib/postgresql/${{ matrix.pg }}/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install PostgreSQL ${{ matrix.pg }} server binaries
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl ca-certificates postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "postgresql-${{ matrix.pg }}"
+      - name: Install pinned uv
+        run: python -m pip install --disable-pip-version-check uv==0.13.8
+      - name: Sync the locked environment
+        run: uv sync --frozen
+      - name: Policy and migration invariants
+        run: uv run python -m pytest -q tests/test_workflow_policy.py tests/test_pr_policy.py tests/test_shared_copies.py tests/test_estate_identifier_scan.py
+      - name: Test
+        run: uv run python -m pytest -q -n 4 --durations=15 -m "not browser"
+
   integrations:
     name: integrations
     runs-on: ubuntu-24.04
