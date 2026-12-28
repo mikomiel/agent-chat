@@ -74,22 +74,15 @@ def _binding_digest_taken(
     conflict = db.execute(
         """
         SELECT 1 AS taken
-        WHERE EXISTS (SELECT 1 FROM agent_chat.principals WHERE credential_hash = %s)
-           OR EXISTS (SELECT 1 FROM agent_chat.instances WHERE token_hash = %s)
+        WHERE EXISTS (SELECT 1 FROM agent_chat.principals WHERE credential_hash = %(key)s)
+           OR EXISTS (SELECT 1 FROM agent_chat.instances WHERE token_hash = %(key)s)
+           OR EXISTS (SELECT 1 FROM agent_chat.connection_key_owners WHERE connection_key_hash = %(token)s)
            OR EXISTS (
                SELECT 1 FROM agent_chat.connection_key_owners
-               WHERE connection_key_hash IN (%s, %s)
-                 AND (connection_key_hash = %s OR principal_id <> %s)
+               WHERE connection_key_hash = %(key)s AND principal_id <> %(principal)s
            )
     """,
-        (
-            connection_key_hash,
-            connection_key_hash,
-            request.instance_token_hash,
-            connection_key_hash,
-            request.instance_token_hash,
-            actor.principal_id,
-        ),
+        {"key": connection_key_hash, "token": request.instance_token_hash, "principal": actor.principal_id},
     ).fetchone()
     return conflict is not None
 
