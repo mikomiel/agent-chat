@@ -1254,6 +1254,66 @@ def test_revoke_cannot_reach_a_principal_created_outside_the_tool(workdir, db, d
     assert db.execute("SELECT count(*) AS n FROM agent_chat.principals WHERE revoked").fetchone()["n"] == 0
 
 
+def test_revoke_by_id_rejects_invalid_target_arguments_before_database_access(workdir):
+    config = write_config(workdir)
+    for bad_args in (
+        ["principal", "revoke", "--config", config],
+        ["principal", "revoke", "--config", config, "--name", "alpha", "--id", str(expected_id("alpha"))],
+        ["principal", "revoke", "--config", config, "--id", "not-a-uuid"],
+    ):
+        assert run(bad_args) == (2, "", "agent-chat-admin: USAGE (see --help)\n")
+
+
+def test_revoke_by_id_revokes_ensured_and_external_principals_and_browser_sessions(workdir, db, database, credentials):
+    config = write_config(workdir)
+    environ = write_dsn(workdir, database)
+    token = secrets.token_hex(32)
+    ensure(workdir, database, token, *AGENT)
+    ensured_id = expected_id("alpha")
+    assert run(["principal", "revoke", "--config", config, "--id", str(ensured_id)], environ=environ) == (
+        0, f"- {ensured_id} revoked\n", ""
+    )
+    assert run(["principal", "revoke", "--config", config, "--id", str(ensured_id)], environ=environ) == (
+        0, f"- {ensured_id} already_revoked\n", ""
+    )
+    with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
+        authenticate(db, token, registration=True)
+
+    code, listing, err = run(["principal", "list", "--config", config], environ=environ)
+    assert (code, err) == (0, "")
+    external_id = next(
+        line.split()[0]
+        for line in listing.splitlines()
+        if line.split()[0] != str(ensured_id) and line.split()[1] == "agent"
+    )
+    assert external_id == str(credentials.principal)
+    assert run(["principal", "revoke", "--config", config, "--id", external_id], environ=environ) == (
+        0, f"- {external_id} revoked\n", ""
+    )
+    assert db.execute("SELECT revoked FROM agent_chat.principals WHERE id = %s", (external_id,)).fetchone() == {
+        "revoked": True
+    }
+    with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
+        authenticate(db, credentials.agent, registration=True)
+
+    op_token = secrets.token_hex(32)
+    ensure(workdir, database, op_token, "--kind", "operator", name="op-id")
+    op_session = browser.login(db, op_token).token
+    other_session = browser.login(db, credentials.operator).token
+    op_id = expected_id("op-id")
+    assert run(["principal", "revoke", "--config", config, "--id", str(op_id)], environ=environ) == (
+        0, f"- {op_id} revoked\n", ""
+    )
+    with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
+        browser.authenticate_cookie(db, op_session)
+    assert browser.authenticate_cookie(db, other_session)
+
+    missing = uuid4()
+    assert run(["principal", "revoke", "--config", config, "--id", str(missing)], environ=environ) == (
+        1, "", "agent-chat-admin: PRINCIPAL_NOT_FOUND\n"
+    )
+
+
 def test_principal_commands_before_migrate_report_a_missing_schema(workdir, database):
     code, out, err = ensure(workdir, database, secrets.token_hex(32), *AGENT)
     assert (code, out) == (1, "")
