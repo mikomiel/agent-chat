@@ -252,7 +252,8 @@ def _parser() -> argparse.ArgumentParser:
         "ensure",
         help="Create or update a principal; the raw token is read from stdin.",
         description="Create, rotate or restore a principal. The raw token (64 lowercase hex characters) is read "
-        "from stdin only.",
+        "from stdin only. Rotating an agent token keeps its running instances live and ends browser sessions; "
+        "restoring a revoked principal ends any unended instances so re-registration is required.",
     )
     ensure.add_argument("--config", required=True, metavar="PATH", help="JSON configuration file")
     ensure.add_argument("--name", required=True, help="principal name; maps to a deterministic id")
@@ -264,9 +265,19 @@ def _parser() -> argparse.ArgumentParser:
         "--room", action="append", type=UUID, default=[], help="existing room UUID; repeat for viewer grants"
     )
     ensure.add_argument("--json", action="store_true", help="Return principal_id, room_id(s) and outcome as JSON")
-    revoke = actions.add_parser("revoke", help="Revoke a principal created by `principal ensure`.")
+    revoke = actions.add_parser(
+        "revoke",
+        help="Revoke a principal by name or UUID and end its active instances.",
+        description="Revoke a principal without deleting its history. Ends active instances and browser sessions; "
+        "restoring later requires re-registration. Use --name for principals created by `principal ensure`, or "
+        "--id with a UUID printed by `principal list`.",
+    )
     revoke.add_argument("--config", required=True, metavar="PATH", help="JSON configuration file")
-    revoke.add_argument("--name", required=True)
+    revoke_target = revoke.add_mutually_exclusive_group(required=True)
+    revoke_target.add_argument("--name", help="principal name passed to `principal ensure`")
+    revoke_target.add_argument(
+        "--id", dest="principal_id", type=UUID, help="principal UUID as printed by `principal list`"
+    )
     listing = actions.add_parser(
         "list",
         help="List the principals, also the revoked ones.",
@@ -581,6 +592,8 @@ def _ensure_principal(
             raise AdminError("TOKEN_IN_USE", OPERATIONAL_EXIT) from None
         if outcome in ("rotated", "restored"):
             db.execute("DELETE FROM agent_chat.browser_sessions WHERE principal_id = %s", (principal_id,))
+        if row is not None and row["revoked"]:
+            _end_principal_instances(db, principal_id)
         if args.kind == "viewer":
             existing = db.execute(
                 "SELECT id FROM agent_chat.rooms WHERE id = ANY(%s::uuid[]) ORDER BY id FOR SHARE", (room_ids,)
@@ -616,19 +629,45 @@ def _ensure_principal(
     return 0
 
 
-def _revoke_principal(config: Config, environ: Mapping[str, str], name: str, stdout: TextIO) -> int:
-    principal_id = _principal_id(name)
+def _end_principal_instances(db: psycopg.Connection[dict[str, Any]], principal_id: UUID) -> None:
+    """End unended instances of a principal; caller holds the `principals` row lock first (`auth.lock_actor`)."""
+    db.execute(
+        """UPDATE agent_chat.instances SET ended_at = clock_timestamp()
+        WHERE id IN (
+            SELECT i.id FROM agent_chat.instances i
+            JOIN agent_chat.sessions s ON s.id = i.session_id
+            WHERE s.principal_id = %s AND i.ended_at IS NULL
+            ORDER BY i.id FOR UPDATE OF i
+        )""",
+        (principal_id,),
+    )
+
+
+def _revoke_principal(
+    config: Config,
+    environ: Mapping[str, str],
+    stdout: TextIO,
+    *,
+    name: str | None = None,
+    principal_id: UUID | None = None,
+) -> int:
+    if (name is None) == (principal_id is None):
+        raise _usage()
+    resolved_id = _principal_id(name) if name is not None else principal_id
+    assert resolved_id is not None
     with connect(read_dsn(config, environ)) as db, db.transaction():
         db.execute("SELECT pg_advisory_xact_lock(%s)", (PRINCIPAL_LOCK,))
         row = db.execute(
-            "SELECT revoked FROM agent_chat.principals WHERE id = %s FOR UPDATE", (principal_id,)
+            "SELECT revoked FROM agent_chat.principals WHERE id = %s FOR UPDATE", (resolved_id,)
         ).fetchone()
         if row is None:
             raise AdminError("PRINCIPAL_NOT_FOUND", OPERATIONAL_EXIT)
-        # History stays. Authentication already requires NOT revoked, so every token of the principal fails.
-        db.execute("UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (principal_id,))
-        db.execute("DELETE FROM agent_chat.browser_sessions WHERE principal_id = %s", (principal_id,))
-    print(f"{name} {principal_id} {'already_revoked' if row['revoked'] else 'revoked'}", file=stdout)
+        # History stays. Authentication already requires NOT revoked, and ending instances stops quick restores
+        # from reactivating prior instance tokens or connection keys.
+        db.execute("UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (resolved_id,))
+        db.execute("DELETE FROM agent_chat.browser_sessions WHERE principal_id = %s", (resolved_id,))
+        _end_principal_instances(db, resolved_id)
+    print(f"{name or '-'} {resolved_id} {'already_revoked' if row['revoked'] else 'revoked'}", file=stdout)
     return 0
 
 
@@ -775,7 +814,7 @@ def main(
             return _list_principals(config, environ, stdout)
         if args.action == "ensure":
             return _ensure_principal(config, environ, args, stdin, stdout)
-        return _revoke_principal(config, environ, args.name, stdout)
+        return _revoke_principal(config, environ, stdout, name=args.name, principal_id=args.principal_id)
     except AdminError as error:
         _diagnose(stderr, environ, f"{PROGRAM}: {error.code}" + (f" ({error.hint})" if error.hint else ""))
         return error.status

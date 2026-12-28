@@ -1230,6 +1230,140 @@ def test_revoke_cannot_reach_a_principal_created_outside_the_tool(workdir, db, d
     assert db.execute("SELECT count(*) AS n FROM agent_chat.principals WHERE revoked").fetchone()["n"] == 0
 
 
+def test_revoke_by_id_revokes_ensured_and_external_principals_and_validates_usage(
+    workdir, db, database, credentials
+):
+    config = write_config(workdir)
+    environ = write_dsn(workdir, database)
+    token = secrets.token_hex(32)
+    ensure(workdir, database, token, *AGENT)
+    ensured_id = expected_id("alpha")
+    assert run(["principal", "revoke", "--config", config, "--id", str(ensured_id)], environ=environ) == (
+        0, f"- {ensured_id} revoked\n", ""
+    )
+    assert run(["principal", "revoke", "--config", config, "--id", str(ensured_id)], environ=environ) == (
+        0, f"- {ensured_id} already_revoked\n", ""
+    )
+    with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
+        authenticate(db, token, registration=True)
+
+    # A principal created outside `principal ensure` can be revoked via the UUID from `principal list`.
+    code, listing, err = run(["principal", "list", "--config", config], environ=environ)
+    assert (code, err) == (0, "")
+    external_id = next(
+        line.split()[0] for line in listing.splitlines() if line.split()[0] != str(ensured_id)
+        and line.split()[1] == "agent"
+    )
+    assert external_id == str(credentials.principal)
+    assert run(["principal", "revoke", "--config", config, "--id", external_id], environ=environ) == (
+        0, f"- {external_id} revoked\n", ""
+    )
+    assert db.execute("SELECT revoked FROM agent_chat.principals WHERE id = %s", (external_id,)).fetchone() == {
+        "revoked": True
+    }
+    with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
+        authenticate(db, credentials.agent, registration=True)
+    missing = uuid4()
+    assert run(["principal", "revoke", "--config", config, "--id", str(missing)], environ=environ) == (
+        1, "", "agent-chat-admin: PRINCIPAL_NOT_FOUND\n"
+    )
+    for bad_args in (
+        ["principal", "revoke", "--config", config],
+        ["principal", "revoke", "--config", config, "--name", "alpha", "--id", str(ensured_id)],
+        ["principal", "revoke", "--config", config, "--id", "not-a-uuid"],
+    ):
+        code, out, err = run(bad_args, environ=environ)
+        assert (code, out, err) == (2, "", "agent-chat-admin: USAGE (see --help)\n")
+
+
+def test_revoke_and_restore_end_active_instances_while_rotation_keeps_them(workdir, db, database):
+    token = secrets.token_hex(32)
+    rotated = secrets.token_hex(32)
+    recovered = secrets.token_hex(32)
+    ensure(workdir, database, token, *AGENT)
+    app = create_app(database, enabled=True, delivery_enabled=True)
+    with TestClient(app) as client:
+        inst_token = secrets.token_hex(32)
+        conn_key = "ack_" + "A" * 44
+        reg = client.post(
+            "/v1/sessions",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Agent-Chat-Connection-Key-Digest": sha256(conn_key.encode()).hexdigest(),
+            },
+            json={
+                "native_session_id": "revoke-end-session",
+                "boot_id": str(uuid4()),
+                "instance_token_hash": sha256(inst_token.encode()).hexdigest(),
+            },
+        )
+        assert reg.status_code == 200
+        inst_id = reg.json()["instance_id"]
+
+        # Token rotation on an active principal leaves its running instance and connection key live.
+        assert ensure(workdir, database, rotated, *AGENT)[1].endswith(" rotated\n")
+        assert client.get("/v1/instance/status", headers={"Authorization": f"Bearer {inst_token}"}).status_code == 200
+        assert client.get(
+            "/v1/instance/status",
+            headers={"Authorization": f"Bearer {conn_key}", "Agent-Chat-Native-Session": "revoke-end-session"},
+        ).status_code == 200
+        assert db.execute("SELECT ended_at FROM agent_chat.instances WHERE id = %s", (inst_id,)).fetchone() == {
+            "ended_at": None
+        }
+
+        # Revoking ends active instances, so restoring within 90s does not resurrect prior tokens/keys.
+        assert revoke(workdir, database)[0] == 0
+        ended = db.execute("SELECT ended_at FROM agent_chat.instances WHERE id = %s", (inst_id,)).fetchone()
+        assert ended is not None and ended["ended_at"] is not None
+        assert ensure(workdir, database, rotated, *AGENT)[1].endswith(" restored\n")
+        inst_resp = client.get("/v1/instance/status", headers={"Authorization": f"Bearer {inst_token}"})
+        assert (inst_resp.status_code, inst_resp.json()["error"]["code"]) == (409, "STALE_INSTANCE")
+        conn_resp = client.get(
+            "/v1/instance/status",
+            headers={"Authorization": f"Bearer {conn_key}", "Agent-Chat-Native-Session": "revoke-end-session"},
+        )
+        assert (conn_resp.status_code, conn_resp.json()["error"]["code"]) == (409, "NOT_JOINED")
+
+        # Pre-upgrade revocation leaving an unended instance is ended on restore with same or new token.
+        inst_token_2 = secrets.token_hex(32)
+        reg2 = client.post(
+            "/v1/sessions",
+            headers={"Authorization": f"Bearer {rotated}"},
+            json={
+                "native_session_id": "revoke-end-session-2",
+                "boot_id": str(uuid4()),
+                "instance_token_hash": sha256(inst_token_2.encode()).hexdigest(),
+            },
+        )
+        assert reg2.status_code == 200
+        inst_id_2 = reg2.json()["instance_id"]
+        db.execute("UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (expected_id("alpha"),))
+        assert ensure(workdir, database, rotated, *AGENT)[1].endswith(" restored\n")
+        ended2 = db.execute("SELECT ended_at FROM agent_chat.instances WHERE id = %s", (inst_id_2,)).fetchone()
+        assert ended2 is not None and ended2["ended_at"] is not None
+        inst_resp_2 = client.get("/v1/instance/status", headers={"Authorization": f"Bearer {inst_token_2}"})
+        assert (inst_resp_2.status_code, inst_resp_2.json()["error"]["code"]) == (409, "STALE_INSTANCE")
+
+        inst_token_3 = secrets.token_hex(32)
+        reg3 = client.post(
+            "/v1/sessions",
+            headers={"Authorization": f"Bearer {rotated}"},
+            json={
+                "native_session_id": "revoke-end-session-3",
+                "boot_id": str(uuid4()),
+                "instance_token_hash": sha256(inst_token_3.encode()).hexdigest(),
+            },
+        )
+        assert reg3.status_code == 200
+        inst_id_3 = reg3.json()["instance_id"]
+        db.execute("UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (expected_id("alpha"),))
+        assert ensure(workdir, database, recovered, *AGENT)[1].endswith(" rotated\n")
+        ended3 = db.execute("SELECT ended_at FROM agent_chat.instances WHERE id = %s", (inst_id_3,)).fetchone()
+        assert ended3 is not None and ended3["ended_at"] is not None
+        inst_resp_3 = client.get("/v1/instance/status", headers={"Authorization": f"Bearer {inst_token_3}"})
+        assert (inst_resp_3.status_code, inst_resp_3.json()["error"]["code"]) == (409, "STALE_INSTANCE")
+
+
 def test_principal_commands_before_migrate_report_a_missing_schema(workdir, database):
     code, out, err = ensure(workdir, database, secrets.token_hex(32), *AGENT)
     assert (code, out) == (1, "")

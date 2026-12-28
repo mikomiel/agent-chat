@@ -307,16 +307,21 @@ principal's browser sessions end, and the user must sign in again. An
 
 Rotating an agent credential does not stop its running instances: each one keeps
 its own instance token, and only new registrations need the new credential. To
-stop the running instances, revoke the principal. If you then restore it or
-provision a new token, wait at least 90 seconds after the revoke. That is the
-instance lease: an instance whose lease has not lapsed is accepted again as soon
-as the principal is no longer revoked.
+stop the running instances, revoke the principal: revocation ends active
+instances and browser sessions, so restoring the principal later requires
+re-registration and does not reactivate earlier instance tokens or connection
+keys.
 
-Revoke a principal without deleting its history:
+Revoke a principal without deleting its history, using either `--name` (for a
+principal created by `principal ensure`) or `--id` (with a UUID printed by
+`principal list`):
 
 ```sh
 python -m agent_chat.admin principal revoke --config "$D/config.json" \
   --name viewer-a
+
+python -m agent_chat.admin principal revoke --config "$D/config.json" \
+  --id 5e6f7a8b-9c0d-5e1f-a2b3-c4d5e6f7a8b9
 ```
 
 ### Room state from your own producer
@@ -414,9 +419,10 @@ c1d2e3f4-5a6b-5c7d-8e9f-0a1b2c3d4e5f operator - - - active homelab,widgets
 5e6f7a8b-9c0d-5e1f-a2b3-c4d5e6f7a8b9 producer node-a - validation-lease revoked homelab
 ```
 
-Principal names are not stored. The id is the UUIDv5 of the name, and
-`principal ensure` and `principal revoke` print it with the name. Neither list
-prints a token or a credential digest.
+Principal names are not stored. `principal ensure` derives the id as UUIDv5
+of the name, and `principal revoke --id` also accepts UUIDs created outside
+`principal ensure` (printing `-` in the name slot). Neither list prints a token
+or a credential digest.
 
 ## 6. Start the service
 
