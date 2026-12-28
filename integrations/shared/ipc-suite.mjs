@@ -603,6 +603,114 @@ export function runIpcSuite(harness, ipc, { longestDirectory, moduleUrl, process
     } finally { cleanup(dir) }
   })
 
+  test("a two-chunk oversized line destroys the socket before JSON.parse runs", async () => {
+    const dir = privateDirectory()
+    const { socket } = paths(dir, "session-1")
+    const listener = await serve(socket, async () => {})
+    const origParse = JSON.parse
+    const lengths = []
+    JSON.parse = function wrapped(text, reviver) {
+      if (typeof text === "string") lengths.push(text.length)
+      return origParse.call(this, text, reviver)
+    }
+    try {
+      const payload = JSON.stringify({ a: "x".repeat(MAX_LINE + 4096) }) + "\n"
+      const chunk1 = payload.slice(0, MAX_LINE)
+      const chunk2 = payload.slice(MAX_LINE)
+      let sentSecond = false
+      await new Promise(resolve => {
+        let timer = null
+        const raw = net.createConnection(socket, () => {
+          raw.write(chunk1)
+          timer = setTimeout(() => { sentSecond = true; raw.write(chunk2) }, 20)
+        })
+        raw.on("error", () => {})
+        raw.on("close", () => { if (timer) clearTimeout(timer); resolve() })
+      })
+      assert.equal(sentSecond, true)
+      assert.deepEqual(lengths, [])
+    } finally {
+      JSON.parse = origParse
+      listener.close()
+      cleanup(dir)
+    }
+  })
+
+  test("a PID-owned start lock ignores wall-clock jumps in both directions", async () => {
+    const dir = privateDirectory()
+    const where = paths(dir, "s")
+    try {
+      const liveLine = `${process.pid} ${processStartTime(process.pid) ?? "-"} live-tok`
+      writeFileSync(where.lock, liveLine, { mode: 0o600 })
+      const live = startable()
+      await assert.rejects(
+        connectOrStart(where, {
+          ...live, ...fastClock(),
+          now: (() => { let t = Date.now() + 3_600_000; return () => (t += 1000) })(),
+          startMs: 3000,
+        }),
+        { code: "CHAT_RECEIVER_UNAVAILABLE" },
+      )
+      assert.equal(live.state.started, 0)
+      assert.equal(readFileSync(where.lock, "utf8"), liveLine)
+
+      const gone = await deadPid()
+      writeFileSync(where.lock, `${gone} - dead-tok`, { mode: 0o600 })
+      const recovered = startable()
+      await connectOrStart(where, {
+        ...recovered, ...fastClock(),
+        now: (() => { let t = Date.now() - 3_600_000; return () => (t += 1000) })(),
+        startMs: 3000,
+      })
+      assert.equal(recovered.state.started, 1)
+    } finally { cleanup(dir) }
+  })
+
+  test("a stale start lock contender cannot unlink a successor's lock on takeover or exit", async () => {
+    const dir = privateDirectory()
+    const where = paths(dir, "s")
+    try {
+      const gone = await deadPid()
+      writeFileSync(where.lock, `${gone} - old-tok`, { mode: 0o600 })
+      const successor = `${process.pid} ${processStartTime(process.pid) ?? "-"} successor-tok`
+      let swapped = false
+      const alive = pid => {
+        if (!swapped) {
+          swapped = true
+          unlinkSync(where.lock)
+          writeFileSync(where.lock, successor, { mode: 0o600 })
+          return false
+        }
+        return pid === process.pid
+      }
+      const racing = startable()
+      await assert.rejects(
+        connectOrStart(where, { ...racing, ...fastClock(), alive, startMs: 3000 }),
+        { code: "CHAT_RECEIVER_UNAVAILABLE" },
+      )
+      assert.equal(racing.state.started, 0)
+      assert.equal(readFileSync(where.lock, "utf8"), successor)
+
+      unlinkSync(where.lock)
+      let replaced = false
+      await assert.rejects(
+        connectOrStart(where, {
+          ...fastClock(),
+          start: () => {
+            replaced = true
+            unlinkSync(where.lock)
+            writeFileSync(where.lock, successor, { mode: 0o600 })
+          },
+          connectImpl: async () => { throw Object.assign(new Error("absent"), { code: "ENOENT" }) },
+          startMs: 200,
+        }),
+        { code: "CHAT_RECEIVER_UNAVAILABLE" },
+      )
+      assert.ok(replaced)
+      assert.equal(readFileSync(where.lock, "utf8"), successor)
+    } finally { cleanup(dir) }
+  })
+
   test("a receiver that never appears ends the wait with a fixed code", async () => {
     const dir = privateDirectory()
     try {
