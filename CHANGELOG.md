@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.20.1](https://github.com/mikomiel/agent-chat/compare/v0.20.0...v0.20.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **deliveries:** evaluate retry state per batch member ([#490](https://github.com/mikomiel/agent-chat/issues/490)) ([e143b14](https://github.com/mikomiel/agent-chat/commit/e143b1420094a725c6e166f57e47426e0ee02410))
+
 ## [0.20.0](https://github.com/mikomiel/agent-chat/compare/v0.19.0...v0.20.0) (2026-12-28)
 
 
