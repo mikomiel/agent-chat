@@ -24,15 +24,19 @@ require_reviewed_head = true
 
 [paths]
 # An allowlist. A person merges everything else.
-# `*` also matches a hidden name, so this list alone is wider than
-# `scripts/pr_policy.py` for hidden files and agent instruction files in
-# `integrations/` and `openspec/specs/`. The required check `checks` refuses such a
-# file: see `test_no_hidden_or_instruction_file_is_where_the_policy_has_a_wildcard`
-# in `tests/test_workflow_policy.py`. Keep that test as long as this list has `*` there.
+# `*` also matches hidden names and instruction files, and the required `checks`
+# job runs `tests/test_workflow_policy.py` before any other test or linter step
+# (`test_no_hidden_or_instruction_file_is_where_the_policy_has_a_wildcard`).
+# SQL migrations, packaged skills, tool configs, tests in `agent_chat/`, and
+# hidden files stay outside this allowlist for a human merge.
 ordinary = [
   "README.md",
   "CHANGELOG.md",
-  "agent_chat/**",
+  "agent_chat/*.py",
+  "agent_chat/mcp/*.py",
+  "agent_chat/web/*.html",
+  "agent_chat/web/*.js",
+  "agent_chat/web/*.css",
   "docs/openapi.json",
   "docs/ansible.md",
   "docs/api.md",

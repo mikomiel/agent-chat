@@ -7,6 +7,8 @@ module, so a change to either fails here before it reaches the default branch.
 
 from __future__ import annotations
 
+import ast
+import hashlib
 import importlib.util
 import json
 import re
@@ -339,7 +341,11 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one() -> None:
                 "ordinary": [
                     "README.md",
                     "CHANGELOG.md",
-                    "agent_chat/**",
+                    "agent_chat/*.py",
+                    "agent_chat/mcp/*.py",
+                    "agent_chat/web/*.html",
+                    "agent_chat/web/*.js",
+                    "agent_chat/web/*.css",
                     "docs/openapi.json",
                     "docs/ansible.md",
                     "docs/api.md",
@@ -384,22 +390,130 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one() -> None:
         }
 
 
+# Released migration bytes are immutable; consumers verify applied files by SHA-256.
+RELEASED_MIGRATION_DIGESTS: dict[int, tuple[str, str]] = {
+    1: ("001_core.sql", "e76e837e26eb89828b63b8ef3ec3bf14586be5f6827d7d1ca75b44fb22980e8d"),
+    2: ("002_coordination.sql", "9d7219d335d54734c74aec773dd90f49e27828210fa10727507fb9af3837d30b"),
+    3: ("003_harness_admission.sql", "67a684abcd6e73b4095d25eb072e8a0b93e8839a48592f5075a8ef170b538d70"),
+    4: ("004_session_titles.sql", "1572843e883a56c0a5cf56bb80bbadba52bae362d487e056c8cd0370a8dd3050"),
+    5: ("005_viewer.sql", "ced3ca110435d8dff03d94910b3e8a5c28c2bcd7c94e12f91b992c319af9ab2f"),
+    6: ("006_quotas.sql", "5c54dc84f07ab2d2423ed1ae69f74db621a47caadd749e2f55008e0ce87f99b7"),
+    7: ("007_sender_receipts.sql", "a18b7d732235e2ad3061eaa80d153242596ad72b76b8761d8fb0b26185b35527"),
+    8: ("008_direct_threads.sql", "8db10712b429eeeb35c994ce31604f58a6a8dc1236e2b270ecda95d0f1f3e0bb"),
+    9: ("009_pm_mark.sql", "d314fc3dd8777c2a3f4446238ae67a857aff83a97ec806fa649b00ef3c72a076"),
+    10: ("010_quota_backfill.sql", "9edb7decda18062b1ee9dc9557db0a1a592e88fd6f0914266530fa2938bd5d9a"),
+    11: ("011_roles_and_work.sql", "83268b1df2a2235ea9f4728329990055209c162ebfa0277c11c6abff7829b46f"),
+    12: ("012_session_model.sql", "62449495476a81b5c122b503b734d0408455f9de806bd0d46c4e098bacff61cd"),
+    13: ("013_delivery_attempts.sql", "7cdac7e5123af9ca497e360fa603172b2a43f6d7bef1a4c3b074e2360718bdcc"),
+    14: (
+        "014_antigravity_vibe_harness_admission.sql",
+        "87f2c6cb5c1e03c2b0c4150f0202dba5fff532f91d4469c6cb858520fe3589ad",
+    ),
+    # Kept across two lines so secret scanners do not confuse the filename word "key" with the digest.
+    15: (
+        "015_connection_key.sql",
+        "74f803cbf393899186bb32f44be89b93b30aa8ecd6d1a832e779fb421655d8af",
+    ),
+    16: ("016_open_harness_names.sql", "27e43b2ec8f18a11e9c068f0002555c037b5708e89511bb4cf35f0c228e9578d"),
+}
+
+
+def _references_pytest_plugins(source: bytes) -> bool:
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == "pytest_plugins":
+            return True
+        if isinstance(node, ast.Attribute) and node.attr == "pytest_plugins":
+            return True
+        if isinstance(node, ast.alias) and (
+            node.name.split(".")[0] == "pytest_plugins" or node.asname == "pytest_plugins"
+        ):
+            return True
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.MatchAs)):
+            if node.name == "pytest_plugins":
+                return True
+        if isinstance(node, ast.arg) and node.arg == "pytest_plugins":
+            return True
+        if isinstance(node, ast.keyword) and node.arg == "pytest_plugins":
+            return True
+        if isinstance(node, (ast.Global, ast.Nonlocal)) and "pytest_plugins" in node.names:
+            return True
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and "pytest_plugins" in node.value:
+            return True
+    return False
+
+
+@pytest.mark.parametrize(
+    ("snippet", "expected"),
+    [
+        (b"pytest_plugins = ['x']\n", True),
+        (b"if (pytest_plugins := ['x']):\n    pass\n", True),
+        (b"for pytest_plugins in [['x']]:\n    pass\n", True),
+        (b"match ['x']:\n    case pytest_plugins:\n        pass\n", True),
+        (b"def __getattr__(name):\n    return ['x'] if name == 'pytest_plugins' else None\n", True),
+        (b"import sys\nsys.modules[__name__].pytest_plugins = ['x']\n", True),
+        (b"g = globals()\ng['pytest_plugins'] = ['x']\n", True),
+        (b"exec(\"pytest_plugins = ['x']\")\n", True),
+        (b'# -*- coding: raw_unicode_escape -*-\nglobals()[r"\\u0070ytest_plugins"] = ["x"]\n', True),
+        (b"def test_ok():\n    assert True\n", False),
+    ],
+)
+def test_references_pytest_plugins_catches_binding_forms(snippet: bytes, expected: bool) -> None:
+    assert _references_pytest_plugins(snippet) is expected
+
+
 def test_no_hidden_or_instruction_file_is_where_the_policy_has_a_wildcard() -> None:
     """`*` in the merge-guard policy matches these names too, and `scripts/pr_policy.py` leaves them to a person.
 
     This file is a sensitive path, so a person decides when such a file is needed.
     """
+    policy = policy_module()
     with (ROOT / ".github" / "merge-guard.toml").open("rb") as source:
         ordinary = tomllib.load(source)["paths"]["ordinary"]
-    patterns = [item for item in ordinary if "*" in item and item.startswith(("integrations/", "openspec/specs/"))]
+    patterns = [item for item in ordinary if "*" in item]
     found = {path.relative_to(ROOT) for pattern in patterns for path in ROOT.glob(pattern)}
     assert found, "the patterns must match the present files"
-    assert not {
-        str(path)
-        for path in found
-        if any(part.startswith(".") for part in path.parts)
-        or path.name.casefold().split(".")[0] in {"agents", "claude", "gemini"}
-    }
+    offenders: set[str] = set()
+    for path in found:
+        name = path.name
+        parts = path.parts
+        allowed_openspec_yaml = (
+            len(parts) == 4
+            and parts[:2] == ("openspec", "changes")
+            and not parts[2].startswith(".")
+            and name == ".openspec.yaml"
+        )
+        hidden = any(part.startswith(".") for part in parts) and not allowed_openspec_yaml
+        instruction = name.casefold().split(".")[0] in {"agents", "claude", "gemini", "skill"}
+        sensitive_name = name in {"conftest.py", "ruff.toml", "pyproject.toml"} or name.endswith(".sql")
+        package_test = parts[:1] == ("agent_chat",) and name.endswith(".py") and (
+            name.startswith("test_") or name.endswith("_test.py")
+        )
+        if hidden or instruction or sensitive_name or package_test or policy.sensitive(path.as_posix()):
+            offenders.add(str(path))
+    assert not offenders, f"disallowed files matched by ordinary wildcards: {sorted(offenders)}"
+
+
+def test_ordinary_tests_do_not_register_pytest_plugins() -> None:
+    """Fail before full pytest collection if an ordinary module references `pytest_plugins`."""
+    offenders: list[str] = []
+    for folder in (ROOT / "tests" / "agent_chat", ROOT / "agent_chat"):
+        for path in sorted(folder.rglob("*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            if _references_pytest_plugins(path.read_bytes()):
+                offenders.append(str(path.relative_to(ROOT)))
+    assert not offenders, f"pytest_plugins is forbidden in ordinary modules: {offenders}"
+
+
+def test_released_migration_digests_are_pinned() -> None:
+    """Released SQL migrations must stay byte-identical; add a new migration for changes."""
+    package = ROOT / "agent_chat"
+    for version, (name, expected_digest) in sorted(RELEASED_MIGRATION_DIGESTS.items()):
+        path = package / name
+        assert path.is_file(), f"missing released migration {version}: {name}"
+        actual_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        assert actual_digest == expected_digest, f"released migration {name} changed"
 
 
 def test_automerge_wakes_only_from_trusted_completion_or_its_sweep() -> None:
@@ -417,13 +531,28 @@ def test_validation_ci_is_read_only_and_runs_the_declared_checks() -> None:
     for job in jobs.values():
         assert job.get("permissions") is None
     commands = [step["run"] for step in jobs["checks"]["steps"] if "run" in step]
-    assert "uv run ruff check ." in commands
-    assert "uv run ty check" in commands
-    assert "uv run python -m pytest -q -n 4 --durations=15" in commands
+    guard_cmd = "uv run python -m pytest -q tests/test_workflow_policy.py"
+    lint_cmd = "uv run ruff check --config ruff.toml --no-respect-gitignore ."
+    ty_cmd = "uv run ty check --no-respect-ignore-files"
+    test_cmd = "uv run python -m pytest -q -n 4 --durations=15"
+    assert guard_cmd in commands
+    assert lint_cmd in commands
+    assert ty_cmd in commands
+    assert test_cmd in commands
     assert "uv sync --frozen" in commands
+    assert commands.index(guard_cmd) < commands.index(lint_cmd) < commands.index(ty_cmd) < commands.index(test_cmd)
+    guard_step = next(step for step in jobs["checks"]["steps"] if step.get("run") == guard_cmd)
+    assert "if" not in guard_step and "continue-on-error" not in guard_step
     # Only the additional job may leave tests out; the required `checks` runs the whole suite.
-    second = [step.get("run") for step in jobs["checks-python-3-11"]["steps"]]
-    assert 'uv run python -m pytest -q -n 4 --durations=15 -m "not browser"' in second
+    second = [step["run"] for step in jobs["checks-python-3-11"]["steps"] if "run" in step]
+    second_test = 'uv run python -m pytest -q -n 4 --durations=15 -m "not browser"'
+    assert guard_cmd in second
+    assert lint_cmd in second
+    assert ty_cmd in second
+    assert second_test in second
+    assert second.index(guard_cmd) < second.index(lint_cmd) < second.index(ty_cmd) < second.index(second_test)
+    second_guard = next(step for step in jobs["checks-python-3-11"]["steps"] if step.get("run") == guard_cmd)
+    assert "if" not in second_guard and "continue-on-error" not in second_guard
     checkout = next(step for step in jobs["checks"]["steps"] if step.get("uses", "").startswith("actions/checkout@"))
     assert checkout["with"]["persist-credentials"] is False
     # The exact keys: no `secrets`, no `if` and no `continue-on-error` on the scan.

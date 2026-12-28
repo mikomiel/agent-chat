@@ -32,8 +32,8 @@ INTEGRATION_SOURCES = {
     "opencode": {"lib", "plugin", "test"},
     "pi": {"extensions", "lib", "test"},
 }
-# AGENTS.md, CLAUDE.md and their variants instruct agents in whichever directory holds them.
-AGENT_INSTRUCTIONS = {"agents", "claude", "gemini"}
+# AGENTS.md, CLAUDE.md, GEMINI.md, SKILL.md and their variants instruct agents.
+AGENT_INSTRUCTIONS = {"agents", "claude", "gemini", "skill"}
 
 
 class Unusable(ValueError):
@@ -192,11 +192,28 @@ def changed_paths(comparison, declared, base):
     return paths
 
 
+def _ordinary_product_file(parts):
+    """Match product runtime modules and web assets; leave tests, migrations, skills and configs human-only."""
+    match parts:
+        case ("agent_chat", name) | ("agent_chat", "mcp", name):
+            return (
+                name.endswith(".py")
+                and name != "conftest.py"
+                and not name.startswith("test_")
+                and not name.endswith("_test.py")
+            )
+        case ("agent_chat", "web", name):
+            return name.endswith((".html", ".js", ".css"))
+    return False
+
+
 def ordinary_by_table(parts):
-    """Match the trees and the integration packages; a dotfile or an agent instruction file never matches."""
+    """Match product sources, trees and integration packages; dotfiles and instruction files never match."""
     name = parts[-1]
     if any(part.startswith(".") for part in parts) or name.casefold().split(".")[0] in AGENT_INSTRUCTIONS:
         return False
+    if _ordinary_product_file(parts):
+        return True
     for tree, pattern in ORDINARY_TREES.items():
         if PurePosixPath(*parts[:-1]).is_relative_to(tree):
             return fnmatchcase(name, pattern)
@@ -213,7 +230,7 @@ def ordinary_by_table(parts):
 def sensitive(path):
     """Unknown areas are human-only, not implicitly safe for automation.
 
-    Ordinary paths are the product package, ORDINARY_FILES, the test modules,
+    Ordinary paths are the listed runtime product files, ORDINARY_FILES, the test modules,
     guides and specifications in ORDINARY_TREES, the source, test and README
     files of integrations/shared and of the packages in INTEGRATION_SOURCES,
     and the named OpenSpec change artifacts. The maintainer set this boundary
@@ -224,12 +241,16 @@ def sensitive(path):
     if path in ORDINARY_FILES:
         return False
     parts = PurePosixPath(path).parts
-    if parts[:1] == ("agent_chat",):
-        return False
     if parts[:2] == ("openspec", "changes"):
-        if len(parts) == 4 and parts[3] in ORDINARY_CHANGE_DOCS:
+        if len(parts) == 4 and not parts[2].startswith(".") and parts[3] in ORDINARY_CHANGE_DOCS:
             return False
-        if len(parts) == 6 and parts[3] == "specs" and parts[5] == "spec.md":
+        if (
+            len(parts) == 6
+            and not parts[2].startswith(".")
+            and parts[3] == "specs"
+            and not parts[4].startswith(".")
+            and parts[5] == "spec.md"
+        ):
             return False
     return not ordinary_by_table(parts)
 
