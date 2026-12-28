@@ -170,7 +170,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       # tidy, verify, gofmt, vet, race tests and one cross-build for each target.
-      - uses: mikomiel/merge-guard/actions/go-check@e51e02e963d6ecd0d8c488b114123c46a2d9c2db  # v0.20.0
+      - uses: mikomiel/merge-guard/actions/go-check@9d474725e7ae5af4f90868de7e9c33be24eaaae9  # v0.22.0
         with:
           targets: |
             linux/amd64
@@ -222,7 +222,7 @@ jobs:
   # The scan of the tree, the whole history and the commit messages. On a pull request it reads
   # .gitleaks.toml from the base commit, so the pull request cannot change the rules of its own scan.
   shared-scan:
-    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@e51e02e963d6ecd0d8c488b114123c46a2d9c2db  # v0.20.0
+    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@9d474725e7ae5af4f90868de7e9c33be24eaaae9  # v0.22.0
     with:
       check-identifiers: true
       blob-config: .gitleaks.toml
