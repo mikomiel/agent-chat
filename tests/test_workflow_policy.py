@@ -418,6 +418,42 @@ RELEASED_MIGRATION_DIGESTS: dict[int, tuple[str, str]] = {
 }
 
 
+def _const_str(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _const_str(node.left), _const_str(node.right)
+        if left is not None and right is not None:
+            return left + right
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for value in node.values:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                parts.append(value.value)
+            elif isinstance(value, ast.FormattedValue):
+                inner = _const_str(value.value)
+                if inner is None:
+                    return None
+                parts.append(inner)
+            else:
+                return None
+        return "".join(parts)
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "join"
+        and len(node.args) == 1
+        and not node.keywords
+        and isinstance(node.args[0], (ast.List, ast.Tuple))
+    ):
+        sep = _const_str(node.func.value)
+        if sep is not None:
+            items = [_const_str(elt) for elt in node.args[0].elts]
+            if all(item is not None for item in items):
+                return sep.join(item for item in items if item is not None)
+    return None
+
+
 def _references_pytest_plugins(source: bytes) -> bool:
     tree = ast.parse(source)
     for node in ast.walk(tree):
@@ -429,16 +465,22 @@ def _references_pytest_plugins(source: bytes) -> bool:
             node.name.split(".")[0] == "pytest_plugins" or node.asname == "pytest_plugins"
         ):
             return True
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.MatchAs)):
+        if isinstance(
+            node,
+            (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.MatchAs, ast.MatchStar),
+        ):
             if node.name == "pytest_plugins":
                 return True
+        if isinstance(node, ast.MatchMapping) and node.rest == "pytest_plugins":
+            return True
         if isinstance(node, ast.arg) and node.arg == "pytest_plugins":
             return True
         if isinstance(node, ast.keyword) and node.arg == "pytest_plugins":
             return True
         if isinstance(node, (ast.Global, ast.Nonlocal)) and "pytest_plugins" in node.names:
             return True
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and "pytest_plugins" in node.value:
+        folded = _const_str(node)
+        if folded is not None and "pytest_plugins" in folded:
             return True
     return False
 
@@ -450,9 +492,14 @@ def _references_pytest_plugins(source: bytes) -> bool:
         (b"if (pytest_plugins := ['x']):\n    pass\n", True),
         (b"for pytest_plugins in [['x']]:\n    pass\n", True),
         (b"match ['x']:\n    case pytest_plugins:\n        pass\n", True),
+        (b"match ['x']:\n    case [*pytest_plugins]:\n        pass\n", True),
+        (b"match {'a': 1}:\n    case {**pytest_plugins}:\n        pass\n", True),
         (b"def __getattr__(name):\n    return ['x'] if name == 'pytest_plugins' else None\n", True),
         (b"import sys\nsys.modules[__name__].pytest_plugins = ['x']\n", True),
         (b"g = globals()\ng['pytest_plugins'] = ['x']\n", True),
+        (b"globals()['pytest' + '_plugins'] = ['x']\n", True),
+        (b"globals()[f\"{'pytest'}_plugins\"] = ['x']\n", True),
+        (b"globals()[''.join(['pytest', '_plugins'])] = ['x']\n", True),
         (b"exec(\"pytest_plugins = ['x']\")\n", True),
         (b'# -*- coding: raw_unicode_escape -*-\nglobals()[r"\\u0070ytest_plugins"] = ["x"]\n', True),
         (b"def test_ok():\n    assert True\n", False),
