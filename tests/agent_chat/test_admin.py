@@ -217,7 +217,7 @@ def test_serve_enabled_starts_one_uvicorn_listener_with_the_pinned_options(workd
             SECRET_DSN,
             {
                 "enabled": True, "public_origin": "https://chat.example.test", "delivery_enabled": True,
-                "max_live_instances_per_principal": 256, "pool_max_size": 64,
+                "max_live_instances_per_principal": 256, "pool_max_size": 64, "room_routes": {},
             },
         )
     ]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -11,9 +12,10 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 
-from agent_chat import feed, rooms
-from agent_chat.models import LEASE_SECONDS, Publication
+from agent_chat import feed, rooms, sessions
+from agent_chat.models import LEASE_SECONDS, ChatError, Publication, WorkDeclaration
 from agent_chat.publication import publish
 from agent_chat.retention import prune
 
@@ -406,3 +408,56 @@ def test_resolve_work_rooms_pure() -> None:
     assert resolve_work_rooms({"gitlab": ["group/sub/widgets"]}, routes) == {"widgets"}
     assert resolve_work_rooms({"gitlab": ["acme/web"]}, routes) == {"team-a"}
     assert resolve_work_rooms({"forgejo": ["acme/tools"]}, {}) == {"tools"}
+
+
+def _nested_work_payload(suffix_len: int, first_github_extra: int = 0) -> dict[str, list[str]]:
+    prefix = f"{'a' * 40}/{'b' * 40}"
+    github = [f"{prefix}/repo-{i:02d}-{'c' * (suffix_len + (first_github_extra if i == 0 else 0))}" for i in range(16)]
+    gitlab = [f"{prefix}/repo-{i:02d}-{'c' * suffix_len}" for i in range(16)]
+    return {"github": github, "gitlab": gitlab}
+
+
+def test_work_declaration_size_limit_uses_jsonb_text_length() -> None:
+    oversized = _nested_work_payload(34)
+    assert len(json.dumps(oversized, ensure_ascii=True, separators=(",", ":")).encode("utf-8")) == 4087
+    assert len(json.dumps(oversized, ensure_ascii=True, separators=(", ", ": ")).encode("utf-8")) == 4120
+    with pytest.raises(ValidationError, match="larger than 4 KiB"):
+        WorkDeclaration(repositories=oversized)
+
+    at_limit = _nested_work_payload(33, first_github_extra=8)
+    assert len(json.dumps(at_limit, ensure_ascii=True, separators=(", ", ": ")).encode("utf-8")) == 4096
+    assert WorkDeclaration(repositories=at_limit).repositories["github"][0].endswith("c" * 41)
+
+    one_over = _nested_work_payload(33, first_github_extra=9)
+    assert len(json.dumps(one_over, ensure_ascii=True, separators=(", ", ": ")).encode("utf-8")) == 4097
+    with pytest.raises(ValidationError, match="larger than 4 KiB"):
+        WorkDeclaration(repositories=one_over)
+
+
+def test_work_declaration_size_limit_matches_database_jsonb_bound(
+    http_api: Any, db: Any, credentials: Any
+) -> None:
+    token = _instance(http_api, credentials, "worker-size-bound")
+    at_limit = _nested_work_payload(33, first_github_extra=8)
+    status, body = _declare(http_api, token, at_limit)
+    assert status == 200
+    stored = db.execute(
+        "SELECT octet_length(repositories::text) AS n FROM agent_chat.instances WHERE id = %s",
+        (body["instance_id"],),
+    ).fetchone()["n"]
+    assert stored == 4096
+
+    for payload in (_nested_work_payload(33, first_github_extra=9), _nested_work_payload(34)):
+        status, err = _declare(http_api, token, payload)
+        assert (status, err["error"]["code"]) == (422, "INVALID_REQUEST")
+
+
+def test_declare_work_translates_residual_check_violation(db: Any, actors: Any) -> None:
+    _room, first, _second, _operator = actors
+    payload = _nested_work_payload(34)
+    oversized = WorkDeclaration.model_construct(
+        repositories={"github": tuple(payload["github"]), "gitlab": tuple(payload["gitlab"])}
+    )
+    with pytest.raises(ChatError) as exc:
+        sessions.declare_work(db, first, oversized)
+    assert exc.value.code == "INVALID_REQUEST"

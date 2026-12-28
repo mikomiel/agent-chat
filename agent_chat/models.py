@@ -266,7 +266,8 @@ class WorkDeclaration(BaseModel):
             bounded[forge] = tuple(sorted(set(repositories)))
         if total > MAX_REPOSITORIES:
             raise ValueError(f"at most {MAX_REPOSITORIES} repositories")
-        rendered = json.dumps(bounded, ensure_ascii=True, separators=(",", ":"))
+        # PostgreSQL measures the jsonb text form, which separates with ", " and ": ".
+        rendered = json.dumps(bounded, ensure_ascii=True, separators=(", ", ": "))
         if len(rendered.encode("utf-8")) > WORK_BYTES:
             raise ValueError("the declaration is larger than 4 KiB")
         return bounded
