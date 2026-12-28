@@ -8,6 +8,7 @@ import time
 from collections import deque
 from collections.abc import AsyncGenerator, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, TypeVar
@@ -412,6 +413,39 @@ _APPLIED = "SELECT version, digest FROM agent_chat.schema_migrations ORDER BY ve
 def _digest_matches(version: int, recorded: str, expected: str) -> bool:
     """Whether a recorded digest is this release's bytes or one of its reviewed legacy values."""
     return recorded == expected or recorded in LEGACY_DIGESTS.get(version, frozenset())
+
+
+@lru_cache(maxsize=8)
+def _expected_digests(entries: tuple[tuple[str, int, int], ...], root: str) -> tuple[tuple[int, str], ...]:
+    base = Path(root)
+    return tuple(
+        (version, sha256((base / name).read_bytes()).hexdigest())
+        for version, (name, _, _) in enumerate(entries, 1)
+    )
+
+
+def schema_current(db: psycopg.Connection[dict[str, Any]]) -> bool:
+    """Whether `event_clock` exists and every recorded migration version and digest matches this release."""
+    base = Path(__file__).parent
+    entries = tuple(
+        (name, stat.st_mtime_ns, stat.st_size)
+        for name in MIGRATIONS
+        for stat in ((base / name).stat(),)
+    )
+    expected = _expected_digests(entries, str(base))
+    applied = db.execute(
+        """
+        SELECT sm.version, sm.digest
+        FROM agent_chat.event_clock ec
+        JOIN agent_chat.schema_migrations sm ON true
+        WHERE ec.singleton
+        ORDER BY sm.version
+        """
+    ).fetchall()
+    return bool(expected) and len(applied) == len(expected) and all(
+        row["version"] == version and _digest_matches(version, row["digest"], digest)
+        for row, (version, digest) in zip(applied, expected, strict=True)
+    )
 
 
 def review_lines(pending: list[dict[str, Any]]) -> list[str]:

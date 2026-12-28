@@ -814,7 +814,7 @@ The service MUST log a handled refusal with only its code, route, status and exc
 - **THEN** the log line holds the code, route, status 200 and exception class, followed by the marker `phase=stream`
 
 ### Requirement: Health and readiness are distinct
-The service MUST answer `/healthz` without database access and without waiting for other requests, and MUST answer `/readyz` ready only when the database is reachable, holds the `event_clock` singleton row and records in `schema_migrations` exactly migration versions 1 through the number of shipped migrations. `/readyz` does not compare digests and does not check other tables. Both routes MUST be unauthenticated and MUST NOT return stored content.
+The service MUST answer `/healthz` without database access and without waiting for other requests, and MUST answer `/readyz` ready only when the database is reachable, holds the `event_clock` singleton row and records in `schema_migrations` exactly migration versions 1 through the number of shipped migrations with each recorded digest matching the shipped migration or a listed legacy digest for that version. `/readyz` does not check other tables. Both routes MUST be unauthenticated and MUST NOT return stored content.
 
 #### Scenario: Database down
 - **WHEN** PostgreSQL cannot serve a bounded operation
@@ -826,7 +826,7 @@ The service MUST answer `/healthz` without database access and without waiting f
 - **AND** the waiting requests delay neither `/healthz` nor the requests that hold a connection
 
 #### Scenario: Schema mismatch
-- **WHEN** the recorded migration versions are not exactly 1 through the number of shipped migrations
+- **WHEN** the recorded migration versions are not exactly 1 through the number of shipped migrations, or any recorded digest differs from both the shipped migration and its listed legacy digests
 - **THEN** `/readyz` refuses with `SCHEMA_MISMATCH`
 
 #### Scenario: Database is not UTF-8

@@ -717,6 +717,26 @@ def test_migrate_check_takes_the_migration_lock(workdir, database):
     assert err == "agent-chat-admin: DATABASE_UNAVAILABLE\n"
 
 
+def test_concurrent_migrate_reports_applied_once(workdir, database, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    environ = write_dsn(workdir, database)
+    config = write_config(workdir)
+    barrier = threading.Barrier(2, timeout=10.0)
+    real_migrate = admin.migrate
+
+    def synced_migrate(db, *, check=False, reviewed=None):
+        barrier.wait()
+        return real_migrate(db, check=check, reviewed=reviewed)
+
+    monkeypatch.setattr(admin, "migrate", synced_migrate)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: run(["migrate", "--config", config], environ=environ), range(2)))
+    assert [(code, err) for code, _, err in results] == [(0, ""), (0, "")]
+    assert sorted(out for _, out, _ in results) == [APPLIED_ALL, "applied=none current=18\n"]
+
+
 def test_prune_on_an_empty_database_stops_after_one_batch(workdir, db, database):
     environ = write_dsn(workdir, database)
     assert run(["prune", "--config", write_config(workdir)], environ=environ) == (
