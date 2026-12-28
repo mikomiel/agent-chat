@@ -23,11 +23,20 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 
-from agent_chat import deliveries, events, storage
+from agent_chat import deliveries, events, publication, sessions, storage
 from agent_chat.auth import authenticate
-from agent_chat.models import DELIVERY_MAX_AGE_SECONDS, ChatError, DeliveryClaim, DeliveryResult
+from agent_chat.models import (
+    DELIVERY_MAX_AGE_SECONDS,
+    ChatError,
+    DeliveryClaim,
+    DeliveryResult,
+    Heartbeat,
+    Publication,
+)
 from agent_chat.storage import connect
+from tests.agent_chat.conftest import seed_actor
 
 #: The CLI's per-socket-step timeout (`agent_chat/client.py`).
 CLIENT_STEP = 3.0
@@ -607,3 +616,60 @@ def test_settling_and_expiring_a_full_batch_append_their_events_and_receipts_in_
     assert len(trips) == 2, len(trips)
     assert [event[0] for event in receipt_events(db, before)] == list(range(before + 1, before + 21))
     assert clock_position(db) == before + 20
+
+
+def test_claim_commit_with_fsync_on_fits_request_margin(postgres_cluster_fsync, monkeypatch):
+    name = "chat_test_fsync_" + uuid4().hex
+    dsn = make_conninfo(postgres_cluster_fsync, dbname=name)
+    with psycopg.connect(postgres_cluster_fsync, autocommit=True) as admin_db:
+        admin_db.execute(f"CREATE DATABASE {name} ENCODING 'UTF8' TEMPLATE template0")
+        try:
+            with connect(dsn) as db:
+                assert db.execute("SHOW fsync").fetchone() == {"fsync": "on"}
+                storage.migrate(db)
+                room = db.execute("SELECT id FROM agent_chat.rooms WHERE slug = 'homelab'").fetchone()["id"]
+                sender = seed_actor(db, room)
+                target = seed_actor(db, room)
+                sessions.heartbeat(db, target, Heartbeat(native_state="idle", stopped=False, plan_mode=False))
+                message_ids = tuple(
+                    publication.publish(
+                        db,
+                        sender,
+                        room,
+                        uuid4(),
+                        Publication(kind="question", body="fsync deadline", recipients=(target.session_id,)),
+                    )["id"]
+                    for _ in range(16)
+                )
+                checked_at: list[float] = []
+                real_deadline_spent = deliveries.deadline_spent
+
+                def observe_deadline(conn):
+                    checked_at.append(time.monotonic())
+                    return real_deadline_spent(conn)
+
+                monkeypatch.setattr(deliveries, "deadline_spent", observe_deadline)
+                claim_started = time.monotonic()
+                with db.request_deadline(claim_started):
+                    granted = deliveries.claim(db, target, uuid4(), DeliveryClaim(messages=message_ids))
+                claim_elapsed = time.monotonic() - claim_started
+                assert len(checked_at) == 1
+                post_check_commit = claim_started + claim_elapsed - checked_at[0]
+                assert granted["dispatch"] is True and len(granted["messages"]) == 16
+                assert claim_elapsed < CLIENT_STEP, f"fsync=on claim took {claim_elapsed:.3f}s"
+                assert post_check_commit < storage.REQUEST_MARGIN_SECONDS, (
+                    f"fsync=on post-check commit took {post_check_commit:.3f}s"
+                )
+                settle_started = time.monotonic()
+                settled = deliveries.result(db, target, granted["attempt"]["id"], DeliveryResult(outcome="handed"))
+                settle_elapsed = time.monotonic() - settle_started
+                assert settled["outcome"] == "handed"
+                assert settle_elapsed < CLIENT_STEP, f"fsync=on settlement took {settle_elapsed:.3f}s"
+                handed = db.execute(
+                    "SELECT count(*) AS n FROM agent_chat.recipients "
+                    "WHERE session_id = %s AND handed_at IS NOT NULL",
+                    (target.session_id,),
+                ).fetchone()
+                assert handed == {"n": 16}
+        finally:
+            admin_db.execute(f"DROP DATABASE {name} WITH (FORCE)")
