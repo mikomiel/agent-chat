@@ -1045,8 +1045,11 @@ def test_pending_is_bounded_read_only_and_returns_whole_retry_batches(process_ap
         assert pending() == messages[16:]
     time.sleep(1.05)
     assert set(pending()) == set(messages[:16])
-    # Processing one member makes the whole immutable retry batch ineligible.
+    # Processing one member keeps the remaining eligible subset of the retry batch pending.
     assert process_api.request("POST", f"/v1/messages/{messages[0]}/ack", {}, token)[0] == 200
+    assert pending() == sorted(messages[1:16])
+    for mid in messages[1:16]:
+        assert process_api.request("POST", f"/v1/messages/{mid}/ack", {}, token)[0] == 200
     assert pending() == messages[16:]
 
 
@@ -1889,3 +1892,128 @@ def test_017_backfills_attempt_messages_and_settles_exhausted_young_batches(data
                 "UPDATE agent_chat.delivery_attempts SET message_ids = '{}'::uuid[] "
                 "WHERE id = (SELECT id FROM agent_chat.delivery_attempts LIMIT 1)"
             )
+
+
+def test_subset_retry_after_acknowledged_sibling_preserves_history_and_replays(
+    process_api, credentials, target, send, db
+):
+    token, binding = target
+    m1 = question(process_api, credentials, send, binding)["id"]
+    m2 = question(process_api, credentials, send, binding)["id"]
+    key1, key2 = uuid4(), uuid4()
+    status, first = claim(process_api, token, [m1, m2], key1)
+    assert status == 200 and first["attempt"]["ordinal"] == 1
+    assert result(process_api, token, first["attempt"], "deferred", "busy")[0] == 200
+    backdate(db, 3600)
+    assert (offered(process_api, token), gauge(process_api)) == (sorted([m1, m2]), 2)
+
+    assert process_api.request("POST", f"/v1/messages/{m1}/ack", {}, token)[0] == 200
+    pend_status, pend_body = process_api.request("GET", "/v1/instance/deliveries/pending", token=token)
+    assert pend_status == 200 and pend_body["messages"] == [m2] and pend_body["retry"] is True
+    assert list(pend_body["sizes"]) == [m2]
+    assert gauge(process_api) == 1
+    refusal(claim(process_api, token, [m1, m2]), 409, "DELIVERY_INELIGIBLE")
+
+    status, second = claim(process_api, token, [m2], key2)
+    assert status == 200 and second["attempt"]["ordinal"] == 2
+    assert result(process_api, token, second["attempt"], "handed")[0] == 200
+
+    rows = {
+        str(r["message_id"]): (r["handed_at"], r["delivery_batch_id"])
+        for r in db.execute(
+            "SELECT message_id, handed_at, delivery_batch_id FROM agent_chat.recipients WHERE session_id = %s",
+            (binding["session_id"],),
+        ).fetchall()
+    }
+    assert rows[m1][0] is None and rows[m2][0] is not None
+    batches = db.execute("SELECT id, message_ids FROM agent_chat.delivery_batches").fetchall()
+    assert len(batches) == 1
+    batch = batches[0]
+    assert [str(mid) for mid in batch["message_ids"]] == sorted([m1, m2])
+    assert rows[m1][1] == rows[m2][1] == batch["id"]
+
+    hist_status, history = process_api.request("GET", f"/v1/rooms/{credentials.room}/history", token=token)
+    assert hist_status == 200
+    by_id = {m["id"]: m["receipts"][0] for m in history["messages"]}
+    assert by_id[m1]["delivery"] == {"attempt": 1, "outcome": "deferred", "reason": "busy"}
+    assert by_id[m2]["delivery"] == {"attempt": 2, "outcome": "handed", "reason": None}
+
+    replay1_status, replay1 = claim(process_api, token, [m1, m2], key1)
+    assert replay1_status == 200 and replay1["dispatch"] is False and replay1["attempt"]["ordinal"] == 1
+    replay2_status, replay2 = claim(process_api, token, [m2], key2)
+    assert replay2_status == 200 and replay2["dispatch"] is False and replay2["attempt"]["ordinal"] == 2
+    refusal(claim(process_api, token, [m2]), 409, "DELIVERY_CLOSED")
+
+
+def test_subset_retry_after_consultation_limit_on_sibling_thread(process_api, credentials, target, send, db):
+    token, binding = target
+    m1 = question(process_api, credentials, send, binding)
+    m2 = question(process_api, credentials, send, binding)
+    attempts(process_api, token, db, [m1["id"], m2["id"]], [("deferred", "busy")])
+    assert (offered(process_api, token), gauge(process_api)) == (sorted([m1["id"], m2["id"]]), 2)
+
+    sibling = send(process_api, credentials, "sibling", thread_id=m1["thread_id"])
+    for _ in range(6):
+        send(process_api, credentials, "agent continuation", token, kind="reply", reply_to=sibling["id"])
+
+    assert (offered(process_api, token), gauge(process_api)) == ([m2["id"]], 1)
+    refusal(claim(process_api, token, [m1["id"], m2["id"]]), 409, "CONSULTATION_LIMIT")
+    status, second = claim(process_api, token, [m2["id"]])
+    assert status == 200 and second["attempt"]["ordinal"] == 2
+
+
+def test_subset_retry_rejects_omitting_eligible_sibling(process_api, credentials, target, send, db):
+    token, binding = target
+    m1, m2, m3 = (question(process_api, credentials, send, binding)["id"] for _ in range(3))
+    attempts(process_api, token, db, [m1, m2, m3], [("deferred", "busy")])
+    assert process_api.request("POST", f"/v1/messages/{m1}/ack", {}, token)[0] == 200
+    assert (offered(process_api, token), gauge(process_api)) == (sorted([m2, m3]), 2)
+    refusal(claim(process_api, token, [m2]), 409, "DELIVERY_BATCH_CONFLICT")
+    status, second = claim(process_api, token, [m2, m3])
+    assert status == 200 and second["attempt"]["ordinal"] == 2
+    assert result(process_api, token, second["attempt"], "handed")[0] == 200
+
+
+def test_subset_retry_allows_partial_age_out_and_settles_expired_sibling(process_api, credentials, target, send, db):
+    token, binding = target
+    m1, m2 = (question(process_api, credentials, send, binding)["id"] for _ in range(2))
+    attempts(process_api, token, db, [m1, m2], [("deferred", "busy")])
+    age_recipient(db, m1, "25 hours")
+    assert (offered(process_api, token), gauge(process_api)) == ([m2], 1)
+    status, aged_retry = claim(process_api, token, [m2])
+    assert status == 200 and aged_retry["attempt"]["ordinal"] == 2
+    m1_reason = db.execute(
+        "SELECT uncertainty_reason FROM agent_chat.recipients WHERE message_id = %s AND session_id = %s",
+        (m1, binding["session_id"]),
+    ).fetchone()["uncertainty_reason"]
+    assert m1_reason == "expired_undelivered"
+
+
+def test_subset_retry_enforces_backoff_and_exhaustion(process_api, credentials, target, send, db):
+    token, binding = target
+    m1 = question(process_api, credentials, send, binding)["id"]
+    m2 = question(process_api, credentials, send, binding)["id"]
+    status, first = claim(process_api, token, [m1, m2])
+    assert status == 200
+    assert result(process_api, token, first["attempt"], "deferred", "busy")[0] == 200
+    assert process_api.request("POST", f"/v1/messages/{m1}/ack", {}, token)[0] == 200
+
+    with backoff_held_open(db, first["attempt"]["id"]):
+        refusal(claim(process_api, token, [m2]), 409, "DELIVERY_BACKOFF")
+    backdate(db, 3600)
+
+    for ordinal in range(2, 5):
+        status, admitted = claim(process_api, token, [m2])
+        assert status == 200 and admitted["attempt"]["ordinal"] == ordinal
+        assert result(process_api, token, admitted["attempt"], "failed", "native_unavailable")[0] == 200
+        backdate(db, 3600)
+
+    reasons = {
+        str(r["message_id"]): r["uncertainty_reason"]
+        for r in db.execute(
+            "SELECT message_id, uncertainty_reason FROM agent_chat.recipients WHERE session_id = %s",
+            (binding["session_id"],),
+        ).fetchall()
+    }
+    assert reasons == {m1: None, m2: "delivery_exhausted"}
+    refusal(claim(process_api, token, [m2]), 409, "DELIVERY_EXHAUSTED")

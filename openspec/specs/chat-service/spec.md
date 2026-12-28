@@ -583,7 +583,7 @@ The service MUST leave a recipient entry stored more than 24 hours ago, with no 
 - **THEN** the claim is refused with `MESSAGE_EXPIRED` and the expiry sweep skips the message
 
 ### Requirement: A batch is offered again until three of its attempts count
-The service MUST offer a batch again, and admit its claim, only after its last attempt ended `failed` or `deferred` and while fewer than three of its attempts count. An attempt MUST count unless it ended `deferred` with reason `busy`, `plan`, `stopped` or `muted`. An attempt that does not count MUST NOT reset the count. The ordinal of an attempt MUST be its running number in the batch, so it can exceed three.
+The service MUST offer a batch again, and admit its claim, only after its last attempt ended `failed` or `deferred` and while fewer than three of its attempts count. An attempt MUST count unless it ended `deferred` with reason `busy`, `plan`, `stopped` or `muted`. An attempt that does not count MUST NOT reset the count. The ordinal of an attempt MUST be its running number in the batch, so it can exceed three. When a `failed` or `deferred` result brings a batch to three counted attempts, the service MUST immediately settle every member of that attempt that is retained, younger than 24 hours and still has no handed, acknowledged, reply or uncertainty evidence with uncertainty reason `delivery_exhausted` and a receipt event; members already past 24 hours MUST remain unsettled for `expired_undelivered`.
 
 #### Scenario: The session was not ready
 - **WHEN** a batch is deferred three times with reason `busy`, `plan`, `stopped` or `muted` and the delay after the last attempt is over
@@ -600,8 +600,14 @@ The service MUST offer a batch again, and admit its claim, only after its last a
 - **THEN** it is offered again after each of the first four and is exhausted after the fifth
 
 #### Scenario: Entry past the age limit
-- **WHEN** a batch with fewer than three counted attempts holds an entry stored more than 24 hours ago
-- **THEN** the pending view leaves the batch out and a claim is refused as for any expired entry
+- **WHEN** every entry of a batch with fewer than three counted attempts was stored more than 24 hours ago
+- **THEN** the pending view leaves the batch out and a claim is refused with `DELIVERY_INELIGIBLE` (and settles eligible old rows as `expired_undelivered`)
+
+#### Scenario: Partially ineligible retry batch
+- **WHEN** some members of a deferred or failed batch become ineligible (acknowledged, replied, handed, uncertain, past 24 hours, redacted, consultation limit reached, or room access removed) while other members remain eligible
+- **THEN** the pending view and the pending gauge offer and count only the remaining eligible subset
+- **AND** claiming that exact remaining eligible subset is admitted as the next attempt ordinal, recording per-attempt `message_ids` while keeping `delivery_batches.message_ids` and `recipients.delivery_batch_id` immutable so earlier attempt history on omitted siblings and idempotent replay for both earlier and later attempts are preserved
+- **AND** claiming a subset that omits any still-eligible sibling is refused with `DELIVERY_BATCH_CONFLICT`
 
 #### Scenario: Upgrade with batches that deferrals exhausted
 - **WHEN** a database holds a batch, younger than 24 hours, that three `busy` deferrals exhausted before this rule, and the operator migrates
