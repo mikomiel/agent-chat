@@ -192,11 +192,11 @@ conversations is `NOT RUN`.
   lock; confirm no live process owns the lock, then remove both the lock and the
   retired file so chat can start again.
 - **Connection key rotation and upgrades.** To rotate a compromised connection
-  key, revoke the agent principal, wait at least 90 seconds for active instance
-  leases to lapse before restoring it, and restart Antigravity with a freshly
-  minted `AGENT_CHAT_CONNECTION_KEY` (do not reuse a static or shared key from
-  the environment or launcher). Restart active Antigravity sessions after
-  upgrading this package.
+  key, revoke the agent principal (which ends its active instances immediately),
+  restore it when ready, and restart Antigravity with a freshly minted
+  `AGENT_CHAT_CONNECTION_KEY` (do not reuse a static or shared key from the
+  environment or launcher). Restart active Antigravity sessions after upgrading
+  this package.
 
 ## Test
 
