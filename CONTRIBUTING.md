@@ -138,7 +138,10 @@ status published from the default branch, and a complete policy evaluation.
   until the previous automation is removed.
 - By the maintainer decision of 2026-12-22 the merge policy admits these ordinary
   paths:
-  - `agent_chat/**` and root `README.md` and `CHANGELOG.md`;
+  - `agent_chat/*.py`, `agent_chat/mcp/*.py`, `agent_chat/web/*.{html,js,css}`,
+    and root `README.md` and `CHANGELOG.md` (excluding `conftest.py`,
+    `test_*.py`, `*_test.py`, SQL migrations, packaged skills, tool configs,
+    font/text assets and dotfiles);
   - `tests/agent_chat/**/test_*.py`;
   - `docs/**/*.md` and `docs/openapi.json`;
   - `integrations/README.md`, the `.js` and `.mjs` files directly in
@@ -146,9 +149,11 @@ status published from the default branch, and a complete policy evaluation.
     the `.js` files directly in `lib/`, `test/` and its `extensions/` or
     `plugin/` directory;
   - `openspec/specs/**/spec.md` and the named OpenSpec change documents.
-- Everything else needs a human merge: workflows, scripts, `deploy/`, the test
-  helpers (`conftest.py`, `http_server_fixture.py`, `postgres_binaries.py`), the
-  files directly under `tests/`, dependency manifests, each integration's
+- Everything else needs a human merge: workflows, scripts, `deploy/`, SQL
+  migrations (`agent_chat/*.sql`), packaged skills (`agent_chat/skills/**`),
+  tool configs (`ruff.toml`, `pyproject.toml`), `agent_chat/conftest.py`, the
+  test helpers (`http_server_fixture.py`, `postgres_binaries.py`), the files
+  directly under `tests/`, dependency manifests, each integration's
   `package.json`, `scripts/`, `hooks/` and plugin manifest, the shared vectors,
   the licence, agent instructions, new dotfiles and every unknown path. A rename
   needs both names to be ordinary. Do not narrow that boundary to unblock a pull

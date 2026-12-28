@@ -45,13 +45,15 @@ jobs:
         # `uv sync --frozen` installs the lock as written, so a release that skipped the lock
         # would leave main stale while CI stayed green; this fails that release PR instead.
         run: uv lock --check
+      - name: Policy and migration invariants
+        run: uv run python -m pytest -q tests/test_workflow_policy.py tests/test_pr_policy.py tests/test_shared_copies.py tests/test_estate_identifier_scan.py
       - name: Install pinned Playwright Chromium
         run: uv run python -m playwright install --with-deps chromium
       - name: Lint
-        run: uv run ruff check .
+        run: uv run ruff check --config ruff.toml --no-respect-gitignore .
       - name: Type check
         # Pinned in the dev group; `[tool.ty]` in pyproject.toml owns the rules and the checked source.
-        run: uv run ty check
+        run: uv run ty check --no-respect-ignore-files
       - name: Test
         run: uv run python -m pytest -q -n 4 --durations=15
 
@@ -79,10 +81,14 @@ jobs:
         run: python -m pip install --disable-pip-version-check uv==0.13.8
       - name: Sync the locked environment
         run: uv sync --frozen
+      - name: Policy and migration invariants
+        run: uv run python -m pytest -q tests/test_workflow_policy.py tests/test_pr_policy.py tests/test_shared_copies.py tests/test_estate_identifier_scan.py
       - name: Install pinned Playwright Chromium
         run: uv run python -m playwright install --with-deps chromium
       - name: Lint
-        run: uv run ruff check .
+        run: uv run ruff check --config ruff.toml --no-respect-gitignore .
+      - name: Type check
+        run: uv run ty check --no-respect-ignore-files
       - name: Test
         # The browser tests exercise Chromium more than the interpreter; `checks` runs them on the primary version.
         run: uv run python -m pytest -q -n 4 --durations=15 -m "not browser"

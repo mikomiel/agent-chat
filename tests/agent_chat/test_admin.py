@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import logging
@@ -1965,6 +1966,21 @@ def test_only_an_applying_migrate_waits_for_the_database(workdir, clock, monkeyp
     result = run(argv, environ=environ, stdin=secrets.token_hex(32) + "\n")
     assert result == (1, "", "agent-chat-admin: DATABASE_UNAVAILABLE\n")
     assert (len(attempts), clock.slept) == (1, [])
+
+
+def test_released_migration_files_match_pinned_digests():
+    policy_path = Path(__file__).resolve().parents[1] / "test_workflow_policy.py"
+    spec = importlib.util.spec_from_file_location("workflow_policy_digests", policy_path)
+    assert spec is not None and spec.loader is not None
+    policy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(policy)
+    ordered = tuple(name for _, (name, _) in sorted(policy.RELEASED_MIGRATION_DIGESTS.items()))
+    assert storage.MIGRATIONS[: len(ordered)] == ordered
+    package = Path(admin.__file__).parent
+    for version, (name, expected_digest) in sorted(policy.RELEASED_MIGRATION_DIGESTS.items()):
+        path = package / name
+        assert path.is_file(), f"missing released migration {version}: {name}"
+        assert sha256(path.read_bytes()).hexdigest() == expected_digest, f"released migration {name} changed"
 
 
 def test_migrate_wait_lines_are_informational_and_the_final_failure_an_error_on_the_journal(
