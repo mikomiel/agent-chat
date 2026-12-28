@@ -488,7 +488,7 @@ def test_runtime_conftest_blocks_dynamic_pytest_plugins(tmp_path: Path) -> None:
     tests_dir.mkdir(parents=True)
     (pkg / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "sample_plugin.py").write_text(
-        "def pytest_configure(config):\n    config._sample_plugin_loaded = True\n",
+        "def pytest_runtest_setup(item):\n    item.config._sample_plugin_loaded = True\n",
         encoding="utf-8",
     )
     (tests_dir / "test_check_marker.py").write_text(
