@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import secrets
 from hashlib import sha256
@@ -12,10 +13,13 @@ from uuid import uuid4
 import pytest
 from fastapi.routing import APIRoute
 
+from agent_chat import storage
 from agent_chat.api import create_app
 from agent_chat.auth import ConnectionSelector, authenticate, lock_actor
 from agent_chat.models import LEASE_SECONDS, ChatError
 from agent_chat.protocol import CONNECTION_KEY_DIGEST_HEADER, NATIVE_SESSION_HEADER, connection_key_digest
+from agent_chat.storage import connect, migrate
+from tests.agent_chat.conftest import seed_actor
 
 ORIGIN = "https://chat.example.invalid"
 # The routes that the MCP tools call, from agent_chat/mcp/tools.py and the CLI selectors it reuses.
@@ -225,3 +229,46 @@ def test_only_the_tool_routes_accept_a_key(http_api, database, key):
             codes[method, route.path] = answer["error"]["code"]
     assert {route for route, code in codes.items() if code == "NOT_JOINED"} == TOOL_ROUTES
     assert {code for route, code in codes.items() if route not in TOOL_ROUTES} == {"UNAUTHENTICATED"}
+
+
+def test_018_upgrades_017_and_indexes_historical_connection_key_lookups(database, monkeypatch):
+    with connect(database) as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "MIGRATIONS", storage.MIGRATIONS[:17])
+            migrate(client)
+        room = client.execute("SELECT id FROM agent_chat.rooms WHERE slug = 'homelab'").fetchone()["id"]
+        actor = seed_actor(client, room)
+        historical_digest = digest("ack_" + "h" * 44)
+        client.execute(
+            "UPDATE agent_chat.instances SET ended_at = clock_timestamp(), connection_key_hash = %s WHERE id = %s",
+            (historical_digest, actor.instance_id),
+        )
+        first_applied = migrate(client)
+        second_applied = migrate(client)
+        assert [entry["version"] for entry in first_applied] == [18]
+        assert second_applied == []
+        ledger = client.execute("SELECT max(version) AS v FROM agent_chat.schema_migrations").fetchone()
+        assert ledger == {"v": len(storage.MIGRATIONS)}
+        indexes = {
+            row["indexname"]: row["indexdef"]
+            for row in client.execute("SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'agent_chat'")
+        }
+        indexdef = indexes["instances_connection_key_all"]
+        assert "(connection_key_hash)" in indexdef
+        assert "connection_key_hash IS NOT NULL" in indexdef
+        with client.transaction():
+            client.execute("SET LOCAL enable_seqscan = off")
+            single_plan = client.execute(
+                "EXPLAIN (ANALYZE, FORMAT JSON) SELECT 1 FROM agent_chat.instances "
+                "WHERE connection_key_hash = %s LIMIT 1",
+                (historical_digest,),
+            ).fetchone()["QUERY PLAN"]
+            pair_plan = client.execute(
+                "EXPLAIN (ANALYZE, FORMAT JSON) SELECT 1 FROM agent_chat.instances "
+                "WHERE connection_key_hash IN (%s, %s) LIMIT 1",
+                (historical_digest, digest("ack_" + "o" * 44)),
+            ).fetchone()["QUERY PLAN"]
+        assert "instances_connection_key_all" in json.dumps(single_plan)
+        assert single_plan[0]["Plan"]["Actual Rows"] == 1
+        assert "instances_connection_key_all" in json.dumps(pair_plan)
+        assert pair_plan[0]["Plan"]["Actual Rows"] == 1
