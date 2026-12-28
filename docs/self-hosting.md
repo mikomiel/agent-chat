@@ -305,12 +305,13 @@ When you rotate, revoke or restore an operator or viewer credential, that
 principal's browser sessions end, and the user must sign in again. An
 `unchanged` call ends no session.
 
-Rotating an agent credential does not stop its running instances: each one keeps
+Rotating an active agent credential does not stop its running instances: each one keeps
 its own instance token, and only new registrations need the new credential. To
-stop the running instances, revoke the principal: revocation ends active
-instances and browser sessions, so restoring the principal later requires
-re-registration and does not reactivate earlier instance tokens or connection
-keys.
+stop the running instances, revoke the principal: revocation—and clearing
+revocation later with `principal ensure`, using either the same token or a new
+one—ends active instances and browser sessions, so restoring the principal
+requires re-registration and does not reactivate earlier instance tokens or
+connection keys.
 
 Revoke a principal without deleting its history, using either `--name` (for a
 principal created by `principal ensure`) or `--id` (with a UUID printed by

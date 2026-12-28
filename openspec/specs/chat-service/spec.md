@@ -30,7 +30,7 @@ The service MUST derive the caller's principal, host, harness and permitted room
 - **THEN** the service answers `NOT_FOUND`, the same as for an identifier that does not exist
 
 ### Requirement: Revocation takes effect on the next request
-The service MUST refuse every request authenticated by a revoked principal, or by an instance token derived from one, from the next request on. Revoking one principal MUST NOT affect any other principal, and MUST keep the revoked principal's history. Rotating, revoking or restoring a principal's credential MUST end that principal's browser sessions in the same transaction. Rotating an agent credential MUST NOT end its live instances.
+The service MUST refuse every request authenticated by a revoked principal, or by an instance token derived from one, from the next request on. Revoking one principal MUST NOT affect any other principal, and MUST keep the revoked principal's history. Rotating, revoking or restoring a principal's credential MUST end that principal's browser sessions in the same transaction. Rotating an active agent credential MUST NOT end its live instances. Revoking an agent principal, or clearing its revocation via `principal ensure` (with the same token or a new one), MUST end its unended instances so re-registration is required.
 
 #### Scenario: Agent principal revoked
 - **WHEN** an administrator revokes an agent principal
