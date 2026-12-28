@@ -3,12 +3,13 @@
 // connect-or-start handshake. It owns no chat policy. Each package that runs a receiver ships a byte-identical copy as
 // lib/ipc-core.js; its lib/ipc.js names the paths, checks the directory and passes `ipcFor` its own limit and trust rule.
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { chmodSync, closeSync, linkSync, lstatSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, closeSync, constants, fstatSync, linkSync, lstatSync, openSync, readSync, unlinkSync, writeFileSync } from "node:fs"
 import net from "node:net"
 import { dirname, join } from "node:path"
 import { ownerAlive, processStartTime } from "./process.js"
 
 export const MAX_LINE = 64 * 1024
+const MAX_LOCK_BYTES = 512
 const LOCK_STALE_MS = 30_000
 const ABSENT = new Set(["ENOENT", "ECONNREFUSED"])
 
@@ -36,9 +37,13 @@ function channel(socket) {
     for (let newline = buffer.indexOf("\n"); newline >= 0; newline = buffer.indexOf("\n")) {
       const line = buffer.slice(0, newline)
       buffer = buffer.slice(newline + 1)
+      if (line.length > MAX_LINE) {
+        socket.destroy()
+        return
+      }
       let value
       try { value = JSON.parse(line) } catch { socket.destroy(); return }
-      if (line.length > MAX_LINE || value === null || typeof value !== "object" || Array.isArray(value)) {
+      if (value === null || typeof value !== "object" || Array.isArray(value)) {
         socket.destroy()
         return
       }
@@ -75,21 +80,30 @@ function channel(socket) {
   }
 }
 
-function takeLock(path, now) {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try { closeSync(openSync(path, "wx", 0o600)); return true }
-    catch (error) {
-      if (error.code !== "EEXIST") throw error
-      try {
-        if (now() - statSync(path).mtimeMs <= LOCK_STALE_MS) return false
-        unlinkSync(path)
-      } catch { return false }
+function readLockFile(path) {
+  let fd
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) }
+  catch (error) { return error.code === "ENOENT" ? { missing: true } : null }
+  try {
+    const info = fstatSync(fd, { bigint: true })
+    if (!info.isFile() || info.size > BigInt(MAX_LOCK_BYTES)) return null
+    const buffer = Buffer.alloc(MAX_LOCK_BYTES + 1)
+    let total = 0
+    while (total < buffer.length) {
+      const read = readSync(fd, buffer, total, buffer.length - total, null)
+      if (read === 0) break
+      total += read
     }
+    if (total > MAX_LOCK_BYTES) return null
+    return { info, seen: buffer.subarray(0, total).toString("utf8") }
+  } catch (error) {
+    return error.code === "ENOENT" ? { missing: true } : null
+  } finally {
+    try { closeSync(fd) } catch { /* already closed */ }
   }
-  return false
 }
 
-// The bind lock names its holder, `<pid> <start time, or "-"> <token>`, and is created whole: written to a private
+// A lock names its holder, `<pid> <start time, or "-"> <token>`, and is created whole: written to a private
 // temporary file and linked into place, so no reader sees a half-written one. It is taken over only when that exact
 // process is gone (the receiver's owner check: the pid is not running, or the pid now has another start time). A lock
 // whose holder line cannot be read counts as held.
@@ -109,24 +123,72 @@ function holderGone(line, { alive, startTime }) {
 // retire this holder line can create, and the lock itself is unlinked only if what that name holds is the line that
 // was read. A contender with an old reading that finds a successor's lock under the lock name only adds and drops
 // its own extra name; the successor's lock never moves.
-function retire(path, deps) {
-  let seen
-  try { seen = readFileSync(path, "utf8") } catch (error) { return error.code === "ENOENT" }
+function retire(path, deps, preRead = null) {
+  const current = preRead ?? readLockFile(path)
+  if (!current) return false
+  if (current.missing) return true
+  const seen = current.seen
   if (!holderGone(seen, deps)) return false
   const retired = `${path}.retired-${createHash("sha256").update(seen).digest("hex").slice(0, 16)}`
   try { linkSync(path, retired) } catch (error) { return error.code === "ENOENT" } // taken by another contender: stand back
   try {
-    if (readFileSync(retired, "utf8") === seen) unlinkSync(path)
+    const check = readLockFile(retired)
+    if (check && !check.missing && check.seen === seen) unlinkSync(path)
   } catch { /* the lock went with its holder */ } finally {
     try { unlinkSync(retired) } catch { /* already gone */ }
   }
   return true
 }
 
+function retireEmptyLock(path, info) {
+  const retired = `${path}.retired-empty-${info.dev}-${info.ino}`
+  try { linkSync(path, retired) } catch (error) { return error.code === "ENOENT" }
+  try {
+    const check = lstatSync(retired, { bigint: true })
+    if (
+      check.isFile()
+      && check.dev === info.dev
+      && check.ino === info.ino
+      && check.size === 0n
+      && check.mtimeNs === info.mtimeNs
+    ) {
+      unlinkSync(path)
+    }
+  } catch { /* lock already gone */ } finally {
+    try { unlinkSync(retired) } catch { /* already gone */ }
+  }
+  return true
+}
+
+function takeLock(path, now, deps) {
+  const line = holderLine()
+  const temporary = `${path}.${randomUUID()}`
+  try {
+    writeFileSync(temporary, line, { flag: "wx", mode: 0o600 })
+    const own = lstatSync(temporary, { bigint: true })
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try { linkSync(temporary, path); return { dev: own.dev, ino: own.ino, line } }
+      catch (error) { if (error.code !== "EEXIST") throw error }
+      const current = readLockFile(path)
+      if (!current) return null
+      if (current.missing) continue
+      if (current.seen.length > 0) {
+        if (!retire(path, deps, current)) return null
+      } else {
+        if (now() - Number(current.info.mtimeMs) <= LOCK_STALE_MS) return null
+        if (!retireEmptyLock(path, current.info)) return null
+      }
+    }
+    return null
+  } finally {
+    try { unlinkSync(temporary) } catch { /* already gone */ }
+  }
+}
+
 function takeBindLock(path, deps) {
   const temporary = `${path}.${randomUUID()}`
-  writeFileSync(temporary, holderLine(), { flag: "wx", mode: 0o600 })
   try {
+    writeFileSync(temporary, holderLine(), { flag: "wx", mode: 0o600 })
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try { linkSync(temporary, path); return true } catch (error) { if (error.code !== "EEXIST") throw error }
       if (!retire(path, deps)) return false
@@ -256,7 +318,7 @@ export function ipcFor({ fitting, trustPath = path => ({ path }) }) {
   // serializes concurrent starters so one session never gets two receivers.
   async function connectOrStart(where, {
     start, connectImpl = connect, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
-    now = Date.now, startMs = 4000,
+    now = Date.now, startMs = 4000, alive = ownerAlive, startTime = processStartTime,
   }) {
     const attempt = async () => {
       try { return await connectImpl(where.socket) }
@@ -266,7 +328,8 @@ export function ipcFor({ fitting, trustPath = path => ({ path }) }) {
     if (first) return first
     const deadline = now() + startMs
     while (now() < deadline) {
-      if (takeLock(where.lock, now)) {
+      const lockOwn = takeLock(where.lock, now, { alive, startTime })
+      if (lockOwn) {
         try {
           const raced = await attempt()
           if (raced) return raced
@@ -277,7 +340,18 @@ export function ipcFor({ fitting, trustPath = path => ({ path }) }) {
             if (started) return started
           }
         } finally {
-          try { unlinkSync(where.lock) } catch { /* already gone */ }
+          try {
+            const current = readLockFile(where.lock)
+            if (
+              current
+              && !current.missing
+              && current.info.dev === lockOwn.dev
+              && current.info.ino === lockOwn.ino
+              && current.seen === lockOwn.line
+            ) {
+              unlinkSync(where.lock)
+            }
+          } catch { /* already gone */ }
         }
         break
       }
