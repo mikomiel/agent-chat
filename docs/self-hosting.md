@@ -846,6 +846,12 @@ run and expired bodies are left. The gauge `agent_chat_retention_overdue_seconds
 shows such a backlog; see the
 [observability example](../deploy/observability/README.md#metric-semantics).
 
+Inactive room memberships age out after 7 days (168 hours) without an open
+instance. Pruning defers removal for a room while an unexpired (under 24 hours)
+undelivered message remains for that session in that room; rejoining later
+automatically restores `homelab`, while non-default rooms need a room join if
+their membership already aged out.
+
 ### Logs and refusals
 
 The launcher and API emit fixed codes, not submitted values or exception text.
