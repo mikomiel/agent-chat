@@ -178,3 +178,40 @@ def test_failure_inside_an_event_stream_is_counted_once(database, credentials, m
     # The client saw a 200, so no HTTP error is counted as well.
     assert not any(value for name, value in samples.items() if name.startswith("agent_chat_http_errors_total"))
     assert samples["agent_chat_sse_connections_active"] == 0
+
+
+def test_delivery_pending_gauge_requires_membership_grant_and_active_principal(database, db):
+    room = db.execute("SELECT id FROM agent_chat.rooms WHERE slug = 'homelab'").fetchone()["id"]
+    sender = seed_actor(db, room)
+    target = seed_actor(db, room)
+    publish(
+        db, sender, room, uuid4(),
+        Publication(kind="question", body="pending visibility", recipients=(target.session_id,)),
+    )
+    with TestClient(create_app(database, enabled=True, delivery_enabled=True)) as client:
+        assert scrape(client)["agent_chat_delivery_pending"] == 1
+        # Removing room membership drops the pending and oldest-pending gauges to 0.
+        db.execute(
+            "DELETE FROM agent_chat.memberships WHERE room_id = %s AND session_id = %s",
+            (room, target.session_id),
+        )
+        samples = scrape(client)
+        assert samples["agent_chat_delivery_pending"] == 0
+        assert samples["agent_chat_delivery_oldest_pending_seconds"] == 0
+        db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (room, target.session_id))
+        assert scrape(client)["agent_chat_delivery_pending"] == 1
+        # Removing principal room grant drops both gauges to 0.
+        db.execute(
+            "DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s",
+            (target.principal_id, room),
+        )
+        samples = scrape(client)
+        assert samples["agent_chat_delivery_pending"] == 0
+        assert samples["agent_chat_delivery_oldest_pending_seconds"] == 0
+        db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (target.principal_id, room))
+        assert scrape(client)["agent_chat_delivery_pending"] == 1
+        # Revoking the recipient principal drops both gauges to 0.
+        db.execute("UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (target.principal_id,))
+        samples = scrape(client)
+        assert samples["agent_chat_delivery_pending"] == 0
+        assert samples["agent_chat_delivery_oldest_pending_seconds"] == 0
