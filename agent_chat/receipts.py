@@ -195,7 +195,8 @@ RECEIPT_MAP_CTE_SQL: LiteralString = """
             SELECT d.id, d.ordinal, d.outcome, d.reason,
                    d.expires_at <= instant.now OR i.ended_at IS NOT NULL AS lapsed
             FROM agent_chat.delivery_attempts d JOIN agent_chat.instances i ON i.id = d.instance_id
-            WHERE d.batch_id = r.delivery_batch_id ORDER BY d.ordinal DESC LIMIT 1
+            WHERE d.batch_id = r.delivery_batch_id AND r.message_id = ANY(d.message_ids)
+            ORDER BY d.ordinal DESC LIMIT 1
         ) a ON true
         WHERE rm.expires_at > instant.now AND rm.body IS NOT NULL
         GROUP BY r.message_id
@@ -239,7 +240,8 @@ def snapshots(db: Connection[dict[str, Any]], messages: list[UUID]) -> dict[UUID
             SELECT d.id, d.ordinal, d.outcome, d.reason,
                    d.expires_at <= clock_timestamp() OR i.ended_at IS NOT NULL AS lapsed
             FROM agent_chat.delivery_attempts d JOIN agent_chat.instances i ON i.id = d.instance_id
-            WHERE d.batch_id = r.delivery_batch_id ORDER BY d.ordinal DESC LIMIT 1
+            WHERE d.batch_id = r.delivery_batch_id AND r.message_id = ANY(d.message_ids)
+            ORDER BY d.ordinal DESC LIMIT 1
         ) a ON true
         WHERE r.message_id = ANY(%s::uuid[]) AND m.expires_at > clock_timestamp() AND m.body IS NOT NULL
         ORDER BY r.message_id, r.session_id
