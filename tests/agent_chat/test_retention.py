@@ -310,6 +310,59 @@ def test_limit_bounds_instance_ending_and_membership_age_out(db, actors):
     assert prune(db, limit=1)["memberships"] == 0
 
 
+def test_membership_prune_defers_non_default_room_with_fresh_undelivered_message(db, actors):
+    homelab, sender, target, _ = actors
+    extra = uuid4()
+    db.execute("INSERT INTO agent_chat.rooms(id, slug, label) VALUES (%s, 'widgets', 'Widgets')", (extra,))
+    for actor in (sender, target):
+        db.execute(
+            "INSERT INTO agent_chat.principal_rooms VALUES (%s, %s) ON CONFLICT DO NOTHING",
+            (actor.principal_id, extra),
+        )
+        db.execute(
+            "INSERT INTO agent_chat.memberships VALUES (%s, %s) ON CONFLICT DO NOTHING",
+            (extra, actor.session_id),
+        )
+    fresh = publish(
+        db,
+        sender,
+        extra,
+        uuid4(),
+        Publication(kind="question", body="fresh delivery", recipients=(target.session_id,)),
+    )["id"]
+    stale_msg = publish(
+        db,
+        sender,
+        homelab,
+        uuid4(),
+        Publication(kind="question", body="stale delivery", recipients=(target.session_id,)),
+    )["id"]
+    age(db, target, "8 days")
+    db.execute("UPDATE agent_chat.instances SET ended_at = heartbeat_at WHERE id = %s", (target.instance_id,))
+    db.execute(
+        "UPDATE agent_chat.recipients SET stored_at = clock_timestamp() - interval '25 hours' "
+        "WHERE message_id = %s AND session_id = %s",
+        (stale_msg, target.session_id),
+    )
+    # First pass drops homelab despite unsettled >24h stale_msg (and settles stale_msg), while deferring extra.
+    first = prune(db)
+    assert first["memberships"] == 1
+    assert first["expired_undelivered"] == 1
+    assert target.session_id not in members(db, homelab)
+    assert target.session_id in members(db, extra)
+    # Second pass still keeps extra because fresh is younger than 24h and undelivered.
+    assert prune(db)["memberships"] == 0
+    assert target.session_id in members(db, extra)
+    # Once fresh is acknowledged, prune drops the inactive membership in extra.
+    db.execute(
+        "UPDATE agent_chat.recipients SET acknowledged_at = clock_timestamp() "
+        "WHERE message_id = %s AND session_id = %s",
+        (fresh, target.session_id),
+    )
+    assert prune(db)["memberships"] == 1
+    assert target.session_id not in members(db, extra)
+
+
 @pytest.mark.parametrize("table", ["browser_sessions", "room_state", "delivery_batches"])
 def test_auxiliary_cleanup_counts_as_progress(db, actors, make_producer, table):
     """Every category that can delete a row must be visible to the bounded admin loop."""

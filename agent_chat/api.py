@@ -803,10 +803,17 @@ def create_app(
                     FROM agent_chat.recipients r
                     JOIN agent_chat.messages m ON m.id = r.message_id
                     JOIN agent_chat.threads t ON t.id = m.thread_id
+                    JOIN agent_chat.sessions s ON s.id = r.session_id
+                    JOIN agent_chat.principals p ON p.id = s.principal_id
+                    JOIN agent_chat.memberships member
+                      ON member.room_id = m.room_id AND member.session_id = r.session_id
+                    JOIN agent_chat.principal_rooms grant_row ON grant_row.room_id = m.room_id
+                                                             AND grant_row.principal_id = s.principal_id
             """
             + deliveries.CONSULTATION
             + """
                    WHERE m.kind IN ('question', 'consultation', 'reply')
+                     AND NOT p.revoked
                      AND consultation.open
                      AND m.body IS NOT NULL
                      AND m.expires_at > clock_timestamp()
