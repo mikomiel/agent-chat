@@ -78,6 +78,12 @@ environment or prefix the commands with `uv run`.
 
 ## 1. Prepare PostgreSQL
 
+Minimum supported version: **PostgreSQL 16+**. CI runs the required suite on
+PostgreSQL 16 and runs an additional compatibility matrix on PostgreSQL 17, 18,
+and 19. The suite also includes a targeted `fsync=on` test verifying that a
+batch claim's post-check commit fits inside `REQUEST_MARGIN_SECONDS` and that
+claim and settlement finish within the 3-second client step.
+
 Create a role and an empty UTF-8 database owned by that role. This example is
 synthetic; use the authentication method your PostgreSQL server provides.
 
