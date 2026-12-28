@@ -862,21 +862,35 @@ their membership already aged out.
 
 ### Backup and restore
 
-Create a consistent custom-format backup with `pg_dump` using peer
-authentication (or `PGPASSFILE` / `PGSERVICE` when passwords are required; do
-not pass a password-bearing DSN on the command line):
+Create a consistent custom-format backup as the `agent_chat` database role
+using peer authentication (or `PGPASSFILE` / `PGSERVICE` when passwords are
+required; do not pass a password-bearing DSN on the command line). Write the
+dump inside the mode-`0700` `$D` directory (or another private directory owned
+by the backup user) with `umask 077` so the file stays mode `0600`:
 
 ```sh
-pg_dump --format=custom --no-owner --no-privileges --file=agent-chat.dump agent_chat
+(umask 077 && pg_dump --format=custom --schema=agent_chat \
+  --no-owner --no-privileges --file="$D/agent-chat.dump" agent_chat)
 ```
 
-Restore into a fresh UTF-8 database before starting the service, then point the
-DSN credential file (`$CREDENTIALS_DIRECTORY/<dsn_credential>`) at the restored
-database before running `migrate --check`:
+Before starting the service, create a fresh UTF-8 database owned by
+`agent_chat` as a PostgreSQL administrator role (for example `postgres`, since
+`createuser agent_chat` does not grant `CREATEDB`):
 
 ```sh
 createdb --owner=agent_chat --encoding=UTF8 --template=template0 agent_chat_restored
-pg_restore --no-owner --no-privileges --dbname=agent_chat_restored agent-chat.dump
+```
+
+Restore the dump as the `agent_chat` role so every restored object is owned by
+`agent_chat` (if restoring as a PostgreSQL superuser instead, pass
+`--role=agent_chat` and ensure the dump file remains readable only to the
+restoring user), then point the DSN credential file
+(`$CREDENTIALS_DIRECTORY/<dsn_credential>`) at `agent_chat_restored` before
+running `migrate --check`:
+
+```sh
+pg_restore --exit-on-error --no-owner --no-privileges \
+  --dbname=agent_chat_restored "$D/agent-chat.dump"
 python -m agent_chat.admin migrate --config "$D/config.json" --check
 ```
 
