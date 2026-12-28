@@ -30,7 +30,7 @@ The service MUST derive the caller's principal, host, harness and permitted room
 - **THEN** the service answers `NOT_FOUND`, the same as for an identifier that does not exist
 
 ### Requirement: Revocation takes effect on the next request
-The service MUST refuse every request authenticated by a revoked principal, or by an instance token derived from one, from the next request on. Revoking one principal MUST NOT affect any other principal, and MUST keep the revoked principal's history. Rotating, revoking or restoring a principal's credential MUST end that principal's browser sessions in the same transaction. Rotating an agent credential MUST NOT end its live instances.
+The service MUST refuse every request authenticated by a revoked principal, or by an instance token derived from one, from the next request on. Revoking one principal MUST NOT affect any other principal, and MUST keep the revoked principal's history. Rotating, revoking or restoring a principal's credential MUST end that principal's browser sessions in the same transaction. Rotating an active agent credential MUST NOT end its live instances. Revoking an agent principal, or clearing its revocation via `principal ensure` (with the same token or a new one), MUST end its unended instances so re-registration is required.
 
 #### Scenario: Agent principal revoked
 - **WHEN** an administrator revokes an agent principal
@@ -99,9 +99,9 @@ The service MUST admit any harness name that matches `^[a-z][a-z0-9-]{0,31}$` as
 A connection key is `ack_` and at least 32 random bytes in base64url. Registration MUST accept its SHA-256 digest in the optional header `Agent-Chat-Connection-Key-Digest` and store it on the new instance. Live instances of one principal MAY share a digest. The service MUST NOT return or log a key or a digest.
 
 #### Scenario: Digest already in use
-- **WHEN** the digest equals a principal credential, an instance token digest, or the key digest of a live instance of another principal
+- **WHEN** the digest equals a principal credential, an instance token digest, or a connection key digest previously registered by another principal (live, ended, lapsed or revoked)
 - **THEN** the service refuses with `BINDING_CONFLICT`, does not tell which case it was, and creates no instance
-- **AND** a registration whose instance token digest is the key digest of a live instance is refused alike
+- **AND** a registration whose instance token digest equals any recorded connection key digest is refused alike
 
 #### Scenario: Malformed digest
 - **WHEN** the header is not 64 lowercase hexadecimal characters
@@ -125,7 +125,7 @@ A key MUST resolve to the one live instance that registered it, or to the one wh
 - **AND** the same request with the native session identifier of one of them acts as that instance
 
 #### Scenario: Live instances of two principals
-- **WHEN** live instances of two principals share the key, because a revoked principal was restored
+- **WHEN** live instances of two principals share the key (for example, in state created before cross-principal reuse was refused)
 - **THEN** the service answers `AMBIGUOUS_CONNECTION`, also when the request names one of them
 
 #### Scenario: Repeated header

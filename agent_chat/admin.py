@@ -26,7 +26,7 @@ import psycopg.errors
 import uvicorn
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from . import retention
+from . import deliveries, events, retention
 from .api import create_app
 from .config_file import parse_config
 from .models import (
@@ -93,6 +93,7 @@ NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 HOST_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 HOMELAB_ROOM = "homelab"
 REVIEWED_PATTERN = re.compile(r"[0-9a-f]{64}")
+_RECONCILE_BATCH_SIZE = 100
 
 
 class _ListenerErrorFilter(logging.Filter):
@@ -252,7 +253,9 @@ def _parser() -> argparse.ArgumentParser:
         "ensure",
         help="Create or update a principal; the raw token is read from stdin.",
         description="Create, rotate or restore a principal. The raw token (64 lowercase hex characters) is read "
-        "from stdin only.",
+        "from stdin only. Rotating or restoring a principal ends its browser sessions. Rotating an active agent token "
+        "keeps its running instances live; clearing revocation on a revoked agent principal (same token or new) ends "
+        "any unended instances so re-registration is required.",
     )
     ensure.add_argument("--config", required=True, metavar="PATH", help="JSON configuration file")
     ensure.add_argument("--name", required=True, help="principal name; maps to a deterministic id")
@@ -266,9 +269,10 @@ def _parser() -> argparse.ArgumentParser:
     ensure.add_argument("--json", action="store_true", help="Return principal_id, room_id(s) and outcome as JSON")
     revoke = actions.add_parser(
         "revoke",
-        help="Revoke a principal by name or UUID.",
-        description="Revoke a principal without deleting its history. Use --name for principals created by "
-        "`principal ensure`, or --id with a UUID printed by `principal list`.",
+        help="Revoke a principal by name or UUID and end its active instances.",
+        description="Revoke a principal without deleting its history. Ends active instances and browser sessions; "
+        "restoring later requires re-registration. Use --name for principals created by `principal ensure`, or "
+        "--id with a UUID printed by `principal list`.",
     )
     revoke.add_argument("--config", required=True, metavar="PATH", help="JSON configuration file")
     revoke_target = revoke.add_mutually_exclusive_group(required=True)
@@ -551,82 +555,132 @@ def _ensure_principal(
     if (args.kind == "viewer") != bool(room_ids):
         raise _usage()
     digest = token_digest(_read_token(stdin))
-    with connect(read_dsn(config, environ)) as db, db.transaction():
-        db.execute("SELECT pg_advisory_xact_lock(%s)", (PRINCIPAL_LOCK,))
-        row = db.execute(
-            """SELECT kind, host, harness, producer, credential_hash, revoked
-            FROM agent_chat.principals WHERE id = %s FOR UPDATE""",
-            (principal_id,),
-        ).fetchone()
-        if db.execute(
-            "SELECT 1 FROM agent_chat.instances WHERE token_hash = %s", (digest,)
-        ).fetchone() is not None:
-            raise AdminError("TOKEN_IN_USE", OPERATIONAL_EXIT)
-        try:
-            if row is None:
-                db.execute(
-                    """INSERT INTO agent_chat.principals(id, kind, credential_hash, host, harness, producer)
-                    VALUES (%s, %s, %s, %s, %s, %s)""",
-                    (principal_id, args.kind, digest, args.host, args.harness, args.producer),
-                )
-                outcome = "created"
-            elif (row["kind"], row["host"], row["harness"], row["producer"]) != (
-                args.kind,
-                args.host,
-                args.harness,
-                args.producer,
-            ):
-                raise AdminError("PRINCIPAL_CONFLICT", OPERATIONAL_EXIT)
-            elif row["credential_hash"] != digest:
-                db.execute(
-                    "UPDATE agent_chat.principals SET credential_hash = %s, revoked = false WHERE id = %s",
-                    (digest, principal_id),
-                )
-                outcome = "rotated"
-            elif row["revoked"]:
-                db.execute("UPDATE agent_chat.principals SET revoked = false WHERE id = %s", (principal_id,))
-                outcome = "restored"
-            else:
-                outcome = "unchanged"
-        except psycopg.errors.UniqueViolation as error:
-            if error.diag.constraint_name != "principals_credential_hash_key":
-                raise
-            raise AdminError("TOKEN_IN_USE", OPERATIONAL_EXIT) from None
-        if outcome in ("rotated", "restored"):
-            db.execute("DELETE FROM agent_chat.browser_sessions WHERE principal_id = %s", (principal_id,))
-        if args.kind == "viewer":
-            existing = db.execute(
-                "SELECT id FROM agent_chat.rooms WHERE id = ANY(%s::uuid[]) ORDER BY id FOR SHARE", (room_ids,)
-            ).fetchall()
-            if [room["id"] for room in existing] != room_ids:
-                raise AdminError("ROOM_NOT_FOUND", OPERATIONAL_EXIT)
-            removed = db.execute(
-                "DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s AND NOT (room_id = ANY(%s::uuid[]))",
-                (principal_id, room_ids),
-            ).rowcount
-            added = 0
-            for room_id in room_ids:
-                added += db.execute(
-                    "INSERT INTO agent_chat.principal_rooms VALUES (%s, %s) ON CONFLICT DO NOTHING",
-                    (principal_id, room_id),
+    was_revoked = False
+    with connect(read_dsn(config, environ)) as db:
+        with db.transaction():
+            db.execute("SELECT pg_advisory_xact_lock(%s)", (PRINCIPAL_LOCK,))
+            row = db.execute(
+                """SELECT kind, host, harness, producer, credential_hash, revoked
+                FROM agent_chat.principals WHERE id = %s FOR UPDATE""",
+                (principal_id,),
+            ).fetchone()
+            if db.execute(
+                "SELECT 1 FROM agent_chat.instances WHERE token_hash = %s", (digest,)
+            ).fetchone() is not None:
+                raise AdminError("TOKEN_IN_USE", OPERATIONAL_EXIT)
+            try:
+                if row is None:
+                    db.execute(
+                        """INSERT INTO agent_chat.principals(id, kind, credential_hash, host, harness, producer)
+                        VALUES (%s, %s, %s, %s, %s, %s)""",
+                        (principal_id, args.kind, digest, args.host, args.harness, args.producer),
+                    )
+                    outcome = "created"
+                elif (row["kind"], row["host"], row["harness"], row["producer"]) != (
+                    args.kind,
+                    args.host,
+                    args.harness,
+                    args.producer,
+                ):
+                    raise AdminError("PRINCIPAL_CONFLICT", OPERATIONAL_EXIT)
+                elif row["credential_hash"] != digest:
+                    was_revoked = bool(row["revoked"])
+                    db.execute(
+                        "UPDATE agent_chat.principals SET credential_hash = %s, revoked = false WHERE id = %s",
+                        (digest, principal_id),
+                    )
+                    outcome = "rotated"
+                elif row["revoked"]:
+                    was_revoked = True
+                    db.execute("UPDATE agent_chat.principals SET revoked = false WHERE id = %s", (principal_id,))
+                    outcome = "restored"
+                else:
+                    outcome = "unchanged"
+            except psycopg.errors.UniqueViolation as error:
+                if error.diag.constraint_name != "principals_credential_hash_key":
+                    raise
+                raise AdminError("TOKEN_IN_USE", OPERATIONAL_EXIT) from None
+            if outcome in ("rotated", "restored"):
+                db.execute("DELETE FROM agent_chat.browser_sessions WHERE principal_id = %s", (principal_id,))
+            if was_revoked and args.kind == "agent":
+                _end_principal_instances(db, principal_id)
+            if args.kind == "viewer":
+                existing = db.execute(
+                    "SELECT id FROM agent_chat.rooms WHERE id = ANY(%s::uuid[]) ORDER BY id FOR SHARE", (room_ids,)
+                ).fetchall()
+                if [room["id"] for room in existing] != room_ids:
+                    raise AdminError("ROOM_NOT_FOUND", OPERATIONAL_EXIT)
+                removed = db.execute(
+                    "DELETE FROM agent_chat.principal_rooms "
+                    "WHERE principal_id = %s AND NOT (room_id = ANY(%s::uuid[]))",
+                    (principal_id, room_ids),
                 ).rowcount
-            if outcome == "unchanged" and (removed or added):
-                outcome = "updated"
-            scope = {"room_ids": [str(room_id) for room_id in room_ids]}
-        else:
-            room = db.execute("SELECT id FROM agent_chat.rooms WHERE slug = %s", (HOMELAB_ROOM,)).fetchone()
-            if room is None:
-                raise ChatError("SCHEMA_MISMATCH")
-            db.execute(
-                "INSERT INTO agent_chat.principal_rooms VALUES (%s, %s) ON CONFLICT DO NOTHING",
-                (principal_id, room["id"]),
-            )
-            scope = {"room_id": str(room["id"])}
+                added = 0
+                for room_id in room_ids:
+                    added += db.execute(
+                        "INSERT INTO agent_chat.principal_rooms VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                        (principal_id, room_id),
+                    ).rowcount
+                if outcome == "unchanged" and (removed or added):
+                    outcome = "updated"
+                scope = {"room_ids": [str(room_id) for room_id in room_ids]}
+            else:
+                room = db.execute("SELECT id FROM agent_chat.rooms WHERE slug = %s", (HOMELAB_ROOM,)).fetchone()
+                if room is None:
+                    raise ChatError("SCHEMA_MISMATCH")
+                db.execute(
+                    "INSERT INTO agent_chat.principal_rooms VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                    (principal_id, room["id"]),
+                )
+                scope = {"room_id": str(room["id"])}
+        if args.kind == "agent" and outcome != "created":
+            _reconcile_ended_instances(db, principal_id)
     if args.json:
         print(json.dumps({"principal_id": str(principal_id), **scope, "outcome": outcome}), file=stdout)
     else:
         print(f"{args.name} {principal_id} {outcome}", file=stdout)
     return 0
+
+
+def _end_principal_instances(db: psycopg.Connection[dict[str, Any]], principal_id: UUID) -> None:
+    """End unended instances of a principal; caller holds `principals` row lock first (`auth.lock_actor`)."""
+    db.execute(
+        """UPDATE agent_chat.instances
+        SET ended_at = clock_timestamp(), native_state = 'unknown', stopped = true, plan_mode = true
+        WHERE id IN (
+            SELECT i.id FROM agent_chat.instances i JOIN agent_chat.sessions s ON s.id = i.session_id
+            WHERE s.principal_id = %s AND i.ended_at IS NULL ORDER BY i.id FOR UPDATE OF i
+        )""",
+        (principal_id,),
+    )
+
+
+def _reconcile_ended_instances(db: psycopg.Connection[dict[str, Any]], principal_id: UUID) -> None:
+    """Settle open attempts of ended instances in bounded clock-first transactions (avoids AB-BA with `principals`)."""
+    after: UUID | None = None
+    while True:
+        open_instances = [
+            row["instance_id"]
+            for row in db.execute(
+                """SELECT DISTINCT a.instance_id FROM agent_chat.delivery_attempts a
+                JOIN agent_chat.instances i ON i.id = a.instance_id
+                JOIN agent_chat.sessions s ON s.id = i.session_id
+                WHERE s.principal_id = %s AND i.ended_at IS NOT NULL AND a.outcome IS NULL
+                  AND (%s::uuid IS NULL OR a.instance_id > %s)
+                ORDER BY a.instance_id LIMIT %s""",
+                (principal_id, after, after, _RECONCILE_BATCH_SIZE),
+            ).fetchall()
+        ]
+        if not open_instances:
+            return
+        for inst_id in open_instances:
+            while True:
+                with db.transaction():
+                    events.lock(db)
+                    settled = deliveries.reconcile(db, limit=_RECONCILE_BATCH_SIZE, instance_id=inst_id)
+                if settled < _RECONCILE_BATCH_SIZE:
+                    break
+        after = open_instances[-1]
 
 
 def _revoke_principal(
@@ -641,16 +695,21 @@ def _revoke_principal(
         raise _usage()
     resolved_id = _principal_id(name) if name is not None else principal_id
     assert resolved_id is not None
-    with connect(read_dsn(config, environ)) as db, db.transaction():
-        db.execute("SELECT pg_advisory_xact_lock(%s)", (PRINCIPAL_LOCK,))
-        row = db.execute(
-            "SELECT revoked FROM agent_chat.principals WHERE id = %s FOR UPDATE", (resolved_id,)
-        ).fetchone()
-        if row is None:
-            raise AdminError("PRINCIPAL_NOT_FOUND", OPERATIONAL_EXIT)
-        # History stays. Authentication already requires NOT revoked, so every token of the principal fails.
-        db.execute("UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (resolved_id,))
-        db.execute("DELETE FROM agent_chat.browser_sessions WHERE principal_id = %s", (resolved_id,))
+    with connect(read_dsn(config, environ)) as db:
+        with db.transaction():
+            db.execute("SELECT pg_advisory_xact_lock(%s)", (PRINCIPAL_LOCK,))
+            row = db.execute(
+                "SELECT revoked, kind FROM agent_chat.principals WHERE id = %s FOR UPDATE", (resolved_id,)
+            ).fetchone()
+            if row is None:
+                raise AdminError("PRINCIPAL_NOT_FOUND", OPERATIONAL_EXIT)
+            # History stays; ending instances prevents quick restores from reactivating old tokens/keys.
+            db.execute("UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (resolved_id,))
+            db.execute("DELETE FROM agent_chat.browser_sessions WHERE principal_id = %s", (resolved_id,))
+            if row["kind"] == "agent":
+                _end_principal_instances(db, resolved_id)
+        if row["kind"] == "agent":
+            _reconcile_ended_instances(db, resolved_id)
     print(f"{name or '-'} {resolved_id} {'already_revoked' if row['revoked'] else 'revoked'}", file=stdout)
     return 0
 

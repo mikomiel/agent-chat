@@ -134,7 +134,15 @@ def other_agent(db, credentials) -> str:
 def test_a_key_that_two_principals_hold_after_a_restore_acts_as_neither(http_api, credentials, db, key, other_agent):
     join(http_api, credentials.agent, "native-one", digest(key))
     db.execute("UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (credentials.principal,))
-    assert join(http_api, other_agent, "native-two", digest(key))[0] == 200
+    status, answer, _, _ = join(http_api, other_agent, "native-two", digest(key))
+    assert (status, answer["error"]["code"]) == (409, "BINDING_CONFLICT")
+    # Defense-in-depth: pre-existing state where two principals share a key still acts as neither.
+    status, other, _, _ = join(http_api, other_agent, "native-two")
+    assert status == 200
+    db.execute(
+        "UPDATE agent_chat.instances SET connection_key_hash = %s WHERE id = %s",
+        (digest(key), other["instance_id"]),
+    )
     db.execute("UPDATE agent_chat.principals SET revoked = false WHERE id = %s", (credentials.principal,))
     for selector in (None, "native-one", "native-two"):
         assert own_status(http_api, key, selector) == "AMBIGUOUS_CONNECTION"
@@ -166,10 +174,33 @@ def test_a_digest_of_another_credential_or_principal_is_refused_alike(
     assert "native-one" in shown and "BINDING_CONFLICT" in shown
     assert key not in shown and digest(key) not in shown
 
-    # Once the first principal's instance has ended, its key is free.
+    # After the first principal's instance ends, its key digest remains reserved to that principal.
     assert http_api("POST", "/v1/instance/end", {}, token)[0] == 200
-    status, moved, _, _ = join(http_api, other_agent, "native-two", digest(key))
-    assert status == 200 and own_status(http_api, key) == moved["session_id"]
+    for refusal in (
+        join(http_api, other_agent, "native-two", digest(key)),
+        join(http_api, other_agent, "native-two", instance_token_hash=digest(key)),
+        join(http_api, credentials.agent, "native-two", instance_token_hash=digest(key)),
+        join(http_api, credentials.agent, "native-two", digest("ack_" + "b" * 44), instance_token_hash=digest(key)),
+    ):
+        assert (refusal[0], refusal[1]["error"]["code"]) == (409, "BINDING_CONFLICT")
+    status, rejoined, rejoin_tok, _ = join(http_api, credentials.agent, "native-one", digest(key))
+    assert status == 200 and own_status(http_api, key) == rejoined["session_id"]
+    assert http_api("POST", "/v1/instance/end", {}, rejoin_tok)[0] == 200
+    status, rejoined, _, _ = join(http_api, credentials.agent, "native-one", digest(key))
+    assert status == 200 and own_status(http_api, key) == rejoined["session_id"]
+    assert db.execute(
+        "SELECT count(*) AS n FROM agent_chat.connection_key_owners WHERE connection_key_hash = %s",
+        (digest(key),),
+    ).fetchone() == {"n": 1}
+
+    # A lapsed lease (unended, heartbeat older than LEASE_SECONDS) also stays reserved to its principal.
+    db.execute(
+        "UPDATE agent_chat.instances SET heartbeat_at = heartbeat_at - make_interval(secs => %s) WHERE id = %s",
+        (LEASE_SECONDS + 1, rejoined["instance_id"]),
+    )
+    assert own_status(http_api, key) == "NOT_JOINED"
+    lapsed_status, lapsed_answer, _, _ = join(http_api, other_agent, "native-two", digest(key))
+    assert (lapsed_status, lapsed_answer["error"]["code"]) == (409, "BINDING_CONFLICT")
 
 
 def test_a_lease_that_ends_after_the_resolution_is_refused_at_the_lock(http_api, credentials, db, key):
