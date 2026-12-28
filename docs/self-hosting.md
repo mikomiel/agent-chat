@@ -311,12 +311,13 @@ When you rotate, revoke or restore an operator or viewer credential, that
 principal's browser sessions end, and the user must sign in again. An
 `unchanged` call ends no session.
 
-Rotating an agent credential does not stop its running instances: each one keeps
-its own instance token, and only new registrations need the new credential. To
-stop the running instances, revoke the principal. If you then restore it or
-provision a new token, wait at least 90 seconds after the revoke. That is the
-instance lease: an instance whose lease has not lapsed is accepted again as soon
-as the principal is no longer revoked.
+Rotating an active agent credential does not stop its running instances: each
+one keeps its own instance token, and only new registrations need the new
+credential. Revoking an agent principal (`principal revoke --name <name>` or
+`--id <uuid>` from `principal list`) ends its active instances immediately, and
+clearing a revocation via `principal ensure` (with the same token or a new one)
+also ends any unended instances left by earlier releases, so no 90-second wait
+is required before restoring; existing processes must register again.
 
 Revoke a principal without deleting its history:
 
@@ -422,9 +423,10 @@ c1d2e3f4-5a6b-5c7d-8e9f-0a1b2c3d4e5f operator - - - active homelab,widgets
 5e6f7a8b-9c0d-5e1f-a2b3-c4d5e6f7a8b9 producer node-a - validation-lease revoked homelab
 ```
 
-Principal names are not stored. The id is the UUIDv5 of the name, and
-`principal ensure` and `principal revoke` print it with the name. Neither list
-prints a token or a credential digest.
+Principal names are not stored. `principal ensure` derives the id as UUIDv5
+of the name, and `principal revoke --id` also accepts UUIDs created outside
+`principal ensure` (printing `-` in the name slot). Neither list prints a token
+or a credential digest.
 
 ## 6. Start the service
 
@@ -643,8 +645,8 @@ one harness can use the same key under these conditions:
   0.14.0 or newer: an older one ignores the variable. Before you share a key, check
   that `require_session` is in the MCP configuration on the host.
 - Each call [names its session](api.md#name-the-session-of-an-mcp-call).
-- All processes use the same agent principal. The key of a live session of
-  another principal is refused at the join.
+- All processes use the same agent principal. A key digest already bound to
+  another principal (live, ended, lapsed or revoked) is refused at the join.
 
 The cost is that a shared key lives longer than one process, and that anyone who
 holds it can act as any live session under that key. A session name is no secret
@@ -897,20 +899,19 @@ python -m agent_chat.admin migrate --config "$D/config.json" --check
 Expect `pending=0` before starting `serve` against a database dumped from the
 same release. Complete this post-restore checklist before reopening traffic:
 
-1. Re-revoke every principal revoked after the backup timestamp:
-   `python -m agent_chat.admin principal list --config "$D/config.json"` prints
-   principal UUIDs (not names). Match each principal revoked after the backup
-   timestamp to its recorded provisioning name and run
-   `python -m agent_chat.admin principal revoke --config "$D/config.json" --name <name>`.
+1. Re-revoke every principal revoked after the backup timestamp: inspect
+   `python -m agent_chat.admin principal list --config "$D/config.json"` and run
+   `python -m agent_chat.admin principal revoke --config "$D/config.json" --id <uuid>`
+   (or `--name <name>` for ensured principals).
 2. Invalidate any resurrected browser sessions (valid up to 8 hours): rotate,
    revoke, or restore affected operator and viewer principals with
    `principal ensure` or `principal revoke`.
 3. Rotate compromised connection keys: revoke the agent principal with
-   `principal revoke --name <name>`, wait at least 90 seconds for active
-   instance leases to lapse before restoring it with `principal ensure`, and
-   restart every affected harness, `--stdio`, or `--forward` process with a
-   freshly minted `AGENT_CHAT_CONNECTION_KEY` (the stateless HTTP
-   `agent-chat-mcp` service stores no bearer keys).
+   `principal revoke --id <uuid>` (or `--name <name>`) so its active instances
+   end immediately, restore it with `principal ensure` when ready, and restart
+   every affected harness, `--stdio`, or `--forward` process with a freshly
+   minted `AGENT_CHAT_CONNECTION_KEY` (the stateless HTTP `agent-chat-mcp`
+   service stores no bearer keys).
 4. Run bounded retention immediately to redact message bodies older than 30 days
    and settle overdue `expired_undelivered` entries:
 
