@@ -604,19 +604,23 @@ def test_expired_credential_after_auth_cannot_read_newly_published_content(
         sessions.mute(db, operator, sender.session_id, False)
 
     exhaust_batch = uuid4()
+    exhaust_message = uuid4()
     db.execute(
         "INSERT INTO agent_chat.delivery_batches(id, session_id, message_ids) VALUES (%s, %s, ARRAY[%s::uuid])",
-        (exhaust_batch, sender.session_id, uuid4()),
+        (exhaust_batch, sender.session_id, exhaust_message),
     )
     for ordinal in range(1, WAKE_LIMIT + DIRECT_WAKE_LIMIT + 1):
         allowance = "other" if ordinal <= WAKE_LIMIT else "direct"
         db.execute(
             "INSERT INTO agent_chat.delivery_attempts("
             "id, batch_id, session_id, instance_id, request_key, ordinal, "
-            "admitted_at, expires_at, outcome, reason, completed_at, allowance) "
+            "admitted_at, expires_at, outcome, reason, completed_at, allowance, message_ids) "
             "VALUES (%s, %s, %s, %s, %s, %s, clock_timestamp(), clock_timestamp() + interval '30 seconds', "
-            "'deferred', 'busy', clock_timestamp(), %s)",
-            (uuid4(), exhaust_batch, sender.session_id, sender.instance_id, uuid4(), ordinal, allowance),
+            "'deferred', 'busy', clock_timestamp(), %s, ARRAY[%s::uuid])",
+            (
+                uuid4(), exhaust_batch, sender.session_id, sender.instance_id,
+                uuid4(), ordinal, allowance, exhaust_message,
+            ),
         )
     spend = deliveries.budget(db, sender.session_id)
     assert spend["remaining"] == 0 and spend["direct"]["remaining"] == 0
