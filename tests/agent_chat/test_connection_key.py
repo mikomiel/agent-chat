@@ -245,7 +245,7 @@ def test_018_upgrades_017_and_indexes_historical_connection_key_lookups(database
         )
         first_applied = migrate(client)
         second_applied = migrate(client)
-        assert [entry["version"] for entry in first_applied] == [18]
+        assert [entry["version"] for entry in first_applied] == [18, 19]
         assert second_applied == []
         ledger = client.execute("SELECT max(version) AS v FROM agent_chat.schema_migrations").fetchone()
         assert ledger == {"v": len(storage.MIGRATIONS)}
@@ -272,3 +272,125 @@ def test_018_upgrades_017_and_indexes_historical_connection_key_lookups(database
         assert single_plan[0]["Plan"]["Actual Rows"] == 1
         assert "instances_connection_key_all" in json.dumps(pair_plan)
         assert pair_plan[0]["Plan"]["Actual Rows"] == 1
+
+
+def _plan_nodes(node):
+    yield node
+    for child in node.get("Plans", ()):
+        yield from _plan_nodes(child)
+
+
+def test_019_upgrades_018_backfills_and_tracks_connection_key_owners(database, monkeypatch):
+    with connect(database) as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "MIGRATIONS", storage.MIGRATIONS[:18])
+            migrate(client)
+        room = client.execute("SELECT id FROM agent_chat.rooms WHERE slug = 'homelab'").fetchone()["id"]
+        actor_a = seed_actor(client, room)
+        actor_b = seed_actor(client, room)
+        key_a = digest("ack_" + "a" * 44)
+        key_shared = digest("ack_" + "s" * 44)
+        key_many = digest("ack_" + "m" * 44)
+        key_updated = digest("ack_" + "u" * 44)
+        fresh_token = digest("tok_" + "f" * 44)
+
+        client.execute(
+            "UPDATE agent_chat.instances SET ended_at = clock_timestamp(), connection_key_hash = %s WHERE id = %s",
+            (key_a, actor_a.instance_id),
+        )
+        client.execute(
+            "INSERT INTO agent_chat.instances(id, session_id, boot_id, token_hash, connection_key_hash) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            (uuid4(), actor_a.session_id, uuid4(), sha256(uuid4().bytes).hexdigest(), key_a),
+        )
+        client.execute(
+            "INSERT INTO agent_chat.instances(id, session_id, boot_id, token_hash, connection_key_hash, ended_at) "
+            "VALUES (%s, %s, %s, %s, %s, clock_timestamp())",
+            (uuid4(), actor_a.session_id, uuid4(), sha256(uuid4().bytes).hexdigest(), key_shared),
+        )
+        client.execute(
+            "UPDATE agent_chat.instances SET ended_at = clock_timestamp(), connection_key_hash = %s WHERE id = %s",
+            (key_shared, actor_b.instance_id),
+        )
+        client.execute(
+            "INSERT INTO agent_chat.instances(id, session_id, boot_id, token_hash, ended_at) "
+            "VALUES (%s, %s, %s, %s, clock_timestamp())",
+            (uuid4(), actor_b.session_id, uuid4(), sha256(uuid4().bytes).hexdigest()),
+        )
+
+        first_applied = migrate(client)
+        second_applied = migrate(client)
+        assert [entry["version"] for entry in first_applied] == [19]
+        assert second_applied == []
+        ledger = client.execute("SELECT max(version) AS v FROM agent_chat.schema_migrations").fetchone()
+        assert ledger == {"v": len(storage.MIGRATIONS)}
+
+        owners = {
+            (row["connection_key_hash"], row["principal_id"])
+            for row in client.execute("SELECT connection_key_hash, principal_id FROM agent_chat.connection_key_owners")
+        }
+        assert owners == {
+            (key_a, actor_a.principal_id),
+            (key_shared, actor_a.principal_id),
+            (key_shared, actor_b.principal_id),
+        }
+
+        for _ in range(50):
+            client.execute(
+                "INSERT INTO agent_chat.instances(id, session_id, boot_id, token_hash, connection_key_hash, ended_at) "
+                "VALUES (%s, %s, %s, %s, %s, clock_timestamp())",
+                (uuid4(), actor_a.session_id, uuid4(), sha256(uuid4().bytes).hexdigest(), key_many),
+            )
+        keyless_id = uuid4()
+        client.execute(
+            "INSERT INTO agent_chat.instances(id, session_id, boot_id, token_hash, ended_at) "
+            "VALUES (%s, %s, %s, %s, clock_timestamp())",
+            (keyless_id, actor_a.session_id, uuid4(), sha256(uuid4().bytes).hexdigest()),
+        )
+        assert client.execute(
+            "SELECT principal_id FROM agent_chat.connection_key_owners WHERE connection_key_hash = %s",
+            (key_many,),
+        ).fetchall() == [{"principal_id": actor_a.principal_id}]
+        client.execute(
+            "UPDATE agent_chat.instances SET connection_key_hash = %s WHERE id = %s",
+            (key_updated, keyless_id),
+        )
+        assert client.execute(
+            "SELECT principal_id FROM agent_chat.connection_key_owners WHERE connection_key_hash = %s",
+            (key_updated,),
+        ).fetchall() == [{"principal_id": actor_a.principal_id}]
+        client.execute(
+            "UPDATE agent_chat.instances SET session_id = %s WHERE id = %s",
+            (actor_b.session_id, keyless_id),
+        )
+        assert {
+            row["principal_id"]
+            for row in client.execute(
+                "SELECT principal_id FROM agent_chat.connection_key_owners WHERE connection_key_hash = %s",
+                (key_updated,),
+            )
+        } == {actor_a.principal_id, actor_b.principal_id}
+
+        indexes = {
+            row["indexname"]
+            for row in client.execute("SELECT indexname FROM pg_indexes WHERE schemaname = 'agent_chat'")
+        }
+        assert "instances_connection_key_all" in indexes
+        assert "connection_key_owners_pkey" in indexes
+
+        with client.transaction():
+            client.execute("SET LOCAL enable_seqscan = off")
+            plan = client.execute(
+                "EXPLAIN (ANALYZE, FORMAT JSON) "
+                "SELECT 1 FROM agent_chat.connection_key_owners "
+                "WHERE connection_key_hash IN (%s, %s) "
+                "AND (connection_key_hash = %s OR principal_id <> %s) "
+                "LIMIT 1",
+                (fresh_token, key_many, fresh_token, actor_a.principal_id),
+            ).fetchone()["QUERY PLAN"]
+        assert plan[0]["Plan"]["Actual Rows"] == 0
+        index_nodes = [
+            node for node in _plan_nodes(plan[0]["Plan"]) if node.get("Index Name") == "connection_key_owners_pkey"
+        ]
+        assert len(index_nodes) == 1
+        assert sum(node.get("Rows Removed by Filter", 0) for node in _plan_nodes(plan[0]["Plan"])) <= 1
