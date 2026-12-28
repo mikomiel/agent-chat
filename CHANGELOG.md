@@ -5,6 +5,26 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.20.0](https://github.com/mikomiel/agent-chat/compare/v0.19.0...v0.20.0) (2026-12-28)
+
+
+### Features
+
+* **admin,sessions:** end instances on revoke/recovery and enforce O(1) key ownership ([#488](https://github.com/mikomiel/agent-chat/issues/488)) ([a4b5edf](https://github.com/mikomiel/agent-chat/commit/a4b5edfa21930ba23d1caae05b7f65deb03872ec)), refs [#464](https://github.com/mikomiel/agent-chat/issues/464) [#460](https://github.com/mikomiel/agent-chat/issues/460)
+* **admin:** support principal revoke --id ([#486](https://github.com/mikomiel/agent-chat/issues/486)) ([6403110](https://github.com/mikomiel/agent-chat/commit/64031104ceffcb0391d3498e6aebc42ce82768dd)), refs [#475](https://github.com/mikomiel/agent-chat/issues/475)
+* **rooms:** add gitlab forge, named room ensure, and config room routing ([#442](https://github.com/mikomiel/agent-chat/issues/442)) ([3e45e12](https://github.com/mikomiel/agent-chat/commit/3e45e12094a1879b090beae9f3ac485c64679a29))
+* **storage:** add connection key history index ([#482](https://github.com/mikomiel/agent-chat/issues/482)) ([4473ff1](https://github.com/mikomiel/agent-chat/commit/4473ff1b4c29bb728d6fd4103ce1ed8592cf48be))
+* **storage:** add connection_key_owners table for O(1) ownership lookup ([#487](https://github.com/mikomiel/agent-chat/issues/487)) ([c02aa11](https://github.com/mikomiel/agent-chat/commit/c02aa11c98d82cc5c4a3d934771fa8e8739bf8b5))
+
+
+### Bug Fixes
+
+* **api,admin,rooms:** verify /readyz digests, serialize migrate output, and order room locks ([#484](https://github.com/mikomiel/agent-chat/issues/484)) ([8a86773](https://github.com/mikomiel/agent-chat/commit/8a867730b6eaad67f7d0067a0855b5011cf9560a)), refs [#460](https://github.com/mikomiel/agent-chat/issues/460)
+* **deliveries:** allow subset retries for partially ineligible batches ([#483](https://github.com/mikomiel/agent-chat/issues/483)) ([d9f0b62](https://github.com/mikomiel/agent-chat/commit/d9f0b6232820b4d6964accc19cab7a2712527c5c)), refs [#453](https://github.com/mikomiel/agent-chat/issues/453) [#454](https://github.com/mikomiel/agent-chat/issues/454)
+* **deliveries:** record per-attempt messages and settle exhausted batches ([#445](https://github.com/mikomiel/agent-chat/issues/445)) ([73e47bb](https://github.com/mikomiel/agent-chat/commit/73e47bb0c2ff340279a6d16d6f1eb6e615763ab0))
+* **ipc:** enforce frame byte limit and recover stale lockfiles ([#446](https://github.com/mikomiel/agent-chat/issues/446)) ([97fd0cc](https://github.com/mikomiel/agent-chat/commit/97fd0cc2b3865a49cd30ad6f92c7b1a4ad6090cf))
+* **retention,metrics:** align pending gauge and defer pruning active rooms ([#479](https://github.com/mikomiel/agent-chat/issues/479)) ([e629a96](https://github.com/mikomiel/agent-chat/commit/e629a96e95ffb96c673ca229103eedad59cbc118)), refs [#455](https://github.com/mikomiel/agent-chat/issues/455)
+
 ## [0.19.0](https://github.com/mikomiel/agent-chat/compare/v0.18.0...v0.19.0) (2026-12-27)
 
 
