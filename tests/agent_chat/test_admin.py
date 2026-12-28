@@ -1364,6 +1364,72 @@ def test_revoke_and_restore_end_active_instances_while_rotation_keeps_them(workd
         assert (inst_resp_3.status_code, inst_resp_3.json()["error"]["code"]) == (409, "STALE_INSTANCE")
 
 
+def test_revoked_connection_key_cannot_be_reused_by_another_principal(workdir, db, database):
+    token_a = secrets.token_hex(32)
+    recovered_a = secrets.token_hex(32)
+    token_b = secrets.token_hex(32)
+    other_agent = ("--kind", "agent", "--host", "node-b", "--harness", "codex")
+    ensure(workdir, database, token_a, *AGENT, name="alpha")
+    ensure(workdir, database, token_b, *other_agent, name="beta")
+    app = create_app(database, enabled=True, delivery_enabled=True)
+    with TestClient(app) as client:
+        conn_key = "ack_" + "B" * 44
+        key_digest = sha256(conn_key.encode()).hexdigest()
+        reg_a = client.post(
+            "/v1/sessions",
+            headers={"Authorization": f"Bearer {token_a}", "Agent-Chat-Connection-Key-Digest": key_digest},
+            json={
+                "native_session_id": "alpha-key-session",
+                "boot_id": str(uuid4()),
+                "instance_token_hash": sha256(secrets.token_hex(32).encode()).hexdigest(),
+            },
+        )
+        assert reg_a.status_code == 200
+
+        def try_beta_register(native_session_id: str) -> Any:
+            return client.post(
+                "/v1/sessions",
+                headers={"Authorization": f"Bearer {token_b}", "Agent-Chat-Connection-Key-Digest": key_digest},
+                json={
+                    "native_session_id": native_session_id,
+                    "boot_id": str(uuid4()),
+                    "instance_token_hash": sha256(secrets.token_hex(32).encode()).hexdigest(),
+                },
+            )
+
+        # Revoking A ends its instance, yet B cannot claim A's key digest while A is revoked or after restore.
+        assert revoke(workdir, database, name="alpha")[0] == 0
+        resp_revoked = try_beta_register("beta-while-revoked")
+        assert (resp_revoked.status_code, resp_revoked.json()["error"]["code"]) == (409, "BINDING_CONFLICT")
+        assert ensure(workdir, database, token_a, *AGENT, name="alpha")[1].endswith(" restored\n")
+        resp_restored = try_beta_register("beta-after-restore")
+        assert (resp_restored.status_code, resp_restored.json()["error"]["code"]) == (409, "BINDING_CONFLICT")
+        old_key_resp = client.get("/v1/instance/status", headers={"Authorization": f"Bearer {conn_key}"})
+        assert (old_key_resp.status_code, old_key_resp.json()["error"]["code"]) == (409, "NOT_JOINED")
+
+        # Principal A can still re-register with its own key digest.
+        rejoin_a = client.post(
+            "/v1/sessions",
+            headers={"Authorization": f"Bearer {token_a}", "Agent-Chat-Connection-Key-Digest": key_digest},
+            json={
+                "native_session_id": "alpha-key-session",
+                "boot_id": str(uuid4()),
+                "instance_token_hash": sha256(secrets.token_hex(32).encode()).hexdigest(),
+            },
+        )
+        assert rejoin_a.status_code == 200
+        active_key = client.get("/v1/instance/status", headers={"Authorization": f"Bearer {conn_key}"})
+        assert active_key.status_code == 200 and active_key.json()["session_id"] == rejoin_a.json()["session_id"]
+
+        # Same guarantee across SQL-revoked new-token recovery.
+        db.execute("UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (expected_id("alpha"),))
+        assert ensure(workdir, database, recovered_a, *AGENT, name="alpha")[1].endswith(" rotated\n")
+        resp_recovered = try_beta_register("beta-after-new-token")
+        assert (resp_recovered.status_code, resp_recovered.json()["error"]["code"]) == (409, "BINDING_CONFLICT")
+        old_key_resp_2 = client.get("/v1/instance/status", headers={"Authorization": f"Bearer {conn_key}"})
+        assert (old_key_resp_2.status_code, old_key_resp_2.json()["error"]["code"]) == (409, "NOT_JOINED")
+
+
 def test_principal_commands_before_migrate_report_a_missing_schema(workdir, database):
     code, out, err = ensure(workdir, database, secrets.token_hex(32), *AGENT)
     assert (code, out) == (1, "")

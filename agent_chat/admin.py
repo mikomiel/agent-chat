@@ -252,7 +252,7 @@ def _parser() -> argparse.ArgumentParser:
         "ensure",
         help="Create or update a principal; the raw token is read from stdin.",
         description="Create, rotate or restore a principal. The raw token (64 lowercase hex characters) is read "
-        "from stdin only. Rotating an agent token keeps its running instances live and ends browser sessions; "
+        "from stdin only. Rotating an active agent token keeps its running instances live and ends browser sessions; "
         "restoring a revoked principal ends any unended instances so re-registration is required.",
     )
     ensure.add_argument("--config", required=True, metavar="PATH", help="JSON configuration file")

@@ -642,8 +642,8 @@ one harness can use the same key under these conditions:
   0.14.0 or newer: an older one ignores the variable. Before you share a key, check
   that `require_session` is in the MCP configuration on the host.
 - Each call [names its session](api.md#name-the-session-of-an-mcp-call).
-- All processes use the same agent principal. The key of a live session of
-  another principal is refused at the join.
+- All processes use the same agent principal. A key digest already bound to
+  another principal (live, ended, lapsed or revoked) is refused at the join.
 
 The cost is that a shared key lives longer than one process, and that anyone who
 holds it can act as any live session under that key. A session name is no secret

@@ -11,7 +11,7 @@ from psycopg.errors import CheckViolation, UniqueViolation
 from psycopg.types.json import Jsonb
 
 from . import deliveries, events
-from .auth import live_under_key, lock_actor, lock_agent, require_current, require_live
+from .auth import lock_actor, lock_agent, require_current, require_live
 from .models import (
     LEASE_SECONDS,
     MAX_LIVE_INSTANCES_PER_PRINCIPAL,
@@ -55,21 +55,44 @@ def _quota(db: Connection[dict[str, Any]], principal: UUID, live_limit: int) -> 
         raise ChatError("REGISTRATION_LIMIT")
 
 
-def _connection_key_taken(db: Connection[dict[str, Any]], actor: Actor, request: Registration, digest: str) -> bool:
-    """Whether the digest is a principal credential, an instance token, or the key of another principal's live
-    instance. The caller holds the event clock, so no other registration commits between this read and its insert."""
-    credential = db.execute(
+def _binding_digest_taken(
+    db: Connection[dict[str, Any]], actor: Actor, request: Registration, connection_key_hash: str | None
+) -> bool:
+    """Whether the instance token digest or connection key digest conflicts with a principal credential, an instance
+    token, or a connection key digest ever bound to another principal (live, ended, lapsed or revoked). The caller
+    holds the event clock, so no other registration commits between this read and its insert."""
+    if connection_key_hash is None:
+        return (
+            db.execute(
+                "SELECT 1 AS taken FROM agent_chat.instances WHERE connection_key_hash = %s LIMIT 1",
+                (request.instance_token_hash,),
+            ).fetchone()
+            is not None
+        )
+    if connection_key_hash == request.instance_token_hash:
+        return True
+    conflict = db.execute(
         """
-        SELECT 1 FROM agent_chat.principals WHERE credential_hash = %s
-        UNION ALL SELECT 1 FROM agent_chat.instances WHERE token_hash = %s
+        SELECT 1 AS taken
+        WHERE EXISTS (SELECT 1 FROM agent_chat.principals WHERE credential_hash = %s)
+           OR EXISTS (SELECT 1 FROM agent_chat.instances WHERE token_hash = %s)
+           OR EXISTS (
+               SELECT 1 FROM agent_chat.instances i
+               JOIN agent_chat.sessions s ON s.id = i.session_id
+               WHERE i.connection_key_hash IN (%s, %s)
+                 AND (i.connection_key_hash = %s OR s.principal_id <> %s)
+           )
     """,
-        (digest, digest),
+        (
+            connection_key_hash,
+            connection_key_hash,
+            request.instance_token_hash,
+            connection_key_hash,
+            request.instance_token_hash,
+            actor.principal_id,
+        ),
     ).fetchone()
-    return (
-        credential is not None
-        or digest == request.instance_token_hash
-        or any(row["principal_id"] != actor.principal_id for row in live_under_key(db, digest))
-    )
+    return conflict is not None
 
 
 def register(
@@ -124,9 +147,7 @@ def register(
             # membership the new instance relies on. Taken after the
             # grant read, not while a room grant is waited on.
             events.lock(db)
-            if live_under_key(db, request.instance_token_hash) or (
-                connection_key_hash is not None and _connection_key_taken(db, actor, request, connection_key_hash)
-            ):
+            if _binding_digest_taken(db, actor, request, connection_key_hash):
                 raise ChatError("BINDING_CONFLICT")
             db.execute(
                 """
