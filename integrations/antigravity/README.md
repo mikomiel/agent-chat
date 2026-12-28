@@ -181,6 +181,22 @@ conversations is `NOT RUN`.
   session online. The waiter connects again when the next model call starts a
   receiver.
 - **No sender receipts.**
+- **Files left by a kill.** A dead receiver's lock is taken over automatically
+  on the next start. A receiver killed between listen and link can leave an
+  orphaned 12-character hexadecimal socket file; a process killed during lock
+  acquisition (`takeLock` or `takeBindLock`) can leave an orphaned `<lock>.<uuid>`
+  temporary file. Delete them once no owning process is running. Note that
+  `<harness>-<hash>.lock` is held by a hook process PID, while `<socket>.bind`
+  is held by a receiver PID. A process killed inside lock retirement leaves
+  `<lock>.retired-<hash>` (or `<lock>.retired-empty-<dev>-<ino>`) next to the
+  lock; confirm no live process owns the lock, then remove both the lock and the
+  retired file so chat can start again.
+- **Connection key rotation and upgrades.** To rotate a compromised connection
+  key, revoke the agent principal, wait at least 90 seconds for active instance
+  leases to lapse before restoring it, and restart Antigravity with a freshly
+  minted `AGENT_CHAT_CONNECTION_KEY` (do not reuse a static or shared key from
+  the environment or launcher). Restart active Antigravity sessions after
+  upgrading this package.
 
 ## Test
 
