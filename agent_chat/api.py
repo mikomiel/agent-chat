@@ -816,26 +816,23 @@ def create_app(
                      AND r.replying_message_id IS NULL
                      AND r.uncertainty_reason IS NULL
                      AND r.stored_at > clock_timestamp() - make_interval(secs => %(max_age)s)
-                ), retry AS (
-                  SELECT b.id, retry.refusal
-                    FROM agent_chat.delivery_batches b
-            """
-            + deliveries.RETRY
-            + """
-                   WHERE b.id IN (SELECT delivery_batch_id FROM eligible)
-                     AND (retry.refusal IS NULL OR retry.refusal = 'DELIVERY_BACKOFF')
                 )
-                -- A batch in its retry delay is not claimable, so only the age includes it.
-                SELECT count(*) FILTER (WHERE retry.refusal IS NULL) AS pending,
-                       COALESCE(EXTRACT(EPOCH FROM clock_timestamp() - min(e.stored_at) FILTER (
-                         WHERE e.session_id IN (
+                -- A recipient in its retry delay is not claimable, so only the age includes it.
+                SELECT count(*) FILTER (WHERE r.delivery_batch_id IS NULL OR retry.refusal IS NULL) AS pending,
+                       COALESCE(EXTRACT(EPOCH FROM clock_timestamp() - min(r.stored_at) FILTER (
+                         WHERE r.session_id IN (
                            SELECT s.id FROM agent_chat.sessions s JOIN agent_chat.instances i ON i.session_id = s.id
                             WHERE NOT s.muted AND i.ended_at IS NULL
                               AND i.heartbeat_at > clock_timestamp() - make_interval(secs => %(lease)s)
                          )
                        )), 0)::float8 AS oldest_pending
-                  FROM eligible e LEFT JOIN retry ON retry.id = e.delivery_batch_id
-                 WHERE e.delivery_batch_id IS NULL OR retry.id IS NOT NULL) AS backlog
+                  FROM eligible AS r
+            """
+            + deliveries.MEMBER_RETRY
+            + """
+                 WHERE r.delivery_batch_id IS NULL
+                    OR retry.refusal IS NULL
+                    OR retry.refusal = 'DELIVERY_BACKOFF') AS backlog
             """,
             {
                 **deliveries.consultation_params(),

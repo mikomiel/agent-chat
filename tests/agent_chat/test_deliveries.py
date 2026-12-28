@@ -2017,3 +2017,219 @@ def test_subset_retry_enforces_backoff_and_exhaustion(process_api, credentials, 
     }
     assert reasons == {m1: None, m2: "delivery_exhausted"}
     refusal(claim(process_api, token, [m2]), 409, "DELIVERY_EXHAUSTED")
+
+
+@pytest.mark.parametrize(
+    "mode,reason",
+    [
+        ("handed", None),
+        ("uncertain", "transport_ambiguous"),
+        ("claim_expired", None),
+        ("exhausted", None),
+    ],
+)
+def test_omitted_sibling_resumes_after_narrowed_subset_settles_or_exhausts(
+    process_api, credentials, target, send, db, mode, reason
+):
+    token, binding = target
+    m1 = question(process_api, credentials, send, binding)
+    m2 = question(process_api, credentials, send, binding)
+    key1, key2, key3 = uuid4(), uuid4(), uuid4()
+
+    status, first = claim(process_api, token, [m1["id"], m2["id"]], key1)
+    assert status == 200 and first["attempt"]["ordinal"] == 1
+    first_batch_id = first["attempt"]["batch_id"]
+    first_outcome = ("failed", "native_unavailable") if mode == "exhausted" else ("deferred", "busy")
+    assert result(process_api, token, first["attempt"], *first_outcome)[0] == 200
+    backdate(db, 3600)
+
+    sibling = send(process_api, credentials, "sibling", thread_id=m1["thread_id"])
+    for _ in range(6):
+        send(process_api, credentials, "agent continuation", token, kind="reply", reply_to=sibling["id"])
+
+    assert (offered(process_api, token), gauge(process_api)) == ([m2["id"]], 1)
+    if mode == "handed":
+        status, narrowed = claim(process_api, token, [m2["id"]], key2)
+        assert status == 200 and narrowed["attempt"]["ordinal"] == 2
+        assert result(process_api, token, narrowed["attempt"], "handed")[0] == 200
+        expected_next_ordinal = 3
+        m2_terminal_refusal = "DELIVERY_CLOSED"
+        expected_uncertain = 0
+        expected_m2_delivery = {"attempt": 2, "outcome": "handed", "reason": None}
+    elif mode == "uncertain":
+        status, narrowed = claim(process_api, token, [m2["id"]], key2)
+        assert status == 200 and narrowed["attempt"]["ordinal"] == 2
+        assert result(process_api, token, narrowed["attempt"], "uncertain", reason)[0] == 200
+        expected_next_ordinal = 3
+        m2_terminal_refusal = "DELIVERY_CLOSED"
+        expected_uncertain = 1
+        expected_m2_delivery = {"attempt": 2, "outcome": "uncertain", "reason": reason}
+    elif mode == "claim_expired":
+        status, narrowed = claim(process_api, token, [m2["id"]], key2)
+        assert status == 200 and narrowed["attempt"]["ordinal"] == 2
+        db.execute(
+            "UPDATE agent_chat.delivery_attempts "
+            "SET admitted_at = clock_timestamp() - interval '31 seconds', "
+            "    expires_at = clock_timestamp() - interval '1 second' "
+            "WHERE id = %s",
+            (narrowed["attempt"]["id"],),
+        )
+        with db.transaction():
+            events.lock(db)
+            assert deliveries.reconcile(db, session=UUID(binding["session_id"])) == 1
+        expected_next_ordinal = 3
+        m2_terminal_refusal = "DELIVERY_CLOSED"
+        expected_uncertain = 1
+        expected_m2_delivery = {"attempt": 2, "outcome": "uncertain", "reason": "claim_expired"}
+    else:
+        for ordinal in (2, 3):
+            req_key = key2 if ordinal == 2 else uuid4()
+            status, narrowed = claim(process_api, token, [m2["id"]], req_key)
+            assert status == 200 and narrowed["attempt"]["ordinal"] == ordinal
+            assert result(process_api, token, narrowed["attempt"], "failed", "native_unavailable")[0] == 200
+            backdate(db, 3600)
+        expected_next_ordinal = 4
+        m2_terminal_refusal = "DELIVERY_EXHAUSTED"
+        expected_uncertain = 1
+        expected_m2_delivery = {"attempt": 3, "outcome": "failed", "reason": "native_unavailable"}
+
+    m1_row = db.execute(
+        "SELECT handed_at, uncertainty_reason FROM agent_chat.recipients "
+        "WHERE message_id = %s AND session_id = %s",
+        (m1["id"], binding["session_id"]),
+    ).fetchone()
+    assert m1_row["handed_at"] is None and m1_row["uncertainty_reason"] is None
+    assert (offered(process_api, token), gauge(process_api)) == ([], 0)
+
+    send(process_api, credentials, "operator reset", kind="reply", reply_to=sibling["id"])
+
+    assert (offered(process_api, token), gauge(process_api)) == ([m1["id"]], 1)
+    assert gauge(process_api, "agent_chat_delivery_uncertain") == expected_uncertain
+    refusal(claim(process_api, token, [m2["id"]]), 409, m2_terminal_refusal)
+
+    status, resumed = claim(process_api, token, [m1["id"]], key3)
+    assert status == 200 and resumed["dispatch"] is True
+    assert resumed["attempt"]["batch_id"] == first_batch_id
+    assert resumed["attempt"]["ordinal"] == expected_next_ordinal
+    assert result(process_api, token, resumed["attempt"], "handed")[0] == 200
+
+    hist_status, history = process_api.request("GET", f"/v1/rooms/{credentials.room}/history", token=token)
+    assert hist_status == 200
+    by_id = {m["id"]: m["receipts"][0] for m in history["messages"] if m["receipts"]}
+    assert by_id[m1["id"]]["delivery"] == {
+        "attempt": expected_next_ordinal,
+        "outcome": "handed",
+        "reason": None,
+    }
+    assert by_id[m2["id"]]["delivery"] == expected_m2_delivery
+    if mode == "handed":
+        assert by_id[m2["id"]]["handed_at"] is not None
+    elif mode == "uncertain":
+        assert by_id[m2["id"]]["uncertainty_reason"] == reason
+    elif mode == "claim_expired":
+        assert by_id[m2["id"]]["uncertainty_reason"] == "claim_expired"
+    else:
+        assert by_id[m2["id"]]["uncertainty_reason"] == "delivery_exhausted"
+
+    replay1_status, replay1 = claim(process_api, token, [m1["id"], m2["id"]], key1)
+    assert replay1_status == 200 and replay1["dispatch"] is False and replay1["attempt"]["ordinal"] == 1
+    replay2_status, replay2 = claim(process_api, token, [m2["id"]], key2)
+    assert replay2_status == 200 and replay2["dispatch"] is False and replay2["attempt"]["ordinal"] == 2
+    replay3_status, replay3 = claim(process_api, token, [m1["id"]], key3)
+    assert (
+        replay3_status == 200
+        and replay3["dispatch"] is False
+        and replay3["attempt"]["ordinal"] == expected_next_ordinal
+    )
+    refusal(claim(process_api, token, [m2["id"]]), 409, m2_terminal_refusal)
+    refusal(claim(process_api, token, [m1["id"]]), 409, "DELIVERY_CLOSED")
+
+
+def test_mixed_attempt_counts_exhaust_only_the_member_at_three_counted_attempts(
+    process_api, credentials, target, send, db
+):
+    token, binding = target
+    m1 = question(process_api, credentials, send, binding)
+    m2 = question(process_api, credentials, send, binding)
+
+    status, first = claim(process_api, token, [m1["id"], m2["id"]])
+    assert status == 200 and first["attempt"]["ordinal"] == 1
+    assert result(process_api, token, first["attempt"], "failed", "native_unavailable")[0] == 200
+    backdate(db, 3600)
+
+    sibling = send(process_api, credentials, "sibling", thread_id=m1["thread_id"])
+    for _ in range(6):
+        send(process_api, credentials, "agent continuation", token, kind="reply", reply_to=sibling["id"])
+
+    status, second = claim(process_api, token, [m2["id"]])
+    assert status == 200 and second["attempt"]["ordinal"] == 2
+    assert result(process_api, token, second["attempt"], "failed", "native_unavailable")[0] == 200
+    backdate(db, 3600)
+
+    send(process_api, credentials, "operator reset", kind="reply", reply_to=sibling["id"])
+    assert (offered(process_api, token), gauge(process_api)) == (sorted([m1["id"], m2["id"]]), 2)
+
+    status, third = claim(process_api, token, [m1["id"], m2["id"]])
+    assert status == 200 and third["attempt"]["ordinal"] == 3
+    assert result(process_api, token, third["attempt"], "failed", "native_unavailable")[0] == 200
+    reasons = {
+        str(r["message_id"]): r["uncertainty_reason"]
+        for r in db.execute(
+            "SELECT message_id, uncertainty_reason FROM agent_chat.recipients WHERE session_id = %s",
+            (binding["session_id"],),
+        ).fetchall()
+    }
+    assert reasons == {m1["id"]: None, m2["id"]: "delivery_exhausted"}
+
+    backdate(db, 3600)
+    assert (offered(process_api, token), gauge(process_api)) == ([m1["id"]], 1)
+    assert gauge(process_api, "agent_chat_delivery_uncertain") == 1
+
+    status, fourth = claim(process_api, token, [m1["id"]])
+    assert status == 200 and fourth["attempt"]["ordinal"] == 4
+    assert result(process_api, token, fourth["attempt"], "failed", "native_unavailable")[0] == 200
+    reasons = {
+        str(r["message_id"]): r["uncertainty_reason"]
+        for r in db.execute(
+            "SELECT message_id, uncertainty_reason FROM agent_chat.recipients WHERE session_id = %s",
+            (binding["session_id"],),
+        ).fetchall()
+    }
+    assert reasons == {m1["id"]: "delivery_exhausted", m2["id"]: "delivery_exhausted"}
+    assert (offered(process_api, token), gauge(process_api)) == ([], 0)
+    assert gauge(process_api, "agent_chat_delivery_uncertain") == 2
+
+
+def test_divergent_backoff_offers_and_claims_ready_sibling_while_other_is_in_backoff(
+    process_api, credentials, target, send, db
+):
+    token, binding = target
+    m1 = question(process_api, credentials, send, binding)
+    m2 = question(process_api, credentials, send, binding)
+
+    status, first = claim(process_api, token, [m1["id"], m2["id"]])
+    assert status == 200 and first["attempt"]["ordinal"] == 1
+    assert result(process_api, token, first["attempt"], "failed", "native_unavailable")[0] == 200
+    backdate(db, 3600)
+
+    sibling = send(process_api, credentials, "sibling", thread_id=m1["thread_id"])
+    for _ in range(6):
+        send(process_api, credentials, "agent continuation", token, kind="reply", reply_to=sibling["id"])
+
+    status, second = claim(process_api, token, [m2["id"]])
+    assert status == 200 and second["attempt"]["ordinal"] == 2
+    assert result(process_api, token, second["attempt"], "failed", "native_unavailable")[0] == 200
+
+    with backoff_held_open(db, second["attempt"]["id"]):
+        db.execute(
+            "UPDATE agent_chat.recipients SET stored_at = clock_timestamp() - interval '2 hours' "
+            "WHERE message_id = %s AND session_id = %s",
+            (m2["id"], binding["session_id"]),
+        )
+        send(process_api, credentials, "operator reset", kind="reply", reply_to=sibling["id"])
+        assert (offered(process_api, token), gauge(process_api)) == ([m1["id"]], 1)
+        assert 7200 <= gauge(process_api, "agent_chat_delivery_oldest_pending_seconds") < 7260
+        refusal(claim(process_api, token, [m1["id"], m2["id"]]), 409, "DELIVERY_BACKOFF")
+        refusal(claim(process_api, token, [m2["id"]]), 409, "DELIVERY_BATCH_CONFLICT")
+        status, third = claim(process_api, token, [m1["id"]])
+        assert status == 200 and third["attempt"]["ordinal"] == 3
