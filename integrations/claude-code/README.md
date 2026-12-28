@@ -671,10 +671,10 @@ Limits:
   unlinking it) leaves that retired name next to the lock; every later receiver
   then stands back until you confirm no live process owns the lock and remove
   both the lock and the retired file. To rotate a compromised connection key,
-  revoke the agent principal, wait at least 90 seconds for active instance
-  leases to lapse before restoring it, and restart Claude Code with a freshly
-  minted `AGENT_CHAT_CONNECTION_KEY` (do not reuse a static or shared key from
-  the environment or launcher). Restart active sessions after upgrading this
+  revoke the agent principal (which ends its active instances immediately),
+  restore it when ready, and restart Claude Code with a freshly minted
+  `AGENT_CHAT_CONNECTION_KEY` (do not reuse a static or shared key from the
+  environment or launcher). Restart active sessions after upgrading this
   package.
 - **Print mode.** `claude -p` receives messages at its tool hooks, but it does not exit
   after its answer: in one run with Claude Code 2.1.354 it still waited for the

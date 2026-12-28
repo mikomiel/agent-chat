@@ -1232,8 +1232,8 @@ nothing below was exercised live.
   not used to clear it, because an age rule is what let two receivers hold the
   lock. The window is two system calls wide.
 - **Connection key rotation and upgrades.** To rotate a compromised connection
-  key, revoke the agent principal, wait at least 90 seconds for active instance
-  leases to lapse before restoring it, and restart Codex with a freshly minted
+  key, revoke the agent principal (which ends its active instances immediately),
+  restore it when ready, and restart Codex with a freshly minted
   `AGENT_CHAT_CONNECTION_KEY` (do not reuse a static or shared key from the
   environment or launcher). Restart active Codex sessions after upgrading this
   package so hooks and workers load the new runtime.
