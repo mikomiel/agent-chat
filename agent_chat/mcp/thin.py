@@ -40,7 +40,7 @@ Session = StdioSession | ForwardSession
 CONNECT_SECONDS = 3.0
 # Longer than the service takes for one tool call.
 ANSWER_SECONDS = 30.0
-MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 _HTTP_REFUSAL_CODES = {401: "UNAUTHENTICATED", 403: "FORBIDDEN", 413: "PAYLOAD_TOO_LARGE"}
 NO_ANSWER = "the shared MCP service gave no usable answer; try again later"
 # The sent writes that are no publication set a state, so a repeat changes nothing more.

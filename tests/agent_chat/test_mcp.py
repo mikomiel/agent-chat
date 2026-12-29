@@ -1759,9 +1759,21 @@ def test_history_and_attention_escape_bidi_and_tag_controls():
             if path == "/v1/rooms":
                 return {"rooms": [{"slug": "r", "id": room_id}]}
             if "/history?" in path:
-                return {"messages": [{"body": hostile, "sender_label": "a\u2066b"}], "next_cursor": None}
+                return {
+                    "messages": [{
+                        "body": hostile, "sender_label": "a\u2066b",
+                        "sender": {"native_session_id": "id\u0080x", "title": hostile},
+                    }],
+                    "next_cursor": None,
+                }
             if "/attention?" in path:
-                return {"items": [{"excerpt": hostile}], "next_cursor": None}
+                return {
+                    "items": [{
+                        "excerpt": hostile,
+                        "open_recipients": [{"native_session_id": "id\u0080y", "title": hostile}],
+                    }],
+                    "next_cursor": None,
+                }
             raise AssertionError(path)
 
     mcp = FastMCP("test-escape")
@@ -1769,10 +1781,12 @@ def test_history_and_attention_escape_bidi_and_tag_controls():
     listed = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
     hist = asyncio.run(listed["history"].run({"room": room_id}))
     attn = asyncio.run(listed["attention"].run({"room": room_id}))
-    hist_text = hist.structured_content["messages"][0]["body"]
-    attn_text = attn.structured_content["items"][0]["excerpt"]
+    msg = hist.structured_content["messages"][0]
+    item = attn.structured_content["items"][0]
     expected = "hello\\u202e\\u2028\\u{e0041}\tline\nend"
-    assert hist_text == expected
-    assert attn_text == expected
-    assert hist.structured_content["messages"][0]["sender_label"] == "a\\u2066b"
-    assert mcp_tools._escape_value("zażółć \U0001f600\t\n") == "zażółć \U0001f600\t\n"
+    assert msg["body"] == expected and item["excerpt"] == expected
+    assert msg["sender_label"] == "a\\u2066b" and msg["sender"]["title"] == expected
+    assert msg["sender"]["native_session_id"] == "id\u0080x"
+    assert item["open_recipients"][0]["title"] == expected
+    assert item["open_recipients"][0]["native_session_id"] == "id\u0080y"
+    assert mcp_tools._escape_text("zażółć \U0001f600\t\n") == "zażółć \U0001f600\t\n"

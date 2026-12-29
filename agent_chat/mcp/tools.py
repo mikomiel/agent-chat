@@ -265,13 +265,16 @@ def _escape_text(value: str) -> str:
     return "".join(out) if changed else value
 
 
-def _escape_value(value: Any) -> Any:
+_ESCAPED_FIELDS = frozenset({"body", "excerpt", "title", "recipient_title", "sender_label"})
+
+
+def _escape_value(value: Any, key: str | None = None) -> Any:
     if isinstance(value, str):
-        return _escape_text(value)
+        return _escape_text(value) if key in _ESCAPED_FIELDS else value
     if isinstance(value, list):
-        return [_escape_value(item) for item in value]
+        return [_escape_value(item, key) for item in value]
     if isinstance(value, dict):
-        return {_escape_text(key) if isinstance(key, str) else key: _escape_value(item) for key, item in value.items()}
+        return {field: _escape_value(item, field if isinstance(field, str) else None) for field, item in value.items()}
     return value
 
 

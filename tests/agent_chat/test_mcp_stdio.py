@@ -779,6 +779,12 @@ def test_thin_maps_http_refusals_handles_sse_frames_validates_types_and_caps_bod
                 ctype = "text/event-stream"
             elif mode == "oversized":
                 body, ctype = b"x" * 2048, "application/json"
+            elif mode == "large_ok":
+                body = json.dumps({
+                    "jsonrpc": "2.0", "id": req_id,
+                    "result": {"content": [{"type": "text", "text": "x" * 9_900_000}], "isError": False},
+                }).encode()
+                ctype = "application/json"
             else:
                 body, ctype = payload, "application/json"
             self.send_response(200)
@@ -825,9 +831,15 @@ def test_thin_maps_http_refusals_handles_sse_frames_validates_types_and_caps_bod
             session, {"id": 5, "method": "tools/call", "params": {"name": "send", "arguments": [1]}}
         )
         assert bad_args["result"]["structuredContent"]["error"]["code"] == "INVALID_REQUEST"
+        assert thin.MAX_RESPONSE_BYTES == 16 * 1024 * 1024
+        state["mode"] = "large_ok"
+        large = thin._answer(
+            session, {"id": 6, "method": "tools/call", "params": {"name": "history", "arguments": {}}}
+        )
+        assert large["result"]["isError"] is False
         monkeypatch.setattr(thin, "MAX_RESPONSE_BYTES", 1024)
         state["mode"] = "oversized"
-        huge = thin._answer(session, {"id": 6, "method": "tools/call", "params": {"name": "status", "arguments": {}}})
+        huge = thin._answer(session, {"id": 7, "method": "tools/call", "params": {"name": "status", "arguments": {}}})
         assert huge["result"]["structuredContent"]["error"]["code"] == "TRANSPORT_UNAVAILABLE"
     finally:
         server.shutdown()
