@@ -51,7 +51,7 @@ services:
       # of the CMD list form. The probe itself is unchanged.
       test:
         - CMD-SHELL
-        - python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8443/healthz', timeout=2)"
+        - python -c "import urllib.request as u; u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8443/readyz', timeout=2)"
       interval: 10s
       timeout: 3s
       start_period: 10s
@@ -82,7 +82,7 @@ services:
       # The CMD-SHELL string form, as for agent-chat.
       test:
         - CMD-SHELL
-        - python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8951/healthz', timeout=2)"
+        - python -c "import urllib.request as u; u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8951/healthz', timeout=2)"
       interval: 10s
       timeout: 3s
       start_period: 10s
@@ -98,6 +98,9 @@ services:
 
 networks:
   app:
+  # Shared reverse-proxy network for Traefik only. Traefik routers exclude /metrics,
+  # but sibling containers on this network can reach /metrics until a dedicated
+  # metrics listener or per-service proxy network is configured.
   edge:
     external: true
     name: ${TRAEFIK_NETWORK:-traefik}

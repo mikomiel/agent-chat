@@ -102,11 +102,14 @@ def test_quadlet_health_commands_survive_the_generator():
     # Quadlet 5.4 drops the closing `"` of a HealthCmd that ends in a double-quoted
     # argument, so the shell refuses the command and the container never turns healthy.
     # Single quotes outside, double quotes inside, generate a balanced --health-cmd.
-    for name, port in (("agent-chat.container", 8443), ("agent-chat-mcp.container", 8951)):
+    for name, port, probe in (
+        ("agent-chat.container", 8443, "readyz"),
+        ("agent-chat-mcp.container", 8951, "healthz"),
+    ):
         command = _quadlet(name)["Container"]["healthcmd"]
         assert command == (
-            "python -c 'import urllib.request; "
-            f'urllib.request.urlopen("http://127.0.0.1:{port}/healthz", timeout=2)\''
+            "python -c 'import urllib.request as u; "
+            f'u.build_opener(u.ProxyHandler({{}})).open("http://127.0.0.1:{port}/{probe}", timeout=2)\''
         )
 
 
@@ -162,6 +165,9 @@ def test_observability_example_covers_metrics_probes_and_alerts():
     rules = {rule["alert"]: rule for group in alerts["groups"] for rule in group["rules"]}
     assert 'component="server"' in rules["AgentChatNotReady"]["expr"]
     assert 'component="mcp"' in rules["AgentChatMCPNotReady"]["expr"]
+    dashboard = json.loads((observability / "agent-chat-dashboard.example.json").read_text())
+    panel_exprs = [target["expr"] for panel in dashboard["panels"] for target in panel["targets"]]
+    assert "agent_chat_retention_overdue_seconds" in panel_exprs
     assert "deployer" in (observability / "README.md").read_text()
 
 
@@ -228,14 +234,15 @@ def test_compose_health_commands_are_shell_strings_that_run_the_original_probe()
     import shlex
 
     services = _compose()["services"]
-    for name, port in (("agent-chat", 8443), ("agent-chat-mcp", 8951)):
+    for name, port, probe in (("agent-chat", 8443, "readyz"), ("agent-chat-mcp", 8951, "healthz")):
         test = services[name]["healthcheck"]["test"]
         assert test[0] == "CMD-SHELL"
         assert len(test) == 2
         assert shlex.split(test[1]) == [
             "python",
             "-c",
-            f"import urllib.request; urllib.request.urlopen('http://127.0.0.1:{port}/healthz', timeout=2)",
+            "import urllib.request as u; "
+            f"u.build_opener(u.ProxyHandler({{}})).open('http://127.0.0.1:{port}/{probe}', timeout=2)",
         ]
 
 
@@ -492,6 +499,7 @@ def test_ansible_units_are_hardened_and_restart_policy_is_explicit():
     assert server["Type"] == ["exec"]
     assert server["Restart"] == ["on-failure"]
     assert server["RestartPreventExitStatus"] == ["2"]
+    assert server["TimeoutStartSec"] == ["30s"]
     assert server["SyslogIdentifier"] == ["agent-chat"]
     assert server["ExecStart"] == [
         "{{ agent_chat_root }}/current/bin/python -I -m agent_chat.admin serve --config /etc/agent-chat/server.json"
@@ -501,6 +509,7 @@ def test_ansible_units_are_hardened_and_restart_policy_is_explicit():
     mcp = _directives("agent-chat-mcp.service.j2")
     assert "agent-chat.service" in mcp["Wants"][0].split()
     assert "agent-chat.service" in mcp["After"][0].split()
+    assert mcp["TimeoutStartSec"] == ["30s"]
     assert mcp["ExecStart"] == [
         "{{ agent_chat_root }}/current/bin/python -I -m agent_chat.mcp --config /etc/agent-chat/mcp.json"
     ]

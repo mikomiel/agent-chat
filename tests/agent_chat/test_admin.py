@@ -2255,3 +2255,57 @@ def test_migrate_wait_lines_are_informational_and_the_final_failure_an_error_on_
     assert waiting and all(
         line == f"<6>agent-chat-admin: WAITING_FOR_DATABASE (attempt {n})" for n, line in enumerate(waiting, 1)
     )
+
+
+def test_pg_dump_restore_list_and_revoke_principal(workdir, database, postgres_cluster):
+    from psycopg import sql
+
+    from tests.agent_chat.conftest import _resolve_postgres_binaries
+
+    pg_bin = _resolve_postgres_binaries()
+    token = secrets.token_hex(32)
+    ensure(workdir, database, token, *AGENT)
+    ensured_id = expected_id("alpha")
+    dump_file = workdir / "agent-chat.dump"
+    subprocess.run(
+        [str(pg_bin / "pg_dump"), "--format=custom", f"--file={dump_file}", f"--dbname={database}"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    restored_name = f"dr_{uuid4().hex[:12]}"
+    restored_dsn = make_conninfo(postgres_cluster, dbname=restored_name)
+    with psycopg.connect(postgres_cluster, autocommit=True) as admin_conn:
+        admin_conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(restored_name)))
+        try:
+            subprocess.run(
+                [
+                    str(pg_bin / "pg_restore"),
+                    "--no-owner",
+                    "--no-privileges",
+                    "--exit-on-error",
+                    f"--dbname={restored_dsn}",
+                    str(dump_file),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            config = write_config(workdir)
+            restored_env = write_dsn(workdir, restored_dsn)
+            code, listing, err = run(["principal", "list", "--config", config], environ=restored_env)
+            assert (code, err) == (0, "")
+            assert str(ensured_id) in listing
+            assert run(["principal", "revoke", "--config", config, "--id", str(ensured_id)], environ=restored_env) == (
+                0,
+                f"- {ensured_id} revoked\n",
+                "",
+            )
+            with connect(restored_dsn) as restored_db:
+                with pytest.raises(ChatError, match="^UNAUTHENTICATED$"):
+                    authenticate(restored_db, token, registration=True)
+        finally:
+            drop_stmt = sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(restored_name))
+            admin_conn.execute(drop_stmt)
