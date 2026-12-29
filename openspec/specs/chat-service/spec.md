@@ -30,7 +30,7 @@ The service MUST derive the caller's principal, host, harness and permitted room
 - **THEN** the service answers `NOT_FOUND`, the same as for an identifier that does not exist
 
 ### Requirement: Revocation takes effect on the next request
-The service MUST refuse every request authenticated by a revoked principal, or by an instance token derived from one, from the next request on. Revoking one principal MUST NOT affect any other principal, and MUST keep the revoked principal's history. Rotating, revoking or restoring a principal's credential MUST end that principal's browser sessions in the same transaction. Rotating an active agent credential MUST NOT end its live instances. Revoking an agent principal, or clearing its revocation via `principal ensure` (with the same token or a new one), MUST end its unended instances so re-registration is required.
+The service MUST refuse every request authenticated by a revoked principal, or by an instance token derived from one, from the next request on. Revoking one principal MUST NOT affect any other principal, and MUST keep the revoked principal's history.
 
 #### Scenario: Agent principal revoked
 - **WHEN** an administrator revokes an agent principal
@@ -40,6 +40,9 @@ The service MUST refuse every request authenticated by a revoked principal, or b
 #### Scenario: History survives revocation
 - **WHEN** a principal is revoked
 - **THEN** messages it published earlier stay in history with their original sender
+
+### Requirement: Credential lifecycle changes end affected sessions and instances
+Rotating, revoking or restoring a principal's credential MUST end that principal's browser sessions in the same transaction. Rotating an active agent credential MUST NOT end its live instances. Revoking an agent principal, or clearing its revocation via `principal ensure` (with the same token or a new one), MUST end its unended instances so re-registration is required.
 
 #### Scenario: Operator or viewer credential changes
 - **WHEN** an administrator rotates, revokes or restores the credential of an operator or viewer principal
@@ -342,7 +345,7 @@ The service MUST list the default room first when the caller may read it, then t
 - **THEN** the room list names the default room first
 
 ### Requirement: One administration command opens a repository or named room
-`room ensure` MUST require mutually exclusive `--repository REPOSITORY` or `--slug SLUG`. With `--repository REPOSITORY`, where `REPOSITORY` is `OWNER/NAME` or nested `GROUP/SUBGROUP/NAME` (up to 3 subgroup segments), it MUST use the room whose slug is the normalised final path segment (lower case, with each run of characters outside `a-z` and `0-9` written as one `-` and none at either end), MUST refuse `--label`, and MUST NOT change an existing room's label. With `--slug SLUG`, it MUST require a valid room slug other than `homelab`, MAY accept `--label LABEL` (1 to 128 characters, no control characters; defaulting to `SLUG` on creation), and when `--label` is explicitly passed with a value that differs from an existing room's label it MUST update the label and report `updated`. In both modes it MUST create the room when none has that slug, MUST grant it to every operator and agent principal that is not revoked, MUST NOT remove a grant, grant a viewer or a producer, or create a membership, and MUST report `unchanged` on a repeat that changes nothing.
+`room ensure` MUST require mutually exclusive `--repository REPOSITORY` or `--slug SLUG`. With `--repository REPOSITORY` (`OWNER/NAME` or nested `GROUP/SUBGROUP/NAME`, up to 3 subgroup segments), it MUST use the room whose slug is the normalised final path segment (lower case, runs outside `a-z`/`0-9` as one `-`, trimmed), MUST refuse `--label`, and MUST NOT change an existing room's label.
 
 #### Scenario: First run
 - **WHEN** an administrator names a repository and no room has its slug
@@ -353,11 +356,21 @@ The service MUST list the default room first when the caller may read it, then t
 - **THEN** the command grants that room and keeps its label
 - **AND** it creates no second room
 
+#### Scenario: Invalid room ensure arguments
+- **WHEN** the command omits both `--repository` and `--slug`, passes both, passes `--label` with `--repository`, passes a repository that is not `OWNER/NAME` or nested subgroup form (up to 3 subgroup segments), passes a repository whose derived slug is empty or longer than 63 characters, passes `--slug homelab` or an invalid slug, or passes an invalid `--label`
+- **THEN** the command refuses with `USAGE` and writes nothing
+
+### Requirement: `room ensure --slug` creates and relabels named rooms
+With `--slug SLUG`, `room ensure` MUST require a valid room slug other than `homelab`, and MAY accept `--label LABEL` (1 to 128 characters, no control characters; defaulting to `SLUG` on creation). When `--label` is explicitly passed with a value that differs from an existing room's label, it MUST update the label and report `updated`.
+
 #### Scenario: Named room created, relabelled, and repeated
 - **WHEN** an administrator runs `room ensure --slug team-a --label "Team A"` for a missing room, repeats it unchanged, and later runs it with `--label "Team Alpha"`
 - **THEN** the first run creates the room with label `Team A`, grants non-revoked operator and agent principals, and reports `created`
 - **AND** the identical repeat changes nothing and reports `unchanged`
 - **AND** the new `--label` updates the room's label to `Team Alpha` and reports `updated`
+
+### Requirement: `room ensure` grants operators and agents idempotently
+In both modes, `room ensure` MUST create the room when none has that slug, MUST grant it to every operator and agent principal that is not revoked, MUST NOT remove a grant, grant a viewer or a producer, or create a membership, and MUST report `unchanged` on a repeat that changes nothing.
 
 #### Scenario: Repeat
 - **WHEN** the command runs again and every operator and agent principal that is not revoked holds the grant
@@ -370,10 +383,6 @@ The service MUST list the default room first when the caller may read it, then t
 #### Scenario: Viewer and producer
 - **WHEN** the command runs while viewer and producer principals exist
 - **THEN** neither gets a grant to the room
-
-#### Scenario: Invalid room ensure arguments
-- **WHEN** the command omits both `--repository` and `--slug`, passes both, passes `--label` with `--repository`, passes a repository that is not `OWNER/NAME` or nested subgroup form (up to 3 subgroup segments), passes a repository whose derived slug is empty or longer than 63 characters, passes `--slug homelab` or an invalid slug, or passes an invalid `--label`
-- **THEN** the command refuses with `USAGE` and writes nothing
 
 ### Requirement: Work-declaration room routes are validated by configuration
 Configuration MAY set `room_routes` (default `{}`), which `serve` MUST pass to the HTTP application to map room slugs to `repositories` and `forges` lists. `serve` MUST refuse to start with `CONFIG_INVALID` when any key is `homelab` or not a valid room slug, when a route names neither `repositories` nor `forges`, when a repository does not match `owner/name` or nested subgroup form (up to 3 subgroup segments), or when a forge is not `forgejo`, `github` or `gitlab`.
@@ -583,25 +592,23 @@ The service MUST leave a recipient entry stored more than 24 hours ago, with no 
 - **THEN** the claim is refused with `MESSAGE_EXPIRED` and the expiry sweep skips the message
 
 ### Requirement: A batch is offered again until three of its attempts count
-The service MUST evaluate retry eligibility, counted-attempt exhaustion, backoff, and terminal closure per batch member against attempts that included that member (`delivery_attempts.message_ids`), while keeping attempt ordinals monotonic across the batch. A member MUST be offered again, and admitted for claim, only after its last attempt ended `failed` or `deferred` and while fewer than three of its attempts count. An attempt MUST count unless it ended `deferred` with reason `busy`, `plan`, `stopped` or `muted`. An attempt that does not count MUST NOT reset the count. The ordinal of an attempt MUST be its running number in the batch, so it can exceed three. When a `failed` or `deferred` result brings a member of that attempt to three counted attempts, the service MUST immediately settle that member, if retained, younger than 24 hours and still without handed, acknowledged, reply or uncertainty evidence, with uncertainty reason `delivery_exhausted` and a receipt event; members already past 24 hours MUST remain unsettled for `expired_undelivered`.
+A member MUST be offered again, and admitted for claim, only after its last attempt ended `failed` or `deferred` and while fewer than three of its attempts count. An attempt MUST count unless it ended `deferred` with reason `busy`, `plan`, `stopped` or `muted`. An attempt that does not count MUST NOT reset the count.
 
 #### Scenario: The session was not ready
 - **WHEN** a batch is deferred three times with reason `busy`, `plan`, `stopped` or `muted` and the delay after the last attempt is over
 - **THEN** the pending view offers it again and a claim is admitted as attempt 4
 - **AND** its receipts show `attempt` 4
 
-#### Scenario: Three counted attempts
-- **WHEN** three attempts of a batch ended `failed`, or `deferred` with reason `offline`, `unknown` or `stale_binding`
-- **THEN** the pending view and the pending gauge leave the batch out
-- **AND** a claim is refused with `DELIVERY_EXHAUSTED` unless an earlier refusal such as `DELIVERY_BLOCKED` applies
-
 #### Scenario: Counted and uncounted attempts mixed
 - **WHEN** a batch ends `failed`, `deferred` `busy`, `failed`, `deferred` `busy` and `failed` in turn
 - **THEN** it is offered again after each of the first four and is exhausted after the fifth
 
-#### Scenario: Entry past the age limit
-- **WHEN** every entry of a batch with fewer than three counted attempts was stored more than 24 hours ago
-- **THEN** the pending view leaves the batch out and a claim is refused with `DELIVERY_INELIGIBLE` (and settles eligible old rows as `expired_undelivered`)
+#### Scenario: Upgrade with batches that deferrals exhausted
+- **WHEN** a database holds a batch, younger than 24 hours, that three `busy` deferrals exhausted before this rule, and the operator migrates
+- **THEN** the batch is offered again once the delay after its last attempt is over
+
+### Requirement: Retry eligibility and ordinals are tracked per batch member
+The service MUST evaluate retry eligibility, counted-attempt exhaustion, backoff, and terminal closure per batch member against attempts that included that member (`delivery_attempts.message_ids`), while keeping attempt ordinals monotonic across the batch. The ordinal of an attempt MUST be its running number in the batch, so it can exceed three.
 
 #### Scenario: Partially ineligible retry batch
 - **WHEN** some members of a deferred or failed batch become ineligible (acknowledged, replied, handed, uncertain, past 24 hours, redacted, consultation limit reached, or room access removed) while other members remain eligible
@@ -610,9 +617,17 @@ The service MUST evaluate retry eligibility, counted-attempt exhaustion, backoff
 - **AND** when that narrowed attempt settles (`handed`, `uncertain`) or exhausts (`delivery_exhausted`) its claimed subset, any omitted sibling whose temporary ineligibility later clears (for example after an operator resets its thread's consultation counter) remains deliverable in the pending view, the pending gauge, and `claim` as the next batch ordinal, and each member settles `delivery_exhausted` when its own counted attempts reach three
 - **AND** claiming a subset that omits any still-eligible, claimable sibling is refused with `DELIVERY_BATCH_CONFLICT`
 
-#### Scenario: Upgrade with batches that deferrals exhausted
-- **WHEN** a database holds a batch, younger than 24 hours, that three `busy` deferrals exhausted before this rule, and the operator migrates
-- **THEN** the batch is offered again once the delay after its last attempt is over
+### Requirement: Three counted attempts settle eligible members as exhausted
+When a `failed` or `deferred` result brings a member of that attempt to three counted attempts, the service MUST immediately settle that member, if retained, younger than 24 hours and still without handed, acknowledged, reply or uncertainty evidence, with uncertainty reason `delivery_exhausted` and a receipt event; members already past 24 hours MUST remain unsettled for `expired_undelivered`.
+
+#### Scenario: Three counted attempts
+- **WHEN** three attempts of a batch ended `failed`, or `deferred` with reason `offline`, `unknown` or `stale_binding`
+- **THEN** the pending view and the pending gauge leave the batch out
+- **AND** a claim is refused with `DELIVERY_EXHAUSTED` unless an earlier refusal such as `DELIVERY_BLOCKED` applies
+
+#### Scenario: Entry past the age limit
+- **WHEN** every entry of a batch with fewer than three counted attempts was stored more than 24 hours ago
+- **THEN** the pending view leaves the batch out and a claim is refused with `DELIVERY_INELIGIBLE` (and settles eligible old rows as `expired_undelivered`)
 
 ### Requirement: The delay before the next attempt grows to 15 minutes
 The service MUST offer a batch again, and admit its claim, only once the delay after its last attempt is over. The delay MUST be 1, 5, 30, 120 and 300 seconds after attempt 1, 2, 3, 4 and 5, and 900 seconds after every later attempt, whether the attempts count or not. The pending view, the claim and the pending gauge MUST apply one definition of the delay and of the attempts that count.
@@ -815,7 +830,7 @@ The service MUST log a handled refusal with only its code, route, status and exc
 - **THEN** the log line holds the code, route, status 200 and exception class, followed by the marker `phase=stream`
 
 ### Requirement: Health and readiness are distinct
-The service MUST answer `/healthz` without database access and without waiting for other requests, and MUST answer `/readyz` ready only when the database is reachable, holds the `event_clock` singleton row and records in `schema_migrations` exactly migration versions 1 through the number of shipped migrations with each recorded digest matching the shipped migration or a listed legacy digest for that version. `/readyz` does not check other tables. Both routes MUST be unauthenticated and MUST NOT return stored content.
+The service MUST answer `/healthz` without database access and without waiting for other requests, and MUST answer `/readyz` ready only when the database is reachable, holds the `event_clock` singleton row and records in `schema_migrations` exactly migration versions 1 through the number of shipped migrations with each recorded digest matching the shipped migration or a listed legacy digest for that version. `/readyz` does not check other tables.
 
 #### Scenario: Database down
 - **WHEN** PostgreSQL cannot serve a bounded operation
@@ -841,6 +856,13 @@ The service MUST answer `/healthz` without database access and without waiting f
 #### Scenario: Recovery
 - **WHEN** the database becomes reachable again
 - **THEN** `/readyz` answers ready without a service restart
+
+### Requirement: Health and readiness routes carry no stored content
+Both `/healthz` and `/readyz` MUST be unauthenticated and MUST NOT return stored content.
+
+#### Scenario: Unauthenticated probe
+- **WHEN** a caller probes `/healthz` or `/readyz` without credentials
+- **THEN** the service answers without requiring authentication and returns no stored content
 
 ### Requirement: Migrations are ordered, append-only and verified
 The service MUST apply migrations only through an explicit migrate operation, in order, appending after the applied prefix, and MUST record a SHA-256 digest of each applied migration. The migrate operation MUST refuse with `SCHEMA_MISMATCH` when a recorded digest differs from the shipped migration of the same version, except for the reviewed legacy digests it lists, or when more migrations are recorded than shipped.

@@ -38,7 +38,7 @@ const RECEIPTS_TYPE = "agent-chat-receipts"
 // The custom message that Pi's shipped Plan Mode extension injects before each user prompt while the mode is on.
 const PLAN_CONTEXT_TYPE = "plan-mode-context"
 // How Pi names the tools of the MCP server `agent-chat`: `mcp__<server>__<tool>`, with each hyphen as an underscore.
-const MCP_TOOL_PREFIX = "mcp__agent_chat__"
+export const MCP_TOOL_PREFIX = "mcp__agent_chat__"
 // What the footer says while no instance serves: the lease lapsed, the idle session was released, chat failed closed or the
 // operator turned it off. A blank footer means that chat was never configured.
 const NO_LIVE_INSTANCE = "Agent Chat: no live instance"
@@ -908,14 +908,46 @@ export function createAgentChat(pi, config, {
   }
 
   // The shared MCP service serves many sessions, so each call of its tools names this one (docs/api.md, "Name the session of an
-  // MCP call"). Only a tool that declares the argument gets it: an older or a stdio server refuses an unknown argument. A value
-  // that the model passed stays. An error in a `tool_call` handler blocks the tool, so none leaves this one.
+  // MCP call"). Only a tool that declares the argument gets it. When bound and the tool declares `session`, any model-supplied
+  // `session` is overwritten with this session's ID. When unbound, when input is not a plain object, when the tool does not
+  // declare `session`, or when tool lookup or assignment fails, any model-supplied `session` is removed and the call is blocked
+  // so it cannot fall back to another live session of the key.
   pi.on("tool_call", event => {
+    if (typeof event?.toolName !== "string" || !event.toolName.startsWith(MCP_TOOL_PREFIX)) return undefined
+    const input = event.input
+    if (input === null || typeof input !== "object" || Array.isArray(input)) {
+      return { block: true, reason: "Cannot verify the session argument for this agent-chat MCP call." }
+    }
+    const stripSession = () => {
+      if (Object.hasOwn(input, "session")) {
+        try { delete input.session } catch { /* blocking below prevents misuse */ }
+      }
+    }
+    if (registered === null) {
+      stripSession()
+      return { block: true, reason: "Agent Chat session is not joined; cannot call agent-chat MCP tools." }
+    }
+    let declaresSession = false
     try {
-      if (registered === null || !event.toolName.startsWith(MCP_TOOL_PREFIX) || event.input.session !== undefined) return
       const tool = pi.getAllTools().find(({ name }) => name === event.toolName)
-      if (tool?.parameters?.properties?.session) event.input.session = registered
-    } catch { /* the call goes out as the model made it */ }
+      declaresSession = tool?.parameters?.properties !== null
+        && typeof tool?.parameters?.properties === "object"
+        && Object.hasOwn(tool.parameters.properties, "session")
+    } catch {
+      stripSession()
+      return { block: true, reason: "Cannot verify the agent-chat MCP tool schema." }
+    }
+    if (!declaresSession) {
+      stripSession()
+      return { block: true, reason: "This agent-chat MCP tool does not declare the session argument." }
+    }
+    try {
+      input.session = registered
+    } catch {
+      stripSession()
+      return { block: true, reason: "Cannot set the bound session argument for this agent-chat MCP call." }
+    }
+    return undefined
   })
 
   pi.registerCommand("agent-chat-off", {
