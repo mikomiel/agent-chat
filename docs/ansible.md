@@ -16,7 +16,7 @@ first run; it explains each step that this playbook automates.
 | Item | Where |
 | --- | --- |
 | Service user and group | `agent-chat`, no login shell; also `agent-chat-mcp` when MCP is enabled |
-| Release | `/usr/local/lib/agent-chat/venvs/<tag>-<extras>`, selected by the `current` link in `/usr/local/lib/agent-chat`; `<extras>` is `server`, or `server-mcp` when MCP is enabled |
+| Release | `/usr/local/lib/agent-chat/venvs/<tag>-<extras>` (or `-req-<digest>` appended when `agent_chat_requirements_file` is set), selected by the `current` link in `/usr/local/lib/agent-chat`; `<extras>` is `server`, or `server-mcp` when MCP is enabled |
 | Configuration | `/etc/agent-chat/server.json` (owner root, group `agent-chat`) and, when MCP is enabled, `/etc/agent-chat/mcp.json` (owner root, group `agent-chat-mcp`); both mode 0640 |
 | Server | `agent-chat.service` |
 | Retention | `agent-chat-prune.service`, started daily by `agent-chat-prune.timer` |
@@ -136,6 +136,8 @@ lists all of them.
 | `agent_chat_port` | `8443` | Server port, 1024-65535. |
 | `agent_chat_delivery_enabled` | `false` | Enables the HTTP delivery-reservation routes. |
 | `agent_chat_max_live_instances_per_principal` | none | Live sessions that one agent principal can have, 1-256: [`max_live_instances_per_principal`](self-hosting.md#2-write-the-configuration) in the server configuration. Unset keeps the server default. A value needs release 0.11.0 or newer: the play refuses it for an older `agent_chat_version` before it changes the host. An older playbook ignores this variable without a message. |
+| `agent_chat_pool_max_size` | none | PostgreSQL connection pool size, 4-64. Unset keeps the server default. A value needs release 0.18.0 or newer: the play refuses it for an older `agent_chat_version` before it changes the host. Rolling back to a release older than 0.18.0 requires unsetting this variable first. |
+| `agent_chat_requirements_file` | none | Absolute path to a root-owned hash-pinned requirements lockfile (not writable by group or others) outside the paths that the play writes. When set, the play hashes it into the virtual-environment path (`-req-<digest>`), installs with `pip install --require-hashes --only-binary=:all: -r`, and verifies that the installed `sessionyard` version matches `agent_chat_version`. |
 | `agent_chat_dsn_file` | `/etc/agent-chat/credentials/agent-chat-dsn` | The DSN file that you provide. An absolute path of letters, digits, `.`, `_`, `/` and `-` only, with no segment `.` or `..`. It must sit outside the paths that the play writes: `/usr/local/lib/agent-chat`, `/etc/agent-chat/server.json`, `/etc/agent-chat/mcp.json` and `/etc/systemd`. The play resolves links and applies the same rule to the real path, so a link into one of them is refused too. |
 | `agent_chat_prune_limit` | `100` | Rows per retention batch, 1-1000. |
 | `agent_chat_prune_max_batches` | `50` | Batches per retention run, at least 1. |
@@ -287,7 +289,11 @@ rerun with the digest. The apply cannot be reverted, and the rollback below
 needs that backup.
 
 The new release installs next to the old one, in its own virtual environment
-`venvs/<tag>-<extras>`. The play installs the packages of an environment once
+`venvs/<tag>-<extras>` (or `venvs/<tag>-<extras>-req-<digest>` when
+`agent_chat_requirements_file` is set). Locked-mode upgrades and rollbacks must
+pair `agent_chat_version` with a matching requirements file; the play checks
+that the installed `sessionyard` version matches `agent_chat_version` before
+stamping and before activation. The play installs the packages of an environment once
 and never runs `pip` in it again. The configuration is rendered inside the new
 environment, and `migrate --check` runs from there while the old release still
 serves. Nothing live changes until the review gate passes: a refusal leaves
@@ -353,8 +359,8 @@ database records more migrations than the older release ships,
 `migrate --check` stops with `SCHEMA_MISMATCH` before anything live changes;
 restore a database backup taken before the upgrade first. The playbook never
 deletes an old virtual environment: remove
-`/usr/local/lib/agent-chat/venvs/<old tag>-<extras>` by hand once you no longer
-need it.
+`/usr/local/lib/agent-chat/venvs/<old tag>-<extras>` (or `-req-<digest>` for a
+locked install) by hand once you no longer need it.
 
 ## Check and operate
 
@@ -406,8 +412,12 @@ never reads the file.
 - Switching `agent_chat_mcp_enabled` on or off installs a separate virtual
   environment and activates it like an upgrade. The server restarts too, not
   only the MCP service.
-- The install resolves the Python dependencies from the package index at run
-  time. The lock file is for development only.
+- By default the install resolves the Python dependencies from the package index
+  at run time. Set `agent_chat_requirements_file` to a root-owned hash-pinned
+  lockfile (not writable by group or others) to install with
+  `--require-hashes --only-binary=:all:`. Pair `agent_chat_version` with a
+  matching requirements file on locked-mode upgrades and rollbacks. The
+  repository lock file is for development only.
 - The server and the prune unit share the `agent-chat` user; the MCP unit has
   its own, `agent-chat-mcp`, so it cannot read the server's credential. Run no
   other service under either user.

@@ -32,9 +32,19 @@
   vars:
     # Derived values. They are not inputs and an inventory cannot override them.
     agent_chat_root: /usr/local/lib/agent-chat
-    # One virtual environment per release and per set of extras. Its packages are installed once, when the stamp
-    # is written, so turning MCP on or off builds a new environment next to the running one.
-    agent_chat_venv: "{{ agent_chat_root }}/venvs/{{ agent_chat_version }}-{{ agent_chat_extras | replace(',', '-') }}"
+    # One virtual environment per release, per set of extras and per requirements lockfile digest. Its packages are
+    # installed once, when the stamp is written, so turning MCP on or off or changing the lockfile builds a new
+    # environment next to the running one.
+    agent_chat_venv_suffix: >-
+      {{ ('-req-' + agent_chat_requirements_stat.stat.checksum[:12])
+         if (agent_chat_requirements_file | string != '') else '' }}
+    agent_chat_venv: >-
+      {{ agent_chat_root }}/venvs/{{ agent_chat_version }}-{{ agent_chat_extras | replace(',', '-') }}{{ agent_chat_venv_suffix }}
+    agent_chat_version_check: >-
+      import importlib.metadata, sys;
+      want = sys.argv[1];
+      got = importlib.metadata.version("sessionyard");
+      sys.exit(0 if got == want else f"sessionyard version {got} != expected {want}")
     # The new configuration is rendered and checked here, inside the release that is being installed.
     agent_chat_staged: "{{ agent_chat_venv }}/staged"
     agent_chat_extras: "{{ 'server,mcp' if agent_chat_mcp_enabled else 'server' }}"
@@ -90,6 +100,8 @@
         agent_chat_port: "{{ agent_chat_port | default(8443) }}"
         agent_chat_delivery_enabled: "{{ agent_chat_delivery_enabled | default(false) }}"
         agent_chat_max_live_instances_per_principal: "{{ agent_chat_max_live_instances_per_principal | default('') }}"
+        agent_chat_pool_max_size: "{{ agent_chat_pool_max_size | default('') }}"
+        agent_chat_requirements_file: "{{ agent_chat_requirements_file | default('') }}"
         agent_chat_dsn_file: "{{ agent_chat_dsn_file | default('/etc/agent-chat/credentials/agent-chat-dsn') }}"
         agent_chat_prune_limit: "{{ agent_chat_prune_limit | default(100) }}"
         agent_chat_prune_max_batches: "{{ agent_chat_prune_max_batches | default(50) }}"
@@ -122,6 +134,13 @@
           - agent_chat_max_live_instances_per_principal | string == '' or agent_chat_max_live_instances_per_principal | int >= 1
           - agent_chat_max_live_instances_per_principal | string == '' or agent_chat_max_live_instances_per_principal | int <= 256
           - agent_chat_max_live_instances_per_principal | string == '' or agent_chat_version[1:] is version('0.11.0', '>=')
+          - agent_chat_pool_max_size | string is match('^([0-9]+)?$')
+          - agent_chat_pool_max_size | string == '' or agent_chat_pool_max_size | int >= 4
+          - agent_chat_pool_max_size | string == '' or agent_chat_pool_max_size | int <= 64
+          - agent_chat_pool_max_size | string == '' or agent_chat_version[1:] is version('0.18.0', '>=')
+          - agent_chat_requirements_file | string == '' or agent_chat_requirements_file is match('^/[A-Za-z0-9._/-]+$')
+          - agent_chat_requirements_file | string == '' or not agent_chat_requirements_file is search('/\.{1,2}(/|$)')
+          - agent_chat_requirements_file | string == '' or not agent_chat_requirements_file is search(agent_chat_written_paths)
           - agent_chat_dsn_file is match('^/[A-Za-z0-9._/-]+$')
           - not agent_chat_dsn_file is search('/\.{1,2}(/|$)')
           - not agent_chat_dsn_file is search(agent_chat_written_paths)
@@ -151,6 +170,9 @@
           the MCP port differs from the server port. Releases before 0.7.0 are not on PyPI as sessionyard.
           agent_chat_mcp_require_session: true needs release 0.13.0 or newer.
           agent_chat_max_live_instances_per_principal needs release 0.11.0 or newer.
+          agent_chat_pool_max_size must be between 4 and 64 when set.
+          agent_chat_pool_max_size needs release 0.18.0 or newer.
+          agent_chat_requirements_file, when set, is an absolute path outside the paths that the play writes.
           The path in agent_chat_dsn_file is absolute, has no segment . or .., and sits outside the paths
           that the play writes: the install tree, the live configuration files and the systemd configuration.
         quiet: true
@@ -355,6 +377,31 @@
       loop_control:
         label: "{{ item.item }}"
 
+    - name: Check the requirements lockfile when set
+      ansible.builtin.stat:
+        path: "{{ agent_chat_requirements_file }}"
+        follow: false
+        get_checksum: true
+        checksum_algorithm: sha256
+        get_mime: false
+        get_attributes: false
+      register: agent_chat_requirements_stat
+      when: agent_chat_requirements_file | string != ''
+
+    - name: Require the requirements lockfile to be root-owned and closed to other writers
+      ansible.builtin.assert:
+        that:
+          - agent_chat_requirements_stat.stat.exists
+          - agent_chat_requirements_stat.stat.isreg
+          - agent_chat_requirements_stat.stat.uid == 0
+          - not agent_chat_requirements_stat.stat.wgrp
+          - not agent_chat_requirements_stat.stat.woth
+        fail_msg: >-
+          {{ agent_chat_requirements_file }} must exist as a regular file owned by root that neither its group nor
+          others can write to.
+        quiet: true
+      when: agent_chat_requirements_file | string != ''
+
     # The release environment is the other half of the same trust. If it exists, the install step skips on its stamp
     # and the staged files are validated with its `bin/python` as root, so everything that root runs or imports from
     # it must be beyond the reach of every other user. Two read-only checks decide that, and the play does not read
@@ -417,9 +464,26 @@
           set -eu
           umask 022
           /usr/bin/python3 -I -m venv {{ agent_chat_venv | quote }}
+          {% if agent_chat_requirements_file | string != '' %}
+          {{ agent_chat_venv | quote }}/bin/pip install --disable-pip-version-check --no-cache-dir --require-hashes --only-binary=:all: -r {{ agent_chat_requirements_file | quote }}
+          {{ agent_chat_venv | quote }}/bin/python -I -c {{ agent_chat_version_check | quote }} {{ agent_chat_version[1:] | quote }}
+          {% else %}
           {{ agent_chat_venv | quote }}/bin/pip install --disable-pip-version-check --no-cache-dir {{ agent_chat_requirement | quote }}
+          {% endif %}
           touch {{ agent_chat_stamp | quote }}
         creates: "{{ agent_chat_stamp }}"
+
+    # Verify locked installs before staging or activation, even when reusing a pre-stamped environment.
+    - name: Require the installed sessionyard version to match agent_chat_version
+      ansible.builtin.command:
+        argv:
+          - "{{ agent_chat_venv }}/bin/python"
+          - -I
+          - -c
+          - "{{ agent_chat_version_check }}"
+          - "{{ agent_chat_version[1:] }}"
+      changed_when: false
+      when: agent_chat_requirements_file | string != ''
 
     # The new configuration is rendered inside the new release and checked with that release's own loader,
     # so a configuration that the product would refuse stops the play here. `migrate --check` reads the

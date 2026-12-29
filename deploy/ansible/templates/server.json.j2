@@ -7,5 +7,8 @@
 {% if agent_chat_max_live_instances_per_principal %}
   "max_live_instances_per_principal": {{ agent_chat_max_live_instances_per_principal | int }},
 {% endif %}
+{% if agent_chat_pool_max_size %}
+  "pool_max_size": {{ agent_chat_pool_max_size | int }},
+{% endif %}
   "dsn_credential": "agent-chat-dsn"
 }
