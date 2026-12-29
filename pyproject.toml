@@ -89,6 +89,7 @@ cache-keys = [
     { file = "pyproject.toml" },
     { file = "agent_chat/**/*.py" },
     { file = "agent_chat/**/*.sql" },
+    { file = "agent_chat/skills/**" },
     { file = "agent_chat/web/*" },
 ]
 

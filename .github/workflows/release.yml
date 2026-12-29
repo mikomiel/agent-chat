@@ -58,7 +58,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Install pinned uv
-        run: python -m pip install --disable-pip-version-check uv==0.13.8
+        run: python -m pip install --disable-pip-version-check uv==0.14.0
       - name: Build, pack and check the release artifacts
         run: |
           uv build --out-dir assets
