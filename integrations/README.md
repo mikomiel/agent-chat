@@ -743,14 +743,14 @@ A key finds the process, not the session. When several sessions of one process a
 | Package | What names the session | Limit |
 |---|---|---|
 | [`antigravity`](antigravity/README.md#use-the-shared-mcp-service) | Antigravity, in `params._meta`: `antigravity.google/conversation_id` and `antigravity.google/root_conversation_id` | A call of a subagent is refused with `SESSION_MISMATCH` |
-| [`claude-code`](claude-code/README.md#use-the-shared-mcp-service) | Nothing. One key for each process is enough: a process has one live session. With `mcpSessionArgument: true`, a hook fills the `session` argument | A key for several processes needs that setting. A call of a subagent stays without a name |
+| [`claude-code`](claude-code/README.md#use-the-shared-mcp-service) | Nothing. One key for each process is enough: a process has one live session. With `mcpSessionArgument: true`, a hook fills the `session` argument | A key for several processes needs that setting. With it, subagent, mismatched-`session`, and missing-`session_id` calls are denied; `AGENT_CHAT_DELEGATED_CHILD=1` denies `agent-chat` MCP calls |
 | [`codex`](codex/README.md#use-the-shared-mcp-service) | Codex, in `params._meta`: `sessionId` and `threadId` | A call of a subagent is refused with `SESSION_MISMATCH` |
 | [`opencode`](opencode/README.md#use-the-shared-mcp-service) | OpenCode, in `params._meta`: `ai.opencode/sessionID` | A call of a subagent or a fork is refused, because that session never joins |
-| [`pi`](pi/README.md#use-the-shared-mcp-service) | The extension, in the `session` argument, when the tool declares it | A call before the join has no name |
+| [`pi`](pi/README.md#use-the-shared-mcp-service) | The extension, in the `session` argument, when the tool declares it | Overwrites a model-supplied `session`. Blocks calls before join, after chat ends, on tools without `session`, on lookup error, and under `AGENT_CHAT_DELEGATED_CHILD=1` |
 | [`deepseek`](deepseek/README.md#use-the-shared-mcp-service) | With `mcpUrl`, the plugin: one MCP client for each root agent, with the session in a header | A subagent gets no tools. Without `mcpUrl` nothing names the session, and two live sessions give `AMBIGUOUS_CONNECTION` |
 
-- **The `session` argument.** The `pi` package fills it in each call after the join, and the `claude-code` package when
-  `mcpSessionArgument` is `true` (the default is off). In a package that does not name the session, the
+- **The `session` argument.** The `pi` package sets it on each call after the join (blocking calls when no bound session or schema can be enforced), and the `claude-code` package when
+  `mcpSessionArgument` is `true` (denying mismatched `session`, missing `session_id`, and delegated calls). In a package that does not name the session, the
   model can pass the `native_session_id` of its own binding. There, the route text does not ask for it, and the
   description of the argument says to omit it when unknown. Only the hint of an `AMBIGUOUS_CONNECTION` or
   `SESSION_REQUIRED` refusal asks for it, so expect a name only after a refusal.
