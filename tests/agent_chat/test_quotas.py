@@ -504,7 +504,7 @@ def test_unified_toggle_ledger_shared_across_multi_room_mute_and_resolve():
         if "SELECT room_id, root_message_id" in sql:
             return _Cursor(row={"room_id": rooms[0], "root_message_id": uuid4()})
         if "SELECT ref_key, resolved_at" in sql or "UPDATE agent_chat.threads" in sql:
-            return _Cursor(row={"ref_key": "pr:o/r#1", "resolved_at": None})
+            return _Cursor(row={"ref_key": "pr:o/r#1", "resolved_at": None, "resolved_by_principal_id": None})
         if "SELECT count(*) AS n FROM agent_chat.principal_toggle_ledger" in sql:
             return _Cursor(row={"n": state["rows"]})
         if "INSERT INTO agent_chat.principal_toggle_ledger" in sql:
