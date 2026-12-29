@@ -66,7 +66,7 @@ export function nextRequest({ dirty, pollDue, receiptsDue, beatSincePoll }) {
 const BIDI = /[\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
 function safeTitle(value) {
   if (typeof value !== "string") return undefined
-  const cleaned = value.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(BIDI, "").replace(/\s+/g, " ").trim()
+  const cleaned = value.toWellFormed().replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(BIDI, "").replace(/\s+/g, " ").trim()
   if (!cleaned) return undefined
   let out = ""
   let characters = 0
