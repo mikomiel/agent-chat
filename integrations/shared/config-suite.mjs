@@ -175,6 +175,39 @@ export function runConfigSuite(label, { loadConfig, env, url, optional } = {}) {
     assert.equal(withConfig(`${padded(MAX_BYTES)}x`), null)
   })
 
+  it("locate identity accepts both bigint and numeric dev/ino and rejects mismatched bigint inodes", async () => {
+    const { readerFor } = await import(new URL("./config-core.js", url).href)
+    const read = readerFor([])
+    withFile(base, 0o600, file => {
+      const real = statSync(file, { bigint: true })
+      assert.deepEqual(read(file, () => ({ path: file, dev: real.dev, ino: real.ino })), base)
+      assert.deepEqual(read(file, () => ({ path: file, dev: Number(real.dev), ino: Number(real.ino) })), base)
+      assert.equal(read(file, () => ({ path: file, dev: real.dev, ino: real.ino + 1n })), null)
+    })
+  })
+
+  it("bounded reads reject files that grow past 16 KiB after fstat", async () => {
+    const code = [
+      `import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"`,
+      `import { tmpdir } from "node:os"`,
+      `import { join } from "node:path"`,
+      `import fs from "node:fs"`,
+      `const dir = mkdtempSync(join(tmpdir(), "cfg-grow-"))`,
+      `const file = join(dir, "chat.json")`,
+      `const body = ${JSON.stringify(padded(MAX_BYTES))} + "x"`,
+      `writeFileSync(file, body); chmodSync(file, 0o600)`,
+      `const realFstat = fs.fstatSync`,
+      `fs.fstatSync = (fd, opts) => { const s = realFstat(fd, opts); return opts?.bigint ? { ...s, isFile: () => s.isFile(), size: 10n } : s }`,
+      `try {`,
+      `  const { readerFor } = await import(${JSON.stringify(new URL("./config-core.js", url).href)})`,
+      `  process.stdout.write(String(readerFor([])(file)))`,
+      `} finally { fs.fstatSync = realFstat; rmSync(dir, { recursive: true, force: true }) }`,
+    ].join("\n")
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", timeout: 10_000 })
+    assert.equal(run.status, 0, run.stderr)
+    assert.equal(run.stdout, "null")
+  })
+
   it("a FIFO is refused without blocking", t => {
     const dir = mkdtempSync(join(tmpdir(), "agent-chat-config-"))
     const fifo = join(dir, "chat.json")

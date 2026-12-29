@@ -57,12 +57,23 @@ function read(path, optional, locate) {
   } catch { return null }
   let data
   try {
-    const info = fstatSync(descriptor)
+    const info = fstatSync(descriptor, { bigint: true })
     // What was opened must be the file that was located: one swapped in between has another identity.
-    if (located && (info.dev !== located.dev || info.ino !== located.ino)) return null
-    if (!info.isFile() || info.uid !== process.geteuid() || (info.mode & 0o077) !== 0 || info.size > MAX_BYTES) return null
-    const buffer = Buffer.alloc(MAX_BYTES)
-    const length = readSync(descriptor, buffer, 0, MAX_BYTES, 0)
+    if (located && (info.dev !== BigInt(located.dev) || info.ino !== BigInt(located.ino))) return null
+    if (
+      !info.isFile() ||
+      info.uid !== BigInt(process.geteuid()) ||
+      (Number(info.mode) & 0o077) !== 0 ||
+      info.size > BigInt(MAX_BYTES)
+    ) return null
+    const buffer = Buffer.alloc(MAX_BYTES + 1)
+    let length = 0
+    while (length < buffer.length) {
+      const count = readSync(descriptor, buffer, length, buffer.length - length, null)
+      if (count === 0) break
+      length += count
+    }
+    if (length > MAX_BYTES) return null
     data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, length)))
   } catch { return null }
   finally {
