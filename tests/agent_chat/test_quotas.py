@@ -390,3 +390,181 @@ def test_publication_refusal_uses_429_over_http(http_api, credentials, db):
     )
     assert (status, body["error"]["code"]) == (429, "PUBLICATION_LIMIT")
     assert "over" not in str(body)
+
+
+class _Cursor:
+    def __init__(self, row=None, rows=None):
+        self._row, self._rows = row, rows or []
+
+    def fetchone(self):
+        return self._row
+
+    def fetchall(self):
+        return self._rows
+
+
+class _Tx:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return None
+
+
+class _FakeDB:
+    def __init__(self, handler):
+        self._handler, self.queries = handler, []
+
+    def transaction(self):
+        return _Tx()
+
+    def execute(self, sql, params=None):
+        self.queries.append((sql, params))
+        return self._handler(sql, params)
+
+
+def test_migration_020_registers_index_and_toggle_ledger():
+    from pathlib import Path
+
+    assert storage.MIGRATIONS[-1] == "020_principal_quotas.sql"
+    sql = (Path(storage.__file__).parent / "020_principal_quotas.sql").read_text(encoding="utf-8")
+    assert "messages_principal_created_idx" in sql and "sender_principal_id, created_at" in sql
+    assert "CREATE TABLE IF NOT EXISTS agent_chat.principal_toggle_ledger" in sql
+    assert "ON DELETE CASCADE" in sql and "principal_toggle_ledger_idx" in sql
+
+
+def test_principal_publication_and_wake_ceilings():
+    from unittest.mock import patch
+
+    from agent_chat import deliveries, publication
+    from agent_chat.models import (
+        MAX_DIRECT_WAKES_PER_PRINCIPAL_HOUR,
+        MAX_MESSAGES_PER_PRINCIPAL_HOUR,
+        MAX_WAKES_PER_PRINCIPAL_HOUR,
+    )
+
+    actor = Actor(principal_id=uuid4(), session_id=uuid4(), instance_id=uuid4())
+    for sc, pc in ((MAX_MESSAGES_PER_SESSION_HOUR, 1), (1, MAX_MESSAGES_PER_PRINCIPAL_HOUR)):
+        db_pub = _FakeDB(
+            lambda sql, _p, sc=sc, pc=pc: _Cursor(row={"session_count": sc, "principal_count": pc})
+            if "principal_count" in sql
+            else _Cursor(row={"id": uuid4()})
+            if "FROM agent_chat.rooms" in sql
+            else _Cursor()
+        )
+        with (
+            patch.object(publication.events, "lock"),
+            patch.object(publication, "authorize_room", return_value=uuid4()),
+            patch.object(publication, "require_current"),
+            pytest.raises(ChatError, match="^PUBLICATION_LIMIT$"),
+        ):
+            publish(db_pub, actor, uuid4(), uuid4(), Publication(kind="message", body="hi"))
+        assert any("sender_principal_id" in q for q, _ in db_pub.queries)
+
+    budget_db = _FakeDB(
+        lambda _s, _p: _Cursor(rows=[{"allowance": "other", "used": 2, "next_release_at": "t", "principal_used": 9}])
+    )
+    allowances, principal_used = deliveries._budget(budget_db, actor.session_id)
+    assert len(budget_db.queries) == 1
+    assert allowances["used"] == 2 and allowances["direct"]["used"] == 0 and principal_used == {"other": 9}
+    for direct, cap in ((False, MAX_WAKES_PER_PRINCIPAL_HOUR), (True, MAX_DIRECT_WAKES_PER_PRINCIPAL_HOUR)):
+        key, tid, mid = ("direct" if direct else "other"), uuid4(), uuid4()
+        row = {
+            "id": mid, "thread_id": tid, "delivery_batch_id": None, "kind": "question", "position": 1,
+            "too_old": False, "handed_at": None, "acknowledged_at": None, "replying_message_id": None,
+            "uncertainty_reason": None,
+        }
+        db_w = _FakeDB(lambda _sql, _p: _Cursor())
+        with (
+            patch.object(deliveries, "_blocked", return_value=False),
+            patch.object(deliveries, "consultations", return_value={tid: {"direct": direct, "open": True}}),
+            patch.object(
+                deliveries, "_budget",
+                return_value=({"remaining": 5, "direct": {"remaining": 5}}, {key: cap}),
+            ),
+            pytest.raises(ChatError, match="^WAKE_LIMIT$"),
+        ):
+            deliveries._claim(db_w, actor, uuid4(), deliveries.DeliveryClaim(messages=(mid,)), [row])
+
+
+def test_unified_toggle_ledger_shared_across_multi_room_mute_and_resolve():
+    from unittest.mock import patch
+
+    from agent_chat import threads
+    from agent_chat.models import MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR
+
+    actor, rooms, thread_id = Actor(uuid4(), uuid4(), uuid4()), [uuid4(), uuid4(), uuid4()], uuid4()
+    state = {"rows": 0}
+
+    def handle(sql, _p):
+        if "SELECT principal_id, muted" in sql:
+            return _Cursor(row={"principal_id": actor.principal_id, "muted": False})
+        if "FROM agent_chat.memberships" in sql:
+            return _Cursor(rows=[{"room_id": r} for r in rooms])
+        if "SELECT room_id, root_message_id" in sql:
+            return _Cursor(row={"room_id": rooms[0], "root_message_id": uuid4()})
+        if "SELECT ref_key, resolved_at" in sql or "UPDATE agent_chat.threads" in sql:
+            return _Cursor(row={"ref_key": "pr:o/r#1", "resolved_at": None})
+        if "SELECT count(*) AS n FROM agent_chat.principal_toggle_ledger" in sql:
+            return _Cursor(row={"n": state["rows"]})
+        if "INSERT INTO agent_chat.principal_toggle_ledger" in sql:
+            state["rows"] += 1
+        return _Cursor()
+
+    db_fake = _FakeDB(handle)
+    with (
+        patch.object(sessions.events, "lock"), patch.object(sessions, "lock_actor", return_value="agent"),
+        patch.object(sessions, "require_current"), patch.object(sessions.events, "append"),
+        patch.object(threads.events, "lock"), patch.object(threads, "lock_actor", return_value="agent"),
+        patch.object(threads, "authorize_message_room"), patch.object(threads, "require_current"),
+        patch.object(threads.events, "append"),
+    ):
+        sessions.mute(db_fake, actor, actor.session_id, True)
+        assert state["rows"] == 1
+        sessions.mute(db_fake, actor, actor.session_id, False)
+        assert state["rows"] == 1
+        threads.resolve(db_fake, actor, thread_id, True)
+        assert state["rows"] == 2
+        assert any("DELETE FROM agent_chat.principal_toggle_ledger" in q for q, _ in db_fake.queries)
+        assert all("FROM agent_chat.events" not in q for q, _ in db_fake.queries)
+        state["rows"] = MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR
+        with pytest.raises(ChatError, match="^PUBLICATION_LIMIT$"):
+            sessions.mute(db_fake, actor, actor.session_id, True)
+        with pytest.raises(ChatError, match="^PUBLICATION_LIMIT$"):
+            threads.resolve(db_fake, actor, thread_id, True)
+
+
+def test_two_worker_auto_reply_loop_terminates_at_reply_caps():
+    from unittest.mock import patch
+
+    from agent_chat import publication
+    from agent_chat.models import DIRECT_REPLY_LIMIT, LOOP_REPLIES, LOOP_WINDOW_SECONDS, REPLY_LIMIT
+
+    workers = (Actor(uuid4(), uuid4(), uuid4()), Actor(uuid4(), uuid4(), uuid4()))
+    for direct, step_s, expected in (
+        (False, 1, REPLY_LIMIT), (True, 1, LOOP_REPLIES), (True, LOOP_WINDOW_SECONDS + 1, DIRECT_REPLY_LIMIT),
+    ):
+        thread_id, st = uuid4(), {"replies": 0, "stamps": [], "now": 0}
+
+        def responder(sql, _p, s=st):
+            if "SET agent_replies = agent_replies + 1" in sql:
+                s["replies"] += 1
+                s["stamps"].append(s["now"])
+            return _Cursor()
+
+        def fake_consult(_db, ids, _joining=(), d=direct, s=st):
+            lim = DIRECT_REPLY_LIMIT if d else REPLY_LIMIT
+            recent = [t for t in s["stamps"] if s["now"] - t <= LOOP_WINDOW_SECONDS]
+            return {tid: {"direct": d, "open": s["replies"] < lim and len(recent) < LOOP_REPLIES} for tid in ids}
+
+        db_fake = _FakeDB(responder)
+        with patch.object(publication.deliveries, "consultations", side_effect=fake_consult):
+            for turn in range(expected + 1):
+                st["now"] = turn * step_s
+                sender, peer = workers[turn % 2], workers[(turn + 1) % 2]
+                if turn < expected:
+                    publication._count_reply(db_fake, thread_id, sender, False, (peer.session_id,))
+                else:
+                    with pytest.raises(ChatError, match="^CONSULTATION_LIMIT$"):
+                        publication._count_reply(db_fake, thread_id, sender, False, (peer.session_id,))
+        assert st["replies"] == expected
