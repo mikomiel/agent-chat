@@ -175,6 +175,8 @@ def _forward(session: Session, request_id: Any, method: str, params: dict[str, A
         data = response.read(MAX_RESPONSE_BYTES + 1)
         if len(data) > MAX_RESPONSE_BYTES:
             raise ValueError("response too large")
+        if response.length not in (None, 0):
+            raise http.client.IncompleteRead(data, response.length)
         content_type = (response.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
         frames = _sse_frames(data) if content_type == "text/event-stream" else [data]
         for message in map(json.loads, frames):

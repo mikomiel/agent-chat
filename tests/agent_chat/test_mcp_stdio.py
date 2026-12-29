@@ -787,7 +787,7 @@ def test_thin_maps_http_refusals_handles_sse_frames_validates_types_and_caps_bod
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, _format: str, *_args: object) -> None:
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             return
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -818,6 +818,44 @@ def test_thin_maps_http_refusals_handles_sse_frames_validates_types_and_caps_bod
         state["mode"] = "oversized"
         huge = thin._answer(session, {"id": 6, "method": "tools/call", "params": {"name": "status", "arguments": {}}})
         assert huge["result"]["structuredContent"]["error"]["code"] == "TRANSPORT_UNAVAILABLE"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_thin_rejects_truncated_content_length_response():
+    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "ok"}]}}).encode()
+
+    class TruncatedHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload) + 10))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(payload)
+            self.wfile.flush()
+            self.close_connection = True
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), TruncatedHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        session = stdio.ForwardSession(f"http://127.0.0.1:{server.server_address[1]}/mcp", "ack_" + "T" * 44)
+        with pytest.raises(thin._NoAnswer) as exc:
+            thin._forward(session, 1, "tools/call", {"name": "status", "arguments": {}})
+        assert exc.value.sent is True
+        res = thin._answer(session, {"id": 1, "method": "tools/call", "params": {"name": "send", "arguments": {}}})
+        assert res["result"]["isError"] is True
+        assert res["result"]["structuredContent"]["error"]["code"] == "REQUEST_UNCERTAIN"
     finally:
         server.shutdown()
         server.server_close()
