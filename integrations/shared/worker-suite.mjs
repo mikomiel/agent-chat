@@ -259,12 +259,22 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
     assert.equal(spawns, 0)
   })
 
-  it("closing the worker ends its stdin and settles the request in flight as uncertain", async () => {
+  it("closing the worker ends its stdin and settles the request in flight as uncertain", async t => {
+    const clock = stubTimeouts(t)
     const { child } = fakeChild()
+    const signals = []
+    child.kill = sig => { signals.push(sig) }
     const started = startWorker(config, identity, { spawnImpl: () => child })
     const stopping = started.stop()
     assert.equal((await settledNow(started.ready)).error?.code, "CHAT_REQUEST_UNCERTAIN")
     assert.equal(child.stdin.writableEnded, true)
+    assert.equal(clock.has(3_000), false, "SIGTERM must wait past the 3 s /v1/instance/end step")
+    assert.ok(clock.has(4_000), "SIGTERM fires at 4 s")
+    assert.ok(clock.has(5_000), "SIGKILL fires at CLOSE_MS (5 s)")
+    clock.fire(4_000)
+    assert.deepEqual(signals, ["SIGTERM"])
+    clock.fire(5_000)
+    assert.deepEqual(signals, ["SIGTERM", "SIGKILL"])
     child.emit("close", 0, null)
     assert.deepEqual(await stopping, { code: 0, signal: null })
   })
