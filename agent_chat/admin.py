@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import re
+import stat
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -316,10 +317,19 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _read_regular(path: str | Path, limit: int) -> bytes:
+    # O_NONBLOCK avoids blocking on a FIFO before fstat rejects it. Do not require st_uid == geteuid() because
+    # production runs as an unprivileged service user reading root-owned 0640 server.json and systemd credentials.
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError("not a regular file")
+        return handle.read(limit + 1)
+
+
 def load_config(path: str) -> Config:
     try:
-        with open(path, "rb") as handle:
-            raw = handle.read(MAX_CONFIG_BYTES + 1)
+        raw = _read_regular(path, MAX_CONFIG_BYTES)
     except OSError:
         raise AdminError("CONFIG_UNREADABLE") from None
     if len(raw) > MAX_CONFIG_BYTES:
@@ -335,8 +345,7 @@ def read_dsn(config: Config, environ: Mapping[str, str]) -> str:
     if not directory:
         raise AdminError("CREDENTIALS_DIRECTORY_MISSING")
     try:
-        with open(Path(directory) / config.dsn_credential, "rb") as handle:
-            raw = handle.read(MAX_CREDENTIAL_BYTES + 1)
+        raw = _read_regular(Path(directory) / config.dsn_credential, MAX_CREDENTIAL_BYTES)
         value = raw.decode("utf-8")
     except (OSError, ValueError):
         raise AdminError("DSN_CREDENTIAL_UNREADABLE") from None

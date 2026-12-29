@@ -8,7 +8,7 @@ import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -79,20 +79,47 @@ class _Unknown(Exception):
     """A fixed, secret-free reason for replacing every class observation with unknown."""
 
 
-def _safe_script(script: Path) -> bool:
-    try:
-        if not script.is_absolute():
-            return False
-        descriptor = os.open(script, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(descriptor, "rb") as handle:
-            info = os.fstat(handle.fileno())
-            return (
-                stat.S_ISREG(info.st_mode)
-                and info.st_uid in (0, os.geteuid())
-                and not info.st_mode & 0o022
-            )
-    except OSError:
+def _safe_dir(info: os.stat_result, *, sticky_ok: bool) -> bool:
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.geteuid()):
         return False
+    writable = bool(info.st_mode & 0o022)
+    return not writable or (sticky_ok and bool(info.st_mode & stat.S_ISVTX))
+
+
+def _open_safe_script(script: Path) -> BinaryIO | None:
+    if not script.is_absolute():
+        return None
+    dir_fd = -1
+    descriptor = -1
+    try:
+        dir_fd = os.open(script.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if not _safe_dir(os.fstat(dir_fd), sticky_ok=False):
+            return None
+        for ancestor in script.parent.parents:
+            if not _safe_dir(os.stat(ancestor), sticky_ok=True):
+                return None
+        descriptor = os.open(script.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022:
+            return None
+        handle = os.fdopen(descriptor, "rb")
+        descriptor = -1
+        return handle
+    except OSError:
+        return None
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+        if dir_fd >= 0:
+            os.close(dir_fd)
+
+
+def _safe_script(script: Path) -> bool:
+    handle = _open_safe_script(script)
+    if handle is None:
+        return False
+    handle.close()
+    return True
 
 
 def _text(value: Any) -> str | None:
@@ -149,24 +176,26 @@ def _values(report: Any) -> dict[str, dict[str, Any]]:
 
 
 def _collect(script: Path, lock_file: Path | None, environ: Mapping[str, str]) -> dict[str, dict[str, Any]]:
-    if not _safe_script(script):
-        raise _Unknown("script_unsafe")
     child_env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
     child_env.update({name: environ[name] for name in LEASE_ENV if name in environ})
     if lock_file is not None:
         if not lock_file.is_absolute():
             raise ChatError("INVALID_ARGUMENTS")
         child_env["CI_PROFILE_LOCK_FILE"] = str(lock_file)
+    handle = _open_safe_script(script)
+    if handle is None:
+        raise _Unknown("script_unsafe")
     try:
-        result = subprocess.run(
-            ["python3", "-I", str(script), "status", "--json", "--fast"],
-            env=child_env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=5,
-            check=True,
-        )
+        with handle:
+            result = subprocess.run(
+                ["python3", "-I", "-", "status", "--json", "--fast"],
+                env=child_env,
+                stdin=handle,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=True,
+            )
     except subprocess.TimeoutExpired:
         raise _Unknown("command_timeout") from None
     except (OSError, subprocess.CalledProcessError):
