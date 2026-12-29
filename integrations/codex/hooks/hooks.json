@@ -25,7 +25,7 @@
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "node \"${PLUGIN_ROOT}/scripts/hook.js\" stop", "timeout": 5 }
+          { "type": "command", "command": "node \"${PLUGIN_ROOT}/scripts/hook.js\" stop", "timeout": 18 }
         ]
       }
     ],

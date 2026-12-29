@@ -20,7 +20,7 @@ import { connectionKey } from "./worker.js"
 // hooks/hooks.json sets the matching `timeout` values in seconds (SessionEnd and
 // Interrupt are limited to 3); test/plugin.test.js pins every relation.
 export const LIMITS_MS = {
-  "session-start": 13_000, prompt: 9_000, tool: 9_000, stop: 4_000, interrupt: 2_000, "session-end": 2_000,
+  "session-start": 13_000, prompt: 9_000, tool: 9_000, stop: 17_000, interrupt: 2_000, "session-end": 2_000,
 }
 const PATIENCE_MS = 6_000
 const REPLY_MS = 7_500 // the longest a turn hook waits for the receiver's reply
@@ -123,11 +123,17 @@ async function dispatch(name, { payload, config, where, io, deadline, now }) {
     case "tool": return again(repeat => turn("tool", "PostToolUse", repeat ? 2_500 : 0))
     case "stop": {
       const proven = io.provenOwner?.() ?? null // read before the connect: Codex can exit meanwhile
-      return again(async repeat => quiet(
-        await open(repeat ? 2_500 : 0),
-        { op: "stop", permission_mode: mode, ...(Number.isInteger(proven) ? { owner_pid: proven } : {}), ...setup },
-        3_500,
-      ))
+      return again(async repeat => {
+        const link = await open(repeat ? 2_500 : 0)
+        // Reserve 3 s on the first attempt for open(2_500) + replacement stop on retry while still covering
+        // PATIENCE_MS (6 s) + STOP_GRACE_MS (6 s) = 12 s for an in-flight delivery to settle and retire.
+        const waitMs = Math.max(0, deadline - now() - (repeat ? 0 : 3_000) - EXIT_MS)
+        return quiet(
+          link,
+          { op: "stop", permission_mode: mode, ...(Number.isInteger(proven) ? { owner_pid: proven } : {}), ...setup },
+          waitMs,
+        )
+      })
     }
     case "interrupt": return report("interrupt", 1_500)
     default: return report("end", 800)

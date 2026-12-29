@@ -328,13 +328,20 @@ test("a stop event reports the mode, proven owner and setup hash, and prints not
   assert.deepEqual(guessed.calls, [{ op: "stop", permission_mode: "default", setup_hash: guessed.setup_hash }])
 })
 
-test("a stop event retries and starts a replacement receiver only after retired", async () => {
+test("a stop event retries and starts a replacement receiver only after retired, with retry budget reserved", async () => {
   const w = world()
   const started = []
   const calls = []
+  const waits = []
   let connects = 0
+  let clock = 1_000
   const link = reply => ({
-    async call(request) { calls.push(request); return reply },
+    async call(request, waitMs) {
+      calls.push(request)
+      waits.push(waitMs)
+      if (calls.length === 1) clock += 12_000
+      return reply
+    },
     async send() { return true },
     close() {},
   })
@@ -342,10 +349,12 @@ test("a stop event retries and starts a replacement receiver only after retired"
     const code = await runHook("stop", {
       stdin: Readable.from([Buffer.from(JSON.stringify(base))]),
       env: w.env,
+      now: () => clock,
       connect: async () => {
         connects += 1
         if (connects === 1) return link({ retired: true })
         if (!started.length) throw absent()
+        clock += 500
         return link({ ok: true })
       },
       startReceiver: (_config, sessionId) => { started.push(sessionId) },
@@ -359,6 +368,8 @@ test("a stop event retries and starts a replacement receiver only after retired"
     assert.equal(calls.length, 2)
     assert.equal(calls[0].op, "stop")
     assert.equal(calls[1].op, "stop")
+    assert.ok(waits[0] > 12_000, `first wait (${waits[0]}) must cover 12 s delivery + shutdown grace`)
+    assert.deepEqual(waits, [13_500, 4_000])
   } finally { rmSync(w.root, { recursive: true, force: true }) }
 })
 
