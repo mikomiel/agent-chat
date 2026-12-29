@@ -389,12 +389,41 @@ overdue bodies.
 
 ## Upgrades
 
-Before upgrading, take a PostgreSQL backup: the migration unit applies the new
-migrations when it starts. Check out the tag of the new release and
-[pull both images](#get-the-images) at its version, or build them again. Then
-install the unit files again. The installed units are copies, so a release that
-changes `deploy/podman` reaches a running install only through this step. Repeat
-the `install` commands from
+Before upgrading, take a consistent PostgreSQL backup (see
+[Backup and restore](self-hosting.md#backup-and-restore)). Check out the tag of
+the new release and [pull both images](#get-the-images) at its version, or build
+them again.
+
+Inspect any pending schema migrations read-only against the new image before
+starting the migration unit (do not rely on unreviewed automatic migration):
+
+```sh
+podman run --rm \
+  --network=agent-chat \
+  --secret=agent-chat-dsn,type=mount,target=/run/secrets/agent-chat-dsn,mode=0400,uid=10001,gid=10001 \
+  --volume=/etc/agent-chat/config.json:/etc/agent-chat/config.json:ro \
+  --env=CREDENTIALS_DIRECTORY=/run/secrets \
+  ghcr.io/mikomiel/agent-chat:<version> \
+  python -m agent_chat.admin migrate --config /etc/agent-chat/config.json --check
+```
+
+If `pending>0`, review the listed SQL files and apply that exact digest before
+restarting `agent-chat.service`:
+
+```sh
+podman run --rm \
+  --network=agent-chat \
+  --secret=agent-chat-dsn,type=mount,target=/run/secrets/agent-chat-dsn,mode=0400,uid=10001,gid=10001 \
+  --volume=/etc/agent-chat/config.json:/etc/agent-chat/config.json:ro \
+  --env=CREDENTIALS_DIRECTORY=/run/secrets \
+  ghcr.io/mikomiel/agent-chat:<version> \
+  python -m agent_chat.admin migrate --config /etc/agent-chat/config.json \
+  --reviewed '<reviewed-sha256>'
+```
+
+Then install the unit files again. The installed units are copies, so a release
+that changes `deploy/podman` reaches a running install only through this step.
+Repeat the `install` commands from
 [Install and start the units](#install-and-start-the-units) for your mode,
 with the MCP unit only if it is installed, then reload systemd and restart.
 `install` writes the published images into the `Image=` lines again. After a
@@ -404,20 +433,28 @@ Rootless:
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user restart \
-  agent-chat-migrate.service agent-chat.service agent-chat-mcp.service
+systemctl --user restart agent-chat-migrate.service agent-chat.service
+# Only if the optional MCP unit is installed:
+systemctl --user restart agent-chat-mcp.service
 ```
 
 Rootful:
 
 ```sh
 sudo systemctl daemon-reload
-sudo systemctl restart \
-  agent-chat-migrate.service agent-chat.service agent-chat-mcp.service
+sudo systemctl restart agent-chat-migrate.service agent-chat.service
+# Only if the optional MCP unit is installed:
+sudo systemctl restart agent-chat-mcp.service
 ```
 
 The migration runs before the new server. Restart the MCP unit only if it is
 installed.
+
+To roll back across a schema migration, stop the units, restore the pre-upgrade
+`pg_dump` backup into a fresh UTF-8 database (see
+[Backup and restore](self-hosting.md#backup-and-restore)), point the DSN secret
+at that database, reinstall the previous release's images and unit files, and
+restart. Migrations are forward-only and are never edited or reset manually.
 
 When upgrading from a release whose MCP unit set `NetworkAlias=mcp`, also
 change the MCP backend in the Traefik file-provider configuration, and in any
