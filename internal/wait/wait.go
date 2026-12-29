@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"os"
 	"runtime/debug"
@@ -16,6 +17,7 @@ import (
 const (
 	parentPoll     = 5 * time.Second
 	connectTimeout = 1500 * time.Millisecond
+	writeTimeout   = 250 * time.Millisecond
 
 	maxPayload = 32 << 20
 	maxLine    = 64 << 10
@@ -34,19 +36,20 @@ type request struct {
 }
 
 type reply struct {
-	Retired any `json:"retired"`
-	Context any `json:"context"`
-	WriteBy any `json:"write_by"`
+	Retired any            `json:"retired"`
+	Context any            `json:"context"`
+	WriteBy jsontext.Value `json:"write_by"`
 }
 
 // Run is the whole hook and returns its exit code: 2 after the full notice was written to stderr, and 0 without any
 // output in every other case.
 func Run() int {
+	owner := os.Getppid()
 	stderr, err := containCrash()
 	if err != nil {
 		return 0
 	}
-	return hold(os.Stdin, stderr, os.Getppid)
+	return holdWithOwner(os.Stdin, stderr, owner, os.Getppid)
 }
 
 // containCrash returns the real stderr and leaves the runtime with /dev/null. A Go program that crashes writes a trace to
@@ -54,7 +57,7 @@ func Run() int {
 // without a core file, which could hold the host token.
 func containCrash() (*os.File, error) {
 	debug.SetTraceback("crash")
-	if err := forbidDump(); err != nil {
+	if err := ForbidDump(); err != nil {
 		return nil, err
 	}
 	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
@@ -73,7 +76,11 @@ func containCrash() (*os.File, error) {
 }
 
 func hold(stdin io.Reader, notice io.Writer, parent func() int) int {
-	conn, first, err := connect(stdin)
+	return holdWithOwner(stdin, notice, parent(), parent)
+}
+
+func holdWithOwner(stdin io.Reader, notice io.Writer, owner int, parent func() int) int {
+	conn, first, err := connect(stdin, owner, parent)
 	if err != nil {
 		return 0
 	}
@@ -84,7 +91,7 @@ func hold(stdin io.Reader, notice io.Writer, parent func() int) int {
 
 var errRefused = errors.New("this hook does not wait")
 
-func connect(stdin io.Reader) (net.Conn, request, error) {
+func connect(stdin io.Reader, owner int, parent func() int) (net.Conn, request, error) {
 	raw, err := io.ReadAll(io.LimitReader(stdin, maxPayload+1))
 	if err != nil || len(raw) > maxPayload {
 		return nil, request{}, errRefused
@@ -104,14 +111,19 @@ func connect(stdin io.Reader) (net.Conn, request, error) {
 	if err != nil {
 		return nil, request{}, err
 	}
+	if parent() != owner {
+		return nil, request{}, errRefused
+	}
 	conn, err := net.DialTimeout("unix", path, connectTimeout)
-	return conn, request{Op: "wait", HoldMS: config.hold.Milliseconds(), SetupHash: config.setupHash}, err
+	return conn, request{Op: "wait", HoldMS: config.hold.Milliseconds(), OwnerPID: owner, SetupHash: config.setupHash}, err
 }
 
 func converse(conn net.Conn, first request, notice io.Writer, parent func() int) int {
-	first.OwnerPID = parent()
+	if first.OwnerPID == 0 {
+		first.OwnerPID = parent()
+	}
 	// The hold starts before the request, so that the receiver never counts on a waiter that has left.
-	end := time.Now().Add(time.Duration(first.HoldMS) * time.Millisecond)
+	monoEnd := time.Now().UTC().Add(time.Duration(first.HoldMS) * time.Millisecond)
 	since, err := sinceMS()
 	if err != nil {
 		return 0
@@ -120,7 +132,8 @@ func converse(conn net.Conn, first request, notice io.Writer, parent func() int)
 	if send(conn, first) != nil {
 		return 0
 	}
-	answer, err := receive(conn, end, func() bool { return parent() != first.OwnerPID })
+	holdEnd := since + float64(first.HoldMS)
+	answer, err := receive(conn, monoEnd, holdEnd, sinceMS, func() bool { return parent() != first.OwnerPID })
 	if err != nil {
 		return 0
 	}
@@ -145,21 +158,48 @@ func send(conn net.Conn, value any) error {
 	if err != nil {
 		return err
 	}
+	if err := conn.SetWriteDeadline(time.Now().UTC().Add(writeTimeout)); err != nil {
+		return err
+	}
 	_, err = conn.Write(append(raw, '\n'))
 	return err
 }
 
-// receive reads one line. It fails when the hold ends, the parent process is gone or the connection closes.
-func receive(conn net.Conn, end time.Time, orphaned func() bool) (reply, error) {
+func remainingHold(monoEnd time.Time, holdEnd float64, clock func() (float64, error)) (time.Duration, error) {
+	nowSince, err := clock()
+	if err != nil {
+		return 0, err
+	}
+	remSince := holdEnd - nowSince
+	if math.IsNaN(remSince) || math.IsInf(remSince, 0) || remSince <= 0 {
+		return 0, os.ErrDeadlineExceeded
+	}
+	remSinceNS := remSince * float64(time.Millisecond)
+	remMono := time.Until(monoEnd)
+	if remMono <= 0 {
+		return 0, os.ErrDeadlineExceeded
+	}
+	if remSinceNS < float64(remMono) {
+		return time.Duration(remSinceNS), nil
+	}
+	return remMono, nil
+}
+
+// receive reads one line. It fails when the hold ends (on either the monotonic clock or the suspend-aware clock), the
+// parent process is gone, the clock cannot be read or the connection closes.
+func receive(conn net.Conn, monoEnd time.Time, holdEnd float64, clock func() (float64, error), orphaned func() bool) (reply, error) {
 	var answer reply
 	reader := bufio.NewReaderSize(conn, 1024)
 	var line []byte
 	for {
-		next := time.Now().Add(parentPoll)
-		if next.After(end) {
-			next = end
+		wait, err := remainingHold(monoEnd, holdEnd, clock)
+		if err != nil {
+			return answer, err
 		}
-		if err := conn.SetReadDeadline(next); err != nil {
+		if wait > parentPoll {
+			wait = parentPoll
+		}
+		if err := conn.SetReadDeadline(time.Now().UTC().Add(wait)); err != nil {
 			return answer, err
 		}
 		part, err := reader.ReadSlice('\n')
@@ -170,7 +210,7 @@ func receive(conn net.Conn, end time.Time, orphaned func() bool) (reply, error) 
 		case err == nil:
 			return answer, json.Unmarshal(line, &answer, likeNode)
 		case errors.Is(err, bufio.ErrBufferFull):
-		case errors.Is(err, os.ErrDeadlineExceeded) && time.Now().Before(end) && !orphaned():
+		case errors.Is(err, os.ErrDeadlineExceeded) && !orphaned():
 		default:
 			return answer, err
 		}
@@ -178,11 +218,15 @@ func receive(conn net.Conn, end time.Time, orphaned func() bool) (reply, error) 
 }
 
 // lapsed reports that the receiver has already settled this delivery as uncertain, for example after a suspend.
-func lapsed(writeBy any) bool {
-	limit, ok := writeBy.(float64)
-	if !ok {
+// A present value that is not a finite number fails closed.
+func lapsed(writeBy jsontext.Value) bool {
+	if len(writeBy) == 0 {
 		return false
 	}
+	var limit float64
+	if json.Unmarshal(writeBy, &limit) != nil || math.IsNaN(limit) || math.IsInf(limit, 0) {
+		return true
+	}
 	now, err := sinceMS()
-	return err != nil || now >= limit
+	return err != nil || !(now < limit)
 }

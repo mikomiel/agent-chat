@@ -65,8 +65,6 @@ const WAKES = {
   "a notice with a lone surrogate": { ...send('{"context":"a\\ud800b"}\n'), notice: "a\ufffdb" },
   "a repeated context, the last wins": send('{"context":"a","context":"hi"}\n'),
   "write_by in the future": writeBy(5_000),
-  "write_by as a string": notice("hi", { write_by: "1" }),
-  "write_by null": notice("hi", { write_by: null }),
   "a close after the notice": { closes: true, receipt: null },
 }
 
@@ -131,6 +129,8 @@ const REFUSES = {
   "a notice of 10001 bytes": frame({ context: "x".repeat(10_001) }),
   "a notice of 5001 two-byte characters": frame({ context: "\u017c".repeat(5_001) }),
   "write_by in the past": writeBy(-5),
+  "write_by as a string": frame({ context: "hi", write_by: "1" }),
+  "write_by null": frame({ context: "hi", write_by: null }),
 }
 
 // A signal ends the waiter while it holds, without output.

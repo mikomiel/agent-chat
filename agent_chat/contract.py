@@ -20,6 +20,12 @@ NativeState = Literal["idle", "busy", "unknown"]
 
 # An instance is online while its last heartbeat is younger than this.
 LEASE_SECONDS = 90
+# PostgreSQL session lock limit and claim margin shared across server, HTTP client, worker, and thin MCP client.
+# The server admits a claim for up to LOCK_TIMEOUT_MS / 1000 - REQUEST_MARGIN_SECONDS (2.25 s); client and worker
+# request steps use CLIENT_STEP_SECONDS (3.0 s) so an admitted claim does not race client abort.
+LOCK_TIMEOUT_MS = 3000
+REQUEST_MARGIN_SECONDS = 0.75
+CLIENT_STEP_SECONDS = LOCK_TIMEOUT_MS / 1000
 NATIVE_SESSION_ID_LENGTH = 256
 NATIVE_SESSION_ID_PATTERN = r"^[^\x00-\x1f\x7f]+$"
 METADATA_LENGTH = 128

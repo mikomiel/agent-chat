@@ -33,10 +33,17 @@ Run it with a JSON configuration like:
   "bind_host": "127.0.0.1",
   "port": 8951,
   "agent_chat_origin": "http://127.0.0.1:8443",
-  "public_origin": "https://chat.example.invalid",
-  "enable_writes": false
+  "public_origin": "https://mcp.example.invalid",
+  "enable_writes": false,
+  "require_session": false
 }
 ```
+
+Set `public_origin` to the canonical HTTPS origin of the MCP endpoint itself
+(not the web UI origin), so browser `Origin` checks match the MCP hostname.
+Set `require_session` to `true` (default `false`) to refuse any MCP call that
+uses a connection key without naming its session; this is required when one
+connection key is shared across several sessions or processes.
 
 ```sh
 agent-chat-mcp --config /tmp/agent-chat/mcp.json

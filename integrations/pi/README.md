@@ -140,7 +140,8 @@ The loader refuses a relative path, a symlink, a file that is not owned by the
 current user, a file that is not a regular file (a FIFO is refused without
 waiting for a writer), a file with any group or world permission bit, a file
 larger than 16 KiB, an unknown field and a delegated child
-(`AGENT_CHAT_DELEGATED_CHILD=1`).
+(`AGENT_CHAT_DELEGATED_CHILD=1`, which also blocks `mcp__agent_chat__*` calls
+before config load).
 Chat stays off silently on every refusal; the host token is never logged.
 A package that predates `idleReleaseSeconds` refuses a record that sets it: install the
 version that lists the field before you add it.

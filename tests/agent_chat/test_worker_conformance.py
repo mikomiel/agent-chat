@@ -167,13 +167,16 @@ def _play(
 def test_join_creates_private_binding_redacts_host_token_and_cleans_up_on_eof(tmp_path: Path) -> None:
     directory = tmp_path / "binding"
     directory.mkdir(mode=0o700)
-    server = _ScriptedServer([], join_host=f"h-{HOST_TOKEN}")
+    server = _ScriptedServer([_grant(_msg(FIRST, f"h-{HOST_TOKEN}"), _msg(SECOND, "ok"))], join_host="synthetic-host")
     process = _start(directory)
     try:
         joined = _ask(process, _join_frame(server.origin, directory))
-        assert joined["id"] == 0 and joined["result"]["host"] == "h-[REDACTED]"
+        assert joined["id"] == 0 and joined["result"]["host"] == "synthetic-host"
         assert HOST_TOKEN not in json.dumps(joined)
         assert {"receipts-cancel", "claim-budget"} <= set(joined["result"]["capabilities"])
+        claimed = _ask(process, {"id": 1, **CLAIM, "bodies": True})
+        assert HOST_TOKEN not in json.dumps(claimed)
+        assert claimed["result"]["messages"][0]["body"] == "h-[REDACTED]"
         record_path = Path(joined["result"]["instance_file"])
         assert record_path.stat().st_mode & 0o777 == 0o600
         record = json.loads(record_path.read_text(encoding="utf-8"))
@@ -186,7 +189,9 @@ def test_join_creates_private_binding_redacts_host_token_and_cleans_up_on_eof(tm
         assert process.stdin is not None and process.stderr is not None
         process.stdin.close()
         assert process.wait(timeout=30) == 0 and process.stderr.read() == ""
-        assert [item["path"] for item in server.seen] == ["/v1/sessions", "/v1/instance/end"]
+        assert [item["path"] for item in server.seen] == [
+            "/v1/sessions", "/v1/instance/deliveries/claim", "/v1/instance/end",
+        ]
         assert list(directory.iterdir()) == []
     finally:
         if process.poll() is None:

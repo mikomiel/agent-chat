@@ -10,14 +10,19 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
+	"io"
 	"maps"
 	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -90,14 +95,20 @@ func loadConfig() *config {
 	if err != nil || !utf8.Valid(raw) {
 		return nil
 	}
-	var data map[string]any
-	if json.Unmarshal(bytes.TrimPrefix(raw, []byte("\ufeff")), &data, likeNode) != nil {
+	var rawData map[string]jsontext.Value
+	if json.Unmarshal(bytes.TrimPrefix(raw, []byte("\ufeff")), &rawData, likeNode) != nil {
 		return nil
 	}
-	for name := range data {
+	data := make(map[string]any, len(rawData))
+	for name, token := range rawData {
 		if _, known := fields[name]; !known {
 			return nil
 		}
+		var value any
+		if json.Unmarshal(token, &value, likeNode) != nil {
+			return nil
+		}
+		data[name] = value
 	}
 	for name, field := range fields {
 		value, present := data[name]
@@ -105,7 +116,7 @@ func loadConfig() *config {
 			return nil
 		}
 	}
-	hash, err := setupHash(data, os.Getenv("AGENT_CHAT_CONNECTION_KEY"))
+	hash, err := setupHash(data, rawData, os.Getenv("AGENT_CHAT_CONNECTION_KEY"))
 	if err != nil {
 		return nil
 	}
@@ -128,12 +139,15 @@ func readPrivate(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || !owned(info) || info.Mode().Perm()&0o077 != 0 || info.Size() > maxConfig {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !info.Mode().IsRegular() || !ok || int(stat.Uid) != os.Geteuid() || stat.Nlink != 1 || info.Mode().Perm()&0o077 != 0 || info.Size() > maxConfig {
 		return nil, errors.New("not a small private file")
 	}
-	raw := make([]byte, maxConfig)
-	n, err := file.Read(raw)
-	return raw[:n], err
+	raw, err := io.ReadAll(io.LimitReader(file, maxConfig+1))
+	if err != nil || len(raw) > maxConfig {
+		return nil, errors.New("not a small private file")
+	}
+	return raw, nil
 }
 
 func owned(info os.FileInfo) bool {
@@ -141,13 +155,34 @@ func owned(info os.FileInfo) bool {
 	return ok && int(stat.Uid) == os.Geteuid()
 }
 
+// trimDirSuffix strips trailing "/" and "/." so lstat sees a symlink itself instead of following it.
+func trimDirSuffix(dir string) string {
+	for len(dir) > 1 {
+		var next string
+		switch {
+		case strings.HasSuffix(dir, "/"):
+			next = strings.TrimSuffix(dir, "/")
+		case strings.HasSuffix(dir, "/."):
+			next = strings.TrimSuffix(dir, "/.")
+		default:
+			return dir
+		}
+		if next == "" {
+			return "/"
+		}
+		dir = next
+	}
+	return dir
+}
+
 // socketPath names the receiver's socket. The mode of its directory is the only access control that the socket has.
 func socketPath(directory, session string) (string, error) {
-	path := filepath.Join(directory, "claude-"+digest([]byte(session))[:16]+".sock")
+	dir := trimDirSuffix(directory)
+	path := filepath.Join(dir, "claude-"+digest([]byte(session))[:16]+".sock")
 	if len(path) > maxSocketPath {
 		return "", errors.New("the socket path is too long")
 	}
-	info, err := os.Lstat(directory)
+	info, err := os.Lstat(dir)
 	if err != nil {
 		return "", err
 	}
@@ -159,19 +194,104 @@ func socketPath(directory, session string) (string, error) {
 
 var connectionKey = regexp.MustCompile(`^ack_[A-Za-z0-9_-]{43,128}$`)
 
-// setupHash must equal setupHash in lib/ipc-core.js: the receiver compares the two. That needs encoding/json/v2, which
-// writes strings and numbers as JSON.stringify does; encoding/json does not.
-func setupHash(data map[string]any, key string) (string, error) {
-	entries := [][2]any{}
-	for _, name := range slices.Sorted(maps.Keys(data)) {
-		entries = append(entries, [2]any{name, data[name]})
+// marshalJSString renders a raw JSON string token identically to JSON.stringify, preserving lone UTF-16 surrogates
+// as lowercase \uxxxx escapes instead of replacing them with U+FFFD.
+func marshalJSString(raw jsontext.Value) ([]byte, error) {
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return nil, errors.New("not a JSON string token")
 	}
-	var keyHash any
+	inner := raw[1 : len(raw)-1]
+	simple := map[byte]uint16{'"': '"', '\\': '\\', '/': '/', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t'}
+	units := make([]uint16, 0, len(inner))
+	for i := 0; i < len(inner); {
+		if inner[i] == '\\' {
+			if i+1 >= len(inner) {
+				return nil, errors.New("truncated string escape")
+			}
+			if ch, ok := simple[inner[i+1]]; ok {
+				units = append(units, ch)
+				i += 2
+			} else if inner[i+1] == 'u' && i+6 <= len(inner) {
+				u, err := strconv.ParseUint(string(inner[i+2:i+6]), 16, 16)
+				if err != nil {
+					return nil, err
+				}
+				units = append(units, uint16(u))
+				i += 6
+			} else {
+				return nil, errors.New("invalid string escape")
+			}
+			continue
+		}
+		r, size := utf8.DecodeRune(inner[i:])
+		units = utf16.AppendRune(units, r)
+		i += size
+	}
+	escaped := map[uint16]string{'"': `\"`, '\\': `\\`, '\b': `\b`, '\f': `\f`, '\n': `\n`, '\r': `\r`, '\t': `\t`}
+	var out bytes.Buffer
+	out.Grow(len(raw))
+	out.WriteByte('"')
+	for i := 0; i < len(units); i++ {
+		u := units[i]
+		switch {
+		case escaped[u] != "":
+			out.WriteString(escaped[u])
+		case u < 0x20:
+			fmt.Fprintf(&out, `\u%04x`, u)
+		case u >= 0xD800 && u <= 0xDBFF && i+1 < len(units) && units[i+1] >= 0xDC00 && units[i+1] <= 0xDFFF:
+			out.WriteRune(utf16.DecodeRune(rune(u), rune(units[i+1])))
+			i++
+		case u >= 0xD800 && u <= 0xDFFF:
+			fmt.Fprintf(&out, `\u%04x`, u)
+		default:
+			out.WriteRune(rune(u))
+		}
+	}
+	out.WriteByte('"')
+	return out.Bytes(), nil
+}
+
+// setupHash must equal setupHash in lib/ipc-core.js: the receiver compares the two. That needs encoding/json/v2
+// (which writes numbers as JSON.stringify does), normalizing -0 to 0 and writing lone UTF-16 surrogates directly
+// so json.Marshal cannot rewrite them to U+FFFD.
+func setupHash(data map[string]any, rawData map[string]jsontext.Value, key string) (string, error) {
+	var out bytes.Buffer
+	out.WriteString("[[")
+	for i, name := range slices.Sorted(maps.Keys(data)) {
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		keyJSON, err := json.Marshal(name)
+		if err != nil {
+			return "", err
+		}
+		var valJSON []byte
+		if n, ok := data[name].(float64); ok && n == 0 {
+			valJSON = []byte("0")
+		} else if token := rawData[name]; len(token) > 0 && token[0] == '"' && bytes.Contains(token, []byte(`\u`)) {
+			valJSON, err = marshalJSString(token)
+		} else {
+			valJSON, err = json.Marshal(data[name])
+		}
+		if err != nil {
+			return "", err
+		}
+		out.WriteByte('[')
+		out.Write(keyJSON)
+		out.WriteByte(',')
+		out.Write(valJSON)
+		out.WriteByte(']')
+	}
+	out.WriteString("],")
 	if connectionKey.MatchString(key) {
-		keyHash = digest([]byte(key))
+		out.WriteByte('"')
+		out.WriteString(digest([]byte(key)))
+		out.WriteByte('"')
+	} else {
+		out.WriteString("null")
 	}
-	raw, err := json.Marshal([]any{entries, keyHash})
-	return digest(raw), err
+	out.WriteByte(']')
+	return digest(out.Bytes()), nil
 }
 
 func digest(data []byte) string {

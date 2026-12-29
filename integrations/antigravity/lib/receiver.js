@@ -13,6 +13,8 @@
 //     asks the model for a waiter. The hook answers that with { op: "done", outcome: "refused" } when it does not write it.
 // Antigravity has no channel that only the user sees, so no answer holds a text for the user.
 import { randomUUID } from "node:crypto"
+import os from "node:os"
+import { isAbsolute } from "node:path"
 import { createBoot } from "./boot.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "./channel.js"
 import { IDLE_RELEASE_SECONDS } from "./config-core.js"
@@ -98,6 +100,8 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   const woken = new Map() // the message ids that a wake was sent for, each with the time of the wake
   let asked = false // the model was asked for a waiter; only a wake clears it
   let inflight = 0
+  let connecting = false
+  let uncertainJoin = false
   const born = mono()
   let active = born // the last turn or stop hook of this session, or the last wake
   let owner = ownerPid // the Antigravity process that the owner check follows
@@ -221,7 +225,11 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     const code = typeof error?.workerCode === "string" && error.workerCode ? error.workerCode : error?.code
     const join = error?.operation === "join"
     if (!REJOIN_AFTER.has(code) || (JOIN_REJOIN_CODES.has(code) && !join)) return disable()
-    if (join) boot.failed(code)
+    if (join) {
+      boot.failed(code)
+      if (code === "STALE_INSTANCE") uncertainJoin = false
+      else if (code !== "INSTANCE_LIMIT") uncertainJoin = true
+    }
     stopLive()
     let delay
     try { delay = policy.next(code) } catch { return disable() }
@@ -234,30 +242,36 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
 
   async function connect() {
     if (closed || off) return
-    await boot.ready() // a repeated boot id waits for the worker that used it
-    if (closed || off) return
-    let id, worker
+    connecting = true
     try {
-      policy.check();
-      ({ id, worker } = boot.start(bootId => startProcess(config, { nativeSessionId: sessionId, bootId, connectionKeyHash })))
-    } catch { return disable() }
-    const record = { worker }
-    live = record
-    try {
-      const result = await worker.ready
-      if (live !== record || closed || off) { void worker.stop(); return }
-      if (!bindingFits(renderBinding(result))) return disable()
-      joined = result
-      bootId = id
-      policy.succeeded()
-      full = false
-      heartbeatTimer = setIntervalImpl(() => { void guard(exclusive(beat)) }, HEARTBEAT_MS)
-      await guard(exclusive(beat))
-    } catch (error) {
-      if (live !== record) return
-      handleFailure(error)
-    } finally { firstAttempt() }
-    worker.closed.then(() => { if (live === record) disable() })
+      await boot.ready() // a repeated boot id waits for the worker that used it
+      if (closed || off) return
+      let id, worker
+      try {
+        policy.check();
+        ({ id, worker } = boot.start(bootId => startProcess(config, { nativeSessionId: sessionId, bootId, connectionKeyHash })))
+      } catch { return disable() }
+      const record = { worker }
+      live = record
+      try {
+        const result = await worker.ready
+        if (live !== record || closed || off) { void worker.stop(); return }
+        if (!bindingFits(renderBinding(result))) return disable()
+        joined = result
+        bootId = id
+        policy.succeeded()
+        full = false
+        uncertainJoin = false
+        heartbeatTimer = setIntervalImpl(() => { void guard(exclusive(beat)) }, HEARTBEAT_MS)
+        await guard(exclusive(beat))
+      } catch (error) {
+        if (live !== record) return
+        handleFailure(error)
+      } finally { firstAttempt() }
+      worker.closed.then(() => { if (live === record) disable() })
+    } finally {
+      connecting = false
+    }
   }
 
   // What a pending read offers, or null when nothing can be used.
@@ -385,11 +399,13 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   }
 
   // Plan Mode stays until the next turn says otherwise.
+  const idleWakeEnabled = config.idleWake !== false
   async function onStop(request, link) {
     active = mono()
     if (native !== "plan") native = "idle"
     if (request.stopped === true) stopped = true
     await within(report(), 3_000)
+    if (!idleWakeEnabled) return link.send({ ok: true })
     const due = () => (joined && chatState() === null && !deliveryOff && !waiters.length && !asked ? wakeText() : null)
     // The waiter of an earlier receiver connects within this time. An ask before that would leave the session with two.
     const early = born + RECONNECT_MS - mono()
@@ -435,7 +451,11 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     const differs = typeof first.setup_hash === "string" && first.setup_hash !== setup
     // Another process with another setup changes nothing, and the messages of this setup are not for it.
     if (differs && !moves && first.owner_pid !== owner) return link.send({ context: null })
-    if (!turn) return onStop(first, link)
+    // A stop from another process while the watched owner runs changes nothing, even with a matching setup.
+    if (!turn) {
+      if (first.owner_pid !== undefined && first.owner_pid !== owner && ownerRunning()) return link.send({ ok: true })
+      return onStop(first, link)
+    }
     // The server settles a claim of an ended instance as uncertain, so a running delivery ends first and a later turn retires.
     // A latch lasts for one Antigravity process: a conversation resumed in a new one gets a new receiver, which joins again.
     if ((differs || (moves && off)) && !delivering) return shutdown(() => link.send({ retired: true }))
@@ -447,11 +467,11 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   }
 
   // Issue #371: a session with no hook for the whole time gives its live place back, and the next turn starts a new receiver.
-  // A turn counts too: Esc fires no Stop hook, so an abandoned turn looks busy for ever. A request in flight blocks, and
+  // A turn counts too: Esc fires no Stop hook, so an abandoned turn looks busy for ever. A request, in-flight join, or pending uncertain rejoin blocks, and
   // nothing is awaited between this check and the stop. A receiver that latched chat off stays, or the next one would forget
   // the latch.
   const idleLimit = (config.idleReleaseSeconds ?? IDLE_RELEASE_SECONDS) * 1_000
-  const idleTooLong = () => idleLimit > 0 && joined !== null && !inflight && mono() - active >= idleLimit
+  const idleTooLong = () => idleLimit > 0 && !off && !inflight && !connecting && !uncertainJoin && mono() - active >= idleLimit
 
   // Antigravity reports no session end, so this check is what ends a receiver. A running delivery ends first: a second
   // process can still wait for it, and its messages would be lost.
@@ -479,6 +499,9 @@ export async function runReceiver(argv, env) {
   })
   listener = await serve(where.socket, receiver.handle)
   void receiver.start()
-  wake = await openWake(sessionId, receiver.onWaiter).catch(() => null)
+  if (config.idleWake !== false) {
+    const temporary = typeof env.TMPDIR === "string" && isAbsolute(env.TMPDIR) ? env.TMPDIR : os.tmpdir()
+    wake = await openWake(sessionId, receiver.onWaiter, temporary, config.directory).catch(() => null)
+  }
   return 0
 }
