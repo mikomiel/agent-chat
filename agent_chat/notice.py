@@ -310,6 +310,8 @@ def render_notice(
     if not rows:
         return None
     if not bodies:
+        if not all(isinstance(row, Mapping) for row in rows):
+            return None
         metadata = _json([{key: row[key] for key in _METADATA_KEYS if key in row} for row in rows])
         lines = [*_preamble(joined, python, bodies=False, text=text), metadata]
         return "\n".join(lines) if _fits(lines, bound) else None

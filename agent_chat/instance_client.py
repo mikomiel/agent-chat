@@ -146,7 +146,7 @@ def join_instance(
             or set(result) != {"session_id", "instance_id", "room_id", "host", "harness"}
             or result["harness"] != harness
             or not isinstance(result["host"], str)
-            or not result["host"]
+            or _PRINCIPAL_FIELD.fullmatch(result["host"]) is None
         ):
             raise ValueError("invalid registration response")
         return JoinedInstance(
