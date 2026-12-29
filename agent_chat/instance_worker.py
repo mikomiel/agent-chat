@@ -523,8 +523,8 @@ def main() -> int:
             },
             credentials,
         )
-        # Host authority is not needed again. Do not retain it across idle waits.
-        credentials = (instance.binding.token,)
+        # Keep host_token beside the binding token for the worker lifetime so
+        # post-join replies, including claim bodies, cannot reflect it.
         request = None
         # Local housekeeping after the join reply: peers' records untouched for an hour. No content, no network.
         instance_file.sweep_stale(directory, instance.binding.boot_id)
