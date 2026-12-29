@@ -59,7 +59,9 @@ function read(path, optional, locate) {
   try {
     const info = fstatSync(descriptor, { bigint: true })
     // What was opened must be the file that was located: one swapped in between has another identity.
-    if (located && (info.dev !== BigInt(located.dev) || info.ino !== BigInt(located.ino))) return null
+    // Match exactly for bigint located identities, and compare via Number() while older callers pass numbers.
+    const sameId = (expected, actual) => (typeof expected === "bigint" ? expected === actual : Number(actual) === expected)
+    if (located && (!sameId(located.dev, info.dev) || !sameId(located.ino, info.ino))) return null
     if (
       !info.isFile() ||
       info.uid !== BigInt(process.geteuid()) ||

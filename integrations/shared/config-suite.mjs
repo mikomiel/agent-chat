@@ -189,6 +189,7 @@ export function runConfigSuite(label, { loadConfig, env, url, optional } = {}) {
   it("bounded reads reject files that grow past 16 KiB after fstat", async () => {
     const code = [
       `import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"`,
+      `import { syncBuiltinESMExports } from "node:module"`,
       `import { tmpdir } from "node:os"`,
       `import { join } from "node:path"`,
       `import fs from "node:fs"`,
@@ -197,15 +198,23 @@ export function runConfigSuite(label, { loadConfig, env, url, optional } = {}) {
       `const body = ${JSON.stringify(padded(MAX_BYTES))} + "x"`,
       `writeFileSync(file, body); chmodSync(file, 0o600)`,
       `const realFstat = fs.fstatSync`,
-      `fs.fstatSync = (fd, opts) => { const s = realFstat(fd, opts); return opts?.bigint ? { ...s, isFile: () => s.isFile(), size: 10n } : s }`,
+      `let fakeSize = "none"`,
+      `fs.fstatSync = (fd, opts) => {`,
+      `  const s = realFstat(fd, opts)`,
+      `  if (!opts?.bigint) return s`,
+      `  fakeSize = "10"`,
+      `  return { ...s, isFile: () => s.isFile(), size: 10n }`,
+      `}`,
+      `syncBuiltinESMExports()`,
       `try {`,
       `  const { readerFor } = await import(${JSON.stringify(new URL("./config-core.js", url).href)})`,
-      `  process.stdout.write(String(readerFor([])(file)))`,
-      `} finally { fs.fstatSync = realFstat; rmSync(dir, { recursive: true, force: true }) }`,
+      `  const result = readerFor([])(file)`,
+      `  process.stdout.write("fstat=" + fakeSize + ":result=" + String(result))`,
+      `} finally { fs.fstatSync = realFstat; syncBuiltinESMExports(); rmSync(dir, { recursive: true, force: true }) }`,
     ].join("\n")
     const run = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", timeout: 10_000 })
     assert.equal(run.status, 0, run.stderr)
-    assert.equal(run.stdout, "null")
+    assert.equal(run.stdout, "fstat=10:result=null")
   })
 
   it("a FIFO is refused without blocking", t => {
