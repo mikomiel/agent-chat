@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import resource
 import signal
 import socket
 import threading
@@ -714,3 +715,148 @@ def test_disconnected_event_stream_leaves_the_pool_queue(database, credentials):
                 tracker.wait_completed(1)
                 assert not pool._waiters
         assert pool._slots_in_use == 0
+
+
+class _SocketFakeConn:
+    def __init__(self, sock: socket.socket) -> None:
+        self._sock = sock
+        self.closed = False
+        self.broken = False
+        self._deadline: float | None = None
+        self._statement_ms = 0
+        self.info = type("Info", (), {"transaction_status": psycopg.pq.TransactionStatus.IDLE})()
+
+    def fileno(self) -> int:
+        return self._sock.fileno()
+
+    def close(self) -> None:
+        self.closed = True
+
+    @contextmanager
+    def io_timeout(self, seconds: float):
+        yield
+
+
+def test_pool_is_usable_handles_fd_above_fd_setsize():
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard < 1040:
+        pytest.skip(f"RLIMIT_NOFILE hard={hard} < 1040")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, max(soft, 2048)), hard))
+    fillers: list[int] = []
+    try:
+        while True:
+            fd = os.open("/dev/null", os.O_RDONLY)
+            fillers.append(fd)
+            if fd >= 1030:
+                break
+        left, right = socket.socketpair()
+        try:
+            assert left.fileno() >= 1024
+            pool = ConnectionPool(lambda: _SocketFakeConn(left), max_size=1, max_idle_seconds=60.0)  # type: ignore[arg-type,return-value]
+            conn = _SocketFakeConn(left)
+            now = time.monotonic()
+            assert pool._is_usable(conn, now, now) is True  # type: ignore[arg-type]
+            right.sendall(b"x")
+            assert pool._is_usable(conn, now, now) is False  # type: ignore[arg-type]
+            pool.close()
+        finally:
+            left.close()
+            right.close()
+    finally:
+        for fd in fillers:
+            os.close(fd)
+
+
+def test_pool_close_wakes_blocked_thread_waiter_immediately():
+    held = threading.Event()
+    release = threading.Event()
+    waiting = threading.Event()
+    outcome: list[BaseException | None] = []
+    elapsed: list[float] = []
+    left, right = socket.socketpair()
+    try:
+        pool = ConnectionPool(lambda: _SocketFakeConn(left), max_size=1, acquire_timeout=5.0)  # type: ignore[arg-type,return-value]
+
+        def holder() -> None:
+            with pool.acquire():
+                held.set()
+                release.wait(timeout=5.0)
+
+        def waiter() -> None:
+            waiting.set()
+            t0 = time.monotonic()
+            try:
+                with pool.acquire():
+                    outcome.append(None)
+            except BaseException as exc:
+                outcome.append(exc)
+            finally:
+                elapsed.append(time.monotonic() - t0)
+
+        t_holder = threading.Thread(target=holder)
+        t_waiter = threading.Thread(target=waiter)
+        t_holder.start()
+        assert held.wait(timeout=5.0)
+        t_waiter.start()
+        assert waiting.wait(timeout=5.0)
+        time.sleep(0.05)
+        pool.close()
+        t_waiter.join(timeout=1.0)
+        assert not t_waiter.is_alive()
+        assert len(outcome) == 1 and isinstance(outcome[0], PoolExhaustedError)
+        assert "closed" in str(outcome[0])
+        assert elapsed[0] < 1.0
+        assert pool.slots_in_use == 1
+        release.set()
+        t_holder.join(timeout=5.0)
+        assert pool.slots_in_use == 0
+    finally:
+        release.set()
+        left.close()
+        right.close()
+
+
+def test_pool_close_wakes_blocked_async_waiter_immediately():
+    held = threading.Event()
+    release = threading.Event()
+    left, right = socket.socketpair()
+    try:
+        pool = ConnectionPool(lambda: _SocketFakeConn(left), max_size=1, acquire_timeout=5.0)  # type: ignore[arg-type,return-value]
+
+        def holder() -> None:
+            with pool.acquire():
+                held.set()
+                release.wait(timeout=5.0)
+
+        t_holder = threading.Thread(target=holder)
+        t_holder.start()
+        assert held.wait(timeout=5.0)
+
+        async def wait_and_close() -> tuple[BaseException | None, float]:
+            async def consumer() -> None:
+                async with pool.reserve() as slot:
+                    with pool.acquire(slot):
+                        pass
+
+            task = asyncio.create_task(consumer())
+            await asyncio.sleep(0.05)
+            t0 = time.monotonic()
+            pool.close()
+            try:
+                await asyncio.wait_for(task, timeout=1.0)
+                return None, time.monotonic() - t0
+            except BaseException as exc:
+                return exc, time.monotonic() - t0
+
+        exc, took = asyncio.run(wait_and_close())
+        assert isinstance(exc, PoolExhaustedError)
+        assert "closed" in str(exc)
+        assert took < 1.0
+        assert pool.slots_in_use == 1
+        release.set()
+        t_holder.join(timeout=5.0)
+        assert pool.slots_in_use == 0
+    finally:
+        release.set()
+        left.close()
+        right.close()

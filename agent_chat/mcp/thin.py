@@ -22,7 +22,7 @@ from typing import Any, TypeGuard
 from urllib.parse import quote, urlsplit
 
 from ..client import _DeadlineWatchdog
-from ..contract import ChatError
+from ..contract import CLIENT_STEP_SECONDS, ChatError
 from ..protocol import NATIVE_SESSION_HEADER
 from . import (
     CALL_LOG,
@@ -37,7 +37,7 @@ from .stdio import ForwardSession, StdioSession
 
 Session = StdioSession | ForwardSession
 
-CONNECT_SECONDS = 3.0
+CONNECT_SECONDS = CLIENT_STEP_SECONDS
 # Longer than the service takes for one tool call.
 ANSWER_SECONDS = 30.0
 NO_ANSWER = "the shared MCP service gave no usable answer; try again later"
