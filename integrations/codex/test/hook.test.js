@@ -318,12 +318,48 @@ test("a config directory that is not private keeps every hook silent", async () 
   finally { rmSync(w.root, { recursive: true, force: true }) }
 })
 
-test("a stop event reports the mode and prints nothing, whatever the receiver answers", async () => {
+test("a stop event reports the mode, proven owner and setup hash, and prints nothing, whatever the receiver answers", async () => {
   const result = await run("stop", base, { reply: { context: "should never be printed", ack: true, message: "nor this" } })
   assert.equal(result.code, 0)
-  assert.deepEqual(result.calls, [{ op: "stop", permission_mode: "default" }])
+  assert.deepEqual(result.calls, [{ op: "stop", permission_mode: "default", owner_pid: 100, setup_hash: result.setup_hash }])
   assert.deepEqual(result.stdout, [])
   assert.deepEqual(result.sent, [])
+  const guessed = await run("stop", base, { reply: { ok: true }, provenOwner: () => null })
+  assert.deepEqual(guessed.calls, [{ op: "stop", permission_mode: "default", setup_hash: guessed.setup_hash }])
+})
+
+test("a stop event retries and starts a replacement receiver only after retired", async () => {
+  const w = world()
+  const started = []
+  const calls = []
+  let connects = 0
+  const link = reply => ({
+    async call(request) { calls.push(request); return reply },
+    async send() { return true },
+    close() {},
+  })
+  try {
+    const code = await runHook("stop", {
+      stdin: Readable.from([Buffer.from(JSON.stringify(base))]),
+      env: w.env,
+      connect: async () => {
+        connects += 1
+        if (connects === 1) return link({ retired: true })
+        if (!started.length) throw absent()
+        return link({ ok: true })
+      },
+      startReceiver: (_config, sessionId) => { started.push(sessionId) },
+      write: async () => true,
+      owner: () => 100,
+      provenOwner: () => 100,
+      sleep: never,
+    })
+    assert.equal(code, 0)
+    assert.deepEqual(started, ["session-1"])
+    assert.equal(calls.length, 2)
+    assert.equal(calls[0].op, "stop")
+    assert.equal(calls[1].op, "stop")
+  } finally { rmSync(w.root, { recursive: true, force: true }) }
 })
 
 test("an interrupt reports a stop and prints nothing, whatever the receiver answers", async () => {

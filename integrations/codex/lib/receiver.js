@@ -123,6 +123,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let closed = false
   let reported = null // the heartbeat state the server confirmed last; null while one is out or after one it did not confirm
   let delivering = false
+  let activeDelivery = null
   let outdated = false // the last hook that was compared runs with another setup: nothing new is claimed until a hook ends this receiver
   let inflight = 0
   let contact = now()
@@ -642,7 +643,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   function deliver({ link = null, wake = false, from, deadline = Infinity }) {
     if (!live || !joined || closed || failure || outdated || delivering || inflight || !eligible(wake)) return Promise.resolve(false)
     if (deadline - now() < CLAIM_MARGIN_MS) return Promise.resolve(false)
-    return exclusive(async () => {
+    const run = exclusive(async () => {
       const record = live
       if (!live || closed) return false
       delivering = true
@@ -788,6 +789,9 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
         return replied
       } finally { delivering = false }
     }, { atOnce: true })
+    const settled = run.then(() => undefined, () => undefined).then(() => { if (activeDelivery === settled) activeDelivery = null })
+    activeDelivery = settled
+    return run
   }
 
   // The idle wake, every WAKE_POLL_MS while the route is positive and the thread bound. It is not hook contact: it moves no
@@ -1103,15 +1107,17 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     return current === null || current === ownerStart
   }
 
-  // An end or an interrupt from another process than the watched one, while that one runs, is late: the session goes on in the
-  // watched process, so it changes nothing, not even the time of the last contact. One that names no owner (an older hook, or one
-  // that could not prove its owner) counts, and so does one that comes when the watched process is gone.
-  const late = request => (
-    (request.op === "end" || request.op === "interrupt") && Number.isInteger(request.owner_pid) && request.owner_pid !== owner && ownerRunning()
-  )
+  // An end, an interrupt or a stop from another process than the watched one, while that one runs, is late: the session goes on
+  // in the watched process, so it changes nothing, not even the time of the last contact. One that names no owner (an older hook,
+  // or one that could not prove its owner) counts, and so does one that comes when the watched process is gone.
+  const late = request => {
+    if (!ownerRunning()) return false
+    if (request.op === "stop") return request.owner_pid !== undefined && request.owner_pid !== owner
+    return (request.op === "end" || request.op === "interrupt") && Number.isInteger(request.owner_pid) && request.owner_pid !== owner
+  }
 
   // Whether a hook moves the owner watch to the process it names. A start does: a session resumed in a new process names it. An
-  // end or an interrupt never does: it names no key, so the receiver would keep the key of the old process for the new one. A
+  // end, an interrupt or a stop never does: it names no key (or only reports a turn end), so it must not move the watch. A
   // turn does when the watched process is gone. While it runs, a turn does too when it names a new process,
   // whose start was lost: not the one that the watch moved from last, not one that started before the watched process, and not
   // one with another config or connection key. That one would replace this receiver, and the next one does not know which process the
@@ -1120,7 +1126,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   function movesWatch(request) {
     const { op, owner_pid: pid } = request
     if (op === "start") return true
-    if (op === "end" || op === "interrupt") return false
+    if (op === "end" || op === "interrupt" || op === "stop") return false
     if (!ownerRunning()) return true
     if (op !== "turn" || pid === owner || pid === replaced || setupDiffers(request)) return false
     const started = startTime(pid)
@@ -1153,17 +1159,32 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     return link.send({ context: null })
   }
 
+  function onOtherSetupStop(request, link) {
+    setNative(request, "idle")
+    releaseReceipts()
+    void report()
+    return link.send({ context: null })
+  }
+
   function handle(first, link) {
-    if (late(first)) return link.send({ ok: true })
+    if (late(first)) return link.send(first.op === "stop" && setupDiffers(first) ? { context: null } : { ok: true })
     contact = now()
     if (closed) return link.send({ disabled: true })
     const moves = movesWatch(first)
-    const watched = moves || first.owner_pid === owner
+    const watched = moves || first.owner_pid === owner || first.op === "stop"
     const differs = setupDiffers(first)
     if (differs && !watched) return link.send({ context: null })
     if (watched && typeof first.setup_hash === "string") outdated = differs
     if (differs && !mustStay(first)) return shutdown(() => link.send({ retired: true }))
     if (moves) adoptOwner(first.owner_pid)
+    if (differs && first.op === "stop") {
+      if (stopped) return onOtherSetupStop(first, link)
+      const wait = activeDelivery ?? Promise.resolve()
+      return wait.then(() => {
+        if (closed || stopped) return link.closed ? undefined : link.send({ context: null })
+        return shutdown(() => (link.closed ? undefined : link.send({ retired: true })))
+      })
+    }
     if (differs) return onOtherSetup(first, link)
     switch (first.op) {
       case "start": return onStart(first, link)

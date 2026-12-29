@@ -76,8 +76,10 @@ async function converse(link, event, request, waitMs, io, notice = null) {
 const again = async ask => (await ask(false)) ?? (await ask(true)) ?? 0
 
 async function quiet(link, request, waitMs) {
-  try { await link.call(request, waitMs) } finally { link.close() }
-  return 0
+  try {
+    const reply = await link.call(request, waitMs)
+    return reply?.retired === true ? null : 0
+  } finally { link.close() }
 }
 
 async function dispatch(name, { payload, config, where, io, deadline, now }) {
@@ -95,14 +97,14 @@ async function dispatch(name, { payload, config, where, io, deadline, now }) {
     : io.connect(where.socket))
   // A start and a turn name the process that runs this hook's command, Codex. A
   // session resumed in a new process reattaches to the old receiver, which must
-  // then watch the new one (`movesWatch` in lib/receiver.js). An end and an
-  // interrupt name it only when /proc proved it, so a late one from the old process
-  // changes nothing for the new one, and one whose owner is a guess falls under the
-  // receiver's rule for a request with no owner.
+  // then watch the new one (`movesWatch` in lib/receiver.js). An end, an
+  // interrupt and a stop name it only when /proc proved it, so a late one from
+  // the old process changes nothing for the new one, and one whose owner is a
+  // guess falls under the receiver's rule for a request with no owner.
   const owner = io.owner()
   const report = async (op, waitMs) => {
     const proven = io.provenOwner?.() ?? null // read before the connect: Codex can exit meanwhile
-    return quiet(await open(0), { op, ...(Number.isInteger(proven) ? { owner_pid: proven } : {}) }, waitMs)
+    return (await quiet(await open(0), { op, ...(Number.isInteger(proven) ? { owner_pid: proven } : {}) }, waitMs)) ?? 0
   }
   // The hook's one deadline for a turn: the time to wait for the reply is what is left of it, and the receiver is given that
   // less the margin, so a reply that it sends in its time is one this hook is still there to write. Only the prompt that started
@@ -119,7 +121,14 @@ async function dispatch(name, { payload, config, where, io, deadline, now }) {
       return again(async () => converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: owner, permission_mode: mode, ...setup }, 8_000, io, key.notice))
     case "prompt": return again(() => turn("prompt", "UserPromptSubmit", 2_500))
     case "tool": return again(repeat => turn("tool", "PostToolUse", repeat ? 2_500 : 0))
-    case "stop": return quiet(await open(0), { op: "stop", permission_mode: mode }, 3_500)
+    case "stop": {
+      const proven = io.provenOwner?.() ?? null // read before the connect: Codex can exit meanwhile
+      return again(async repeat => quiet(
+        await open(repeat ? 2_500 : 0),
+        { op: "stop", permission_mode: mode, ...(Number.isInteger(proven) ? { owner_pid: proven } : {}), ...setup },
+        3_500,
+      ))
+    }
     case "interrupt": return report("interrupt", 1_500)
     default: return report("end", 800)
   }

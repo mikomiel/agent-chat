@@ -616,6 +616,81 @@ test("an interrupt from a process that a resume replaced does not stop the sessi
   assert.equal(r.receiver.state(), "stopped", "the watched process is gone: nothing says that this one was replaced")
 })
 
+test("a stop from a non-owner process while the watched owner runs does not overwrite plan mode or move the watch", async () => {
+  let running = true
+  const r = await rig({ alive: pid => pid !== 5151 || running, handlers: deliverable() })
+  await r.begin()
+  const own = setupHash(baseConfig, null)
+  await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, setup_hash: own })
+  await r.op(turn({ permission_mode: "plan", owner_pid: 5151, setup_hash: own }))
+  assert.equal(r.receiver.state(), "plan")
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", owner_pid: 4242, setup_hash: own })).sent, [{ ok: true }])
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", owner_pid: 4242 })).sent, [{ ok: true }])
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", owner_pid: "4242", setup_hash: own })).sent, [{ ok: true }])
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", owner_pid: 4242, setup_hash: "f".repeat(64) })).sent, [{ context: null }])
+  assert.equal(r.receiver.state(), "plan", "none of the non-owner stops cleared plan mode")
+  await r.op({ op: "stop", permission_mode: "default", owner_pid: 5151, setup_hash: own })
+  assert.equal(r.receiver.state(), null, "the watched owner's stop still transitions to idle")
+  await r.op(turn({ permission_mode: "plan", owner_pid: 5151, setup_hash: own }))
+  running = false
+  await r.op({ op: "stop", permission_mode: "default", owner_pid: 4242, setup_hash: own })
+  assert.equal(r.receiver.state(), null, "once the watched owner is gone, a stop still counts")
+})
+
+test("changed-setup stop retires immediately when idle for owned, absent-owner, and post-exit stops", async () => {
+  for (const mode of ["owned", "absent", "after-exit"]) {
+    let running = true
+    const r = await rig({ alive: pid => pid === 5151 && running, handlers: deliverable() })
+    await r.begin()
+    const own = setupHash(baseConfig, null)
+    const changed = setupHash({ ...baseConfig, noticeBodies: true }, null)
+    await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, setup_hash: own })
+    await r.op(turn({ permission_mode: "plan", owner_pid: 5151, setup_hash: own }))
+    if (mode === "after-exit") running = false
+    const req = mode === "owned"
+      ? { op: "stop", permission_mode: "default", owner_pid: 5151, setup_hash: changed }
+      : mode === "absent"
+        ? { op: "stop", permission_mode: "default", setup_hash: changed }
+        : { op: "stop", permission_mode: "default", owner_pid: 4242, setup_hash: changed }
+    assert.deepEqual([(await r.op(req)).sent, r.worker.state.stops, r.exitCode], [[{ retired: true }], 1, 0], mode)
+  }
+})
+
+test("changed-setup stop during an in-flight delivery settles handed and then retires, even if stop link closes early", async () => {
+  for (const closeEarly of [false, true]) {
+    let grant
+    const r = await rig({ handlers: {
+      pending: () => ({ messages: grant ? [] : [uid(1)] }),
+      claim: () => new Promise(resolve => { grant = () => resolve({ dispatch: true, attempt_id: "attempt-1", reservation_ms: 30_000, messages: [validRow(uid(1))] }) }),
+    } })
+    await r.begin()
+    const delivery = r.op(turn({ owner_pid: 4242 }))
+    await settle()
+    const changed = setupHash({ ...baseConfig, noticeBodies: true }, null)
+    const stopHook = hookDouble({ events: r.events })
+    const stopDone = r.op({ op: "stop", permission_mode: "default", owner_pid: 4242, setup_hash: changed }, stopHook)
+    await settle()
+    assert.equal(r.exitCode, undefined, "does not retire before in-flight delivery settles")
+    if (closeEarly) stopHook.close()
+    grant()
+    assert.match((await delivery).sent[0].context, /"history_after"/)
+    await stopDone
+    assert.deepEqual(r.worker.ops("settle").map(entry => entry.result.outcome), ["handed"])
+    assert.deepEqual([r.worker.state.stops, r.exitCode], [1, 0], `closeEarly=${closeEarly}`)
+    assert.deepEqual(stopHook.sent, closeEarly ? [] : [{ retired: true }], `closeEarly=${closeEarly}`)
+  }
+})
+
+test("changed-setup stop after an interrupt stays idle without retiring until a prompt", async () => {
+  const r = await rig()
+  await r.begin()
+  await r.op({ op: "interrupt" })
+  const changed = setupHash({ ...baseConfig, noticeBodies: true }, null)
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", owner_pid: 4242, setup_hash: changed })).sent, [{ context: null }])
+  assert.deepEqual([r.receiver.state(), r.exitCode], ["stopped", undefined])
+  assert.deepEqual((await r.op(turn({ event: "prompt", owner_pid: 4242, setup_hash: changed }))).sent, [{ retired: true }])
+})
+
 // A receipt for an announcement sent before a start is not kept: the start dropped the receipts, and a write it confirms may
 // be of text that the start's compaction removed.
 test("a receipt that lands after a start reset does not mark the binding announced", async () => {
