@@ -15,6 +15,7 @@ Restart=on-failure
 RestartSec=5s
 # Exit status 2 is a configuration or credential error: restarting cannot fix it.
 RestartPreventExitStatus=2
+TimeoutStartSec=30s
 TimeoutStopSec=30s
 SyslogIdentifier=agent-chat
 
