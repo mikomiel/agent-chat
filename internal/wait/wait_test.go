@@ -49,22 +49,27 @@ func TestReply(t *testing.T) {
 		return start + strings.Repeat("x", length-len(start)-len(end)) + end
 	}
 	for name, c := range map[string]struct{ line, notice, outcome string }{
-		"notice":            {`{"context":"za\u017c \ud83d\ude00\n"}`, "zaż 😀\n", "written"},
-		"longest notice":    {`{"context":"` + longest + `"}`, longest, "written"},
-		"long notice":       {`{"context":"` + long + `"}`, "", "refused"},
-		"long in bytes":     {`{"context":"` + strings.Repeat("ż", 5_001) + `"}`, "", "refused"},
-		"in time":           {fmt.Sprintf(`{"context":"hi","write_by":%f}`, now+60_000), "hi", "written"},
-		"too late":          {fmt.Sprintf(`{"context":"hi","write_by":%f}`, now-1), "", "refused"},
-		"write_by a string": {`{"context":"hi","write_by":"1"}`, "hi", "written"},
-		"longest line":      {padded(65_536), "hi", "written"},
-		"long line":         {padded(65_537), "", ""},
-		"cancelled":         {`{"cancelled":true}`, "", ""},
-		"retired":           {`{"retired":true,"context":"hi"}`, "", ""},
-		"empty context":     {`{"context":""}`, "", ""},
-		"context a number":  {`{"context":5}`, "", ""},
-		"other case":        {`{"Context":"hi"}`, "", ""},
-		"array":             {`[1]`, "", ""},
-		"not JSON":          {`{`, "", ""},
+		"notice":                     {`{"context":"za\u017c \ud83d\ude00\n"}`, "zaż 😀\n", "written"},
+		"longest notice":             {`{"context":"` + longest + `"}`, longest, "written"},
+		"long notice":                {`{"context":"` + long + `"}`, "", "refused"},
+		"long in bytes":              {`{"context":"` + strings.Repeat("ż", 5_001) + `"}`, "", "refused"},
+		"in time":                    {fmt.Sprintf(`{"context":"hi","write_by":%f}`, now+60_000), "hi", "written"},
+		"too late":                   {fmt.Sprintf(`{"context":"hi","write_by":%f}`, now-1), "", "refused"},
+		"write_by a string":          {`{"context":"hi","write_by":"1"}`, "", "refused"},
+		"write_by null":              {`{"context":"hi","write_by":null}`, "", "refused"},
+		"write_by bool":              {`{"context":"hi","write_by":true}`, "", "refused"},
+		"write_by object":            {`{"context":"hi","write_by":{}}`, "", "refused"},
+		"write_by overflow":          {`{"context":"hi","write_by":1e309}`, "", "refused"},
+		"write_by negative overflow": {`{"context":"hi","write_by":-1e309}`, "", "refused"},
+		"longest line":               {padded(65_536), "hi", "written"},
+		"long line":                  {padded(65_537), "", ""},
+		"cancelled":                  {`{"cancelled":true}`, "", ""},
+		"retired":                    {`{"retired":true,"context":"hi"}`, "", ""},
+		"empty context":              {`{"context":""}`, "", ""},
+		"context a number":           {`{"context":5}`, "", ""},
+		"other case":                 {`{"Context":"hi"}`, "", ""},
+		"array":                      {`[1]`, "", ""},
+		"not JSON":                   {`{`, "", ""},
 	} {
 		var notice strings.Builder
 		code, outcome := talk(&notice, c.line+"\n")
@@ -185,5 +190,88 @@ func TestCrashIsQuiet(t *testing.T) {
 	status := child.ProcessState.Sys().(syscall.WaitStatus)
 	if status.Signal() != syscall.SIGABRT || status.CoreDump() || stderr.Len() != 0 {
 		t.Errorf("got %v with %q on stderr", child.ProcessState, stderr.String())
+	}
+}
+
+type writeDeadlineSpy struct {
+	net.Conn
+	deadlines int
+}
+
+func (c *writeDeadlineSpy) SetWriteDeadline(t time.Time) error {
+	c.deadlines++
+	return c.Conn.SetWriteDeadline(t)
+}
+
+func TestSendSetsWriteDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ours, theirs := net.Pipe()
+		defer ours.Close()
+		defer theirs.Close()
+		spy := &writeDeadlineSpy{Conn: ours}
+		start := time.Now()
+		err := send(spy, map[string]string{"op": "done", "outcome": "written"})
+		if !errors.Is(err, os.ErrDeadlineExceeded) || spy.deadlines != 1 || time.Since(start) != writeTimeout {
+			t.Fatalf("got err=%v deadlines=%d elapsed=%v", err, spy.deadlines, time.Since(start))
+		}
+	})
+}
+
+func TestReceiveStopsOnSuspendClock(t *testing.T) {
+	ours, theirs := net.Pipe()
+	defer ours.Close()
+	defer theirs.Close()
+	monoEnd := time.Now().UTC().Add(time.Hour)
+	for name, tc := range map[string]struct {
+		clock func() (float64, error)
+		want  error
+	}{
+		"expired": {func() (float64, error) { return 2000, nil }, os.ErrDeadlineExceeded},
+		"error":   {func() (float64, error) { return 0, errors.New("clock down") }, errors.New("clock down")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := receive(ours, monoEnd, 1000, tc.clock, func() bool { return false })
+			if err == nil || err.Error() != tc.want.Error() {
+				t.Fatalf("got err=%v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestHoldRefusesOrphanedParentBeforeDial(t *testing.T) {
+	directory := shortDirectory(t)
+	configFile(t, with(`"idleWakeHoldSeconds":60,"directory":"`+directory+`"`))
+	path, err := socketPath(directory, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan struct{}, 1)
+	go func() {
+		if conn, err := listener.Accept(); err == nil {
+			accepted <- struct{}{}
+			conn.Close()
+		}
+	}()
+	calls := 0
+	parent := func() int {
+		calls++
+		if calls == 1 {
+			return 100
+		}
+		return 1
+	}
+	var notice strings.Builder
+	if code := hold(strings.NewReader(`{"session_id":"m"}`), &notice, parent); code != 0 || notice.Len() != 0 {
+		t.Fatalf("got code=%d notice=%q", code, notice.String())
+	}
+	select {
+	case <-accepted:
+		t.Fatal("orphaned waiter dialed the socket")
+	default:
 	}
 }

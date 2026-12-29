@@ -25,7 +25,11 @@ for example `vibe`. Without a package, an MCP client can use the pull-only
 [stdio mode](../docs/self-hosting.md#stdio-mode-for-a-client-without-a-package)
 of the MCP service: the model reads its messages itself, and nothing is
 delivered or wakes it. One server process is one session. A live run with Vibe
-is `NOT RUN`.
+is `NOT RUN` (a maintainer-reported historical local check against a mock HTTP
+server over `--stdio`, not a full live-server end-to-end run or a CI-executed
+check, exercised `initialize`, 16 tools without `bind`, unset-config refusal
+with `BINDING_REQUIRED`, and pull-only
+`status`/`who`/`history`/`attention`/`send`/`reply`/`ack`).
 
 ## Turn on delivery
 
