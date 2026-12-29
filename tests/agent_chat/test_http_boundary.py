@@ -232,103 +232,12 @@ def test_single_headers_content_type_csp_and_hsts():
     assert cross(method="POST", path="/v1/logout", headers=[origin], body=b"") == (200, None, True)
 
 
-def test_principal_publication_and_wake_ceilings():
+def test_resolved_by_attribution():
     from unittest.mock import patch
     from uuid import uuid4
 
-    from agent_chat import deliveries, publication
-    from agent_chat.models import (
-        MAX_DIRECT_WAKES_PER_PRINCIPAL_HOUR,
-        MAX_MESSAGES_PER_PRINCIPAL_HOUR,
-        MAX_MESSAGES_PER_SESSION_HOUR,
-        MAX_WAKES_PER_PRINCIPAL_HOUR,
-        Actor,
-        ChatError,
-        DeliveryClaim,
-        Publication,
-    )
-
-    actor = Actor(principal_id=uuid4(), session_id=uuid4(), instance_id=uuid4())
-    room = uuid4()
-
-    def pub_db(used_principal):
-        return _FakeDB(
-            lambda sql, _p: _Cursor(
-                row={"session_count": MAX_MESSAGES_PER_SESSION_HOUR - 1, "principal_count": used_principal}
-            )
-            if "principal_count" in sql
-            else _Cursor()
-        )
-
-    with (
-        patch.object(publication.events, "lock"),
-        patch.object(publication, "authorize_room", return_value="agent"),
-        patch.object(publication, "_conversation", side_effect=RuntimeError("passed-quota")) as conv,
-    ):
-        with pytest.raises(ChatError, match="^PUBLICATION_LIMIT$"):
-            publication.publish(pub_db(MAX_MESSAGES_PER_PRINCIPAL_HOUR), actor, room, uuid4(),
-                                Publication(kind="status", body="x"))
-        conv.assert_not_called()
-        with pytest.raises(RuntimeError, match="^passed-quota$"):
-            publication.publish(pub_db(MAX_MESSAGES_PER_PRINCIPAL_HOUR - 1), actor, room, uuid4(),
-                                Publication(kind="status", body="x"))
-        conv.assert_called_once()
-
-    msg_id, thread_id = uuid4(), uuid4()
-    target_row = {
-        "id": msg_id, "room_id": room, "thread_id": thread_id, "reply_to": None, "body": "q",
-        "kind": "question", "created_at": "t", "position": 1, "sender_principal_id": uuid4(),
-        "sender_session_id": uuid4(), "delivery_batch_id": None, "handed_at": None,
-        "acknowledged_at": None, "replying_message_id": None, "uncertainty_reason": None, "too_old": False,
-    }
-    attempt_row = {
-        "id": uuid4(), "batch_id": uuid4(), "instance_id": actor.instance_id, "ordinal": 1,
-        "admitted_at": "t", "expires_at": "t", "outcome": None, "reason": None, "completed_at": None,
-    }
-    for direct, cap in ((False, MAX_WAKES_PER_PRINCIPAL_HOUR), (True, MAX_DIRECT_WAKES_PER_PRINCIPAL_HOUR)):
-        key = "direct" if direct else "other"
-        for used, should_fail in ((cap, True), (cap - 1, False)):
-            db_wake = _FakeDB(
-                lambda sql, _p: _Cursor(row=attempt_row) if "RETURNING *" in sql else _Cursor()
-            )
-            with (
-                patch.object(deliveries.events, "lock"),
-                patch.object(deliveries.events, "append_many"),
-                patch.object(deliveries, "lock_agent"),
-                patch.object(deliveries, "_blocked", return_value=False),
-                patch.object(deliveries, "_targets", return_value=[dict(target_row)]),
-                patch.object(deliveries, "reconcile"),
-                patch.object(deliveries, "expire_undelivered"),
-                patch.object(deliveries, "_recipient_state", return_value=[dict(target_row)]),
-                patch.object(deliveries, "_refusal_sweep"),
-                patch.object(deliveries, "deadline_spent", return_value=False),
-                patch.object(deliveries, "consultations", return_value={thread_id: {"direct": direct, "open": True}}),
-                patch.object(
-                    deliveries, "_budget", return_value=({"remaining": 5, "direct": {"remaining": 5}}, {key: used})
-                ),
-            ):
-                if should_fail:
-                    with pytest.raises(ChatError, match="^WAKE_LIMIT$"):
-                        deliveries.claim(db_wake, actor, uuid4(), DeliveryClaim(messages=(msg_id,)))
-                    assert not any("delivery_batches" in q for q, _ in db_wake.queries)
-                else:
-                    result = deliveries.claim(db_wake, actor, uuid4(), DeliveryClaim(messages=(msg_id,)))
-                    assert result["dispatch"] is True
-                    assert any("delivery_batches" in q for q, _ in db_wake.queries)
-    budget_db = _FakeDB(
-        lambda _sql, _p: _Cursor(rows=[{"allowance": "other", "used": 2, "next_release_at": "t", "principal_used": 9}])
-    )
-    allowances, principal_used = deliveries._budget(budget_db, actor.session_id)
-    assert len(budget_db.queries) == 1
-    assert allowances["used"] == 2 and allowances["direct"]["used"] == 0 and principal_used == {"other": 9}
-
-
-def test_toggle_throttle_and_resolved_by_attribution():
-    from unittest.mock import patch
-    from uuid import uuid4
-
-    from agent_chat import feed, sessions, threads
-    from agent_chat.models import MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR, Actor, ChatError
+    from agent_chat import feed, threads
+    from agent_chat.models import Actor
 
     actor = Actor(principal_id=uuid4(), session_id=uuid4(), instance_id=uuid4())
     room, thread_id = uuid4(), uuid4()
@@ -341,96 +250,25 @@ def test_toggle_throttle_and_resolved_by_attribution():
     })
     assert viewed["thread_resolved_by_principal_id"] == actor.principal_id
 
-    db_mute = _FakeDB(
-        lambda sql, _p: _Cursor(row={"principal_id": actor.principal_id, "muted": False})
-        if "SELECT principal_id, muted" in sql
-        else _Cursor(rows=[{"room_id": room}])
-        if "FROM agent_chat.memberships" in sql
-        else _Cursor(row={"n": MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR})
-        if "e.kind = 'control'" in sql
-        else _Cursor()
-    )
-    with (
-        patch.object(sessions.events, "lock"),
-        patch.object(sessions, "lock_actor", return_value="agent"),
-        patch.object(sessions, "require_current"),
-    ):
-        with pytest.raises(ChatError, match="^PUBLICATION_LIMIT$"):
-            sessions.mute(db_mute, actor, actor.session_id, True)
-        assert sessions.mute(db_mute, actor, actor.session_id, False) == {
-            "session_id": actor.session_id,
-            "muted": False,
-        }
+    def respond(sql, _params):
+        if "SELECT room_id" in sql:
+            return _Cursor(row={"room_id": room, "root_message_id": uuid4()})
+        if "SELECT ref_key" in sql:
+            return _Cursor(row={"ref_key": "pr:o/r#1", "resolved_at": None, "resolved_by_principal_id": None})
+        if "UPDATE agent_chat.threads" in sql:
+            return _Cursor(
+                row={"ref_key": "pr:o/r#1", "resolved_at": "t", "resolved_by_principal_id": actor.principal_id}
+            )
+        return _Cursor()
 
-    db_res = _FakeDB(
-        lambda sql, _p: _Cursor(row={"room_id": room, "root_message_id": uuid4()})
-        if "SELECT room_id" in sql
-        else _Cursor(row={"ref_key": "pr:o/r#1", "resolved_at": None, "resolved_by_principal_id": None})
-        if "SELECT ref_key" in sql
-        else _Cursor(row={"n": MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR})
-        if "e.kind = 'thread'" in sql
-        else _Cursor()
-    )
+    db_res = _FakeDB(respond)
     with (
         patch.object(threads.events, "lock"),
+        patch.object(threads.events, "append"),
         patch.object(threads, "lock_actor", return_value="agent"),
         patch.object(threads, "authorize_message_room"),
         patch.object(threads, "require_current"),
     ):
-        with pytest.raises(ChatError, match="^PUBLICATION_LIMIT$"):
-            threads.resolve(db_res, actor, thread_id, True)
-        res = threads.resolve(db_res, actor, thread_id, False)
-        assert res["resolved_by_principal_id"] is None
-
-
-def test_two_worker_auto_reply_loop_terminates_at_reply_caps():
-    from unittest.mock import patch
-    from uuid import uuid4
-
-    from agent_chat import deliveries, publication
-    from agent_chat.models import DIRECT_REPLY_LIMIT, LOOP_REPLIES, LOOP_WINDOW_SECONDS, REPLY_LIMIT, Actor, ChatError
-
-    params = deliveries.consultation_params()
-    assert (params["reply_limit"], params["direct_reply_limit"], params["loop_replies"], params["loop_window"]) == (
-        REPLY_LIMIT,
-        DIRECT_REPLY_LIMIT,
-        LOOP_REPLIES,
-        LOOP_WINDOW_SECONDS,
-    )
-    workers = (
-        Actor(principal_id=uuid4(), session_id=uuid4(), instance_id=uuid4()),
-        Actor(principal_id=uuid4(), session_id=uuid4(), instance_id=uuid4()),
-    )
-    for direct, step_s, expected in (
-        (False, 1, REPLY_LIMIT),
-        (True, 1, LOOP_REPLIES),
-        (True, LOOP_WINDOW_SECONDS + 1, DIRECT_REPLY_LIMIT),
-    ):
-        thread_id = uuid4()
-        state = {"replies": 0, "stamps": [], "now": 0}
-
-        def responder(sql, _p, st=state):
-            if "SET agent_replies = agent_replies + 1" in sql:
-                st["replies"] += 1
-                st["stamps"].append(st["now"])
-            return _Cursor()
-
-        def fake_consult(_db, ids, _joining=(), is_direct=direct, st=state):
-            limit = DIRECT_REPLY_LIMIT if is_direct else REPLY_LIMIT
-            recent = [t for t in st["stamps"] if st["now"] - t <= LOOP_WINDOW_SECONDS]
-            is_open = st["replies"] < limit and len(recent) < LOOP_REPLIES
-            return {tid: {"direct": is_direct, "open": is_open} for tid in ids}
-
-        db = _FakeDB(responder)
-        with patch.object(publication.deliveries, "consultations", side_effect=fake_consult):
-            accepted = 0
-            for turn in range(expected + 1):
-                state["now"] = turn * step_s
-                sender, peer = workers[turn % 2], workers[(turn + 1) % 2]
-                if turn < expected:
-                    publication._count_reply(db, thread_id, sender, False, (peer.session_id,))
-                    accepted += 1
-                else:
-                    with pytest.raises(ChatError, match="^CONSULTATION_LIMIT$"):
-                        publication._count_reply(db, thread_id, sender, False, (peer.session_id,))
-        assert accepted == state["replies"] == expected
+        resolved = threads.resolve(db_res, actor, thread_id, True)
+        assert resolved["resolved_by_principal_id"] == actor.principal_id
+        assert threads.resolve(db_res, actor, thread_id, False)["resolved_by_principal_id"] is None

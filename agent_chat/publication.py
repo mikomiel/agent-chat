@@ -17,7 +17,6 @@ from . import deliveries, events, receipts, roles
 from .auth import authorize_room, member, require_current
 from .models import (
     LEASE_SECONDS,
-    MAX_MESSAGES_PER_PRINCIPAL_HOUR,
     MAX_MESSAGES_PER_SESSION_HOUR,
     QUOTA_WINDOW_SECONDS,
     UNCOUNTED_KINDS,
@@ -213,22 +212,16 @@ def publish(
                 raise ChatError("IDEMPOTENCY_CONFLICT")
             return _message(db, previous["message_id"])
         if actor.session_id is not None:
-            # The exclusive event clock already serializes every publication, so these counts are exact.
+            # The exclusive event clock already serializes every publication, so this count is exact.
             sent = db.execute(
                 """
-                SELECT count(*) FILTER (WHERE sender_session_id = %(session)s) AS session_count,
-                       count(*) AS principal_count
-                FROM agent_chat.messages
-                WHERE sender_principal_id = %(principal)s
-                  AND created_at > clock_timestamp() - make_interval(secs => %(window)s)
+                SELECT count(*) AS n FROM agent_chat.messages
+                WHERE sender_session_id = %s AND created_at > clock_timestamp() - make_interval(secs => %s)
             """,
-                {"session": actor.session_id, "principal": actor.principal_id, "window": QUOTA_WINDOW_SECONDS},
+                (actor.session_id, QUOTA_WINDOW_SECONDS),
             ).fetchone()
             assert sent is not None
-            if (
-                sent["session_count"] >= MAX_MESSAGES_PER_SESSION_HOUR
-                or sent["principal_count"] >= MAX_MESSAGES_PER_PRINCIPAL_HOUR
-            ):
+            if sent["n"] >= MAX_MESSAGES_PER_SESSION_HOUR:
                 raise ChatError("PUBLICATION_LIMIT")
         message_id = uuid4()
         thread_id, default_recipient, existing = _conversation(db, room, request, message_id)

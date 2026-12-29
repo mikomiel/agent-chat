@@ -9,7 +9,7 @@ from psycopg import Connection
 
 from . import events
 from .auth import authorize_message_room, lock_actor, require_current
-from .models import MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR, QUOTA_WINDOW_SECONDS, Actor, ChatError
+from .models import Actor, ChatError
 
 
 def resolve(db: Connection[dict[str, Any]], actor: Actor, thread: UUID, resolved: bool) -> dict[str, Any]:
@@ -30,19 +30,6 @@ def resolve(db: Connection[dict[str, Any]], actor: Actor, thread: UUID, resolved
         assert current is not None
         # Repeating the current value writes nothing and appends no event, as mute does.
         if (current["resolved_at"] is not None) != resolved:
-            if actor.session_id is not None:
-                toggled = db.execute(
-                    """
-                    SELECT count(*) AS n FROM agent_chat.events e
-                    JOIN agent_chat.sessions s ON s.id = e.session_id
-                    WHERE s.principal_id = %s AND e.kind = 'thread'
-                      AND e.created_at > clock_timestamp() - make_interval(secs => %s)
-                    """,
-                    (actor.principal_id, QUOTA_WINDOW_SECONDS),
-                ).fetchone()
-                assert toggled is not None
-                if toggled["n"] >= MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR:
-                    raise ChatError("PUBLICATION_LIMIT")
             current = db.execute(
                 """
                 UPDATE agent_chat.threads

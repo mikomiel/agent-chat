@@ -14,7 +14,6 @@ from . import deliveries, events
 from .auth import lock_actor, lock_agent, require_current, require_live
 from .models import (
     LEASE_SECONDS,
-    MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR,
     MAX_LIVE_INSTANCES_PER_PRINCIPAL,
     MAX_REGISTRATIONS_PER_PRINCIPAL_HOUR,
     QUOTA_WINDOW_SECONDS,
@@ -442,19 +441,6 @@ def mute(db: Connection[dict[str, Any]], actor: Actor, session: UUID, muted: boo
                 raise ChatError("NOT_FOUND")
         require_current(db, actor, access)
         if target["muted"] != muted:
-            if actor.session_id is not None:
-                toggled = db.execute(
-                    """
-                    SELECT count(*) AS n FROM agent_chat.events e
-                    JOIN agent_chat.sessions s ON s.id = e.session_id
-                    WHERE s.principal_id = %s AND e.kind = 'control'
-                      AND e.created_at > clock_timestamp() - make_interval(secs => %s)
-                    """,
-                    (actor.principal_id, QUOTA_WINDOW_SECONDS),
-                ).fetchone()
-                assert toggled is not None
-                if toggled["n"] >= MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR:
-                    raise ChatError("PUBLICATION_LIMIT")
             db.execute("UPDATE agent_chat.sessions SET muted = %s WHERE id = %s", (muted, session))
             for room in sorted(room_ids):
                 events.append(db, room, "control", session=session)
