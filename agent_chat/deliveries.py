@@ -21,6 +21,8 @@ from .models import (
     LEASE_SECONDS,
     LOOP_REPLIES,
     LOOP_WINDOW_SECONDS,
+    MAX_DIRECT_WAKES_PER_PRINCIPAL_HOUR,
+    MAX_WAKES_PER_PRINCIPAL_HOUR,
     REPLY_LIMIT,
     UNCOUNTED_DEFERRALS,
     WAKE_LIMIT,
@@ -603,6 +605,19 @@ def _claim(
     assert actor.session_id is not None
     allowances = budget(db, actor.session_id)
     if (allowances["direct"] if allowance == "direct" else allowances)["remaining"] == 0:
+        raise ChatError("WAKE_LIMIT")
+    principal_cap = MAX_DIRECT_WAKES_PER_PRINCIPAL_HOUR if allowance == "direct" else MAX_WAKES_PER_PRINCIPAL_HOUR
+    principal_used = db.execute(
+        """
+        SELECT count(*) AS used FROM agent_chat.delivery_attempts a
+        JOIN agent_chat.sessions s ON s.id = a.session_id
+        WHERE s.principal_id = %(principal)s AND a.allowance = %(allowance)s
+          AND a.admitted_at > clock_timestamp() - make_interval(secs => %(window)s)
+        """,
+        {"principal": actor.principal_id, "allowance": allowance, "window": WAKE_WINDOW_SECONDS},
+    ).fetchone()
+    assert principal_used is not None
+    if principal_used["used"] >= principal_cap:
         raise ChatError("WAKE_LIMIT")
     if ordinal == 1:
         db.execute(
