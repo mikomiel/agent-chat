@@ -27,7 +27,6 @@ export const WAKE_PREFIX = wakePrefix()
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const CURSOR = /^[0-9]{1,19}$/
-const MAX_CURSOR = 9223372036854775807n
 const KINDS = new Set(["question", "consultation", "reply"])
 
 // The claimed rows reduced to the four server-issued fields a metadata notice carries, each strictly validated, or
@@ -39,7 +38,7 @@ export function wakeRows(rows) {
     if (row === null || typeof row !== "object") return null
     const { id, kind, room_id: room, history_after: after } = row
     if (typeof id !== "string" || !UUID.test(id) || typeof room !== "string" || !UUID.test(room)) return null
-    if (typeof after !== "string" || !CURSOR.test(after) || BigInt(after) > MAX_CURSOR || !KINDS.has(kind)) return null
+    if (typeof after !== "string" || !CURSOR.test(after) || !KINDS.has(kind)) return null
     kept.push({ id, kind, room_id: room, history_after: after })
   }
   return kept

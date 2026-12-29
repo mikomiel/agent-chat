@@ -347,11 +347,12 @@ def test_every_request_gets_an_answer_and_a_malformed_answer_is_no_answer(live_r
             assert server.call("send", body="synthetic", key=key) == {
                 "error": {"code": "REQUEST_UNCERTAIN", "hint": RETRY_HINT}, "idempotency_key": key,
             }
-            internal = {"code": -32603, "message": "Internal error"}
-            assert server.request("tools/call", {"name": "status", "arguments": "{}"})["error"] == internal
-            assert server.request("tools/call", ["status"])["error"] == internal
+            bad_args = server.request("tools/call", {"name": "status", "arguments": "{}"})["result"]
+            assert bad_args["isError"] is True
+            assert bad_args["structuredContent"]["error"]["code"] == "INVALID_REQUEST"
+            assert server.request("tools/call", ["status"])["error"] == {"code": -32602, "message": "Invalid params"}
             log = server.log.read_text()
-            assert "Traceback" not in log and log.count("a request failed with an internal error") == 2
+            assert "Traceback" not in log
 
 
 def test_an_uncertain_write_says_when_a_repeat_is_safe(live_record, tmp_path):
