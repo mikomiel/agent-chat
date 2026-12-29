@@ -276,7 +276,7 @@ def test_018_upgrades_017_and_indexes_historical_connection_key_lookups(database
         )
         first_applied = migrate(client)
         second_applied = migrate(client)
-        assert [entry["version"] for entry in first_applied] == [18, 19]
+        assert [entry["version"] for entry in first_applied] == [18, 19, 20]
         assert second_applied == []
         ledger = client.execute("SELECT max(version) AS v FROM agent_chat.schema_migrations").fetchone()
         assert ledger == {"v": len(storage.MIGRATIONS)}
@@ -351,7 +351,7 @@ def test_019_upgrades_018_backfills_and_tracks_connection_key_owners(database, m
 
         first_applied = migrate(client)
         second_applied = migrate(client)
-        assert [entry["version"] for entry in first_applied] == [19]
+        assert [entry["version"] for entry in first_applied] == [19, 20]
         assert second_applied == []
         ledger = client.execute("SELECT max(version) AS v FROM agent_chat.schema_migrations").fetchone()
         assert ledger == {"v": len(storage.MIGRATIONS)}

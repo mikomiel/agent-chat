@@ -866,9 +866,9 @@ def pending_statement(workdir, database, monkeypatch):
     monkeypatch.setattr(storage, "STATEMENT_TIMEOUT_MS", 300)
 
     def migrate_with(sql):
-        (copy / "020_synthetic.sql").write_text(sql, encoding="utf-8")
+        (copy / "021_synthetic.sql").write_text(sql, encoding="utf-8")
         monkeypatch.setattr(storage, "__file__", str(copy / "storage.py"))
-        monkeypatch.setattr(storage, "MIGRATIONS", (*storage.MIGRATIONS, "020_synthetic.sql"))
+        monkeypatch.setattr(storage, "MIGRATIONS", (*storage.MIGRATIONS, "021_synthetic.sql"))
         return run(argv, environ=environ)
 
     return migrate_with
@@ -880,7 +880,7 @@ def test_migrate_statement_outlasts_the_request_limit_and_keeps_the_lock_limit(p
         current_setting('statement_timeout') AS statement, current_setting('lock_timeout') AS lock;
         SELECT pg_sleep(0.6);"""
     )
-    assert result == (0, "applied=20 current=20\n", "")
+    assert result == (0, "applied=21 current=21\n", "")
     with connect(database) as db:
         assert db.execute("SELECT * FROM agent_chat.synthetic_limits").fetchall() == [
             {"statement": "10min", "lock": "3s"}
@@ -891,7 +891,7 @@ def test_migrate_statement_timeout_has_its_own_code_and_applies_nothing(pending_
     monkeypatch.setattr(admin, "MIGRATE_STATEMENT_TIMEOUT_MS", 200)
     result = pending_statement("CREATE TABLE agent_chat.synthetic (id integer); SELECT pg_sleep(30);")
     assert result == (1, "", "agent-chat-admin: MIGRATE_TIMEOUT (statement)\n")
-    assert _schema_state(database) == list(range(1, 20))
+    assert _schema_state(database) == list(range(1, 21))
     with connect(database) as db:
         found = db.execute("SELECT to_regclass('agent_chat.synthetic') AS name").fetchone()
         assert found is not None and found["name"] is None
@@ -903,7 +903,7 @@ def test_migrate_lock_timeout_has_its_own_code(pending_statement, database, monk
         holder.execute("LOCK TABLE agent_chat.rooms IN ACCESS SHARE MODE")
         result = pending_statement("ALTER TABLE agent_chat.rooms ADD COLUMN synthetic integer;")
     assert result == (1, "", "agent-chat-admin: MIGRATE_TIMEOUT (lock wait)\n")
-    assert _schema_state(database) == list(range(1, 20))
+    assert _schema_state(database) == list(range(1, 21))
 
 
 # Principal provisioning. A name maps to uuid5(PRINCIPAL_NAMESPACE, name); the schema stores no name.
