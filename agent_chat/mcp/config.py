@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+import os
+import stat
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -49,7 +50,13 @@ class Config(BaseModel):
 
 
 def load_config(path: str) -> Config:
-    with Path(path).open("rb") as stream:
+    # O_NONBLOCK avoids blocking on a FIFO before fstat rejects it; do not require st_uid == geteuid() because
+    # service units commonly run unprivileged reading root-owned 0640 config files.
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError("not a single-link regular file")
         raw = stream.read(MAX_CONFIG_BYTES + 1)
     if len(raw) > MAX_CONFIG_BYTES:
         raise ValueError(f"CONFIG_INVALID (the file is larger than {MAX_CONFIG_BYTES} bytes)")

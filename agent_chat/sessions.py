@@ -13,6 +13,7 @@ from psycopg.types.json import Jsonb
 from . import deliveries, events
 from .auth import lock_actor, lock_agent, require_current, require_live
 from .models import (
+    DELIVERY_MAX_AGE_SECONDS,
     LEASE_SECONDS,
     MAX_LIVE_INSTANCES_PER_PRINCIPAL,
     MAX_REGISTRATIONS_PER_PRINCIPAL_HOUR,
@@ -376,14 +377,34 @@ def status(db: Connection[dict[str, Any]], actor: Actor, *, delivery_enabled: bo
         assert state is not None
         counts = db.execute(
             """
-            SELECT count(*) FILTER (WHERE r.uncertainty_reason IS NULL) AS pending,
+            -- Only deliverable kinds are gated by consultation.open; fresh status and coordination rows remain
+            -- visible in status.pending for pull-only clients even inside a closed consultation.
+            SELECT count(*) FILTER (
+                WHERE r.handed_at IS NULL
+                  AND r.uncertainty_reason IS NULL
+                  AND r.stored_at > clock_timestamp() - make_interval(secs => %(max_age)s)
+                  AND (m.kind NOT IN ('question', 'consultation', 'reply') OR consultation.open)
+                  AND retry.refusal IS DISTINCT FROM 'DELIVERY_CLOSED'
+                  AND retry.refusal IS DISTINCT FROM 'DELIVERY_EXHAUSTED'
+            ) AS pending,
                    count(*) FILTER (WHERE r.uncertainty_reason IS NOT NULL) AS uncertain
             FROM agent_chat.recipients r JOIN agent_chat.messages m ON m.id = r.message_id
-            WHERE r.session_id = %s AND m.room_id = ANY(%s::uuid[])
+            JOIN agent_chat.threads t ON t.id = m.thread_id
+            """
+            + deliveries.CONSULTATION
+            + deliveries.MEMBER_RETRY
+            + """
+            WHERE r.session_id = %(session)s AND m.room_id = ANY(%(rooms)s::uuid[])
               AND m.body IS NOT NULL AND m.expires_at > clock_timestamp()
               AND r.acknowledged_at IS NULL AND r.replying_message_id IS NULL
         """,
-            (actor.session_id, [room["id"] for room in allowed]),
+            {
+                **deliveries.consultation_params(),
+                **deliveries.retry_params(),
+                "max_age": DELIVERY_MAX_AGE_SECONDS,
+                "session": actor.session_id,
+                "rooms": [room["id"] for room in allowed],
+            },
         ).fetchone()
         state.update(counts or {})
         assert actor.session_id is not None

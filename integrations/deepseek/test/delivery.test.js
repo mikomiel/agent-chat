@@ -437,6 +437,8 @@ test("the optional title is normalized and omitted when unusable or absent", () 
   assert.equal("title" in unset.delivery.heartbeatState(), false)
   assert.equal(normalizeTitle("a".repeat(200)), "a".repeat(128))
   assert.equal(normalizeTitle("\u202e\u0000"), undefined)
+  assert.equal(normalizeTitle("emoji \ud83d cut"), "emoji \ufffd cut")
+  assert.equal(normalizeTitle("emoji \ud83d cut").isWellFormed(), true)
   assert.equal(normalizeTitle(42), undefined)
 })
 

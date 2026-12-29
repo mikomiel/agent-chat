@@ -27,7 +27,7 @@ Without the field a claim is sent once, and one that gets no answer ends the wor
 """
 
 import json
-import re
+import os
 import select
 import signal
 import sys
@@ -38,8 +38,16 @@ from typing import Any
 from uuid import UUID
 
 from . import instance_client, instance_file
-from .client import Interrupted, defer_signal
-from .contract import LEASE_SECONDS, ChatError, DeliveryClaim, DeliveryResult, ReceiptDelivery, check_heartbeat
+from .client import Interrupted, defer_signal, redact_value
+from .contract import (
+    CLIENT_STEP_SECONDS,
+    LEASE_SECONDS,
+    ChatError,
+    DeliveryClaim,
+    DeliveryResult,
+    ReceiptDelivery,
+    check_heartbeat,
+)
 
 MAX_FRAME = 128 * 1024
 REQUEST_SECONDS = 20
@@ -75,7 +83,7 @@ SETTLE_MARGIN_SECONDS = 1.0
 # that an ordinary claim has from its submission. The server admits a claim for up to 2.25 s of them
 # (`storage.REQUEST_MARGIN_SECONDS`), so one with less could be admitted after this worker gave it up.
 CLAIM_RETRY_SECONDS = 3.5
-CLAIM_SUBMIT_SECONDS = 3.0
+CLAIM_SUBMIT_SECONDS = CLIENT_STEP_SECONDS
 CLAIM_SETTLE_SECONDS = 1.0
 
 
@@ -111,8 +119,33 @@ def _deferrable(
     return run
 
 
+_WAKE_READ_FD: int | None = None
+_STDIN_BUF = bytearray()
+
+
 def _read(expected: int) -> dict[str, Any] | None:
-    raw = sys.stdin.buffer.readline(MAX_FRAME + 1)
+    if _WAKE_READ_FD is not None:
+        stdin_fd = sys.stdin.buffer.fileno()
+        while (newline := _STDIN_BUF.find(b"\n")) == -1 and len(_STDIN_BUF) <= MAX_FRAME:
+            ready, _, _ = select.select([stdin_fd, _WAKE_READ_FD], [], [])
+            if _WAKE_READ_FD in ready:
+                try:
+                    os.read(_WAKE_READ_FD, 64)
+                except BlockingIOError:
+                    pass
+                continue
+            chunk = os.read(stdin_fd, MAX_FRAME + 1 - len(_STDIN_BUF))
+            if not chunk:
+                break
+            _STDIN_BUF.extend(chunk)
+        if newline != -1:
+            raw = bytes(_STDIN_BUF[: newline + 1])
+            del _STDIN_BUF[: newline + 1]
+        else:
+            raw = bytes(_STDIN_BUF)
+            _STDIN_BUF.clear()
+    else:
+        raw = sys.stdin.buffer.readline(MAX_FRAME + 1)
     if not raw:
         return None
     if len(raw) > MAX_FRAME or not raw.endswith(b"\n"):
@@ -130,12 +163,11 @@ def _parent_left() -> bool:
 
 
 def _write(frame: dict[str, Any], credentials: tuple[str, ...]) -> None:
-    rendered = json.dumps(frame, ensure_ascii=True)
     # Lifecycle replies contain metadata only. Never pass a reflected credential
     # to the parent even if an upstream response contains it in a label.
-    for credential in credentials:
-        if credential:
-            rendered = re.sub(re.escape(credential), "[REDACTED]", rendered, flags=re.IGNORECASE)
+    if any(credentials):
+        frame = redact_value(frame, credentials)
+    rendered = json.dumps(frame, ensure_ascii=True)
     data = (rendered + "\n").encode("ascii")
     if len(data) > MAX_FRAME:
         raise ChatError("INVALID_RESPONSE")
@@ -463,6 +495,17 @@ def main() -> int:
     signal.signal(signal.SIGALRM, _deferrable(_interrupt, _note_alarmed))
     signal.signal(signal.SIGTERM, _deferrable(_interrupt, _note_terminated))
     signal.signal(CANCEL_SIGNAL, _deferrable(_cancel))
+    global _WAKE_READ_FD
+    wake_r: int | None = None
+    wake_w: int | None = None
+    prev_wakeup = -1
+    _STDIN_BUF.clear()
+    if hasattr(signal, "set_wakeup_fd") and callable(getattr(sys.stdin.buffer, "fileno", None)):
+        wake_r, wake_w = os.pipe()
+        os.set_blocking(wake_r, False)
+        os.set_blocking(wake_w, False)
+        prev_wakeup = signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
+        _WAKE_READ_FD = wake_r
     signal.setitimer(signal.ITIMER_REAL, REQUEST_SECONDS)
     try:
         request = _read(0)
@@ -486,12 +529,15 @@ def main() -> int:
             },
             credentials,
         )
-        # Host authority is not needed again. Do not retain it across idle waits.
-        credentials = (instance.binding.token,)
+        # Keep host_token beside the binding token for the worker lifetime so
+        # post-join replies, including claim bodies, cannot reflect it.
         request = None
         # Local housekeeping after the join reply: peers' records untouched for an hour. No content, no network.
         instance_file.sweep_stale(directory, instance.binding.boot_id)
         while True:
+            # Housekeeping helpers swallow OSError, which includes Interrupted(TimeoutError).
+            if terminated:
+                raise Interrupted("worker interrupted")
             sequence += 1
             signal.setitimer(signal.ITIMER_REAL, IDLE_SECONDS)
             request = _read(sequence)
@@ -570,6 +616,13 @@ def main() -> int:
             except (ChatError, OSError, KeyboardInterrupt):
                 code = 1  # the server lease remains the fallback, not a success claim
         signal.setitimer(signal.ITIMER_REAL, 0)
+        _WAKE_READ_FD = None
+        _STDIN_BUF.clear()
+        if wake_w is not None:
+            signal.set_wakeup_fd(prev_wakeup)
+            os.close(wake_w)
+        if wake_r is not None:
+            os.close(wake_r)
     return code
 
 

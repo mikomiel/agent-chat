@@ -145,9 +145,11 @@ def _message(db: Connection[dict[str, Any]], message_id: UUID) -> dict[str, Any]
                 ELSE 'live'
             END AS state,
             GREATEST(
-                (SELECT max(b.heartbeat_at) FROM agent_chat.instances b WHERE b.session_id = s.id),
+                (SELECT max(b.heartbeat_at) FROM agent_chat.instances b
+                 WHERE b.session_id = s.id AND b.heartbeat_at > clock_timestamp() - interval '720 hours'),
                 (SELECT max(m.created_at) FROM agent_chat.messages m
-                 WHERE m.sender_session_id = s.id AND m.room_id = %(room)s AND m.body IS NOT NULL)
+                 WHERE m.sender_session_id = s.id AND m.room_id = %(room)s
+                   AND m.body IS NOT NULL AND m.expires_at > clock_timestamp())
             ) AS last_seen_at
             FROM agent_chat.memberships m
             JOIN agent_chat.sessions s ON s.id = m.session_id
@@ -226,8 +228,12 @@ def publish(
         message_id = uuid4()
         thread_id, default_recipient, existing = _conversation(db, room, request, message_id)
         recipients = request.recipients
-        # The parent's sender may have left the room since. That drops the default, not the reply.
-        if default_recipient is not None and member(db, room, default_recipient):
+        # The parent's sender may have left the room since, or be the caller itself. Drop the default, not the reply.
+        if (
+            default_recipient is not None
+            and default_recipient != actor.session_id
+            and member(db, room, default_recipient)
+        ):
             recipients = (default_recipient,)
         _recipients(db, room, recipients)
         # A root is never counted. Status and coordination kinds are exempt: nothing delivers them, so none drives
