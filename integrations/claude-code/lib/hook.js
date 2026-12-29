@@ -52,8 +52,7 @@ const fits = text => text.length <= MAX_OUTPUT_BYTES && Buffer.byteLength(text, 
 // A delivery names the last moment for its write (`write_by`). After it the receiver has settled the attempt `uncertain`, so a hook
 // that was paused, or slept with the host, writes nothing and answers `refused`. An older receiver names none.
 const sinceOf = io => io.since ?? sinceReader(process.platform)
-const lapsed = (reply, io) => "write_by" in reply && reply.write_by !== undefined
-  && (typeof reply.write_by !== "number" || !Number.isFinite(reply.write_by) || sinceOf(io)() >= reply.write_by)
+const lapsed = (reply, io) => Number.isFinite(reply.write_by) && sinceOf(io)() >= reply.write_by
 
 // agent_chat.models.Heartbeat: <=128 characters, <=512 UTF-8 bytes, no control
 // or bidirectional characters. An unusable advisory title is omitted. The rules
