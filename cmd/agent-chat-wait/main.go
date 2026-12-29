@@ -10,6 +10,9 @@ import (
 func main() {
 	// A launcher asks this before it uses exec, because a shell cannot go on after a failed exec.
 	if len(os.Args) == 2 && os.Args[1] == "probe" {
+		if err := wait.ForbidDump(); err != nil {
+			os.Exit(1)
+		}
 		if _, err := os.Stdout.WriteString("agent-chat-wait\n"); err != nil {
 			os.Exit(1)
 		}
