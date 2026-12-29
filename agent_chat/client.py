@@ -591,7 +591,9 @@ class _Redactor:
                 continue
             for offset in (0, 1, 2, 3):
                 tail = run[offset:].rstrip("=")
-                if len(tail) < self._min_b64 or len(tail) % 4 == 1:
+                if len(tail) % 4 == 1:
+                    tail = tail[:-1]
+                if len(tail) < self._min_b64:
                     continue
                 norm = tail.replace("-", "+").replace("_", "/")
                 try:
@@ -608,7 +610,7 @@ class _Redactor:
             run, start = match.group(0), match.start()
             if len(run) < self._min_hex:
                 continue
-            for offset in (0,) if len(run) % 2 == 0 else (0, 1):
+            for offset in (0, 1):
                 even_len = len(run) - offset - ((len(run) - offset) % 2)
                 if even_len >= self._min_hex:
                     hits = list(self._bytes.finditer(bytes.fromhex(run[offset : offset + even_len])))

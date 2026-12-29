@@ -38,11 +38,13 @@ TOKEN_HEX = TOKEN.encode("ascii").hex()
         ("b64_query", f"https://example.invalid/?token={TOKEN_B64}"),
         ("b64_prefixed_url", f"id_{TOKEN_B64URL}"),
         ("b64_offset", base64.b64encode(f"x{TOKEN}y".encode("ascii")).decode("ascii")),
+        ("b64url_suffix", f"{TOKEN_B64URL}xyz"),
         ("b64_ws", " ".join(TOKEN_B64[i : i + 8] for i in range(0, len(TOKEN_B64), 8))),
         ("url_b64", quote(TOKEN_B64, safe="")),
         ("hex", TOKEN_HEX),
         ("hex_upper", TOKEN.upper().encode("ascii").hex().upper()),
         ("hex_odd", f"f{TOKEN_HEX}"),
+        ("hex_even_odd_offset", f"f{TOKEN_HEX}0"),
         ("hex_ws", " ".join(TOKEN_HEX[i : i + 4] for i in range(0, len(TOKEN_HEX), 4))),
         ("html_dec", "".join(f"&#{ord(ch)};" for ch in TOKEN)),
         ("html_hex", "".join(f"&#x{ord(ch):x};" for ch in TOKEN)),
@@ -55,7 +57,7 @@ def test_redact_removes_literal_and_encoded_reflections(name: str, encoded: str)
     client = Client("http://127.0.0.1:8443", TOKEN, allow_service_http=True, hidden=(HIDDEN, SPACE_HIDDEN, ""))
     result = client.redact({"ok": True, "count": 2, "nested": [{encoded: f"pre {encoded} post"}]})
     dumped = json.dumps(result)
-    assert all(secret not in dumped for secret in (encoded, TOKEN, HIDDEN, SPACE_HIDDEN)), name
+    assert all(s not in dumped for s in (encoded, TOKEN, TOKEN_B64URL, TOKEN_HEX, HIDDEN, SPACE_HIDDEN)), name
     assert result["ok"] is True and result["count"] == 2
     key, value = next(iter(result["nested"][0].items()))
     assert "[REDACTED]" in key and "[REDACTED]" in value
