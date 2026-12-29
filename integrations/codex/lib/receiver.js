@@ -1103,11 +1103,12 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     return current === null || current === ownerStart
   }
 
-  // An end or an interrupt from another process than the watched one, while that one runs, is late: the session goes on in the
-  // watched process, so it changes nothing, not even the time of the last contact. One that names no owner (an older hook, or one
-  // that could not prove its owner) counts, and so does one that comes when the watched process is gone.
+  // An end, an interrupt or a stop from another process than the watched one, while that one runs, is late: the session goes
+  // on in the watched process, so it changes nothing, not even the time of the last contact. One that names no owner (an older
+  // hook, or one that could not prove its owner) counts, and so does one that comes when the watched process is gone.
   const late = request => (
-    (request.op === "end" || request.op === "interrupt") && Number.isInteger(request.owner_pid) && request.owner_pid !== owner && ownerRunning()
+    (request.op === "end" || request.op === "interrupt" || request.op === "stop")
+    && Number.isInteger(request.owner_pid) && request.owner_pid !== owner && ownerRunning()
   )
 
   // Whether a hook moves the owner watch to the process it names. A start does: a session resumed in a new process names it. An
@@ -1120,7 +1121,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   function movesWatch(request) {
     const { op, owner_pid: pid } = request
     if (op === "start") return true
-    if (op === "end" || op === "interrupt") return false
+    if (op === "end" || op === "interrupt" || op === "stop") return false
     if (!ownerRunning()) return true
     if (op !== "turn" || pid === owner || pid === replaced || setupDiffers(request)) return false
     const started = startTime(pid)
@@ -1154,9 +1155,15 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   }
 
   function handle(first, link) {
-    if (late(first)) return link.send({ ok: true })
+    if (late(first)) return link.send(first.op === "stop" && setupDiffers(first) ? { context: null } : { ok: true })
     contact = now()
     if (closed) return link.send({ disabled: true })
+    // A stop replaces no receiver: it ends the turn on the setup that started it.
+    // From another process (or an unowned caller) with another setup it changes nothing.
+    if (first.op === "stop") {
+      if (setupDiffers(first) && first.owner_pid !== owner) return link.send({ context: null })
+      return onStop(first, link)
+    }
     const moves = movesWatch(first)
     const watched = moves || first.owner_pid === owner
     const differs = setupDiffers(first)
