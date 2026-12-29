@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
-import { runHook } from "../lib/hook.js"
+import { receiverEnv, runHook } from "../lib/hook.js"
 import { loadConfig } from "../lib/config.js"
 import { setupHash } from "../lib/ipc.js"
 import { connectionKey } from "../lib/worker.js"
@@ -208,4 +208,21 @@ test("the time limit covers a payload that never ends", async () => {
   const io = { stdin: new Readable({ read() {} }), env: {}, sleep: () => delay(1), write: async text => { written.push(text); return true } }
   assert.equal(await runHook("turn", io), 0)
   assert.deepEqual(written, NOTHING)
+})
+
+test("receiverEnv forwards only config, optional key digest, and absolute TMPDIR", () => {
+  const baseEnv = {
+    AGENT_CHAT_ANTIGRAVITY_CONFIG: "/etc/agent-chat/antigravity.package.json",
+    HOME: "/root",
+    XDG_RUNTIME_DIR: "/run/user/0",
+    TMPDIR: "/tmp/custom-wake",
+  }
+  assert.deepEqual(receiverEnv(baseEnv, "digest-1"), {
+    AGENT_CHAT_ANTIGRAVITY_CONFIG: "/etc/agent-chat/antigravity.package.json",
+    AGENT_CHAT_CONNECTION_KEY_DIGEST: "digest-1",
+    TMPDIR: "/tmp/custom-wake",
+  })
+  assert.deepEqual(receiverEnv({ ...baseEnv, TMPDIR: "relative/tmp" }, null), {
+    AGENT_CHAT_ANTIGRAVITY_CONFIG: "/etc/agent-chat/antigravity.package.json",
+  })
 })

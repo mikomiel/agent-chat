@@ -13,6 +13,8 @@
 //     asks the model for a waiter. The hook answers that with { op: "done", outcome: "refused" } when it does not write it.
 // Antigravity has no channel that only the user sees, so no answer holds a text for the user.
 import { randomUUID } from "node:crypto"
+import os from "node:os"
+import { isAbsolute } from "node:path"
 import { createBoot } from "./boot.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "./channel.js"
 import { IDLE_RELEASE_SECONDS } from "./config-core.js"
@@ -479,6 +481,7 @@ export async function runReceiver(argv, env) {
   })
   listener = await serve(where.socket, receiver.handle)
   void receiver.start()
-  wake = await openWake(sessionId, receiver.onWaiter).catch(() => null)
+  const temporary = typeof env.TMPDIR === "string" && isAbsolute(env.TMPDIR) ? env.TMPDIR : os.tmpdir()
+  wake = await openWake(sessionId, receiver.onWaiter, temporary, config.directory).catch(() => null)
   return 0
 }
