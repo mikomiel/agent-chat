@@ -119,24 +119,24 @@ def consultations(
     return {row["id"]: row for row in rows}
 
 
-def budget(db: Connection[dict[str, Any]], session: UUID) -> dict[str, Any]:
-    """Admissions are never refunded. Writers hold the exclusive event clock; read callers hold the instance lock.
-
-    The top level is the allowance of threads that are not direct, unchanged for older readers; `direct` nests the
-    separate allowance of direct 1:1 threads in the same shape.
-    """
-    used = {
-        row["allowance"]: row
-        for row in db.execute(
-            """
-            SELECT allowance, count(*) AS used, min(admitted_at) + make_interval(secs => %(window)s) AS next_release_at
-            FROM agent_chat.delivery_attempts
-            WHERE session_id = %(session)s AND admitted_at > clock_timestamp() - make_interval(secs => %(window)s)
-            GROUP BY allowance
+def _budget(db: Connection[dict[str, Any]], session: UUID) -> tuple[dict[str, Any], dict[str, int]]:
+    rows = db.execute(
+        """
+        SELECT a.allowance,
+               count(*) FILTER (WHERE a.session_id = %(session)s) AS used,
+               min(a.admitted_at) FILTER (WHERE a.session_id = %(session)s)
+                   + make_interval(secs => %(window)s) AS next_release_at,
+               count(*) AS principal_used
+        FROM agent_chat.delivery_attempts a
+        JOIN agent_chat.sessions s ON s.id = a.session_id
+        WHERE s.principal_id = (SELECT principal_id FROM agent_chat.sessions WHERE id = %(session)s)
+          AND a.admitted_at > clock_timestamp() - make_interval(secs => %(window)s)
+        GROUP BY a.allowance
         """,
-            {"session": session, "window": WAKE_WINDOW_SECONDS},
-        ).fetchall()
-    }
+        {"session": session, "window": WAKE_WINDOW_SECONDS},
+    ).fetchall()
+    used = {row["allowance"]: row for row in rows}
+    principal_used = {row["allowance"]: row["principal_used"] for row in rows}
 
     def allowance(name: str, limit: int, reply_limit: int) -> dict[str, Any]:
         row = used.get(name, {"used": 0, "next_release_at": None})
@@ -148,10 +148,22 @@ def budget(db: Connection[dict[str, Any]], session: UUID) -> dict[str, Any]:
             "reply_limit": reply_limit,
         }
 
-    return {
-        **allowance("other", WAKE_LIMIT, REPLY_LIMIT),
-        "direct": allowance("direct", DIRECT_WAKE_LIMIT, DIRECT_REPLY_LIMIT),
-    }
+    return (
+        {
+            **allowance("other", WAKE_LIMIT, REPLY_LIMIT),
+            "direct": allowance("direct", DIRECT_WAKE_LIMIT, DIRECT_REPLY_LIMIT),
+        },
+        principal_used,
+    )
+
+
+def budget(db: Connection[dict[str, Any]], session: UUID) -> dict[str, Any]:
+    """Admissions are never refunded. Writers hold the exclusive event clock; read callers hold the instance lock.
+
+    The top level is the allowance of threads that are not direct, unchanged for older readers; `direct` nests the
+    separate allowance of direct 1:1 threads in the same shape.
+    """
+    return _budget(db, session)[0]
 
 
 # Shared eligibility joins and predicates for `pending()` and `_any_omitted_still_eligible()`.
@@ -603,21 +615,11 @@ def _claim(
     # Charged to `direct` only when every message is in a direct thread; a mixed set is charged to `other`.
     allowance = "direct" if all(thread["direct"] for thread in threads.values()) else "other"
     assert actor.session_id is not None
-    allowances = budget(db, actor.session_id)
+    allowances, principal_used = _budget(db, actor.session_id)
     if (allowances["direct"] if allowance == "direct" else allowances)["remaining"] == 0:
         raise ChatError("WAKE_LIMIT")
     principal_cap = MAX_DIRECT_WAKES_PER_PRINCIPAL_HOUR if allowance == "direct" else MAX_WAKES_PER_PRINCIPAL_HOUR
-    principal_used = db.execute(
-        """
-        SELECT count(*) AS used FROM agent_chat.delivery_attempts a
-        JOIN agent_chat.sessions s ON s.id = a.session_id
-        WHERE s.principal_id = %(principal)s AND a.allowance = %(allowance)s
-          AND a.admitted_at > clock_timestamp() - make_interval(secs => %(window)s)
-        """,
-        {"principal": actor.principal_id, "allowance": allowance, "window": WAKE_WINDOW_SECONDS},
-    ).fetchone()
-    assert principal_used is not None
-    if principal_used["used"] >= principal_cap:
+    if principal_used.get(allowance, 0) >= principal_cap:
         raise ChatError("WAKE_LIMIT")
     if ordinal == 1:
         db.execute(

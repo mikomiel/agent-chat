@@ -286,13 +286,10 @@ def test_principal_publication_and_wake_ceilings():
         "admitted_at": "t", "expires_at": "t", "outcome": None, "reason": None, "completed_at": None,
     }
     for direct, cap in ((False, MAX_WAKES_PER_PRINCIPAL_HOUR), (True, MAX_DIRECT_WAKES_PER_PRINCIPAL_HOUR)):
+        key = "direct" if direct else "other"
         for used, should_fail in ((cap, True), (cap - 1, False)):
             db_wake = _FakeDB(
-                lambda sql, _p, n=used: _Cursor(row={"used": n})
-                if "JOIN agent_chat.sessions s" in sql
-                else _Cursor(row=attempt_row)
-                if "RETURNING *" in sql
-                else _Cursor()
+                lambda sql, _p: _Cursor(row=attempt_row) if "RETURNING *" in sql else _Cursor()
             )
             with (
                 patch.object(deliveries.events, "lock"),
@@ -306,7 +303,9 @@ def test_principal_publication_and_wake_ceilings():
                 patch.object(deliveries, "_refusal_sweep"),
                 patch.object(deliveries, "deadline_spent", return_value=False),
                 patch.object(deliveries, "consultations", return_value={thread_id: {"direct": direct, "open": True}}),
-                patch.object(deliveries, "budget", return_value={"remaining": 5, "direct": {"remaining": 5}}),
+                patch.object(
+                    deliveries, "_budget", return_value=({"remaining": 5, "direct": {"remaining": 5}}, {key: used})
+                ),
             ):
                 if should_fail:
                     with pytest.raises(ChatError, match="^WAKE_LIMIT$"):
@@ -316,6 +315,12 @@ def test_principal_publication_and_wake_ceilings():
                     result = deliveries.claim(db_wake, actor, uuid4(), DeliveryClaim(messages=(msg_id,)))
                     assert result["dispatch"] is True
                     assert any("delivery_batches" in q for q, _ in db_wake.queries)
+    budget_db = _FakeDB(
+        lambda _sql, _p: _Cursor(rows=[{"allowance": "other", "used": 2, "next_release_at": "t", "principal_used": 9}])
+    )
+    allowances, principal_used = deliveries._budget(budget_db, actor.session_id)
+    assert len(budget_db.queries) == 1
+    assert allowances["used"] == 2 and allowances["direct"]["used"] == 0 and principal_used == {"other": 9}
 
 
 def test_toggle_throttle_and_resolved_by_attribution():
