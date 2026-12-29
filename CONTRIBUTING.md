@@ -149,20 +149,12 @@ status published from the default branch, and a complete policy evaluation.
 
 - The reviewer is the configured GitHub App. A comment is not an approval; an
   approval is valid only for the head it names.
-- The repository variable `MERGE_GUARD_ACTIVE` selects the merge automation.
-  Exactly one of the two runs, and only the maintainer changes the variable:
-
-  | Value | Workflows | Policy |
-  |---|---|---|
-  | unset, or not `true` | `review-gate`, `automerge` | `scripts/pr_policy.py` |
-  | `true` | `merge-guard review`, `merge-guard merge` | `.github/merge-guard.toml` |
-
-- With `true`, every approval, also one from a maintainer, must end with the line
+- `merge-guard review` and `merge-guard merge` enforce `.github/merge-guard.toml`.
+  Every approval, also one from a maintainer, must end with the line
   `Reviewed-Head: <full head SHA>` and must not be edited later. A new head needs
   a new approval. `.github/merge-guard.toml` lists the guides in `docs/` by name
   and one level of test modules, so a person merges a new guide or a deeper test
-  directory until the list has it. When the policy changes, change both files
-  until the previous automation is removed.
+  directory until the list has it.
 - By the maintainer decision of 2026-12-22 the merge policy admits these ordinary
   paths:
   - `agent_chat/*.py`, `agent_chat/mcp/*.py`, `agent_chat/web/*.{html,js,css}`,
@@ -185,7 +177,7 @@ status published from the default branch, and a complete policy evaluation.
   the licence, agent instructions, new dotfiles and every unknown path. A rename
   needs both names to be ordinary. Do not narrow that boundary to unblock a pull
   request.
-- With `true`, a person merges every pull request from a fork, whatever it changes.
+- A person merges every pull request from a fork, whatever it changes.
 - The merge automation re-reads the current base and head, required checks,
   the review decision and the immutable file comparison before a head-pinned
   squash merge. A timeout or unreadable result is not permission to repeat the
@@ -228,7 +220,7 @@ release-please uses a fine-grained personal access token stored as
 `RELEASE_PLEASE_TOKEN`, with Contents and pull-request write on this repository.
 The default `GITHUB_TOKEN` cannot be used: its pull request runs no required
 check, its tag starts no release, and its merge starts no `push` run (so
-`automerge` calls `release-please.yml`). Renew the token before it expires.
+`merge-guard merge` calls `release-please.yml`). Renew the token before it expires.
 
 Recovery when the `release-please` job itself failed:
 

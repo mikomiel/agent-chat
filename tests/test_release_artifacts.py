@@ -406,10 +406,11 @@ def test_the_release_packs_every_directory_through_the_checked_command() -> None
     document = yaml.safe_load((WORKFLOWS / "release.yml").read_text(encoding="utf-8"))
     steps = document["jobs"]["packages"]["steps"]
     runs = [step["run"] for step in steps if "run" in step]
-    # One command packs and verifies. The release writes SHA256SUMS over all its files and refuses another one.
+    # One command packs and verifies. Release-finalize owns SHA256SUMS and release-python uploads the distributions.
     assert runs == [
-        "python scripts/check_release_artifacts.py --pack --integrations-only assets",
-        "rm assets/SHA256SUMS",
+        "python -m pip install --disable-pip-version-check uv==0.14.0",
+        "uv build --out-dir assets\npython -I scripts/check_release_artifacts.py --pack assets\n",
+        "rm assets/SHA256SUMS assets/*.whl assets/*.tar.gz assets/.gitignore",
     ]
     checkout, upload = steps[0], steps[-1]
     assert checkout["with"] == {"ref": "${{ github.sha }}", "persist-credentials": False}
@@ -457,6 +458,16 @@ def write_sums(dist: Path) -> None:
     (dist / script.SUMS).write_text("".join(lines), encoding="utf-8")
 
 
+def write_source_package(root: Path, harness: str) -> None:
+    base = root / "integrations" / harness
+    for member, text in tarball_members(harness).items():
+        if member == "package/LICENSE":
+            continue
+        target = base / member.removeprefix("package/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+
 @pytest.fixture
 def release(tmp_path: Path) -> tuple[Path, Path, list[str]]:
     root, dist = tmp_path / "root", tmp_path / "dist"
@@ -465,8 +476,7 @@ def release(tmp_path: Path) -> tuple[Path, Path, list[str]]:
     (root / "LICENSE").write_text(LICENSE_TEXT, encoding="utf-8")
     tracked: list[str] = []
     for harness in HARNESSES:
-        (root / "integrations" / harness).mkdir(parents=True)
-        (root / "integrations" / harness / "package.json").write_text("{}", encoding="utf-8")
+        write_source_package(root, harness)
         write_tarball(dist / script.tarball_name(harness, VERSION), tarball_members(harness))
         tracked.extend(tracked_files(harness))
     write_sums(dist)
@@ -592,8 +602,7 @@ def test_only_the_claude_code_tarball_holds_the_native_waiter(
 ) -> None:
     root, _, tracked = release
     if harness == "claude-code":
-        (root / "integrations" / harness).mkdir()
-        (root / "integrations" / harness / "package.json").write_text("{}", encoding="utf-8")
+        write_source_package(root, harness)
         tracked.extend(tracked_files(harness))
     entries = [regular(name, text) for name, text in tarball_members(harness).items()]
     for name, mode in native.items():
@@ -739,8 +748,11 @@ def test_long_names_read_the_same_from_the_header_as_from_tarfile(
     release: tuple[Path, Path, list[str]], fmt: int
 ) -> None:
     """A ustar prefix, a pax path record and a GNU long name all reach the check unchanged."""
-    _, _, tracked = release
+    root, _, tracked = release
     long_name = f"lib/{'d' * 90}/{'e' * 90}.js"
+    source = root / "integrations" / "alpha" / long_name
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text("export {}", encoding="utf-8")
     tracked.append(f"integrations/alpha/{long_name}")
     write_alpha(release, [*alpha_entries(), regular(f"package/{long_name}", "export {}")], fmt)
     assert problems(release) == []
@@ -756,8 +768,10 @@ def test_an_odd_pi_field_in_package_json_does_not_crash_the_entry_point_check(
     release: tuple[Path, Path, list[str]],
 ) -> None:
     package = {"name": "agent-chat-alpha", "version": VERSION, "main": "./lib/config.js", "pi": "not an object"}
+    encoded = json.dumps(package)
+    (release[0] / "integrations" / "alpha" / "package.json").write_text(encoded, encoding="utf-8")
     entries = [entry for entry in alpha_entries() if entry[0].name != "package/package.json"]
-    write_alpha(release, [*entries, regular("package/package.json", json.dumps(package))])
+    write_alpha(release, [*entries, regular("package/package.json", encoded)])
     assert problems(release) == []
 
 
@@ -912,9 +926,11 @@ def write_wheel(dist: Path, names: list[str]) -> None:
 def test_the_sdist_must_hold_every_tracked_integration_file(tmp_path: Path) -> None:
     tracked = [*tracked_files("alpha"), *tracked_files("beta")]
     write_sdist(tmp_path, ["pyproject.toml", *tracked])
-    assert script.check_sdist(tmp_path, tracked) == []
+    assert script.check_sdist(tmp_path, tracked, expected_files=["pyproject.toml", *tracked]) == []
     write_sdist(tmp_path, ["pyproject.toml", *tracked[1:]])
-    assert script.check_sdist(tmp_path, tracked) == [f"sessionyard-1.2.3.tar.gz: missing tracked file {tracked[0]}"]
+    assert script.check_sdist(tmp_path, tracked, expected_files=["pyproject.toml", *tracked]) == [
+        f"sessionyard-1.2.3.tar.gz: missing tracked file {tracked[0]}"
+    ]
     assert script.check_sdist(tmp_path, [])
 
 
@@ -929,18 +945,88 @@ def test_the_sdist_needs_a_regular_file_not_a_directory_or_a_link_named_like_one
         info.type = kind
         info.linkname = "/etc/passwd" if kind == tarfile.SYMTYPE else ""
         archive.addfile(info)
-    assert script.check_sdist(tmp_path, tracked) == [f"sessionyard-1.2.3.tar.gz: missing tracked file {tracked[0]}"]
+    errors = script.check_sdist(tmp_path, tracked)
+    assert f"sessionyard-1.2.3.tar.gz: missing tracked file {tracked[0]}" in errors
+    if kind == tarfile.SYMTYPE:
+        assert any("is not a regular file or directory" in error for error in errors)
 
 
 def test_the_wheel_must_hold_no_integration_path(tmp_path: Path) -> None:
-    write_wheel(tmp_path, ["agent_chat/__init__.py", "sessionyard-1.2.3.dist-info/METADATA"])
+    meta = "Metadata-Version: 2.1\nName: sessionyard\nVersion: 1.2.3\n"
+    with zipfile.ZipFile(tmp_path / "sessionyard-1.2.3-py3-none-any.whl", "w") as archive:
+        archive.writestr("agent_chat/__init__.py", "x")
+        archive.writestr("sessionyard-1.2.3.dist-info/METADATA", meta)
     assert script.check_wheel(tmp_path) == []
     write_wheel(tmp_path, ["agent_chat/__init__.py", "integrations/alpha/package.json"])
-    assert script.check_wheel(tmp_path) == [
-        "sessionyard-1.2.3-py3-none-any.whl: holds integrations/alpha/package.json"
-    ]
+    assert "sessionyard-1.2.3-py3-none-any.whl: holds integrations/alpha/package.json" in script.check_wheel(tmp_path)
     write_wheel(tmp_path, ["sessionyard-1.2.3.dist-info/METADATA"])
     assert script.check_wheel(tmp_path)
+
+
+def test_hardened_sdist_wheel_tarball_and_dist_checks(release: tuple[Path, Path, list[str]], tmp_path: Path) -> None:
+    import stat
+
+    meta = "Metadata-Version: 2.1\nName: sessionyard\nVersion: 1.2.3\n"
+    sdist_dir, wheel_dir = tmp_path / "s", tmp_path / "w"
+    sdist_dir.mkdir()
+    wheel_dir.mkdir()
+    tracked, sd = tracked_files("alpha"), sdist_dir / "sessionyard-1.2.3.tar.gz"
+    write_tarball(sd, {**{f"sessionyard-1.2.3/{p}": "x" for p in tracked}, "sessionyard-1.2.3/PKG-INFO": meta})
+    assert script.check_sdist(sdist_dir, tracked, project_name="sessionyard", version="1.2.3") == []
+    write_tarball(sd, {f"sessionyard-1.2.3/{p}": "x" for p in (*tracked, "e.pth")})
+    errs = script.check_sdist(sdist_dir, tracked, project_name="sessionyard", version="1.2.3")
+    assert any("unexpected e.pth" in e for e in errs) and any("missing PKG-INFO" in e for e in errs)
+    with tarfile.open(sd, "w:gz") as tf:
+        for name in (f"sessionyard-1.2.3/{tracked[0]}", f"sessionyard-1.2.3/{tracked[0]}"):
+            info = tarfile.TarInfo(name)
+            info.size = 1
+            tf.addfile(info, io.BytesIO(b"x"))
+        link = tarfile.TarInfo("sessionyard-1.2.3/l")
+        link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
+        tf.addfile(link)
+    errs = script.check_sdist(sdist_dir, tracked)
+    assert any("duplicate member" in e for e in errs) and any("is not a regular file or directory" in e for e in errs)
+    raw = bytearray(sd.read_bytes())
+    raw[-8] ^= 0xFF
+    sd.write_bytes(raw)
+    assert any("cannot read the archive" in e for e in script.check_sdist(sdist_dir, tracked))
+
+    full_pkg = ["agent_chat/__init__.py", "agent_chat/001.sql", *script.WHEEL_REQUIRED_ASSETS]
+    di, whl = "sessionyard-1.2.3.dist-info", wheel_dir / "sessionyard-1.2.3-py3-none-any.whl"
+    with zipfile.ZipFile(whl, "w") as zf:
+        for name in full_pkg:
+            zf.writestr(name, "x")
+        for rel in script.WHEEL_DIST_INFO_FILES:
+            zf.writestr(f"{di}/{rel}", meta if rel == "METADATA" else "x")
+    assert script.check_wheel(whl.parent, project_name="sessionyard", version="1.2.3", expected_files=full_pkg) == []
+    with pytest.warns(UserWarning, match="Duplicate name"), zipfile.ZipFile(whl, "w") as zf:
+        for n in ("agent_chat/__init__.py", "agent_chat/__init__.py", "e.pth", "agent_chat/conftest.py", "tests/i.py"):
+            zf.writestr(n, "x")
+        zf.writestr(f"{di}/METADATA", "Metadata-Version: 2.1\nName: other\nVersion: 9.9.9\n")
+        sym = zipfile.ZipInfo("agent_chat/link.py")
+        sym.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(sym, "/etc/passwd")
+    errs = script.check_wheel(whl.parent, project_name="sessionyard", version="1.2.3", expected_files=full_pkg)
+    for needle in (
+        "duplicate member", "is not a regular file", "unexpected e.pth", "unexpected agent_chat/conftest.py",
+        "unexpected tests/i.py", "metadata declares other 9.9.9", "missing SQL migrations",
+        "missing agent_chat/skills/agent-chat/SKILL.md", "missing agent_chat/web/index.html",
+    ):
+        assert any(needle in e for e in errs), (needle, errs)
+
+    _, dist, _ = release
+    bad_alpha = {**tarball_members("alpha"), "package/lib/config.js": "bad"}
+    write_tarball(dist / script.tarball_name("alpha", VERSION), bad_alpha)
+    write_sums(dist)
+    assert any("lib/config.js differs from the source tree" in e for e in problems(release))
+    (dist / "extra.txt").write_text("stray", encoding="utf-8")
+    (dist / ".gitignore").write_text("*", encoding="utf-8")
+    assert any("unexpected file extra.txt" in e for e in script.check_dist_entries(dist, integrations_only=False))
+    assert any("unexpected file .gitignore" in e for e in script.check_dist_entries(dist, integrations_only=True))
+    (dist / "extra.txt").unlink()
+    assert script.check_dist_entries(dist, integrations_only=False) == []
+    (dist / ".gitignore").write_text("other", encoding="utf-8")
+    assert any("unexpected file .gitignore" in e for e in script.check_dist_entries(dist, integrations_only=False))
 
 
 @pytest.mark.parametrize(
@@ -954,7 +1040,7 @@ def test_the_wheel_must_hold_no_integration_path(tmp_path: Path) -> None:
 )
 def test_the_wheel_holds_no_integrations_segment_anywhere(tmp_path: Path, name: str) -> None:
     write_wheel(tmp_path, ["agent_chat/__init__.py", name])
-    assert script.check_wheel(tmp_path) == [f"sessionyard-1.2.3-py3-none-any.whl: holds {name}"]
+    assert f"sessionyard-1.2.3-py3-none-any.whl: holds {name}" in script.check_wheel(tmp_path)
 
 
 def test_a_path_that_only_contains_the_word_integrations_is_not_an_integrations_segment(tmp_path: Path) -> None:
@@ -999,7 +1085,9 @@ def test_a_missing_or_doubled_distribution_fails(tmp_path: Path) -> None:
 
 FAKE_NPM = """#!{python}
 import os, pathlib, sys
-staged, dist = pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[4])
+assert "--ignore-scripts" in sys.argv, sys.argv
+staged = pathlib.Path(sys.argv[sys.argv.index("--ignore-scripts") + 1])
+dist = pathlib.Path(sys.argv[sys.argv.index("--pack-destination") + 1])
 seen = sorted(path.relative_to(staged).as_posix() for path in staged.rglob("*"))
 log = pathlib.Path(os.environ["FAKE_NPM_LOG"]) / (staged.name + ".log")
 log.write_text("\\n".join(seen) + "\\n=== LICENSE\\n" + (staged / "LICENSE").read_text())

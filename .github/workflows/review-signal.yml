@@ -1,21 +1,10 @@
-# The review signal: a workflow that does nothing, on purpose.
+# Legacy review signal: a workflow that does nothing, on purpose.
 #
-# `pull_request` and `pull_request_review` run the pull request's own copy of the workflow that declares them, so
-# neither `review-gate.yml` nor `automerge.yml` may listen for them directly: a pull request could rewrite that
-# copy to do work of its own choosing. This file may run from a head because, *as committed here*, it does
-# nothing -- no checkout, no secret, no expression that reads the pull request, and `permissions: {}`, so the
-# token this version receives can act on nothing. A rewritten copy could declare permissions for itself; what
-# it cannot do is decide anything downstream, because the two consumers below run the default branch's copy and
-# derive every answer again from the GitHub API.
-#
-# Its only product is a completed run. That completion starts `review-gate`, and `review-gate`'s own completion
-# starts `automerge`: each hop runs the default branch's copy, and those two are where the privileged work
-# happens. Nothing downstream reads this workflow's result as a verdict -- an event is a reason to look again,
-# not an answer.
-#
-# A review posted through the reviewer App's installation token does start this workflow. A status or comment
-# written with `GITHUB_TOKEN` would not: GitHub never starts a workflow from an event the repository's own token
-# created, which is why the reviewer is a GitHub App and not a workflow.
+# `pull_request` and `pull_request_review` run the pull request's own copy of
+# the workflow that declares them. This file stays a no-op with no checkout, no
+# secret, no expression that reads the pull request, and `permissions: {}`.
+# `review-gate.yml` and `automerge.yml` have been retired; `review-relay.yml`
+# wakes `merge-guard-review.yml` instead.
 name: review-signal
 
 on:
@@ -31,6 +20,7 @@ permissions: {}
 jobs:
   signal:
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - name: Hand the event to the default branch
-        run: echo "event relayed to review-gate and automerge"
+      - name: Acknowledge the legacy event
+        run: echo "legacy review signal received"

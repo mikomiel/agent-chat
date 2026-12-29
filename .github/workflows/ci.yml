@@ -37,7 +37,7 @@ jobs:
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends postgresql-16
       - name: Install pinned uv
-        run: python -m pip install --disable-pip-version-check uv==0.13.8
+        run: python -m pip install --disable-pip-version-check uv==0.14.0
       - name: Sync the locked environment
         run: uv sync --frozen
       - name: Lockfile is current
@@ -46,7 +46,7 @@ jobs:
         # would leave main stale while CI stayed green; this fails that release PR instead.
         run: uv lock --check
       - name: Policy and migration invariants
-        run: uv run python -m pytest -q tests/test_workflow_policy.py tests/test_pr_policy.py tests/test_shared_copies.py tests/test_estate_identifier_scan.py
+        run: uv run python -m pytest -q tests/test_workflow_policy.py tests/test_shared_copies.py tests/test_estate_identifier_scan.py
       - name: Install pinned Playwright Chromium
         run: uv run python -m playwright install --with-deps chromium
       - name: Lint
@@ -78,11 +78,11 @@ jobs:
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends postgresql-16
       - name: Install pinned uv
-        run: python -m pip install --disable-pip-version-check uv==0.13.8
+        run: python -m pip install --disable-pip-version-check uv==0.14.0
       - name: Sync the locked environment
         run: uv sync --frozen
       - name: Policy and migration invariants
-        run: uv run python -m pytest -q tests/test_workflow_policy.py tests/test_pr_policy.py tests/test_shared_copies.py tests/test_estate_identifier_scan.py
+        run: uv run python -m pytest -q tests/test_workflow_policy.py tests/test_shared_copies.py tests/test_estate_identifier_scan.py
       - name: Install pinned Playwright Chromium
         run: uv run python -m playwright install --with-deps chromium
       - name: Lint
@@ -118,11 +118,11 @@ jobs:
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "postgresql-${{ matrix.pg }}"
       - name: Install pinned uv
-        run: python -m pip install --disable-pip-version-check uv==0.13.8
+        run: python -m pip install --disable-pip-version-check uv==0.14.0
       - name: Sync the locked environment
         run: uv sync --frozen
       - name: Policy and migration invariants
-        run: uv run python -m pytest -q tests/test_workflow_policy.py tests/test_pr_policy.py tests/test_shared_copies.py tests/test_estate_identifier_scan.py
+        run: uv run python -m pytest -q tests/test_workflow_policy.py tests/test_shared_copies.py tests/test_estate_identifier_scan.py
       - name: Test
         run: uv run python -m pytest -q -n 4 --durations=15 -m "not browser"
 
@@ -189,7 +189,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install pinned uv
-        run: python -m pip install --disable-pip-version-check uv==0.13.8
+        run: python -m pip install --disable-pip-version-check uv==0.14.0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod

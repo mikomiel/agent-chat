@@ -23,8 +23,6 @@ concurrency:
 
 jobs:
   merge:
-    # The switch between the two automations. Unset means the previous one.
-    if: vars.MERGE_GUARD_ACTIVE == 'true'
     outputs:
       merged: ${{ steps.gate.outputs.merged }}
     runs-on: ubuntu-24.04
@@ -44,7 +42,7 @@ jobs:
     needs: merge
     if: needs.merge.outputs.merged == 'true'
     uses: ./.github/workflows/release-please.yml
-    secrets: inherit
+    secrets:
+      RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
