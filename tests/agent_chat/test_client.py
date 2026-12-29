@@ -86,3 +86,23 @@ def test_redact_preserves_non_credential_json_and_handles_special_json_escapes()
     assert redact_value({"echo": f"a &amp; b {quote(HIDDEN, safe='')}"}, (HIDDEN,)) == {
         "echo": "a &amp; b [REDACTED]"
     }
+
+
+def test_redact_disambiguates_colliding_keys_and_bounds_deep_encoding() -> None:
+    import time
+
+    collided = redact_value({TOKEN_HEX: 1, TOKEN_B64: 2, "[REDACTED]": 3}, (TOKEN,))
+    assert len(collided) == 3 and sorted(collided.values()) == [1, 2, 3]
+    assert collided["[REDACTED]"] == 3
+    assert TOKEN_HEX not in json.dumps(collided) and TOKEN_B64 not in json.dumps(collided)
+    url_25 = HIDDEN
+    for _ in range(25):
+        url_25 = quote(url_25, safe="")
+    res_25 = redact_value({"echo": f"pre {url_25} post"}, (HIDDEN,))
+    assert res_25 == {"echo": "pre [REDACTED] post"}
+    res_5 = redact_value({"echo": f"pre {URL_5LAYER} post"}, (HIDDEN,))
+    assert res_5 == {"echo": "pre [REDACTED] post"}
+    bomb = "%" + "25" * 131_072 + "41"
+    start = time.monotonic()
+    assert redact_value({"echo": bomb}, (TOKEN,)) == {"echo": "[REDACTED]"}
+    assert time.monotonic() - start < 1.0

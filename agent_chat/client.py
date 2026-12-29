@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import codecs
+import hashlib
 import html
 import http.client
 import ipaddress
@@ -419,6 +420,7 @@ class _DeadlineWatchdog:
 
 
 _REDACTED = "[REDACTED]"
+_MAX_DECODE_PASSES = 16
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _JSON_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 _HTML_ENTITY = re.compile(r"&(?:#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[A-Za-z][A-Za-z0-9]+;)")
@@ -551,6 +553,40 @@ def _replace_spans(text: str, matches: list[tuple[int, int]]) -> str:
     return "".join(parts)
 
 
+def _digest(text: str) -> bytes:
+    return hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).digest()
+
+
+def _mark_unstable_spans(
+    cur_text: str,
+    cur_spans: list[tuple[int, int]],
+    cur_next: str,
+    next_spans: list[tuple[int, int]],
+    matches: list[tuple[int, int]],
+) -> None:
+    def is_boundary(ch: str) -> bool:
+        return ch.isspace() or ch in "\"',="
+
+    i = j = 0
+    end_bound = 0
+    while i < len(cur_spans) and j < len(next_spans):
+        if cur_spans[i] == next_spans[j] and cur_text[i] == cur_next[j]:
+            i += 1
+            j += 1
+            continue
+        left = right = j
+        while left > end_bound and not is_boundary(cur_next[left - 1]):
+            left -= 1
+        while right + 1 < len(next_spans) and not is_boundary(cur_next[right + 1]):
+            right += 1
+        matches.append((next_spans[left][0], next_spans[right][1]))
+        limit = next_spans[right][1]
+        end_bound = right + 1
+        while i < len(cur_spans) and cur_spans[i][1] <= limit:
+            i += 1
+        j = end_bound
+
+
 class _Redactor:
     def __init__(self, secrets: tuple[str, ...]) -> None:
         self._literal = re.compile("|".join(re.escape(value) for value in secrets), re.IGNORECASE)
@@ -624,8 +660,8 @@ class _Redactor:
         self, text: str, identity: list[tuple[int, int]], matches: list[tuple[int, int]], *, plus_as_space: bool
     ) -> str:
         cur_text, cur_spans = text, identity
-        seen = {cur_text}
-        while True:
+        seen = {_digest(cur_text)}
+        for _ in range(_MAX_DECODE_PASSES):
             changed_any = False
             for fn in (_decode_json_escapes, _decode_url, _decode_html_entities):
                 cur_next, next_spans, changed = (
@@ -633,12 +669,21 @@ class _Redactor:
                     if fn is _decode_url
                     else fn(cur_text, cur_spans)
                 )
-                if changed and cur_next not in seen:
-                    seen.add(cur_next)
+                if changed and (digest := _digest(cur_next)) not in seen:
+                    seen.add(digest)
                     cur_text, cur_spans, changed_any = cur_next, next_spans, True
                     self._scan_view(cur_text, cur_spans, matches)
             if not changed_any:
-                break
+                return cur_text
+        # Fail closed past _MAX_DECODE_PASSES: redact unstable tokens while keeping surrounding text intact.
+        for fn in (_decode_json_escapes, _decode_url, _decode_html_entities):
+            cur_next, next_spans, changed = (
+                _decode_url(cur_text, cur_spans, plus_as_space=plus_as_space)
+                if fn is _decode_url
+                else fn(cur_text, cur_spans)
+            )
+            if changed:
+                _mark_unstable_spans(cur_text, cur_spans, cur_next, next_spans, matches)
         return cur_text
 
     def redact_text(self, text: str) -> str:
@@ -656,7 +701,16 @@ class _Redactor:
         if isinstance(value, str):
             return self.redact_text(value)
         if isinstance(value, dict):
-            return {(self.redact_text(k) if isinstance(k, str) else k): self.redact_value(v) for k, v in value.items()}
+            out: dict[Any, Any] = {}
+            for key, item in value.items():
+                new_key = self.redact_text(key) if isinstance(key, str) else key
+                if isinstance(key, str) and new_key != key and (new_key in out or new_key in value):
+                    idx = 2
+                    while f"{new_key}#{idx}" in out or f"{new_key}#{idx}" in value:
+                        idx += 1
+                    new_key = f"{new_key}#{idx}"
+                out[new_key] = self.redact_value(item)
+            return out
         if isinstance(value, list):
             return [self.redact_value(item) for item in value]
         if isinstance(value, tuple):
