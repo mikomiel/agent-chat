@@ -15,8 +15,9 @@ SECURITY_HEADERS = {
     "cache-control": "no-store",
     "content-security-policy": (
         "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; "
-        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        "worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     ),
+    "strict-transport-security": "max-age=31536000; includeSubDomains",
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
     "x-frame-options": "DENY",
@@ -30,6 +31,9 @@ SINGLE_HEADERS = (
     b"authorization",
     b"cookie",
     b"last-event-id",
+    b"idempotency-key",
+    b"x-csrf-token",
+    b"content-type",
     CONNECTION_KEY_DIGEST_HEADER.lower().encode("ascii"),
     NATIVE_SESSION_HEADER.lower().encode("ascii"),
 )
@@ -150,6 +154,12 @@ class RequestBoundary:
         if body and scope["method"] in ("GET", "HEAD"):
             await self._refuse("INVALID_REQUEST", 422, scope, receive, send)
             return
+        if mutation and (body or scope["path"] == "/v1/login"):
+            ct_values = [value for name, value in scope["headers"] if name.lower() == b"content-type"]
+            media = ct_values[0].split(b";", 1)[0].strip().lower() if len(ct_values) == 1 else b""
+            if media != b"application/json":
+                await self._refuse("UNSUPPORTED_MEDIA_TYPE", 415, scope, receive, send)
+                return
         consumed = False
 
         async def buffered_receive() -> Message:

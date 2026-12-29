@@ -17,7 +17,7 @@ import { loadConfig, PI_CHAT_CONFIG_ENV } from "./config.js"
 import { CHAT_PREFIX, MAX_CONTEXT_BYTES, NOTICE_BOUND } from "./channel.js"
 import { IDLE_RELEASE_SECONDS } from "./config-core.js"
 import { createLease } from "./lease.js"
-import { bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
+import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
@@ -188,7 +188,7 @@ export function createAgentChat(pi, config, {
   }
 
   // Asks the worker to stop and keeps its close in `closing` until it settles. The worker's own stop() ends stdin, sends
-  // SIGTERM after 3 s and SIGKILL after CLOSE_MS (worker.js); a close that still does not come is bounded by `allClosed`.
+  // SIGTERM after 4 s and SIGKILL after CLOSE_MS (worker.js); a close that still does not come is bounded by `allClosed`.
   function endWorker(worker) {
     void worker.stop()
     const leave = () => closing.delete(ended)
@@ -641,9 +641,11 @@ export function createAgentChat(pi, config, {
     if (chatState() !== null) return
     // Bodies mode claims the longest prefix that one notice is estimated to carry. A retry batch, or a reply without
     // sizes, is claimed whole. The renderer still halves its body cap if a claimed body outgrows the estimate.
+    if (Buffer.byteLength(config.python, "utf8") > MAX_CONTEXT_BYTES || Buffer.byteLength(config.directory, "utf8") > MAX_CONTEXT_BYTES) return
     const claimIds = bodies
       ? packCandidates({ messages: ids, sizes: candidates.sizes, retry: candidates.retry }, { joined, python: config.python, bound: NOTICE_BOUND, route: config.toolRoute })
       : ids
+    if (!claimIds.length || (!bodies && !batchFits(claimIds.length, { joined, python: config.python, bound: NOTICE_BOUND, route: config.toolRoute }))) return
     const started = now() // the replay guard's end of the reservation (sendNative); it counts nothing
     const reserve = startReservation({ since, mono }) // before the claim is sent, so that the claim's own round trip counts
     const grant = await request(record, "claim", {
