@@ -109,7 +109,7 @@ test("metadata rows that do not fit beside a long unannounced binding are not cl
 // binding goes alone with nothing claimed. A claim is never spent on rows at their widest that cannot be shown.
 test("beside an unannounced binding, widest metadata rows are claimed exactly when their notice fits", async () => {
   const ids = Array.from({ length: 16 }, (_, index) => uid(index + 1))
-  const widestRow = id => validRow(id, { kind: "consultation", history_after: "9".repeat(19) })
+  const widestRow = id => validRow(id, { kind: "consultation", history_after: "9223372036854775807" })
   const hook = async length => {
     const r = await rig({
       config: { python: `/usr/bin/${"p".repeat(length - "/usr/bin/".length)}` },
