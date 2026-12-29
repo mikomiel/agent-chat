@@ -937,3 +937,40 @@ test("an interrupt outlives a setup change: only a prompt replaces the receiver,
   assert.deepEqual([r.receiver.state(), r.exitCode], ["stopped", undefined])
   assert.deepEqual((await r.op(turn({ event: "prompt", ...changed }))).sent, [{ retired: true }])
 })
+
+test("a stop from a non-owner or with another setup never changes state or retires the receiver", async () => {
+  const running = new Set([4242, 5151])
+  const own = setupHash(baseConfig, null)
+  const other = setupHash({ ...baseConfig, serverOrigin: "https://other.example" }, null)
+  const r = await rig({ alive: pid => running.has(pid) })
+  await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, setup_hash: own })
+  await r.op(turn({ permission_mode: "plan", owner_pid: 5151, setup_hash: own }))
+  const beats = r.worker.ops("heartbeat").length
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", owner_pid: 4242, setup_hash: own })).sent, [{ ok: true }])
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", owner_pid: 4242, setup_hash: other })).sent, [{ context: null }])
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", setup_hash: other })).sent, [{ context: null }])
+  assert.equal(r.worker.ops("heartbeat").length, beats)
+  assert.deepEqual([r.receiver.state(), r.exitCode], ["plan", undefined])
+})
+
+test("a same-owner stop runs onStop without retiring or racing an active delivery", async () => {
+  let grant
+  const own = setupHash(baseConfig, null)
+  const other = setupHash({ ...baseConfig, serverOrigin: "https://other.example" }, null)
+  const r = await rig({ handlers: {
+    pending: () => ({ messages: grant ? [] : [uid(1)] }),
+    claim: () => new Promise(resolve => { grant = () => resolve({ dispatch: true, attempt_id: "attempt-1", reservation_ms: 30_000, messages: [validRow(uid(1))] }) }),
+  } })
+  await r.op({ op: "start", wait_ms: 0, owner_pid: 4242, setup_hash: own })
+  const delivery = r.op(turn({ owner_pid: 4242, setup_hash: own }))
+  await settle()
+  const stopping = r.op({ op: "stop", permission_mode: "default", owner_pid: 4242, setup_hash: other })
+  await settle()
+  assert.deepEqual([r.exitCode, r.worker.state.stops], [undefined, 0])
+  grant()
+  const stopped = await stopping
+  assert.deepEqual([stopped.sent, r.exitCode, r.worker.state.stops], [[{ ok: true }], undefined, 0])
+  assert.deepEqual((await delivery).sent, [{ context: null }])
+  assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), [{ outcome: "deferred", reason: "unknown" }])
+  assert.equal(r.receiver.state(), null)
+})
