@@ -29,13 +29,18 @@
 import { randomUUID } from "node:crypto"
 import { createBoot } from "./boot.js"
 import { CHAT_PREFIX, NOTICE_BOUND, monotonicNow } from "./channel.js"
-import { bindingRouteLines, INSTANCE_LIMIT_NOTICE, renderNotice } from "./notice.js"
+import { bindingRouteLines, batchFits, INSTANCE_LIMIT_NOTICE, renderNotice } from "./notice.js"
 import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import { claimBudget, connectionKey, describeFailure, startWorker } from "./worker.js"
 
 const HEARTBEAT_MS = 30_000
 // A reservation with less than this left is not worth an admission: the input could not be proved delivered in time.
 const MIN_RESERVATION_MS = 500
+// Inside IDLE_BUDGET_MS, leave at least this much time before sending a claim.
+const CLAIM_MARGIN_MS = 500
+// Worker idle limit while the gate stays shut with no heartbeat sent.
+const GATE_IDLE_MS = 90_000
+const GATE_FATAL_REFUSALS = new Set(["STALE_INSTANCE", "UNAUTHENTICATED"])
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 
 const requestFailure = (error, operation) => Object.assign(error ?? new Error("CHAT_LIFECYCLE_FAILED"), { operation })
@@ -240,9 +245,14 @@ export function createLifecycle(bus, native, config, {
   // anything else turns chat off. It takes the heartbeat's turn, so the two never overlap.
   async function keepAlive() {
     if (!live || !joined || closed || disabled || beating) return
+    if (now() - (live.gateAt ?? now()) >= GATE_IDLE_MS) {
+      handleFailure(refusedFailure("STALE_INSTANCE", "receipts"))
+      return
+    }
     beating = true
     try {
-      await request("receipts")
+      const refusal = refusedBy(await request("receipts"))
+      if (refusal !== null && GATE_FATAL_REFUSALS.has(refusal)) throw refusedFailure(refusal, "receipts")
     } catch (error) {
       handleFailure(requestFailure(error, error?.operation))
     } finally { release() }
@@ -298,7 +308,7 @@ export function createLifecycle(bus, native, config, {
   // yet admitted is settled deferred: nothing was written to the session, so the server may offer it again. `left()` is what
   // is left of the caller's time in milliseconds, for the claim's budget. The returned promise resolves when the turn at the
   // worker is released.
-  async function idle(admit, open = () => true, left = () => Infinity) {
+  async function idle(admit, open = () => true, left = () => Infinity, verify = null) {
     if (!ready() || beating) return
     const record = live
     beating = true
@@ -320,7 +330,8 @@ export function createLifecycle(bus, native, config, {
       // little early only makes the reservation that the plugin assumes a little shorter.
       const key = randomUUID()
       const started = now()
-      if (!open()) return
+      if (!open() || left() < CLAIM_MARGIN_MS) return
+      if (!batchFits(ids.length, { joined, python: config.python, bound: NOTICE_BOUND, route: config.toolRoute })) return
       const grant = await request("claim", { key, messages: ids, ...claimBudget(joined, left()) })
       // A worker that was replaced or ended while the claim ran cannot settle it: the server ends the reservation itself.
       if (!current()) return
@@ -336,6 +347,29 @@ export function createLifecycle(bus, native, config, {
       const deadline = started + Number(grant.reservation_ms)
       // Too little of the reservation is left to prove a delivery, and the server may have ended it already: uncertain. A caller
       // that is out of time as well has written nothing, so the grant is deferred, as at the admission below.
+      if (!(deadline - now() > MIN_RESERVATION_MS)) { if (!open()) settlement = NOT_RENDERED; return }
+      if (!open()) { settlement = NOT_RENDERED; return }
+      if (verify) {
+        const verdict = await verify()
+        if (verdict?.ok !== true) {
+          if (current()) settlement = { outcome: "deferred", reason: verdict?.reason ?? "offline" }
+          return
+        }
+      }
+      if (!current()) return
+      if (!open()) { settlement = NOT_RENDERED; return }
+      const status = await request("status")
+      if (!current()) return
+      const statusRefusal = refusedBy(status)
+      if (statusRefusal !== null) {
+        if (REJOIN_AFTER.has(statusRefusal)) throw refusedFailure(statusRefusal, "status")
+        settlement = { outcome: "deferred", reason: "unknown" }
+        return
+      }
+      if (status?.muted !== false) {
+        settlement = { outcome: "deferred", reason: status?.muted === true ? "muted" : "unknown" }
+        return
+      }
       if (!(deadline - now() > MIN_RESERVATION_MS)) { if (!open()) settlement = NOT_RENDERED; return }
       let text = null
       try { text = renderNotice(joined, config.python, grant.messages ?? [], { bound: NOTICE_BOUND, route: config.toolRoute }) } catch { /* not rendered */ }
@@ -394,6 +428,7 @@ export function createLifecycle(bus, native, config, {
       // Before the first heartbeat: nothing is reported until this join's binding is proved (see `heartbeat`).
       await publishContext()
       if (live !== record || closed || disabled) return
+      record.gateAt = now()
       heartbeatTimer = setIntervalImpl(tick, HEARTBEAT_MS)
       await heartbeat()
     } catch (error) {
