@@ -819,6 +819,7 @@ def create_app(
                    WHERE m.kind IN ('question', 'consultation', 'reply')
                      AND NOT p.revoked
                      AND consultation.open
+                     AND m.sender_session_id IS DISTINCT FROM r.session_id
                      AND m.body IS NOT NULL
                      AND m.expires_at > clock_timestamp()
                      AND r.handed_at IS NULL

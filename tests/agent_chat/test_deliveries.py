@@ -2241,16 +2241,28 @@ def test_self_recipient_rows_are_excluded_from_pending_and_claim(process_api, cr
     op_msg = question(process_api, credentials, send, binding)
     self_reply = send(process_api, credentials, "self reply", token, kind="reply", reply_to=answered["id"])
     db.execute(
-        "INSERT INTO agent_chat.recipients(message_id, session_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+        """INSERT INTO agent_chat.recipients(message_id, session_id, stored_at)
+           VALUES (%s, %s, clock_timestamp() - interval '2 hours')
+           ON CONFLICT (message_id, session_id) DO UPDATE
+           SET stored_at = clock_timestamp() - interval '2 hours'""",
         (self_reply["id"], binding["session_id"]),
     )
     assert offered(process_api, token) == [op_msg["id"]]
+    assert gauge(process_api) == 1
+    assert gauge(process_api, "agent_chat_delivery_oldest_pending_seconds") < 7200
     refusal(claim(process_api, token, [self_reply["id"]]), 409, "DELIVERY_INELIGIBLE")
 
 
 def test_eligible_recipients_and_claim_exclude_self_without_dropping_operator_messages(monkeypatch):
+    import inspect
+
+    from agent_chat.api import create_app
+
     assert "m.sender_session_id IS DISTINCT FROM r.session_id" in deliveries._ELIGIBLE_RECIPIENTS
     assert "m.sender_session_id <> r.session_id" not in deliveries._ELIGIBLE_RECIPIENTS
+    metrics_sql = inspect.getsource(create_app)
+    assert "AND m.sender_session_id IS DISTINCT FROM r.session_id" in metrics_sql
+    assert "m.sender_session_id <> r.session_id" not in metrics_sql
     actor = models.Actor(uuid4(), uuid4(), uuid4())
     fake_db = SimpleNamespace(execute=lambda _sql, _params=None: SimpleNamespace(fetchone=lambda: None))
     monkeypatch.setattr(deliveries, "_blocked", lambda _db, _actor: False)
