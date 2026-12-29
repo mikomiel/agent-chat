@@ -543,6 +543,23 @@ test("an MCP call with mcpSessionArgument denies a mismatched session, a delegat
   } finally { rmSync(w.root, { recursive: true, force: true }) }
 })
 
+test("AGENT_CHAT_DELEGATED_CHILD=1 denies agent-chat MCP calls even without config or mcpSessionArgument", async () => {
+  for (const env of [{ AGENT_CHAT_DELEGATED_CHILD: "1" }, { ...naming.env, AGENT_CHAT_DELEGATED_CHILD: "1" }]) {
+    for (const tool_input of [{ body: "synthetic body" }, { body: "synthetic body", session: "another" }]) {
+      const result = await run("mcp-call", { ...mcpCall, tool_input }, { env })
+      assert.equal(result.code, 0)
+      const output = json(result.stdout)?.hookSpecificOutput
+      assert.equal(output?.hookEventName, "PreToolUse")
+      assert.equal(output?.permissionDecision, "deny")
+      assert.ok(output?.permissionDecisionReason?.length > 0)
+      assert.equal(result.connects, 0)
+      assert.deepEqual(result.started, [])
+    }
+    silent(await run("mcp-call", { ...mcpCall, tool_name: "mcp__other__send" }, { env }))
+    silent(await run("mcp-call", { ...mcpCall, tool_name: "Bash" }, { env }))
+  }
+})
+
 // SessionStart names a `source` and no `permission_mode`.
 const resumed = { session_id: "session-1", hook_event_name: "SessionStart", source: "resume" }
 

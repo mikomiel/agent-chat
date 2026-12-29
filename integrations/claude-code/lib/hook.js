@@ -10,7 +10,9 @@
 // that inherited AGENT_CHAT_DELEGATED_CHILD=1 (the config loader refuses it).
 // With `mcpSessionArgument` enabled, `mcp-call` exits 0 and emits
 // `permissionDecision: "deny"` for a mismatched `session`, a missing
-// `session_id`, or a delegated payload carrying `agent_id`.
+// `session_id`, or a delegated payload carrying `agent_id`. With
+// `AGENT_CHAT_DELEGATED_CHILD=1`, `mcp-call` also denies `mcp__agent-chat__*`
+// calls while exiting 0.
 import { spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { CLAUDE_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
@@ -241,6 +243,15 @@ export async function runHook(name, io) {
   if (limit === undefined && name !== "wait" && name !== "resume-wait") return 0
   const payload = await readPayload(io.stdin)
   if (!payload) return 0
+  if (name === "mcp-call" && io.env.AGENT_CHAT_DELEGATED_CHILD === "1") {
+    if (typeof payload.tool_name !== "string" || !payload.tool_name.startsWith(MCP_TOOLS)) return 0
+    try {
+      return await Promise.race([
+        denyToolCall(io, "Delegated child sessions cannot call agent-chat MCP tools."),
+        io.sleep(limit).then(() => 0),
+      ])
+    } catch { return 0 }
+  }
   const config = loadConfig(io.env)
   if (!config) return 0
   if (name === "mcp-call") {

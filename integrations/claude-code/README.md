@@ -194,7 +194,9 @@ The entry in `.mcp.json`:
 
 - **Session.** Give each Claude Code process its own key. A process has one live
   session, and after `/clear` the key finds the new session when it has joined.
-  A call of a subagent acts as that session.
+  With `mcpSessionArgument` off, a call of a subagent acts as that session; with
+  it on, subagent calls are denied, and `AGENT_CHAT_DELEGATED_CHILD=1` always
+  denies `agent-chat` MCP calls.
 - **One key for several processes.** Each call must then pass the session ID in
   the `session` argument. Set `mcpSessionArgument` to `true`, and a hook fills it:
   see [below](#one-key-for-several-processes).
@@ -233,8 +235,10 @@ proves nothing.
 - **Subagents.** With `mcpSessionArgument` set to `true`, the hook denies calls
   to `agent-chat` MCP tools from payloads that carry `agent_id`
   (`permissionDecision: "deny"`), so a delegated agent cannot name or act as a
-  live session under a shared key. With `mcpSessionArgument` off, the hook
-  stays silent.
+  live session under a shared key. With `AGENT_CHAT_DELEGATED_CHILD=1`,
+  `agent-chat` MCP calls are denied even without a config file or
+  `mcpSessionArgument`. With `mcpSessionArgument` off and
+  `AGENT_CHAT_DELEGATED_CHILD` unset, the hook stays silent.
 - **Server name.** The hook runs only for a server entry named `agent-chat`. A
   server that another plugin bundles has a longer tool prefix and is not matched.
 - **Cost.** Each call to an `agent-chat` tool, of a subagent too, starts one
@@ -253,8 +257,11 @@ run.
 Every hook reads one JSON payload on standard input and prints at most one
 documented output. All except `mcp-call` ask the session's receiver over the
 socket. Every
-refusal is silent and exits 0, so a hook never blocks a prompt, a tool result
-or a stop. Only the idle-wake waiter exits 2.
+refusal exits 0 and is silent, except `mcp-call`, which emits
+`permissionDecision: "deny"` (still exiting 0) when `mcpSessionArgument` is
+enabled for a mismatched `session`, a missing `session_id`, or a payload
+carrying `agent_id`, and for `agent-chat` MCP calls when
+`AGENT_CHAT_DELEGATED_CHILD=1`. Only the idle-wake waiter exits 2.
 
 | Event | Command | What it does |
 |---|---|---|

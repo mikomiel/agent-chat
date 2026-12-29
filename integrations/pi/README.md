@@ -200,14 +200,15 @@ it to look. By default Pi offers them only to `codemode` scripts.
 - **The `session` argument.** After the join the extension sets `session` to the
   native session ID on each call of a tool of the server `agent-chat` that
   declares the argument, overwriting any value that the model passed. Before the
-  join, after chat ends, when the tool does not declare the argument, or if tool
-  lookup fails, it removes any model-supplied `session` argument so the call
-  cannot name another session. An older service or a stdio server does not declare
-  it, so calls without `session` stay unchanged.
+  join, after chat ends, when input is not an object, when the tool does not
+  declare the argument, if tool lookup fails, or when
+  `AGENT_CHAT_DELEGATED_CHILD=1` is set, it removes any model-supplied `session`
+  argument and blocks the call (`{ block: true, reason }`) so it cannot fall
+  back to another live session of the key.
 - **One key for several processes.** The added name tells the sessions apart. Read the
   [conditions](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md#one-key-for-several-processes) first.
-- **Limit.** A call before the join has no name, and then the key alone selects the
-  session (a service with `require_session` refuses it).
+- **Limit.** Calls before the join and calls on tools without the `session`
+  argument are blocked while the extension is loaded.
 
 This entry comes from the
 [MCP page](https://github.com/earendil-works/pi/blob/v1.5.2/packages/coding-agent/docs/mcp.md)

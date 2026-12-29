@@ -3529,38 +3529,52 @@ function mcpPi(options) {
     mcpTool("mcp__agent_chat__who", {}),
     mcpTool("mcp__other__send", { session: { type: "string" } }),
   ]
+  const callRaw = (toolName, input = {}) => ({
+    results: fake.emit("tool_call", { type: "tool_call", toolName, input }).filter(result => result !== undefined),
+    input,
+  })
   const call = (toolName, input = {}) => {
-    assert.deepEqual(fake.emit("tool_call", { type: "tool_call", toolName, input }).filter(result => result !== undefined), [])
+    const { results } = callRaw(toolName, input)
+    assert.deepEqual(results, [])
     return input
   }
-  return { ...fake, call }
+  const blocked = (toolName, input = {}) => {
+    const { results } = callRaw(toolName, input)
+    assert.equal(results.length, 1, toolName)
+    assert.equal(results[0].block, true, toolName)
+    assert.equal(typeof results[0].reason, "string", toolName)
+    assert.ok(results[0].reason.length > 0, toolName)
+    return input
+  }
+  return { ...fake, call, blocked }
 }
 
-test("a call of an Agent Chat tool names the registered session, and only where the tool declares the argument", async () => {
-  const { pi, emit, ctx, call } = mcpPi()
+test("a call of an Agent Chat tool names the registered session, and blocks when no bound identity can be enforced", async () => {
+  const { pi, emit, ctx, call, blocked } = mcpPi()
   let join
   const ready = new Promise(resolve => { join = resolve })
   createAgentChat(pi, config, { ...timers, startProcess: () => fakeWorker({ ready }), now: () => 1000 })
   emit("session_start", {}, ctx)
-  assert.deepEqual(call("mcp__agent_chat__send"), {}, "before the join")
-  assert.deepEqual(call("mcp__agent_chat__send", { body: "hello", session: "other" }), { body: "hello" }, "strips session before the join")
+  assert.deepEqual(blocked("mcp__agent_chat__send"), {}, "blocked before the join")
+  assert.deepEqual(blocked("mcp__agent_chat__send", { body: "hello", session: "other" }), { body: "hello" }, "strips and blocks before the join")
   join(joined)
   await flush()
   assert.deepEqual(call("mcp__agent_chat__send", { body: "hello" }), { body: "hello", session: "native-1" })
   assert.deepEqual(call("mcp__agent_chat__send", { body: "hello", session: "other" }), { body: "hello", session: "native-1" }, "overwrites a model-supplied session")
   assert.deepEqual(call("mcp__agent_chat__send", { session: null }), { session: "native-1" }, "overwrites a non-string session")
   assert.deepEqual(call("mcp__agent_chat__send", { session: "native-1" }), { session: "native-1" })
-  assert.deepEqual(call("mcp__agent_chat__who"), {}, "a tool without the argument")
-  assert.deepEqual(call("mcp__agent_chat__who", { session: "other" }), {}, "strips session when the tool does not declare it")
+  assert.equal(blocked("mcp__agent_chat__send", null), null, "blocks non-object input")
+  assert.deepEqual(blocked("mcp__agent_chat__who"), {}, "blocks a tool without the argument")
+  assert.deepEqual(blocked("mcp__agent_chat__who", { session: "other" }), {}, "strips and blocks when the tool does not declare it")
   assert.deepEqual(call("mcp__other__send", { session: "other" }), { session: "other" }, "another server")
   assert.deepEqual(call("bash", { session: "other" }), { session: "other" })
   pi.getAllTools = () => { throw new Error("synthetic") }
-  assert.deepEqual(call("mcp__agent_chat__send"), {}, "an error does not leave the handler, which would block the tool")
-  assert.deepEqual(call("mcp__agent_chat__send", { body: "hello", session: "other" }), { body: "hello" }, "strips session if tool lookup throws")
+  assert.deepEqual(blocked("mcp__agent_chat__send"), {}, "blocks without throwing when tool lookup throws")
+  assert.deepEqual(blocked("mcp__agent_chat__send", { body: "hello", session: "other" }), { body: "hello" }, "strips and blocks if tool lookup throws")
 })
 
 test("a rejoin keeps the name, the end of chat clears it, and the session after /new gets its own", async () => {
-  const { pi, emit, ctx, call } = mcpPi()
+  const { pi, emit, ctx, call, blocked } = mcpPi()
   let answer = {}
   const lifecycle = createAgentChat(pi, config, { ...timers, startProcess: () => fakeWorker({ answer: () => answer }), now: () => 1000 })
   emit("session_start", {}, ctx)
@@ -3570,16 +3584,28 @@ test("a rejoin keeps the name, the end of chat clears it, and the session after 
   assert.equal(lifecycle.binding(), null, "the control: no instance is joined")
   assert.deepEqual(call("mcp__agent_chat__send"), { session: "native-1" })
   emit("session_shutdown")
-  assert.deepEqual(call("mcp__agent_chat__send"), {})
-  assert.deepEqual(call("mcp__agent_chat__send", { body: "hello", session: "other" }), { body: "hello" }, "strips session after shutdown")
+  assert.deepEqual(blocked("mcp__agent_chat__send"), {})
+  assert.deepEqual(blocked("mcp__agent_chat__send", { body: "hello", session: "other" }), { body: "hello" }, "strips and blocks after shutdown")
 
   const next = mcpPi()
   next.ctx.sessionManager.getSessionId = () => "native-2"
   createAgentChat(next.pi, config, { ...timers, startProcess: () => fakeWorker(), now: () => 1000 })
   next.emit("session_start", { reason: "new" }, next.ctx)
-  assert.deepEqual(next.call("mcp__agent_chat__send"), {})
+  assert.deepEqual(next.blocked("mcp__agent_chat__send"), {})
   await flush()
   assert.deepEqual(next.call("mcp__agent_chat__send"), { session: "native-2" })
+})
+
+test("AGENT_CHAT_DELEGATED_CHILD=1 blocks agent-chat MCP calls in the extension without starting chat", () => {
+  const { pi, call, blocked, emit, ctx } = mcpPi()
+  let started = 0
+  agentChatExtension(pi, { env: { AGENT_CHAT_DELEGATED_CHILD: "1" }, config, startProcess: () => { started += 1; return fakeWorker() } })
+  emit("session_start", {}, ctx)
+  assert.equal(started, 0)
+  assert.deepEqual(blocked("mcp__agent_chat__send"), {})
+  assert.deepEqual(blocked("mcp__agent_chat__send", { body: "hello", session: "other" }), { body: "hello" })
+  assert.deepEqual(call("mcp__other__send", { session: "other" }), { session: "other" })
+  assert.deepEqual(call("bash", { session: "other" }), { session: "other" })
 })
 
 // Issue #371: a session with no native activity for `idleReleaseSeconds` gives its live place back. The check runs on the 30 s
