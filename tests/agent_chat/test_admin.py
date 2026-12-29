@@ -2328,7 +2328,15 @@ def test_pg_dump_restore_list_and_revoke_principal(workdir, database, postgres_c
     ensured_id = expected_id("alpha")
     dump_file = workdir / "agent-chat.dump"
     subprocess.run(
-        [str(pg_bin / "pg_dump"), "--format=custom", f"--file={dump_file}", f"--dbname={database}"],
+        [
+            str(pg_bin / "pg_dump"),
+            "--format=custom",
+            "--schema=agent_chat",
+            "--no-owner",
+            "--no-privileges",
+            f"--file={dump_file}",
+            f"--dbname={database}",
+        ],
         check=True,
         capture_output=True,
         text=True,
