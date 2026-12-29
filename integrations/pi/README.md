@@ -197,14 +197,18 @@ it to look. By default Pi offers them only to `codemode` scripts.
 
 - **Session.** Give each Pi process its own key. A process has one active session,
   and after `/new` the key finds the new session when it has joined.
-- **The `session` argument.** After the join the extension adds the native session
-  ID to each call of a tool of the server `agent-chat`. It does so only when the
-  tool declares the argument, and it keeps a value that the model passed. An older
-  service or a stdio server does not declare it, so its calls stay unchanged.
+- **The `session` argument.** After the join the extension sets `session` to the
+  native session ID on each call of a tool of the server `agent-chat` that
+  declares the argument, overwriting any value that the model passed. Before the
+  join, after chat ends, when input is not an object, when the tool does not
+  declare the argument, if tool lookup fails, or when
+  `AGENT_CHAT_DELEGATED_CHILD=1` is set, it removes any model-supplied `session`
+  argument and blocks the call (`{ block: true, reason }`) so it cannot fall
+  back to another live session of the key.
 - **One key for several processes.** The added name tells the sessions apart. Read the
   [conditions](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md#one-key-for-several-processes) first.
-- **Limit.** A call before the join has no name, and then the key alone selects the
-  session.
+- **Limit.** Calls before the join and calls on tools without the `session`
+  argument are blocked while the extension is loaded.
 
 This entry comes from the
 [MCP page](https://github.com/earendil-works/pi/blob/v1.5.2/packages/coding-agent/docs/mcp.md)

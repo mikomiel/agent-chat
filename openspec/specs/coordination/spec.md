@@ -97,12 +97,8 @@ A live instance MUST be able to replace or remove its lane reference, and a regi
 - **WHEN** an instance submits a lane that does not match the form
 - **THEN** the service answers `INVALID_REQUEST` and keeps the lane it had
 
-### Requirement: A work declaration is one bounded map that replaces the previous one
-A live instance MAY declare its work. A declaration MUST be one map from forge (`forgejo`, `github` or `gitlab`) to repositories named `owner/name` or nested subgroup paths `group/subgroup/name` (up to 3 subgroup segments, each segment matching `[A-Za-z0-9_.-]` with length 1 to 40 and the final repository name 1 to 80), with at most 16 entries per forge and 32 in all, counted as submitted before duplicates are dropped, and 4096 bytes of PostgreSQL `jsonb::text` (separators `", "` and `": "`) for the stored map. A declaration MUST replace the previous one and MUST NOT create a grant, assign ownership or lock anything. A registration request MUST NOT carry one.
-
-#### Scenario: New declaration replaces the old
-- **WHEN** a live session declares a repository on each forge and later declares another map
-- **THEN** reads report only the new map and none of the earlier repositories
+### Requirement: A work declaration is one bounded map
+A live instance MAY declare its work. A declaration MUST be one map from forge (`forgejo`, `github` or `gitlab`) to repositories named `owner/name` or nested `group/subgroup/name` (up to 3 subgroup segments, each segment matching `[A-Za-z0-9_.-]` length 1 to 40, final name 1 to 80), with at most 16 entries per forge and 32 in all (counted before duplicates are dropped) and 4096 bytes of PostgreSQL `jsonb::text` (`", "` and `": "` separators).
 
 #### Scenario: GitLab nested subgroup repository
 - **WHEN** a live session declares `group/subgroup/service` under `gitlab`
@@ -121,31 +117,41 @@ A live instance MAY declare its work. A declaration MUST be one map from forge (
 - **THEN** the service answers `INVALID_REQUEST` and keeps the declaration it had
 - **AND** a declaration of at most 16 entries that repeats a repository is accepted and reports that repository once
 
-#### Scenario: Declaration at registration
-- **WHEN** a registration request carries a work declaration
-- **THEN** the service answers `INVALID_REQUEST`
-
 #### Scenario: Session with no live instance
 - **WHEN** a participant has no live instance
 - **THEN** its row shows an empty map
+
+### Requirement: A work declaration replaces the previous one without granting access
+A work declaration MUST replace the previous one and MUST NOT create a grant, assign ownership or lock anything. A registration request MUST NOT carry one.
+
+#### Scenario: New declaration replaces the old
+- **WHEN** a live session declares a repository on each forge and later declares another map
+- **THEN** reads report only the new map and none of the earlier repositories
+
+#### Scenario: Declaration at registration
+- **WHEN** a registration request carries a work declaration
+- **THEN** the service answers `INVALID_REQUEST`
 
 #### Scenario: Same repository on two sessions
 - **WHEN** two live sessions declare one repository
 - **THEN** each declaration is reported
 - **AND** no grant of either session changes
 
-### Requirement: A session's work declaration joins only granted rooms
-In the transaction of a work declaration the service MUST resolve each declared repository to target room slugs using this precedence: (1) every configured `room_routes` target whose `repositories` list names that repository (case-insensitive, regardless of forge); (2) every configured `room_routes` target whose `forges` list names that repository's forge when no explicit repository match applies; (3) the normalised final path segment of the repository name when no configured route matches. The service MUST add the session to each resolved room that the session's principal is granted. The answer MUST list in `rooms` every room the session has joined. A repository without a room or without a grant MUST NOT fail the declaration. Changing or clearing a declaration MUST NOT remove a membership.
-
-#### Scenario: Declared repository has a granted room
-- **WHEN** no `room_routes` entry matches, a live session declares `acme/widgets` on one forge and `group/subgroup/widgets` on another, and its principal is granted the room `widgets`
-- **THEN** the session is a member of that room once, and the answer lists the room in `rooms`
+### Requirement: Work declaration routes resolve repositories with fixed precedence
+In the transaction of a work declaration the service MUST resolve each declared repository to target room slugs using this precedence: (1) every configured `room_routes` target whose `repositories` list names that repository (case-insensitive, regardless of forge); (2) every configured `room_routes` target whose `forges` list names that repository's forge when no explicit repository match applies; (3) the normalised final path segment when no configured route matches.
 
 #### Scenario: Configured room_routes override default slug mapping with explicit repository precedence
 - **WHEN** `room_routes` maps `team-a` to `repositories: ["acme/widgets", "acme/docs"]` and `github` to `forges: ["github"]`, and the session's principal is granted `team-a`, `github` and `other`
 - **THEN** declaring `acme/widgets` under `github` joins `team-a` and not `github` or `widgets`
 - **AND** declaring `acme/app` under `github` joins `github`
 - **AND** declaring `acme/docs` under `gitlab` joins `team-a`, while declaring `acme/other` under `gitlab` falls back to `other`
+
+### Requirement: A session's work declaration joins only granted rooms
+The service MUST add the session to each resolved room that the session's principal is granted. The answer MUST list in `rooms` every room the session has joined. A repository without a room or without a grant MUST NOT fail the declaration. Changing or clearing a declaration MUST NOT remove a membership.
+
+#### Scenario: Declared repository has a granted room
+- **WHEN** no `room_routes` entry matches, a live session declares `acme/widgets` on one forge and `group/subgroup/widgets` on another, and its principal is granted the room `widgets`
+- **THEN** the session is a member of that room once, and the answer lists the room in `rooms`
 
 #### Scenario: Declared repository has no granted room
 - **WHEN** a live session declares a repository that has no room, or whose room its principal is not granted
@@ -491,8 +497,8 @@ With `sort` set to `activity`, the service MUST return one page of at most `limi
 - **WHEN** `sort` is `newest`, `Activity` or empty
 - **THEN** the service refuses with `INVALID_REQUEST`
 
-### Requirement: Participants can be filtered by harness, host and declared repository
-A participants read MUST apply each of `harness`, `host` and `repository` that it names before paging and together with `online`. `harness` and `host` MUST match the session's value exactly, case included. `repository`, an `owner/name` or nested subgroup path `group/subgroup/name` (up to 3 subgroup segments), MUST keep only a session with a live lease whose work declaration names it under any supported forge (`forgejo`, `github` or `gitlab`), so a session without a live lease never matches. A filter that matches no session MUST return an empty page.
+### Requirement: Participants can be filtered by harness and host
+A participants read MUST apply each of `harness` and `host` that it names before paging and together with `online`. Both MUST match the session's value exactly, case included. A filter that matches no session MUST return an empty page.
 
 #### Scenario: Exact match before paging
 - **WHEN** a reader filters by `harness`, or by `host`, with a limit of 1, and the only match has the highest session id
@@ -502,6 +508,9 @@ A participants read MUST apply each of `harness`, `host` and `repository` that i
 #### Scenario: Paging among matches
 - **WHEN** three sessions match a filter and a reader asks for two rows
 - **THEN** the page holds the first two matches in ascending session id order and `next_session_id` continues among the matches only
+
+### Requirement: Participants can be filtered by declared repository
+`repository`, an `owner/name` or nested subgroup path `group/subgroup/name` (up to 3 subgroup segments), MUST apply before paging and together with `online`. It MUST keep only a session with a live lease whose work declaration names it under any supported forge (`forgejo`, `github` or `gitlab`), so a session without a live lease never matches. A filter that matches no session MUST return an empty page.
 
 #### Scenario: Repository on any forge
 - **WHEN** one live session declares `owner/project` under `forgejo`, another declares `owner/project` under `github`, and a third declares `group/subgroup/service` under `gitlab`
@@ -543,8 +552,8 @@ A participants read MUST apply each of `harness`, `host` and `repository` that i
 - **THEN** a read of this room with `ref` set to that key returns no session and no `recent_refs` lists it
 - **AND** a read of the other room with the same `ref` returns that session
 
-### Requirement: A malformed participants parameter is refused
-The service MUST refuse with `INVALID_REQUEST` and HTTP status 422 a `repository` that does not match `owner/name` or nested subgroup form (up to 3 subgroup segments), a `ref` that is not a thread key, and a `harness`, `host` or `q` that is empty, longer than 128 characters or holds a control character. It MUST accept only the query names `after_session`, `limit`, `online`, `sort`, `harness`, `host`, `repository`, `ref`, `q` and `fields`, each at most once, and MUST refuse any other name or a repeated one in the same way.
+### Requirement: A malformed participants parameter value is refused
+The service MUST refuse with `INVALID_REQUEST` and HTTP status 422 a `repository` that does not match `owner/name` or nested subgroup form (up to 3 subgroup segments), a `ref` that is not a thread key, and a `harness`, `host` or `q` that is empty, longer than 128 characters or holds a control character.
 
 #### Scenario: Malformed value
 - **WHEN** a reader passes `repository` as `owner/repo#1`, `ref` as `pr:owner/repo`, an empty `q`, a `q` with a tab or a line break, a `harness` with a NUL, or a `host` of 129 characters
@@ -553,6 +562,9 @@ The service MUST refuse with `INVALID_REQUEST` and HTTP status 422 a `repository
 #### Scenario: Text that matches nothing
 - **WHEN** `q` is 128 characters that no label or title holds, or `harness` names a harness that no session uses
 - **THEN** the service answers HTTP 200 with an empty page and a null `next_session_id`
+
+### Requirement: Unknown or repeated participants query names are refused
+A participants read MUST accept only the query names `after_session`, `limit`, `online`, `sort`, `harness`, `host`, `repository`, `ref`, `q` and `fields`, each at most once, and MUST refuse any other name or a repeated one with `INVALID_REQUEST` and HTTP status 422.
 
 #### Scenario: Query name not on the list
 - **WHEN** a participants read carries a name outside the list, such as `thread_id` or `after`, or repeats `limit` or `sort`
