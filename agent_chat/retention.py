@@ -5,7 +5,7 @@ from typing import Any
 from psycopg import Connection
 
 from . import deliveries, events
-from .models import DELIVERY_MAX_AGE_SECONDS, WAKE_WINDOW_SECONDS, ChatError
+from .models import DELIVERY_MAX_AGE_SECONDS, QUOTA_WINDOW_SECONDS, WAKE_WINDOW_SECONDS, ChatError
 
 
 def prune(db: Connection[dict[str, Any]], limit: int = 100) -> dict[str, int]:
@@ -169,6 +169,17 @@ def prune(db: Connection[dict[str, Any]], limit: int = 100) -> dict[str, int]:
         """,
             (limit,),
         ).rowcount
+        # Prune expired rolling-hour toggle ledger entries even for principals that never toggle again.
+        removed_toggle_ledger = db.execute(
+            """
+            DELETE FROM agent_chat.principal_toggle_ledger WHERE id IN (
+                SELECT id FROM agent_chat.principal_toggle_ledger
+                WHERE occurred_at <= clock_timestamp() - make_interval(secs => %s)
+                ORDER BY occurred_at, id LIMIT %s FOR UPDATE SKIP LOCKED
+            )
+        """,
+            (QUOTA_WINDOW_SECONDS, limit),
+        ).rowcount
         return {
             "events": removed_events,
             "redacted": len(redacted),
@@ -182,4 +193,5 @@ def prune(db: Connection[dict[str, Any]], limit: int = 100) -> dict[str, int]:
             "delivery_batches": removed_batches,
             "browser_sessions": removed_browser_sessions,
             "room_state": removed_state,
+            "principal_toggle_ledger": removed_toggle_ledger,
         }

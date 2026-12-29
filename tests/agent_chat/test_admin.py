@@ -803,7 +803,7 @@ def test_prune_on_an_empty_database_stops_after_one_batch(workdir, db, database)
     assert run(["prune", "--config", write_config(workdir)], environ=environ) == (
         0,
         "batches=1 events=0 redacted=0 deleted=0 ended_instances=0 memberships=0 expired_undelivered=0 "
-        "reservations=0 delivery_batches=0 browser_sessions=0 room_state=0\n",
+        "reservations=0 delivery_batches=0 browser_sessions=0 room_state=0 principal_toggle_ledger=0\n",
         "",
     )
 
@@ -836,6 +836,7 @@ def test_prune_is_bounded_by_max_batches(workdir, database, monkeypatch):
         return {
             "events": 1, "redacted": 2, "deleted": 3, "ended_instances": 4, "memberships": 5, "expired_undelivered": 6,
             "reservations": 7, "delivery_batches": 8, "browser_sessions": 9, "room_state": 10,
+            "principal_toggle_ledger": 11,
         }
 
     monkeypatch.setattr(retention, "prune", always_removes)
@@ -847,7 +848,7 @@ def test_prune_is_bounded_by_max_batches(workdir, database, monkeypatch):
     assert (code, out) == (
         0,
         "batches=3 events=3 redacted=6 deleted=9 ended_instances=12 memberships=15 expired_undelivered=18 "
-        "reservations=21 delivery_batches=24 browser_sessions=27 room_state=30\n",
+        "reservations=21 delivery_batches=24 browser_sessions=27 room_state=30 principal_toggle_ledger=33\n",
     )
     assert calls == [7, 7, 7]
 
@@ -855,7 +856,7 @@ def test_prune_is_bounded_by_max_batches(workdir, database, monkeypatch):
 def test_prune_stops_on_the_first_empty_batch(workdir, database, monkeypatch):
     keys = (
         "events", "redacted", "deleted", "ended_instances", "memberships", "expired_undelivered",
-        "reservations", "delivery_batches", "browser_sessions", "room_state",
+        "reservations", "delivery_batches", "browser_sessions", "room_state", "principal_toggle_ledger",
     )
     quiet = dict.fromkeys(keys, 0)
     results = iter([{**quiet, "events": 2, "expired_undelivered": 1}, quiet])
@@ -863,7 +864,7 @@ def test_prune_stops_on_the_first_empty_batch(workdir, database, monkeypatch):
     environ = write_dsn(workdir, database)
     assert run(["prune", "--config", write_config(workdir)], environ=environ)[1] == (
         "batches=2 events=2 redacted=0 deleted=0 ended_instances=0 memberships=0 expired_undelivered=1 "
-        "reservations=0 delivery_batches=0 browser_sessions=0 room_state=0\n"
+        "reservations=0 delivery_batches=0 browser_sessions=0 room_state=0 principal_toggle_ledger=0\n"
     )
 
 

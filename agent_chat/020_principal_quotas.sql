@@ -10,3 +10,6 @@ CREATE TABLE IF NOT EXISTS agent_chat.principal_toggle_ledger (
 
 CREATE INDEX IF NOT EXISTS principal_toggle_ledger_idx
     ON agent_chat.principal_toggle_ledger (principal_id, occurred_at);
+
+CREATE INDEX IF NOT EXISTS principal_toggle_ledger_occurred_idx
+    ON agent_chat.principal_toggle_ledger (occurred_at, id);

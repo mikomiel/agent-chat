@@ -431,6 +431,7 @@ def test_migration_020_registers_index_and_toggle_ledger():
     assert "messages_principal_created_idx" in sql and "sender_principal_id, created_at" in sql
     assert "CREATE TABLE IF NOT EXISTS agent_chat.principal_toggle_ledger" in sql
     assert "ON DELETE CASCADE" in sql and "principal_toggle_ledger_idx" in sql
+    assert "principal_toggle_ledger_occurred_idx" in sql and "(occurred_at, id)" in sql
 
 
 def test_principal_publication_and_wake_ceilings():
@@ -485,6 +486,88 @@ def test_principal_publication_and_wake_ceilings():
             pytest.raises(ChatError, match="^WAKE_LIMIT$"),
         ):
             deliveries._claim(db_w, actor, uuid4(), deliveries.DeliveryClaim(messages=(mid,)), [row])
+
+
+def test_pending_and_prune_enforce_principal_ceilings_and_toggle_cleanup():
+    from unittest.mock import patch
+
+    from agent_chat import deliveries, retention
+    from agent_chat.models import (
+        MAX_DIRECT_WAKES_PER_PRINCIPAL_HOUR,
+        MAX_WAKES_PER_PRINCIPAL_HOUR,
+        QUOTA_WINDOW_SECONDS,
+    )
+
+    actor = Actor(uuid4(), uuid4(), uuid4())
+    captured = []
+
+    def pending_handle(sql, params):
+        captured.append((sql, params))
+        return _Cursor(rows=[])
+
+    # Only `other` principal ceiling spent: `pending()` keeps `direct` open and filters `other`.
+    with (
+        patch.object(deliveries, "lock_agent"),
+        patch.object(deliveries, "_blocked", return_value=False),
+        patch.object(deliveries, "require_live"),
+        patch.object(
+            deliveries,
+            "_budget",
+            return_value=(
+                {"remaining": 5, "direct": {"remaining": 5}},
+                {"other": MAX_WAKES_PER_PRINCIPAL_HOUR, "direct": 0},
+            ),
+        ),
+    ):
+        assert deliveries.pending(_FakeDB(pending_handle), actor)["messages"] == []
+    assert len(captured) == 1
+    assert captured[0][1]["open_other"] is False and captured[0][1]["open_direct"] is True
+
+    # Both principal ceilings spent: `pending()` returns empty early without querying candidates.
+    captured.clear()
+    with (
+        patch.object(deliveries, "lock_agent"),
+        patch.object(deliveries, "_blocked", return_value=False),
+        patch.object(deliveries, "require_live"),
+        patch.object(
+            deliveries,
+            "_budget",
+            return_value=(
+                {"remaining": 5, "direct": {"remaining": 5}},
+                {"other": MAX_WAKES_PER_PRINCIPAL_HOUR, "direct": MAX_DIRECT_WAKES_PER_PRINCIPAL_HOUR},
+            ),
+        ),
+    ):
+        assert deliveries.pending(_FakeDB(pending_handle), actor)["messages"] == []
+    assert captured == []
+
+    # `retention.prune()` removes expired `principal_toggle_ledger` rows bounded by `limit` and reports its count.
+    queries = []
+
+    class _PruneCursor:
+        def __init__(self, rowcount=0):
+            self.rowcount = rowcount
+
+        def fetchall(self):
+            return []
+
+    def prune_handle(sql, params):
+        queries.append((sql, params))
+        return _PruneCursor(rowcount=2 if "DELETE FROM agent_chat.principal_toggle_ledger" in sql else 0)
+
+    with (
+        patch.object(retention.events, "lock", return_value={"retained_floor": 0}),
+        patch.object(retention.deliveries, "reconcile", return_value=0),
+        patch.object(retention.deliveries, "expire_undelivered", return_value=0),
+    ):
+        counts = retention.prune(_FakeDB(prune_handle), limit=7)
+    assert counts["principal_toggle_ledger"] == 2
+    toggle_q = next(
+        (sql, params) for sql, params in queries if "DELETE FROM agent_chat.principal_toggle_ledger" in sql
+    )
+    assert "FOR UPDATE SKIP LOCKED" in toggle_q[0]
+    assert "ORDER BY occurred_at, id LIMIT %s" in toggle_q[0]
+    assert toggle_q[1] == (QUOTA_WINDOW_SECONDS, 7)
 
 
 def test_unified_toggle_ledger_shared_across_multi_room_mute_and_resolve():

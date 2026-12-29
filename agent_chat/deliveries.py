@@ -196,8 +196,14 @@ def pending(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
         lock_agent(db, actor, read=True)
         assert actor.session_id is not None
         response = {"session_id": actor.session_id, "instance_id": actor.instance_id, "messages": []}
-        allowances = budget(db, actor.session_id)
-        open_other, open_direct = allowances["remaining"] > 0, allowances["direct"]["remaining"] > 0
+        allowances, principal_used = _budget(db, actor.session_id)
+        open_other = (
+            allowances["remaining"] > 0 and principal_used.get("other", 0) < MAX_WAKES_PER_PRINCIPAL_HOUR
+        )
+        open_direct = (
+            allowances["direct"]["remaining"] > 0
+            and principal_used.get("direct", 0) < MAX_DIRECT_WAKES_PER_PRINCIPAL_HOUR
+        )
         if _blocked(db, actor) or not (open_other or open_direct):
             # Lease expiry can pass during the budget or blocked checks; refuse a stale instance consistently.
             require_live(db, actor)

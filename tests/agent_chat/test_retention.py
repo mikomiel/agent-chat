@@ -42,6 +42,7 @@ def test_retained_reply_keeps_redacted_parent_then_collects_thread(db, actors, e
         "delivery_batches": 0,
         "browser_sessions": 0,
         "room_state": 0,
+        "principal_toggle_ledger": 0,
     }
     rows = db.execute("SELECT id, body FROM agent_chat.messages").fetchall()
     assert {row["id"]: row["body"] for row in rows} == {parent["id"]: None, reply["id"]: "retained body"}
@@ -66,6 +67,7 @@ def test_retained_reply_keeps_redacted_parent_then_collects_thread(db, actors, e
         "delivery_batches": 0,
         "browser_sessions": 0,
         "room_state": 0,
+        "principal_toggle_ledger": 0,
     }
     assert prune(db) == {
         "events": 0,
@@ -78,6 +80,7 @@ def test_retained_reply_keeps_redacted_parent_then_collects_thread(db, actors, e
         "delivery_batches": 0,
         "browser_sessions": 0,
         "room_state": 0,
+        "principal_toggle_ledger": 0,
     }
     assert db.execute("SELECT id FROM agent_chat.threads").fetchall() == []
     assert db.execute("SELECT message_id FROM agent_chat.recipients").fetchall() == []
@@ -93,6 +96,7 @@ def test_retained_reply_keeps_redacted_parent_then_collects_thread(db, actors, e
         "delivery_batches": 0,
         "browser_sessions": 0,
         "room_state": 0,
+        "principal_toggle_ledger": 0,
     }
 
 
@@ -112,6 +116,7 @@ def test_retention_never_skips_retained_event_in_cursor_prefix(db, actors, event
         "delivery_batches": 0,
         "browser_sessions": 0,
         "room_state": 0,
+        "principal_toggle_ledger": 0,
     }
     assert event_log(db, sender) == [
         {"position": 1, "kind": "message", "message_id": first["id"]},
@@ -129,6 +134,7 @@ def test_retention_never_skips_retained_event_in_cursor_prefix(db, actors, event
         "delivery_batches": 0,
         "browser_sessions": 0,
         "room_state": 0,
+        "principal_toggle_ledger": 0,
     }
 
 
@@ -149,6 +155,7 @@ def test_batches_are_bounded_and_cursor_does_not_reset(db, actors, event_log):
             "delivery_batches": 0,
             "browser_sessions": 0,
             "room_state": 0,
+            "principal_toggle_ledger": 0,
         }
     fresh = publish(db, sender, room, uuid4(), Publication(kind="message", body="new"))
     assert event_log(db, sender, after=3) == [{"position": 4, "kind": "message", "message_id": fresh["id"]}]
@@ -163,6 +170,7 @@ def test_batches_are_bounded_and_cursor_does_not_reset(db, actors, event_log):
         "delivery_batches": 0,
         "browser_sessions": 0,
         "room_state": 0,
+        "principal_toggle_ledger": 0,
     }
 
 
@@ -232,6 +240,7 @@ def test_instance_lapsed_over_a_day_is_ended_and_a_live_one_is_not(db, actors):
         "delivery_batches": 0,
         "browser_sessions": 0,
         "room_state": 0,
+        "principal_toggle_ledger": 0,
     }
     assert ended(db, lapsed) is not None
     assert ended(db, live) is None
@@ -482,3 +491,17 @@ def test_a_registration_waits_for_the_event_clock_before_it_writes(database, db,
     assert isinstance(registered, dict)
     assert registered["instance_id"] is not None
     assert target.session_id in members(db, room), "the registration lost its membership"
+
+
+def test_prune_removes_expired_principal_toggle_ledger_rows_bounded(db, actors):
+    _, sender, _, _ = actors
+    for age_interval in ("2 hours", "90 minutes", "10 minutes"):
+        db.execute(
+            "INSERT INTO agent_chat.principal_toggle_ledger(principal_id, occurred_at) "
+            "VALUES (%s, clock_timestamp() - %s::interval)",
+            (sender.principal_id, age_interval),
+        )
+    for expected in (1, 1, 0):
+        assert prune(db, limit=1)["principal_toggle_ledger"] == expected
+    remaining = db.execute("SELECT count(*) AS n FROM agent_chat.principal_toggle_ledger").fetchone()["n"]
+    assert remaining == 1
