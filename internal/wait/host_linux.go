@@ -2,6 +2,7 @@ package wait
 
 import (
 	"errors"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -20,12 +21,15 @@ func sinceMS() (float64, error) {
 		return 0, errors.New("/proc/uptime has an unknown form")
 	}
 	seconds, err := strconv.ParseFloat(uptime, 64)
-	return seconds * 1000, err
+	if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds < 0 {
+		return 0, errors.New("/proc/uptime has an invalid value")
+	}
+	return seconds * 1000, nil
 }
 
-// forbidDump stops every core dump of this process. A limit of 0 is not enough: Linux ignores the limit when
+// ForbidDump stops every core dump of this process. A limit of 0 is not enough: Linux ignores the limit when
 // kernel.core_pattern sends the dump to a program, as Ubuntu does.
-func forbidDump() error {
+func ForbidDump() error {
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_DUMPABLE, 0, 0); errno != 0 {
 		return errno
 	}
