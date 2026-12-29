@@ -347,11 +347,12 @@ def test_every_request_gets_an_answer_and_a_malformed_answer_is_no_answer(live_r
             assert server.call("send", body="synthetic", key=key) == {
                 "error": {"code": "REQUEST_UNCERTAIN", "hint": RETRY_HINT}, "idempotency_key": key,
             }
-            internal = {"code": -32603, "message": "Internal error"}
-            assert server.request("tools/call", {"name": "status", "arguments": "{}"})["error"] == internal
-            assert server.request("tools/call", ["status"])["error"] == internal
+            bad_args = server.request("tools/call", {"name": "status", "arguments": "{}"})["result"]
+            assert bad_args["isError"] is True
+            assert bad_args["structuredContent"]["error"]["code"] == "INVALID_REQUEST"
+            assert server.request("tools/call", ["status"])["error"] == {"code": -32602, "message": "Invalid params"}
             log = server.log.read_text()
-            assert "Traceback" not in log and log.count("a request failed with an internal error") == 2
+            assert "Traceback" not in log
 
 
 def test_an_uncertain_write_says_when_a_repeat_is_safe(live_record, tmp_path):
@@ -745,3 +746,253 @@ def test_a_lost_join_answer_ends_its_worker_before_the_boot_is_planned_again(
         parent.stop()
         operations.close()
     assert db.execute("SELECT count(*) AS n FROM agent_chat.instances WHERE ended_at IS NULL").fetchone()["n"] == 0
+
+
+def test_thin_maps_http_refusals_handles_sse_frames_validates_types_and_caps_body():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    state = {"mode": "ok"}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            req = json.loads(self.rfile.read(length) if length else b"{}")
+            req_id = req.get("id", 1)
+            mode = state["mode"]
+            if mode in ("401", "403", "413"):
+                body = b"{}"
+                self.send_response(int(mode))
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            payload = json.dumps({
+                "jsonrpc": "2.0", "id": req_id,
+                "result": {"content": [{"type": "text", "text": "ok"}], "isError": False},
+            }, indent=2 if mode == "sse_multi" else None).encode()
+            if mode == "sse_empty":
+                body, ctype = b": ping\n\ndata:\n\ndata: " + payload + b"\n\n", "text/event-stream; charset=utf-8"
+            elif mode == "sse_multi":
+                body = b"".join(b"data: " + line + b"\n" for line in payload.splitlines()) + b"\n"
+                ctype = "text/event-stream"
+            elif mode == "oversized":
+                self._stream(64 * 1024 * 1024 + 1)
+                return
+            elif mode == "large_ok":
+                prefix = b'{"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"'
+                suffix = b'"}]}}'
+                self._stream(34 * 1024 * 1024 - len(prefix) - len(suffix), prefix, suffix)
+                return
+            else:
+                body, ctype = payload, "application/json"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+
+        def _stream(self, filler: int, prefix: bytes = b"", suffix: bytes = b"") -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(prefix) + filler + len(suffix)))
+            self.end_headers()
+            chunk = b"x" * (1024 * 1024)
+            try:
+                if prefix:
+                    self.wfile.write(prefix)
+                for remaining in range(filler, 0, -len(chunk)):
+                    self.wfile.write(chunk[:remaining] if remaining < len(chunk) else chunk)
+                if suffix:
+                    self.wfile.write(suffix)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        session = stdio.ForwardSession(f"http://127.0.0.1:{server.server_address[1]}/mcp", "ack_" + "T" * 44)
+        expected = {"401": "UNAUTHENTICATED", "403": "FORBIDDEN", "413": "PAYLOAD_TOO_LARGE"}
+        for status, code in expected.items():
+            state["mode"] = status
+            key = str(uuid4())
+            for tool_name in ("send", "reply"):
+                res = thin._answer(
+                    session,
+                    {"id": 1, "method": "tools/call", "params": {"name": tool_name, "arguments": {"key": key}}},
+                )
+                assert res["result"]["structuredContent"] == {"error": {"code": code}, "idempotency_key": key}
+            for tool_name in ("nonexistent_tool", "status"):
+                res = thin._answer(
+                    session, {"id": 1, "method": "tools/call", "params": {"name": tool_name, "arguments": {}}}
+                )
+                assert res["result"]["structuredContent"] == {"error": {"code": code}}
+            assert thin._answer(session, {"id": 2, "method": "tools/list"}) == {
+                "error": {"code": -32000, "message": code}
+            }
+            res = thin._answer(session, {"id": 2, "method": "resources/list", "params": {}})
+            assert res["error"] == {"code": -32000, "message": code}
+        for mode in ("sse_empty", "sse_multi"):
+            state["mode"] = mode
+            res = thin._answer(session, {"id": 3, "method": "tools/call", "params": {"name": "send", "arguments": {}}})
+            assert res["result"]["isError"] is False
+        assert thin._answer(session, {"id": 4, "method": "tools/call", "params": [1]})["error"]["code"] == -32602
+        bad_args = thin._answer(
+            session, {"id": 5, "method": "tools/call", "params": {"name": "send", "arguments": [1]}}
+        )
+        assert bad_args["result"]["structuredContent"]["error"]["code"] == "INVALID_REQUEST"
+        assert thin.MAX_RESPONSE_BYTES == 64 * 1024 * 1024
+        state["mode"] = "large_ok"
+        large = thin._answer(
+            session, {"id": 6, "method": "tools/call", "params": {"name": "history", "arguments": {}}}
+        )
+        assert large["result"].get("isError", False) is False
+        state["mode"] = "oversized"
+        huge = thin._answer(session, {"id": 7, "method": "tools/call", "params": {"name": "status", "arguments": {}}})
+        assert huge["result"]["structuredContent"]["error"]["code"] == "TRANSPORT_UNAVAILABLE"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_thin_rejects_truncated_content_length_response():
+    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "ok"}]}}).encode()
+
+    class TruncatedHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload) + 10))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(payload)
+            self.wfile.flush()
+            self.close_connection = True
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), TruncatedHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        session = stdio.ForwardSession(f"http://127.0.0.1:{server.server_address[1]}/mcp", "ack_" + "T" * 44)
+        with pytest.raises(thin._NoAnswer) as exc:
+            thin._forward(session, 1, "tools/call", {"name": "status", "arguments": {}})
+        assert exc.value.sent is True
+        res = thin._answer(session, {"id": 1, "method": "tools/call", "params": {"name": "send", "arguments": {}}})
+        assert res["result"]["isError"] is True
+        assert res["result"]["structuredContent"]["error"]["code"] == "REQUEST_UNCERTAIN"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_thin_handles_chunked_and_rejects_truncated_chunked_response():
+    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "ok"}]}}).encode()
+    state = {"truncate": False}
+
+    class ChunkedHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            for part in (payload[:24], payload[24:56], payload[56:]):
+                self.wfile.write(f"{len(part):x}\r\n".encode() + part + b"\r\n")
+                self.wfile.flush()
+                time.sleep(0.01)
+            if not state["truncate"]:
+                self.wfile.write(b"0\r\n\r\n")
+            self.close_connection = True
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ChunkedHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        session = stdio.ForwardSession(f"http://127.0.0.1:{server.server_address[1]}/mcp", "ack_" + "T" * 44)
+        ok = thin._answer(session, {"id": 1, "method": "tools/call", "params": {"name": "status", "arguments": {}}})
+        assert ok["result"]["content"][0]["text"] == "ok"
+        state["truncate"] = True
+        read = thin._answer(session, {"id": 1, "method": "tools/call", "params": {"name": "status", "arguments": {}}})
+        write = thin._answer(session, {"id": 1, "method": "tools/call", "params": {"name": "send", "arguments": {}}})
+        assert read["result"]["structuredContent"]["error"]["code"] == "TRANSPORT_UNAVAILABLE"
+        assert write["result"]["structuredContent"]["error"]["code"] == "REQUEST_UNCERTAIN"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_mcp_and_stdio_config_refuse_symlink_fifo_and_hardlink(tmp_path):
+    import threading
+
+    from agent_chat.mcp import config as mcp_config
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(mode=0o700)
+    stdio_record = {
+        "chatEnabled": False,
+        "serverOrigin": "https://chat.example.test",
+        "hostToken": "a" * 64,
+        "harness": "codex",
+        "directory": str(state_dir),
+    }
+
+    real_mcp = tmp_path / "mcp.json"
+    real_mcp.write_text(json.dumps({"agent_chat_origin": "http://127.0.0.1:8443"}), encoding="utf-8")
+    real_mcp.chmod(0o600)
+    assert mcp_config.load_config(str(real_mcp)).agent_chat_origin == "http://127.0.0.1:8443"
+
+    mcp_link = tmp_path / "mcp-link.json"
+    mcp_link.symlink_to(real_mcp)
+    with pytest.raises(OSError):
+        mcp_config.load_config(str(mcp_link))
+
+    mcp_hard = tmp_path / "mcp-hard.json"
+    os.link(real_mcp, mcp_hard)
+    with pytest.raises(OSError):
+        mcp_config.load_config(str(real_mcp))
+    mcp_hard.unlink()
+
+    mcp_fifo = tmp_path / "mcp.fifo"
+    os.mkfifo(mcp_fifo, 0o600)
+    errors: list[BaseException] = []
+
+    def load_fifo() -> None:
+        try:
+            mcp_config.load_config(str(mcp_fifo))
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=load_fifo, daemon=True)
+    thread.start()
+    thread.join(timeout=1.0)
+    assert not thread.is_alive() and len(errors) == 1 and isinstance(errors[0], OSError)
+
+    real_stdio = write(tmp_path, stdio_record)
+    stdio_hard = tmp_path / "stdio-hard.json"
+    os.link(real_stdio, stdio_hard)
+    with pytest.raises(ChatError, match="^CONFIG_INVALID$"):
+        stdio.load_config(str(real_stdio))
