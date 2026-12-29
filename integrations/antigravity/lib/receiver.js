@@ -98,6 +98,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   const woken = new Map() // the message ids that a wake was sent for, each with the time of the wake
   let asked = false // the model was asked for a waiter; only a wake clears it
   let inflight = 0
+  let connecting = false
   const born = mono()
   let active = born // the last turn or stop hook of this session, or the last wake
   let owner = ownerPid // the Antigravity process that the owner check follows
@@ -234,30 +235,35 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
 
   async function connect() {
     if (closed || off) return
-    await boot.ready() // a repeated boot id waits for the worker that used it
-    if (closed || off) return
-    let id, worker
+    connecting = true
     try {
-      policy.check();
-      ({ id, worker } = boot.start(bootId => startProcess(config, { nativeSessionId: sessionId, bootId, connectionKeyHash })))
-    } catch { return disable() }
-    const record = { worker }
-    live = record
-    try {
-      const result = await worker.ready
-      if (live !== record || closed || off) { void worker.stop(); return }
-      if (!bindingFits(renderBinding(result))) return disable()
-      joined = result
-      bootId = id
-      policy.succeeded()
-      full = false
-      heartbeatTimer = setIntervalImpl(() => { void guard(exclusive(beat)) }, HEARTBEAT_MS)
-      await guard(exclusive(beat))
-    } catch (error) {
-      if (live !== record) return
-      handleFailure(error)
-    } finally { firstAttempt() }
-    worker.closed.then(() => { if (live === record) disable() })
+      await boot.ready() // a repeated boot id waits for the worker that used it
+      if (closed || off) return
+      let id, worker
+      try {
+        policy.check();
+        ({ id, worker } = boot.start(bootId => startProcess(config, { nativeSessionId: sessionId, bootId, connectionKeyHash })))
+      } catch { return disable() }
+      const record = { worker }
+      live = record
+      try {
+        const result = await worker.ready
+        if (live !== record || closed || off) { void worker.stop(); return }
+        if (!bindingFits(renderBinding(result))) return disable()
+        joined = result
+        bootId = id
+        policy.succeeded()
+        full = false
+        heartbeatTimer = setIntervalImpl(() => { void guard(exclusive(beat)) }, HEARTBEAT_MS)
+        await guard(exclusive(beat))
+      } catch (error) {
+        if (live !== record) return
+        handleFailure(error)
+      } finally { firstAttempt() }
+      worker.closed.then(() => { if (live === record) disable() })
+    } finally {
+      connecting = false
+    }
   }
 
   // What a pending read offers, or null when nothing can be used.
@@ -449,11 +455,11 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   }
 
   // Issue #371: a session with no hook for the whole time gives its live place back, and the next turn starts a new receiver.
-  // A turn counts too: Esc fires no Stop hook, so an abandoned turn looks busy for ever. A request in flight blocks, and
+  // A turn counts too: Esc fires no Stop hook, so an abandoned turn looks busy for ever. A request or join in flight blocks, and
   // nothing is awaited between this check and the stop. A receiver that latched chat off stays, or the next one would forget
   // the latch.
   const idleLimit = (config.idleReleaseSeconds ?? IDLE_RELEASE_SECONDS) * 1_000
-  const idleTooLong = () => idleLimit > 0 && !off && !inflight && mono() - active >= idleLimit
+  const idleTooLong = () => idleLimit > 0 && !off && !inflight && !connecting && mono() - active >= idleLimit
 
   // Antigravity reports no session end, so this check is what ends a receiver. A running delivery ends first: a second
   // process can still wait for it, and its messages would be lost.

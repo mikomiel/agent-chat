@@ -70,7 +70,7 @@ async function rig({ handlers = {}, joins = [], config = {}, alive = () => true,
       session_id: "11111111-1111-4111-8111-111111111111", instance_id: "22222222-2222-4222-8222-222222222222",
       room_id: ROOM, host: "synthetic-host", harness: "antigravity", instance_file: `/tmp/agent-chat-state/${bootId}.json`,
     }
-    const join = joins[r.bootIds.length] ?? (async () => joined)
+    const join = typeof joins === "function" ? joins : (joins[r.bootIds.length] ?? (async () => joined))
     r.bootIds.push(bootId)
     return {
       ready: join(joined), closed,
@@ -614,10 +614,27 @@ test("idleWake false disables waiter requests without delaying stop or blocking 
 test("an unjoined non-latched receiver waiting on INSTANCE_LIMIT releases after idleReleaseSeconds", async () => {
   const r = await rig({
     config: { idleReleaseSeconds: 600 },
-    joins: [async () => { throw joinRefusal("INSTANCE_LIMIT") }],
+    joins: async () => { throw joinRefusal("INSTANCE_LIMIT") },
   })
   await r.clock.advance(570_000)
   assert.equal(r.exitCode, undefined)
+  assert.equal(r.ops("heartbeat").length, 0, "receiver remains unjoined")
   await r.clock.advance(60_000)
+  assert.equal(r.exitCode, 0)
+  assert.equal(r.ops("heartbeat").length, 0, "never joined before idle release")
+})
+
+test("idle release waits while a join is in flight", async () => {
+  let resolveJoin
+  const r = await rig({
+    config: { idleReleaseSeconds: 1 },
+    joins: [joined => new Promise(resolve => { resolveJoin = () => resolve(joined) })],
+  })
+  await r.clock.advance(60_000)
+  assert.equal(r.exitCode, undefined, "watch does not shut down mid-join")
+  resolveJoin()
+  await settle()
+  assert.equal(r.ops("heartbeat").length, 1, "join completed cleanly before release")
+  await r.clock.advance(30_000)
   assert.equal(r.exitCode, 0)
 })
