@@ -592,7 +592,7 @@ def test_threads_resolve_refuses_state_change_on_expired_or_redacted_root() -> N
     def respond(sql: str, _params: Any) -> _Cursor:
         if "FROM agent_chat.threads t" in sql:
             return _Cursor(row={"room_id": room_id, "root_message_id": root_id, "live": False})
-        return _Cursor(row={"ref_key": "pr:owner/repo#1", "resolved_at": None})
+        return _Cursor(row={"ref_key": "pr:owner/repo#1", "resolved_at": None, "resolved_by_principal_id": None})
 
     db = _FakeDB(respond)
     with (
