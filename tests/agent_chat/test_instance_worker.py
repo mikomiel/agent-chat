@@ -2918,3 +2918,31 @@ def test_worker_redacts_host_and_binding_tokens_after_join(monkeypatch: pytest.M
     assert frames[0]["result"]["host"] == "h-[REDACTED]"
     assert frames[1]["result"]["note"] == "keep=ok"
     assert frames[1]["result"]["messages"][0]["body"] == "[REDACTED] [REDACTED] [REDACTED]"
+
+
+def test_worker_redacts_encoded_and_split_credentials_after_join(monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+
+    host_token = "synthetic-host-secret"
+    binding_token = "1" * 64
+    host_b64 = base64.b64encode(host_token.encode("ascii")).decode("ascii")
+    binding_hex = binding_token.encode("ascii").hex()
+    split_host = " ".join(host_token[i : i + 4] for i in range(0, len(host_token), 4))
+    monkeypatch.setattr(
+        instance_worker,
+        "_delivery",
+        lambda *_args: {
+            "dispatch": True,
+            "note": "keep=ok",
+            "messages": [{"b64": host_b64, "hex": binding_hex, "split": split_host}],
+        },
+    )
+    code, frames, _calls = _timed_worker(
+        monkeypatch, [(1, {"op": "claim", "key": str(uuid4()), "messages": [str(uuid4())], "bodies": True})], []
+    )
+    raw = json.dumps(frames)
+    assert code == 0
+    for forbidden in (host_token, binding_token, host_b64, binding_hex, split_host):
+        assert forbidden not in raw
+    assert frames[1]["result"]["note"] == "keep=ok"
+    assert frames[1]["result"]["messages"][0] == {"b64": "[REDACTED]", "hex": "[REDACTED]", "split": "[REDACTED]"}

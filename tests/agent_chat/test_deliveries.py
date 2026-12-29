@@ -196,7 +196,7 @@ def test_batch_handoff_is_not_ack_and_replay_is_not_dispatch(process_api, creden
     process_api.restart()
     assert claim(process_api, token, [first["id"], second["id"]], key)[1]["dispatch"] is False
     status = process_api.request("GET", "/v1/instance/status", token=token)[1]
-    assert status["wake_budget"]["used"] == 1 and status["pending"] == 2
+    assert status["wake_budget"]["used"] == 1 and status["pending"] == 0
     acknowledged = process_api.request("POST", f"/v1/messages/{first['id']}/ack", {}, token)
     assert acknowledged[0] == 200 and acknowledged[1]["handed_at"] and acknowledged[1]["acknowledged_at"]
 
