@@ -120,6 +120,7 @@ const abortable = (ms, signal) => new Promise(resolve => {
 // One plugin instance. `activate` starts the manager when the registry makes this member the owner.
 export function createMember(ctx, config, parts, { managerOptions = {}, sleep = abortable } = {}) {
   let manager = null
+  let streamConnected = false
   const controller = new AbortController()
   // Off unless the config says so and the host has the hook: then nothing below changes what this member does.
   const delivering = config?.delivery === true && typeof ctx.session?.hook === "function"
@@ -127,6 +128,7 @@ export function createMember(ctx, config, parts, { managerOptions = {}, sleep = 
 
   // The callback is a plain function: it returns undefined, with nothing awaited, when there is nothing to do.
   function onIdle(input) {
+    if (!streamConnected) return undefined
     try {
       const running = manager?.idle(input?.sessionID)
       return running === undefined ? undefined : running.then(undefined, () => {})
@@ -158,16 +160,18 @@ export function createMember(ctx, config, parts, { managerOptions = {}, sleep = 
     while (!signal.aborted) {
       try {
         for await (const event of ctx.event.subscribe({ types, signal })) {
-          if (signal.aborted) return
+          if (signal.aborted) { streamConnected = false; return }
           if (event?.type === "server.connected") {
             if (connected) reset()
             connected = true
+            streamConnected = true
             wait = RECONNECT_MIN_MS
             continue
           }
           dispatch(event)
         }
       } catch { /* fall through: reset and reconnect */ }
+      streamConnected = false
       if (signal.aborted) return
       reset()
       await sleep(wait, signal)
@@ -179,10 +183,11 @@ export function createMember(ctx, config, parts, { managerOptions = {}, sleep = 
     pump(dispatch, reset) {
       const unhook = hook()
       void pump(dispatch, reset).catch(() => {})
-      return () => { controller.abort(); unhook() }
+      return () => { streamConnected = false; controller.abort(); unhook() }
     },
     activate(forked, deleted, reports) { manager = createManager(ctx, config, parts, { ...managerOptions, forked, deleted, ...reports }) },
     async deactivate() {
+      streamConnected = false
       const ending = manager
       manager = null
       return ending ? ending.stop() : true

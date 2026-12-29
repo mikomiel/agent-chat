@@ -409,6 +409,9 @@ export function createManager(ctx, config, parts, {
   // call. A caller that is out of time makes no call: it closes the attempt, and answers that nothing was written.
   function admitter(record, turn, open) {
     return async ({ text, attemptID, deadline }) => {
+      let info
+      try { info = await lookup(record.id) } catch { return { written: false } }
+      if (!open() || !isRootSession(info, record.id) || info.agent === PLAN_AGENT) return { written: false }
       const inboxID = inboxIDOf(attemptID)
       const attempt = delivery.open(record.id, { inboxID, deadline })
       turn.admitting = attempt
