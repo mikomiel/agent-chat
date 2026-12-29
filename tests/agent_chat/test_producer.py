@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import stat
 import sys
 import time
 from types import SimpleNamespace
@@ -115,7 +116,7 @@ def test_projection_omits_sensitive_fields_and_maps_missing_markers():
     assert set(producer._values(report("legacy"))) == {"shared"}
 
 
-def test_status_exec_is_isolated_and_uses_only_the_lease_environment(tmp_path):
+def test_status_exec_is_isolated_and_uses_only_the_lease_environment(tmp_path, monkeypatch):
     status = report()
     path = script(tmp_path, "\n".join((
         "import json, os, sys",
@@ -142,21 +143,38 @@ def test_status_exec_is_isolated_and_uses_only_the_lease_environment(tmp_path):
     alias.unlink()
 
     open_dir = tmp_path / "open_dir"
-    open_dir.mkdir(mode=0o770)
-    os.chmod(open_dir, 0o770)
+    open_dir.mkdir(mode=0o700)
     in_open = open_dir / "lease.py"
     in_open.write_text(f"print({json.dumps(json.dumps(status))})\n", encoding="utf-8")
     in_open.chmod(0o755)
-    assert producer._safe_script(in_open) is False
-    with pytest.raises(producer._Unknown, match="^script_unsafe$"):
-        producer._collect(in_open, None, {})
-
     nested = open_dir / "sub"
     nested.mkdir(mode=0o700)
     in_nested = nested / "lease.py"
     in_nested.write_text(f"print({json.dumps(json.dumps(status))})\n", encoding="utf-8")
     in_nested.chmod(0o755)
-    assert producer._safe_script(in_nested) is False
+    assert producer._safe_script(in_open) is True
+    assert producer._safe_script(in_nested) is True
+
+    open_dir_id = (open_dir.stat().st_dev, open_dir.stat().st_ino)
+
+    def with_group_write(real):
+        def wrapped(arg, *args, **kwargs):
+            info = real(arg, *args, **kwargs)
+            if (info.st_dev, info.st_ino) == open_dir_id:
+                fields = list(info)
+                fields[0] = info.st_mode | stat.S_IWGRP
+                return os.stat_result(fields)
+            return info
+
+        return wrapped
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "fstat", with_group_write(os.fstat))
+        mp.setattr(os, "stat", with_group_write(os.stat))
+        assert producer._safe_script(in_open) is False
+        with pytest.raises(producer._Unknown, match="^script_unsafe$"):
+            producer._collect(in_open, None, {})
+        assert producer._safe_script(in_nested) is False
 
 
 def test_collect_executes_verified_inode_after_swap(tmp_path, monkeypatch):
