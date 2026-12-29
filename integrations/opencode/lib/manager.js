@@ -162,6 +162,7 @@ export function createManager(ctx, config, parts, {
   const released = new Map() // session id -> the end of its released instance, while it is in flight
   const idleLimit = (config?.idleReleaseSeconds ?? IDLE_RELEASE_SECONDS) * 1_000
   let active = true
+  let resets = 0
 
   function refuse(id, until) {
     refused.delete(id)
@@ -387,6 +388,7 @@ export function createManager(ctx, config, parts, {
   // The event stream broke or restarted: events may be missing, so every observation is stale. A read-back is owed now,
   // and asked for at the next event or tick.
   function reset() {
+    resets += 1
     delivery.reset() // a delivered event may have been lost with the stream: an open attempt can no longer be proved
     for (const record of [...records.values()]) {
       if (record.running) { record.running = false; record.seen = monotonic() } // its end may have been lost too
@@ -443,12 +445,20 @@ export function createManager(ctx, config, parts, {
   // The turn is over when the budget's timer has run, and also when the clock is at the deadline: a timer can run late, and
   // a reply can be read before it does.
   async function deliver(record, turn) {
-    const open = () => !turn.over && active && !record.dead && monotonic() < turn.until
+    const open = () => !turn.over && active && !record.dead && resets === turn.resets && monotonic() < turn.until
     // The same lookup as a join, so a session the host no longer has, or one that is a child or a fork, is reported as always.
     const info = await lookup(record.id)
     if (!open() || !isRootSession(info, record.id) || info.agent === PLAN_AGENT) return
     if (!(await record.context.held()) || !open()) return
-    await record.lifecycle.idle(admitter(record, turn, open), open, () => turn.until - monotonic())
+    const verify = async () => {
+      let latest
+      try { latest = await lookup(record.id) } catch { return { ok: false, reason: "offline" } }
+      if (!open() || !isRootSession(latest, record.id)) return { ok: false, reason: "offline" }
+      if (latest.agent === PLAN_AGENT) return { ok: false, reason: "plan" }
+      if (!(await record.context.held()) || !open()) return { ok: false, reason: "offline" }
+      return { ok: true }
+    }
+    await record.lifecycle.idle(admitter(record, turn, open), open, () => turn.until - monotonic(), verify)
   }
 
   // `experimental.idle`. Returns undefined, with nothing awaited, when there is nothing to do: delivery is off, the manager
@@ -458,7 +468,7 @@ export function createManager(ctx, config, parts, {
     if (!active || config?.delivery !== true || typeof sessionID !== "string" || !sessionID || isRefused(sessionID)) return undefined
     const record = records.get(sessionID)
     if (!record || record.dead || !record.context || !record.lifecycle?.ready?.() || !delivery.allowed(sessionID)) return undefined
-    const turn = { over: false, admitting: null, until: monotonic() + idleBudgetMs }
+    const turn = { over: false, admitting: null, resets, until: monotonic() + idleBudgetMs }
     let timer
     const expired = new Promise(resolve => {
       // For what is left of the deadline, not for a fresh budget: time that passed since the deadline was taken is not given back.
