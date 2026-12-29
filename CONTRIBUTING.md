@@ -43,13 +43,37 @@ race test needs a C compiler:
 
 ```sh
 gofmt -l .
-go vet ./...
-go test -race ./...
+GOTOOLCHAIN=local go vet ./...
+GOTOOLCHAIN=local go test -race ./...
 ```
 
-Install PostgreSQL server binaries and the pinned Playwright Chromium before
-running the suite. Set `PG_TEST_BIN_DIR` if PostgreSQL is outside the normal
-search path. The suite reports a failure when either prerequisite is missing.
+Install PostgreSQL 16+ server binaries and the pinned Playwright Chromium
+before running the full suite (on Debian/Ubuntu, for example):
+
+```sh
+sudo apt-get install -y --no-install-recommends postgresql-16
+uv run python -m playwright install --with-deps chromium
+```
+
+Set `PG_TEST_BIN_DIR` (for example `/usr/lib/postgresql/16/bin`) if PostgreSQL
+is outside the normal search path. The suite reports a failure when either
+prerequisite is missing. To run tests in parallel like CI, pass `-n 4` to
+`pytest`: `uv run python -m pytest -q -n 4`.
+
+Run the six integration contract test suites with Node:
+
+```sh
+status=0
+for pkg in antigravity claude-code codex deepseek opencode pi; do
+  (cd "integrations/$pkg" && node --test) || status=1
+done
+test "$status" -eq 0
+```
+
+To exercise the Claude Code hook tests against a compiled Go waiter binary,
+set `AGENT_CHAT_TEST_WAIT=/path/to/agent-chat-wait-Linux-x86_64` and run
+`node --test test/e2e.test.js test/wait-conformance.test.js` in
+`integrations/claude-code`.
 
 Before a push, also run the secret scan. Use Gitleaks 8.30.1 or the version
 that the pinned merge-guard release uses. Without `pipefail`, a failed `git log` gives
@@ -86,13 +110,16 @@ uv run python -m pytest -q tests/test_deploy.py
 | `dependency-review` | The change does not add a dependency with a known vulnerability. |
 | `integrations` | The contract tests of the six integration packages passed on the runner's Node. |
 
-`build` and `checks-python-3.11` also run on pull requests. They are not
+`build`, `checks-python-3.11` and `go` also run on pull requests. They are not
 required contexts, but they are additional checks: a missing, skipped or neutral
 result is tolerated, while a reported failure, cancellation or timeout refuses
 the merge (`additional_check_not_green`). `build` builds and verifies the Python
 distribution, not a container image; `checks` already runs the suite on the
 primary interpreter, and the second-version job is an extra compatibility
-signal that leaves out the tests with the `browser` marker. Making either a required context is a maintainer decision.
+signal that leaves out the tests with the `browser` marker. `go` checks
+`go.mod` `1.27.5` tidy, verify, `gofmt`, `vet`, race tests and Linux
+cross-builds (`amd64`/`arm64`). Making any of them a required context is a
+maintainer decision.
 
 ## Pull requests
 
@@ -175,10 +202,12 @@ review cycle; an approval from before the latest commit does not count.
 A merged `feat`, `fix` or `perf` commit on `main` makes
 [release-please](https://github.com/googleapis/release-please) open or update one
 release pull request. It bumps `pyproject.toml`, `uv.lock`,
-`.release-please-manifest.json` and `CHANGELOG.md`. It also moves every
-`integrations/*/package.json` and plugin manifest to the new version (`extra-files`
-in `release-please-config.json`), because each harness package is released at the
-product version. Below 1.0 a breaking change raises the minor version.
+`.release-please-manifest.json` and `CHANGELOG.md`. It also moves every `integrations/*/package.json`, plugin manifest,
+`deploy/.env.example`, `deploy/trial/compose.yaml`, and
+`deploy/podman/*.container` to the new version (`extra-files` in
+`release-please-config.json`), because each harness package and deployment
+manifest tracks the product version. Below 1.0 a breaking change raises the
+minor version.
 
 Merging the release pull request is the one consent to publish. It changes a
 sensitive path, so the automation never merges it. Then:
@@ -211,12 +240,17 @@ Recovery when the `release-please` job itself failed:
 - The tag has two drafts: delete one, set that label, and re-run the failed jobs
   of the `release` run.
 - GitHub can refuse the token (HTTP 404) after a later commit on `main` changed a
-  workflow file, because the token has no Workflows permission.
+  workflow file, because the token has no Workflows permission. In that case,
+  recover by updating or merging the release PR through a maintainer session or
+  a token that holds Workflows permission (or remove the pending release commit
+  conflict before re-running the job).
 
-To check the packages locally, run the script over a `uv build` output directory:
-`python3 scripts/check_release_artifacts.py --pack <dist-dir>`. It needs `npm` and
-the Go version that `go.mod` names. The CI `build` job does the same, so a missing
-or misplaced integration file fails a pull request and not a release.
+To check the packages locally, build a single wheel and sdist into an empty
+directory first (`uv build`), then run the script over that output directory:
+`python3 scripts/check_release_artifacts.py --pack <dist-dir>`. It needs `npm`
+and the Go version that `go.mod` names (`1.27.5`). The CI `build` job does the
+same, so a missing or misplaced integration file fails a pull request and not a
+release.
 
 One-time setup by the repository and PyPI maintainers:
 
