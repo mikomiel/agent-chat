@@ -45,6 +45,7 @@ _HISTORY_HEAD = """
                sender.title AS sender_title, sender.native_session_id AS sender_native_session_id,
                principal.harness AS sender_harness, principal.host AS sender_host,
                t.ref_key AS thread_ref_key, t.resolved_at AS thread_resolved_at,
+               t.resolved_by_principal_id AS thread_resolved_by_principal_id,
                ARRAY(SELECT r.session_id FROM agent_chat.recipients r
                      WHERE r.message_id = m.id ORDER BY r.session_id) AS recipients
         FROM clock CROSS JOIN instant
@@ -144,6 +145,7 @@ _EVENTS = (
                ) THEN s.muted END AS current_muted,
                e.state_key AS event_state_key, state.ref_key AS state_ref_key,
                t.ref_key AS thread_ref_key, t.resolved_at AS thread_resolved_at,
+               t.resolved_by_principal_id AS thread_resolved_by_principal_id,
                m.id, m.room_id, m.thread_id, m.reply_to, m.kind,
                CASE WHEN m.expires_at > instant.now THEN m.body ELSE NULL END AS body,
                m.sender_principal_id, m.sender_session_id, m.sender_role, m.created_at,
