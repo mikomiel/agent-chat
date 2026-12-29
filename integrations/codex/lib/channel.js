@@ -27,6 +27,8 @@ export const WAKE_PREFIX = wakePrefix()
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const CURSOR = /^[0-9]{1,19}$/
+// The largest cursor `history --after` takes (MAX_CURSOR in agent_chat/protocol.py), as text: a Number cannot hold it.
+const MAX_CURSOR = "9223372036854775807"
 const KINDS = new Set(["question", "consultation", "reply"])
 
 // The claimed rows reduced to the four server-issued fields a metadata notice carries, each strictly validated, or
@@ -38,7 +40,7 @@ export function wakeRows(rows) {
     if (row === null || typeof row !== "object") return null
     const { id, kind, room_id: room, history_after: after } = row
     if (typeof id !== "string" || !UUID.test(id) || typeof room !== "string" || !UUID.test(room)) return null
-    if (typeof after !== "string" || !CURSOR.test(after) || !KINDS.has(kind)) return null
+    if (typeof after !== "string" || !CURSOR.test(after) || (after.length === MAX_CURSOR.length && after > MAX_CURSOR) || !KINDS.has(kind)) return null
     kept.push({ id, kind, room_id: room, history_after: after })
   }
   return kept
