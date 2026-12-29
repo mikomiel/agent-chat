@@ -906,14 +906,28 @@ export function createAgentChat(pi, config, {
   }
 
   // The shared MCP service serves many sessions, so each call of its tools names this one (docs/api.md, "Name the session of an
-  // MCP call"). Only a tool that declares the argument gets it: an older or a stdio server refuses an unknown argument. A value
-  // that the model passed stays. An error in a `tool_call` handler blocks the tool, so none leaves this one.
+  // MCP call"). Only a tool that declares the argument gets it: an older or a stdio server refuses an unknown argument. When
+  // bound, any model-supplied `session` is overwritten with this session's ID; when unbound, when the tool does not declare the
+  // argument, or when tool lookup fails, any model-supplied `session` is removed. An error in a `tool_call` handler blocks the
+  // tool, so none leaves this one.
   pi.on("tool_call", event => {
+    if (typeof event?.toolName !== "string" || !event.toolName.startsWith(MCP_TOOL_PREFIX)) return
+    const input = event.input
+    if (input === null || typeof input !== "object" || Array.isArray(input)) return
+    const hasSession = Object.hasOwn(input, "session")
+    let declaresSession = false
+    if (registered !== null) {
+      try {
+        const tool = pi.getAllTools().find(({ name }) => name === event.toolName)
+        declaresSession = tool?.parameters?.properties !== null
+          && typeof tool?.parameters?.properties === "object"
+          && Object.hasOwn(tool.parameters.properties, "session")
+      } catch { declaresSession = false }
+    }
     try {
-      if (registered === null || !event.toolName.startsWith(MCP_TOOL_PREFIX) || event.input.session !== undefined) return
-      const tool = pi.getAllTools().find(({ name }) => name === event.toolName)
-      if (tool?.parameters?.properties?.session) event.input.session = registered
-    } catch { /* the call goes out as the model made it */ }
+      if (registered !== null && declaresSession) input.session = registered
+      else if (hasSession) delete input.session
+    } catch { /* keep the handler non-throwing */ }
   })
 
   pi.registerCommand("agent-chat-off", {

@@ -3543,15 +3543,20 @@ test("a call of an Agent Chat tool names the registered session, and only where 
   createAgentChat(pi, config, { ...timers, startProcess: () => fakeWorker({ ready }), now: () => 1000 })
   emit("session_start", {}, ctx)
   assert.deepEqual(call("mcp__agent_chat__send"), {}, "before the join")
+  assert.deepEqual(call("mcp__agent_chat__send", { body: "hello", session: "other" }), { body: "hello" }, "strips session before the join")
   join(joined)
   await flush()
   assert.deepEqual(call("mcp__agent_chat__send", { body: "hello" }), { body: "hello", session: "native-1" })
-  assert.deepEqual(call("mcp__agent_chat__send", { session: "given" }), { session: "given" }, "the model's own value")
+  assert.deepEqual(call("mcp__agent_chat__send", { body: "hello", session: "other" }), { body: "hello", session: "native-1" }, "overwrites a model-supplied session")
+  assert.deepEqual(call("mcp__agent_chat__send", { session: null }), { session: "native-1" }, "overwrites a non-string session")
+  assert.deepEqual(call("mcp__agent_chat__send", { session: "native-1" }), { session: "native-1" })
   assert.deepEqual(call("mcp__agent_chat__who"), {}, "a tool without the argument")
-  assert.deepEqual(call("mcp__other__send"), {}, "another server")
-  assert.deepEqual(call("bash"), {})
+  assert.deepEqual(call("mcp__agent_chat__who", { session: "other" }), {}, "strips session when the tool does not declare it")
+  assert.deepEqual(call("mcp__other__send", { session: "other" }), { session: "other" }, "another server")
+  assert.deepEqual(call("bash", { session: "other" }), { session: "other" })
   pi.getAllTools = () => { throw new Error("synthetic") }
   assert.deepEqual(call("mcp__agent_chat__send"), {}, "an error does not leave the handler, which would block the tool")
+  assert.deepEqual(call("mcp__agent_chat__send", { body: "hello", session: "other" }), { body: "hello" }, "strips session if tool lookup throws")
 })
 
 test("a rejoin keeps the name, the end of chat clears it, and the session after /new gets its own", async () => {
@@ -3566,6 +3571,7 @@ test("a rejoin keeps the name, the end of chat clears it, and the session after 
   assert.deepEqual(call("mcp__agent_chat__send"), { session: "native-1" })
   emit("session_shutdown")
   assert.deepEqual(call("mcp__agent_chat__send"), {})
+  assert.deepEqual(call("mcp__agent_chat__send", { body: "hello", session: "other" }), { body: "hello" }, "strips session after shutdown")
 
   const next = mcpPi()
   next.ctx.sessionManager.getSessionId = () => "native-2"

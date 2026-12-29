@@ -8,6 +8,9 @@
 // to wake the model. A delegated agent never joins and never receives a
 // delivery: a payload that carries `agent_id` is ignored, and so is a process
 // that inherited AGENT_CHAT_DELEGATED_CHILD=1 (the config loader refuses it).
+// With `mcpSessionArgument` enabled, `mcp-call` exits 0 and emits
+// `permissionDecision: "deny"` for a mismatched `session`, a missing
+// `session_id`, or a delegated payload carrying `agent_id`.
 import { spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { CLAUDE_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
@@ -151,21 +154,36 @@ async function waitForWake(link, io, config, setup, resume = {}, spent = 0) {
 }
 
 // With `mcpSessionArgument`, a call to the agent-chat MCP server names this session. `updatedInput` replaces the whole input, so
-// it repeats what the model sent. There is no `permissionDecision`: the hook must not grant the call. A `session` that the
-// model passed stays as it is.
+// it repeats what the model sent. There is no `permissionDecision` on allowed calls: the hook must not grant the call. A
+// matching `session` stays unchanged; a mismatched `session`, a missing `session_id` or a delegated call (`agent_id`) is denied.
 const MCP_TOOLS = "mcp__agent-chat__"
+
+async function denyToolCall(io, reason) {
+  const output = { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason }
+  await io.write("stdout", `${JSON.stringify({ hookSpecificOutput: output })}\n`)
+  return 0
+}
 
 async function nameSession(payload, config, io) {
   const { tool_name: tool, tool_input: input } = payload
   if (config.mcpSessionArgument !== true || typeof tool !== "string" || !tool.startsWith(MCP_TOOLS)) return 0
-  if (input === null || typeof input !== "object" || Array.isArray(input) || "session" in input) return 0
+  if ("agent_id" in payload) {
+    return denyToolCall(io, "Delegated sessions cannot call agent-chat MCP tools when mcpSessionArgument is enabled.")
+  }
+  if (typeof payload.session_id !== "string" || !payload.session_id) {
+    return denyToolCall(io, "Cannot verify the calling session ID for this agent-chat MCP call.")
+  }
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return 0
+  if (Object.hasOwn(input, "session")) {
+    if (input.session === payload.session_id) return 0
+    return denyToolCall(io, "The session argument must match the calling session.")
+  }
   const output = { hookEventName: "PreToolUse", updatedInput: { ...input, session: payload.session_id } }
   await io.write("stdout", `${JSON.stringify({ hookSpecificOutput: output })}\n`)
   return 0
 }
 
 async function dispatch(name, { payload, config, where, io }) {
-  if (name === "mcp-call") return nameSession(payload, config, io)
   const mode = typeof payload.permission_mode === "string" ? payload.permission_mode : undefined
   // Only a session start, a prompt, a resume wait and a repeated request (`again`) start a missing
   // receiver; tool, stop and end events just connect, so a receiver that cannot start costs one refused
@@ -222,11 +240,16 @@ export async function runHook(name, io) {
   const limit = LIMITS_MS[name]
   if (limit === undefined && name !== "wait" && name !== "resume-wait") return 0
   const payload = await readPayload(io.stdin)
-  if (!payload || "agent_id" in payload) return 0
-  const sessionId = payload.session_id
-  if (typeof sessionId !== "string" || !sessionId) return 0
+  if (!payload) return 0
   const config = loadConfig(io.env)
   if (!config) return 0
+  if (name === "mcp-call") {
+    try { return await Promise.race([nameSession(payload, config, io), io.sleep(limit).then(() => 0)]) }
+    catch { return 0 }
+  }
+  if ("agent_id" in payload) return 0
+  const sessionId = payload.session_id
+  if (typeof sessionId !== "string" || !sessionId) return 0
   try {
     const where = paths(config.directory, sessionId)
     assertPrivateDirectory(config.directory)

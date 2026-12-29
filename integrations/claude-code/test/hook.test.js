@@ -495,14 +495,52 @@ test("an agent-chat MCP call gets the session beside its whole input, with no pe
   assert.deepEqual(result.started, [])
 })
 
-test("an MCP call keeps its input when the setting is off, the tool is another one, a session is named or an agent calls", async () => {
-  for (const config of [{}, { mcpSessionArgument: false }]) silent(await run("mcp-call", mcpCall, { config }))
+test("an MCP call keeps its input when the setting is off, the tool is another one, the session matches or input is not an object", async () => {
+  for (const config of [{}, { mcpSessionArgument: false }]) {
+    silent(await run("mcp-call", mcpCall, { config }))
+    silent(await run("mcp-call", { ...mcpCall, agent_id: "agent-7" }, { config }))
+  }
   silent(await run("mcp-call", mcpCall, { ...naming, env: {} }))
   for (const change of [
     { tool_name: "mcp__other__send" }, { tool_name: "mcp__agent-chat-other__send" }, { tool_name: "Bash" }, { tool_name: undefined },
-    { tool_input: { session: "session-1" } }, { tool_input: { session: "another" } }, { tool_input: null }, { tool_input: undefined },
-    { agent_id: "agent-7" }, { session_id: "" },
+    { tool_input: { session: "session-1" } }, { tool_input: null }, { tool_input: undefined }, { tool_input: [] },
   ]) silent(await run("mcp-call", { ...mcpCall, ...change }, naming))
+})
+
+test("an MCP call with mcpSessionArgument denies a mismatched session, a delegated agent or a missing session_id", async () => {
+  for (const change of [
+    { tool_input: { room: "r", body: "synthetic body", session: "another" } },
+    { tool_input: { body: "synthetic body", session: "" } },
+    { tool_input: { body: "synthetic body", session: null } },
+    { tool_input: { body: "synthetic body", session: 42 } },
+    { agent_id: "agent-7" },
+    { agent_id: "agent-7", tool_input: { body: "synthetic body", session: "another" } },
+    { agent_id: "" },
+    { agent_id: null },
+    { session_id: "" },
+    { session_id: undefined },
+    { session_id: "", tool_input: { body: "synthetic body", session: "another" } },
+  ]) {
+    const result = await run("mcp-call", { ...mcpCall, ...change }, naming)
+    assert.equal(result.code, 0, JSON.stringify(change))
+    const output = json(result.stdout)?.hookSpecificOutput
+    assert.equal(output?.hookEventName, "PreToolUse", JSON.stringify(change))
+    assert.equal(output?.permissionDecision, "deny", JSON.stringify(change))
+    assert.equal(typeof output?.permissionDecisionReason, "string", JSON.stringify(change))
+    assert.ok(output.permissionDecisionReason.length > 0, JSON.stringify(change))
+    assert.equal(result.connects, 0, JSON.stringify(change))
+    assert.deepEqual(result.started, [], JSON.stringify(change))
+  }
+  const mainWithAgentType = await run("mcp-call", { ...mcpCall, agent_type: "Explore" }, naming)
+  assert.deepEqual(json(mainWithAgentType.stdout), {
+    hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { room: "r", body: "synthetic body", session: "session-1" } },
+  })
+  const w = world({ mcpSessionArgument: true })
+  chmodSync(w.state, 0o755)
+  try {
+    const denied = await run("mcp-call", { ...mcpCall, tool_input: { body: "synthetic body", session: "another" } }, { env: w.env })
+    assert.equal(json(denied.stdout)?.hookSpecificOutput?.permissionDecision, "deny")
+  } finally { rmSync(w.root, { recursive: true, force: true }) }
 })
 
 // SessionStart names a `source` and no `permission_mode`.
