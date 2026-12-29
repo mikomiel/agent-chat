@@ -177,7 +177,7 @@ function hostContext({ info, synthetic, hook = true, registration } = {}) {
 }
 
 // One member over the real parts. `worker` is one worker for every session, or a function of the join's identity.
-function build({ config = DELIVERING, host = hostContext(), worker, clock = fakeClock(), registry = createRegistry(), delivery = createDelivery(clock), monotonic = clock.now } = {}) {
+function build({ config = DELIVERING, host = hostContext(), worker, clock = fakeClock(), registry = createRegistry(), delivery = createDelivery(clock), monotonic = clock.now, sleep } = {}) {
   const workers = []
   const ticks = []
   const parts = {
@@ -196,6 +196,7 @@ function build({ config = DELIVERING, host = hostContext(), worker, clock = fake
     },
   }
   const member = createMember(host, config, parts, {
+    ...(sleep ? { sleep } : {}),
     managerOptions: { setTimeoutImpl: clock.setTimeoutImpl, clearTimeoutImpl: clock.clearTimeoutImpl, monotonic, delivery },
   })
   const detach = registry.attach(member)
@@ -1434,4 +1435,89 @@ test("muted post-claim status, claim margin, and post-status plan mode recheck b
   await idle(planned)
   assert.deepEqual(planned.host.calls.synthetic, [])
   assert.deepEqual(planned.workers[0].requests.find(r => r.op === "settle").fields.result, DEFERRED)
+})
+
+test("post-claim verify blocks admission on stream reset, lost binding, and disabled worker", async t => {
+  let resetHolder = null
+  const resetCase = await eligible(t, {
+    worker: strictWorker({
+      claim: () => {
+        resetHolder.member.reset()
+        return { dispatch: true, attempt_id: attemptID(1), reservation_ms: 20_000, messages: [MESSAGE] }
+      },
+    }),
+  })
+  resetHolder = resetCase
+  await idle(resetCase)
+  assert.deepEqual(resetCase.host.calls.synthetic, [])
+  assert.deepEqual(resetCase.workers[0].requests.find(r => r.op === "settle").fields.result, DEFERRED)
+
+  let lostHolder = null
+  const lostCase = await eligible(t, {
+    worker: strictWorker({
+      claim: () => {
+        lostHolder.host.entries.clear()
+        return { dispatch: true, attempt_id: attemptID(1), reservation_ms: 20_000, messages: [MESSAGE] }
+      },
+    }),
+  })
+  lostHolder = lostCase
+  await idle(lostCase)
+  assert.deepEqual(lostCase.host.calls.synthetic, [])
+  assert.deepEqual(lostCase.workers[0].requests.find(r => r.op === "settle").fields.result, DEFERRED)
+
+  let goneHolder = null
+  const goneCase = await eligible(t, {
+    worker: strictWorker({
+      claim: () => {
+        goneHolder.registry.dispatch(ev("session.deleted", "ses_a"))
+        return { dispatch: true, attempt_id: attemptID(1), reservation_ms: 20_000, messages: [MESSAGE] }
+      },
+    }),
+  })
+  goneHolder = goneCase
+  await idle(goneCase)
+  assert.deepEqual(goneCase.host.calls.synthetic, [])
+  assert.equal(goneCase.workers[0].requests.some(r => r.op === "settle"), false)
+})
+
+test("onIdle gates while disconnected and resumes on reconnect without server.connected", async t => {
+  const host = hostContext()
+  const dropFirst = defer(t)
+  const retrySleep = defer(t)
+  let subscriptions = 0
+  let inBackoff = false
+  host.event.subscribe = options => {
+    subscriptions += 1
+    if (subscriptions === 1) {
+      return (async function* () {
+        yield { type: "server.connected" }
+        await dropFirst.promise
+        throw new Error("disconnect")
+      })()
+    }
+    return (async function* () {
+      yield ev("session.created", "ses_a")
+      await new Promise(resolve => options.signal.addEventListener("abort", resolve, { once: true }))
+    })()
+  }
+  const h = build({
+    host,
+    sleep: async () => {
+      inBackoff = true
+      await retrySleep.promise
+    },
+  })
+  t.after(() => h.detach())
+  await join(h)
+  assert.equal(callbackOf(h) !== undefined, true)
+  dropFirst.resolve()
+  await flush()
+  assert.equal(inBackoff, true)
+  assert.equal(callbackOf(h)({ sessionID: "ses_a" }), undefined, "onIdle gated during disconnect backoff")
+  retrySleep.resolve()
+  await flush()
+  assert.equal(subscriptions, 2)
+  await idle(h)
+  assert.equal(claimsOf(h), 1, "onIdle resumed on reconnect with no server.connected event")
 })

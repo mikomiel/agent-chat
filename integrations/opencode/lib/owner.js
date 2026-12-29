@@ -159,12 +159,14 @@ export function createMember(ctx, config, parts, { managerOptions = {}, sleep = 
     let wait = RECONNECT_MIN_MS
     while (!signal.aborted) {
       try {
-        for await (const event of ctx.event.subscribe({ types, signal })) {
+        const stream = await ctx.event.subscribe({ types, signal })
+        if (signal.aborted) { streamConnected = false; return }
+        streamConnected = true
+        for await (const event of stream) {
           if (signal.aborted) { streamConnected = false; return }
           if (event?.type === "server.connected") {
             if (connected) reset()
             connected = true
-            streamConnected = true
             wait = RECONNECT_MIN_MS
             continue
           }

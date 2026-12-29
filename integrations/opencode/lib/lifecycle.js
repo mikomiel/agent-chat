@@ -308,7 +308,7 @@ export function createLifecycle(bus, native, config, {
   // yet admitted is settled deferred: nothing was written to the session, so the server may offer it again. `left()` is what
   // is left of the caller's time in milliseconds, for the claim's budget. The returned promise resolves when the turn at the
   // worker is released.
-  async function idle(admit, open = () => true, left = () => Infinity) {
+  async function idle(admit, open = () => true, left = () => Infinity, verify = null) {
     if (!ready() || beating) return
     const record = live
     beating = true
@@ -348,6 +348,9 @@ export function createLifecycle(bus, native, config, {
       // Too little of the reservation is left to prove a delivery, and the server may have ended it already: uncertain. A caller
       // that is out of time as well has written nothing, so the grant is deferred, as at the admission below.
       if (!(deadline - now() > MIN_RESERVATION_MS)) { if (!open()) settlement = NOT_RENDERED; return }
+      if (!open()) { settlement = NOT_RENDERED; return }
+      if (verify && !(await verify())) { if (current()) settlement = NOT_RENDERED; return }
+      if (!current()) return
       if (!open()) { settlement = NOT_RENDERED; return }
       const status = await request("status")
       if (!current()) return
