@@ -2371,15 +2371,16 @@ def test_self_recipient_rows_are_excluded_from_status_expiry_and_retention_defer
             (actor.session_id,),
         )
         msg_id, thread_id = uuid4(), uuid4()
-        db.execute("INSERT INTO agent_chat.threads(id, room_id, root_message_id) VALUES (%s, %s, %s)",
-                   (thread_id, room, msg_id))
-        db.execute(
-            "INSERT INTO agent_chat.messages(id, room_id, thread_id, sender_principal_id, sender_session_id, "
-            "kind, body) VALUES (%s, %s, %s, %s, %s, 'question', 'deferral check')",
-            (msg_id, room, thread_id, sender_principal, sender_session),
-        )
-        db.execute("INSERT INTO agent_chat.recipients(message_id, session_id) VALUES (%s, %s)",
-                   (msg_id, actor.session_id))
+        with db.transaction():
+            db.execute("INSERT INTO agent_chat.threads(id, room_id, root_message_id) VALUES (%s, %s, %s)",
+                       (thread_id, room, msg_id))
+            db.execute(
+                "INSERT INTO agent_chat.messages(id, room_id, thread_id, sender_principal_id, sender_session_id, "
+                "kind, body) VALUES (%s, %s, %s, %s, %s, 'question', 'deferral check')",
+                (msg_id, room, thread_id, sender_principal, sender_session),
+            )
+            db.execute("INSERT INTO agent_chat.recipients(message_id, session_id) VALUES (%s, %s)",
+                       (msg_id, actor.session_id))
     prune(db)
     remaining = {
         (row["room_id"], row["session_id"])
