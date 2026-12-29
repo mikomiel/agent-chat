@@ -745,3 +745,56 @@ def test_a_lost_join_answer_ends_its_worker_before_the_boot_is_planned_again(
         parent.stop()
         operations.close()
     assert db.execute("SELECT count(*) AS n FROM agent_chat.instances WHERE ended_at IS NULL").fetchone()["n"] == 0
+
+
+def test_mcp_and_stdio_config_refuse_symlink_fifo_and_hardlink(tmp_path):
+    import threading
+
+    from agent_chat.mcp import config as mcp_config
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(mode=0o700)
+    stdio_record = {
+        "chatEnabled": False,
+        "serverOrigin": "https://chat.example.test",
+        "hostToken": "a" * 64,
+        "harness": "codex",
+        "directory": str(state_dir),
+    }
+
+    real_mcp = tmp_path / "mcp.json"
+    real_mcp.write_text(json.dumps({"agent_chat_origin": "http://127.0.0.1:8443"}), encoding="utf-8")
+    real_mcp.chmod(0o600)
+    assert mcp_config.load_config(str(real_mcp)).agent_chat_origin == "http://127.0.0.1:8443"
+
+    mcp_link = tmp_path / "mcp-link.json"
+    mcp_link.symlink_to(real_mcp)
+    with pytest.raises(OSError):
+        mcp_config.load_config(str(mcp_link))
+
+    mcp_hard = tmp_path / "mcp-hard.json"
+    os.link(real_mcp, mcp_hard)
+    with pytest.raises(OSError):
+        mcp_config.load_config(str(real_mcp))
+    mcp_hard.unlink()
+
+    mcp_fifo = tmp_path / "mcp.fifo"
+    os.mkfifo(mcp_fifo, 0o600)
+    errors: list[BaseException] = []
+
+    def load_fifo() -> None:
+        try:
+            mcp_config.load_config(str(mcp_fifo))
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=load_fifo, daemon=True)
+    thread.start()
+    thread.join(timeout=1.0)
+    assert not thread.is_alive() and len(errors) == 1 and isinstance(errors[0], OSError)
+
+    real_stdio = write(tmp_path, stdio_record)
+    stdio_hard = tmp_path / "stdio-hard.json"
+    os.link(real_stdio, stdio_hard)
+    with pytest.raises(ChatError, match="^CONFIG_INVALID$"):
+        stdio.load_config(str(real_stdio))

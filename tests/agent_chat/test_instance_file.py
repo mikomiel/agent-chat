@@ -144,6 +144,22 @@ def test_sweep_examines_a_bounded_number_of_names(tmp_path):
         _age(path, 10 * instance_file.SWEEP_STALE_SECONDS)
     assert instance_file.sweep_stale(tmp_path, uuid4()) == instance_file.SWEEP_NAMES
     assert len(list(tmp_path.iterdir())) == 20
+    assert instance_file.sweep_stale(tmp_path, uuid4()) == 20
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_sweep_cursor_clears_stale_entries_behind_many_fresh_files(tmp_path):
+    stale = []
+    for i in range(320):
+        path = tmp_path / f"{uuid4()}.json"
+        path.write_text("{}")
+        if i < 20:
+            stale.append(path)
+            _age(path, 10 * instance_file.SWEEP_STALE_SECONDS)
+    own = uuid4()
+    for _ in range(3):
+        instance_file.sweep_stale(tmp_path, own)
+    assert not any(path.exists() for path in stale)
 
 
 def test_sweep_and_touch_ignore_an_unusable_directory(tmp_path):

@@ -14,9 +14,11 @@ from .contract import ChatError, check_native_session_id, check_uuid
 from .protocol import token_digest, validate_origin
 
 # Housekeeping bounds: a record untouched this long (far beyond the 90 s lease; a live worker touches it at
-# every heartbeat) is an orphan, and a sweep looks at no more than this many directory names.
+# every heartbeat) is an orphan. Each sweep examines at most SWEEP_NAMES sorted names and advances a per-directory
+# name cursor so stale entries beyond the first page are still reached across subsequent sweeps.
 SWEEP_STALE_SECONDS = 3600
 SWEEP_NAMES = 200
+_sweep_cursors: dict[tuple[int, int], str] = {}
 
 
 @dataclass(frozen=True)
@@ -231,8 +233,19 @@ def sweep_stale(directory: Path, own: UUID) -> int:
         return 0
     removed = 0
     try:
+        dir_info = os.fstat(directory_fd)
+        key = (dir_info.st_dev, dir_info.st_ino)
+        names = sorted(os.listdir(directory_fd))
+        after = _sweep_cursors.get(key, "")
+        batch = [name for name in names if name > after][:SWEEP_NAMES]
+        if not batch and after:
+            batch = names[:SWEEP_NAMES]
+        if len(batch) < SWEEP_NAMES:
+            _sweep_cursors.pop(key, None)
+        else:
+            _sweep_cursors[key] = batch[-1]
         cutoff = time.time() - SWEEP_STALE_SECONDS
-        for name in os.listdir(directory_fd)[:SWEEP_NAMES]:
+        for name in batch:
             try:
                 if name == f"{own}.json" or name != f"{UUID(name.removesuffix('.json'))}.json":
                     continue

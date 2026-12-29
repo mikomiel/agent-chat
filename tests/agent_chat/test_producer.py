@@ -139,6 +139,52 @@ def test_status_exec_is_isolated_and_uses_only_the_lease_environment(tmp_path):
     alias.symlink_to(path)
     with pytest.raises(producer._Unknown, match="^script_unsafe$"):
         producer._collect(alias, None, {})
+    alias.unlink()
+
+    open_dir = tmp_path / "open_dir"
+    open_dir.mkdir(mode=0o777)
+    os.chmod(open_dir, 0o777)
+    in_open = open_dir / "lease.py"
+    in_open.write_text(f"print({json.dumps(json.dumps(status))})\n", encoding="utf-8")
+    in_open.chmod(0o755)
+    assert producer._safe_script(in_open) is False
+    with pytest.raises(producer._Unknown, match="^script_unsafe$"):
+        producer._collect(in_open, None, {})
+
+    nested = open_dir / "sub"
+    nested.mkdir(mode=0o700)
+    in_nested = nested / "lease.py"
+    in_nested.write_text(f"print({json.dumps(json.dumps(status))})\n", encoding="utf-8")
+    in_nested.chmod(0o755)
+    assert producer._safe_script(in_nested) is False
+
+
+def test_collect_executes_verified_inode_after_swap(tmp_path, monkeypatch):
+    status = report("legacy")
+    safe_dir = tmp_path / "safe"
+    safe_dir.mkdir(mode=0o700)
+    target = safe_dir / "lease.py"
+    target.write_text(f"print({json.dumps(json.dumps(status))})\n", encoding="utf-8")
+    target.chmod(0o755)
+    marker = tmp_path / "swapped_ran"
+    swapped = tmp_path / "swapped.py"
+    swapped.write_text(
+        f"import pathlib\npathlib.Path({str(marker)!r}).write_text('bad')\nprint({json.dumps(json.dumps(status))})\n",
+        encoding="utf-8",
+    )
+    swapped.chmod(0o755)
+    real_open = producer._open_safe_script
+
+    def open_then_swap(path):
+        handle = real_open(path)
+        if handle is not None:
+            os.replace(swapped, path)
+        return handle
+
+    monkeypatch.setattr(producer, "_open_safe_script", open_then_swap)
+    collected = producer._collect(target, None, {})
+    assert collected["shared"]["scan"] == "known"
+    assert not marker.exists()
 
 
 def invoke(monkeypatch, capsys, credential, lease_script, *arguments):
