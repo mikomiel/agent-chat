@@ -27,7 +27,6 @@ Without the field a claim is sent once, and one that gets no answer ends the wor
 """
 
 import json
-import re
 import select
 import signal
 import sys
@@ -38,7 +37,7 @@ from typing import Any
 from uuid import UUID
 
 from . import instance_client, instance_file
-from .client import Interrupted, defer_signal
+from .client import Interrupted, defer_signal, redact_value
 from .contract import LEASE_SECONDS, ChatError, DeliveryClaim, DeliveryResult, ReceiptDelivery, check_heartbeat
 
 MAX_FRAME = 128 * 1024
@@ -130,12 +129,9 @@ def _parent_left() -> bool:
 
 
 def _write(frame: dict[str, Any], credentials: tuple[str, ...]) -> None:
-    rendered = json.dumps(frame, ensure_ascii=True)
-    # Lifecycle replies contain metadata only. Never pass a reflected credential
-    # to the parent even if an upstream response contains it in a label.
-    for credential in credentials:
-        if credential:
-            rendered = re.sub(re.escape(credential), "[REDACTED]", rendered, flags=re.IGNORECASE)
+    # Lifecycle replies contain metadata only. Redact structured values before
+    # serialization so encoded or literal reflected credentials never leave.
+    rendered = json.dumps(redact_value(frame, credentials), ensure_ascii=True)
     data = (rendered + "\n").encode("ascii")
     if len(data) > MAX_FRAME:
         raise ChatError("INVALID_RESPONSE")
@@ -486,8 +482,8 @@ def main() -> int:
             },
             credentials,
         )
-        # Host authority is not needed again. Do not retain it across idle waits.
-        credentials = (instance.binding.token,)
+        # Keep host_token beside the binding token for the worker lifetime so
+        # post-join replies, including claim bodies, cannot reflect it.
         request = None
         # Local housekeeping after the join reply: peers' records untouched for an hour. No content, no network.
         instance_file.sweep_stale(directory, instance.binding.boot_id)
