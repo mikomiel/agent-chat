@@ -378,8 +378,7 @@ def status(db: Connection[dict[str, Any]], actor: Actor, *, delivery_enabled: bo
         counts = db.execute(
             """
             SELECT count(*) FILTER (
-                WHERE m.kind IN ('question', 'consultation', 'reply')
-                  AND r.handed_at IS NULL
+                WHERE r.handed_at IS NULL
                   AND r.uncertainty_reason IS NULL
                   AND r.stored_at > clock_timestamp() - make_interval(secs => %(max_age)s)
                   AND consultation.open

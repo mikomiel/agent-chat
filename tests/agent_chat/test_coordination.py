@@ -219,12 +219,12 @@ def test_an_addressed_coordination_message_is_never_pending_claimed_or_charged(
     assert (refusal[0], refusal[1]["error"]["code"]) == (409, "DELIVERY_INELIGIBLE")
     assert count(db, "delivery_attempts") == count(db, "delivery_batches") == 0
     assert status()["wake_budget"]["used"] == 0
-    # Non-deliverable coordination kinds are excluded from the deliverable pending gauge.
-    assert status()["pending"] == 0
+    # The pull surface still shows it: the instance pending count includes it until it is acknowledged.
+    assert status()["pending"] == 1
     # Negative control: the same setup with a question IS pending.
     question = send(service, credentials, "please answer", kind="question", recipients=[binding["session_id"]])
     assert pending() == [question["id"]]
-    assert status()["pending"] == 1
+    assert status()["pending"] == 2
     assert http_api("POST", f"/v1/messages/{note['id']}/ack", {}, token)[0] == 200
     assert status()["pending"] == 1 and pending() == [question["id"]]
 

@@ -130,7 +130,7 @@ def test_status_scopes_counts_and_does_not_renew_presence(process_api, credentia
     )
     before = db.execute("SELECT heartbeat_at FROM agent_chat.instances").fetchone()["heartbeat_at"]
     status, state = process_api.request("GET", "/v1/instance/status", token=token)
-    assert status == 200 and {key: state[key] for key in ("pending", "uncertain")} == {"pending": 0, "uncertain": 1}
+    assert status == 200 and {key: state[key] for key in ("pending", "uncertain")} == {"pending": 1, "uncertain": 1}
     db.execute("DELETE FROM agent_chat.memberships WHERE session_id = %s", (binding["session_id"],))
     scoped = process_api.request("GET", "/v1/instance/status", token=token)[1]
     assert scoped["pending"] == scoped["uncertain"] == 0
@@ -138,6 +138,12 @@ def test_status_scopes_counts_and_does_not_renew_presence(process_api, credentia
     assert state["wake_budget"] is None and state["delivery_supported"] is False
     assert state["stopped"] and state["plan_mode"] and state["native_state"] == "unknown"
     assert db.execute("SELECT heartbeat_at FROM agent_chat.instances").fetchone()["heartbeat_at"] == before
+    # An addressed plain message older than 24h drops out of status.pending even before expiry.
+    db.execute(
+        "UPDATE agent_chat.recipients SET stored_at = clock_timestamp() - interval '25 hours' WHERE message_id = %s",
+        (plain["id"],),
+    )
+    assert process_api.request("GET", "/v1/instance/status", token=token)[1]["pending"] == 0
     assert process_api.request("POST", f"/v1/messages/{plain['id']}/ack", {}, token)[0] == 200
     assert process_api.request("POST", f"/v1/messages/{uncertain['id']}/ack", {}, token)[0] == 200
     assert process_api.request("GET", "/v1/instance/status", token=token)[1]["uncertain"] == 0
@@ -501,7 +507,7 @@ def _agent_actor() -> Actor:
     return Actor(principal_id=uuid4(), session_id=uuid4(), instance_id=uuid4())
 
 
-def test_status_pending_filters_non_deliverable_handed_aged_closed_and_exhausted() -> None:
+def test_status_pending_filters_handed_aged_closed_and_exhausted() -> None:
     actor = _agent_actor()
     room_id = uuid4()
 
@@ -523,8 +529,8 @@ def test_status_pending_filters_non_deliverable_handed_aged_closed_and_exhausted
 
     assert (result["pending"], result["uncertain"]) == (1, 2)
     sql, params = next((q, p) for q, p in db.queries if "AS pending" in q)
+    assert "m.kind IN" not in sql
     for fragment in (
-        "m.kind IN ('question', 'consultation', 'reply')",
         "r.handed_at IS NULL",
         "r.uncertainty_reason IS NULL",
         "make_interval(secs => %(max_age)s)",
