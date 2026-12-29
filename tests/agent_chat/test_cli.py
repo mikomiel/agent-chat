@@ -823,6 +823,32 @@ def test_error_and_success_output_do_not_echo_token_or_terminal_controls(transpo
         assert code == 1 and result == {"error": {"code": "HTTP_REFUSED"}}
 
 
+def test_cli_redacts_encoded_and_split_token_reflections(transport_cli):
+    import base64
+
+    captured: list[str] = []
+
+    class EchoEncoded(QuietHandler):
+        def do_GET(self):
+            token = self.headers["Authorization"].removeprefix("Bearer ")
+            encoded = base64.b64encode(token.encode("ascii")).decode("ascii")
+            split = " ".join(token[i : i + 8] for i in range(0, len(token), 8))
+            captured.extend((token, encoded, split))
+            body = json.dumps({"b64": encoded, "split": split, "note": "plain=value"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with protocol_server(EchoEncoded) as origin:
+        code, result = transport_cli(origin)
+    assert code == 0
+    assert result["result"] == {"b64": "[REDACTED]", "split": "[REDACTED]", "note": "plain=value"}
+    raw = json.dumps(result)
+    assert all(item not in raw for item in captured)
+
+
 def test_lost_committed_response_recovers_same_message(cli, process_api, credentials, db, tmp_path):
     attempts = []
 
