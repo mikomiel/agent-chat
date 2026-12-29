@@ -4,9 +4,14 @@ import { spawn } from "node:child_process"
 import { once } from "node:events"
 import {
   chmodSync,
+  closeSync,
+  constants,
+  fchmodSync,
+  fstatSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -118,31 +123,43 @@ test("stateDirectory persists wake.id and rejects unsafe token files", async t =
   const first = await w.open()
   const firstDir = wakeDirectory(w.temporary, w.state)
   const tokenPath = join(w.state, "wake.id")
-  assert.equal(statSync(tokenPath).mode & 0o777, 0o600)
-  assert.match(readFileSync(tokenPath, "utf8").trim(), /^[0-9a-f]{12}$/)
+  const fd = openSync(tokenPath, constants.O_RDONLY | constants.O_NOFOLLOW)
+  try {
+    assert.equal(fstatSync(fd).mode & 0o777, 0o600)
+    assert.match(readFileSync(fd, "utf8").trim(), /^[0-9a-f]{12}$/)
+  } finally {
+    closeSync(fd)
+  }
   first.close()
   const second = await w.open()
   assert.equal(wakeDirectory(w.temporary, w.state), firstDir)
   second.close()
 
-  rmSync(tokenPath)
-  const target = join(w.state, "target")
-  writeFileSync(target, `${"a".repeat(12)}\n`, { mode: 0o600 })
-  symlinkSync(target, tokenPath)
-  await assert.rejects(w.open(), { code: "CHAT_SOCKET_DIRECTORY" })
+  const sym = await place(t, { withState: true })
+  const symTarget = join(sym.state, "target")
+  writeFileSync(symTarget, `${"a".repeat(12)}\n`, { mode: 0o600, flag: "wx" })
+  symlinkSync(symTarget, join(sym.state, "wake.id"))
+  await assert.rejects(sym.open(), { code: "CHAT_SOCKET_DIRECTORY" })
 
-  rmSync(tokenPath)
-  linkSync(target, tokenPath)
-  await assert.rejects(w.open(), { code: "CHAT_SOCKET_DIRECTORY" })
+  const hard = await place(t, { withState: true })
+  const hardTarget = join(hard.state, "target")
+  writeFileSync(hardTarget, `${"a".repeat(12)}\n`, { mode: 0o600, flag: "wx" })
+  linkSync(hardTarget, join(hard.state, "wake.id"))
+  await assert.rejects(hard.open(), { code: "CHAT_SOCKET_DIRECTORY" })
 
-  rmSync(tokenPath)
-  writeFileSync(tokenPath, `${"a".repeat(12)}\n`, { mode: 0o600 })
-  chmodSync(tokenPath, 0o644)
-  await assert.rejects(w.open(), { code: "CHAT_SOCKET_DIRECTORY" })
+  const loose = await place(t, { withState: true })
+  const looseFd = openSync(join(loose.state, "wake.id"), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o644)
+  try {
+    fchmodSync(looseFd, 0o644)
+    writeFileSync(looseFd, `${"a".repeat(12)}\n`)
+  } finally {
+    closeSync(looseFd)
+  }
+  await assert.rejects(loose.open(), { code: "CHAT_SOCKET_DIRECTORY" })
 
-  rmSync(tokenPath)
-  writeFileSync(tokenPath, "not-a-token\n", { mode: 0o600 })
-  await assert.rejects(w.open(), { code: "CHAT_SOCKET_DIRECTORY" })
+  const bad = await place(t, { withState: true })
+  writeFileSync(join(bad.state, "wake.id"), "not-a-token\n", { mode: 0o600, flag: "wx" })
+  await assert.rejects(bad.open(), { code: "CHAT_SOCKET_DIRECTORY" })
 })
 
 test("a non-sticky world-writable temp directory gives no wake", async t => {
