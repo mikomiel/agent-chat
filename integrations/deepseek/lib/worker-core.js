@@ -12,6 +12,7 @@ import { isAbsolute } from "node:path"
 const MAX_FRAME = 128 * 1024
 const WORKER_MS = 20_000 // the worker's I/O deadline for one request
 const REQUEST_MS = WORKER_MS + 2_000 // plus exit/IPC margin
+const TERM_MS = 4000 // past the 3 s /v1/instance/end step, before SIGKILL at CLOSE_MS
 export const CLOSE_MS = 5000
 const OPERATIONS = new Set(["join", "heartbeat", "status", "end", "pending", "claim", "settle", "receipts", "receipts_delivered"])
 // A receipts request is the only one a signal may end: the worker answers it `refused` and serves on. Only a worker whose
@@ -128,7 +129,7 @@ function start(expected, allowed, config, { nativeSessionId, bootId, connectionK
     stopping = true
     rejectPending("CHAT_REQUEST_UNCERTAIN")
     try { child.stdin.end() } catch { /* already closed */ }
-    termTimer = setTimeout(() => { try { child.kill("SIGTERM") } catch { /* gone */ } }, 3000)
+    termTimer = setTimeout(() => { try { child.kill("SIGTERM") } catch { /* gone */ } }, TERM_MS)
     killTimer = setTimeout(() => { try { child.kill("SIGKILL") } catch { /* gone */ } }, CLOSE_MS)
     return closed
   }
