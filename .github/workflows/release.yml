@@ -57,10 +57,14 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Pack and check the integrations
-        run: python scripts/check_release_artifacts.py --pack --integrations-only assets
-      - name: Leave the checksums to release-finalize
-        run: rm assets/SHA256SUMS
+      - name: Install pinned uv
+        run: python -m pip install --disable-pip-version-check uv==0.13.8
+      - name: Build, pack and check the release artifacts
+        run: |
+          uv build --out-dir assets
+          python -I scripts/check_release_artifacts.py --pack assets
+      - name: Leave only the integrations and let release-finalize write checksums
+        run: rm assets/SHA256SUMS assets/*.whl assets/*.tar.gz assets/.gitignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           # `finalize` attaches every artifact whose name starts with `release-`.

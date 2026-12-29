@@ -79,6 +79,7 @@ import tempfile
 import tomllib
 import zipfile
 from collections.abc import Iterator, Sequence
+from email.parser import Parser
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -110,8 +111,37 @@ NATIVE_PROGRAMS = {
 GO_LICENSE = "lib/native/LICENSE-Go"
 
 
+def project_metadata(root: Path) -> tuple[str, str]:
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    return project["name"], project["version"]
+
+
 def project_version(root: Path) -> str:
-    return tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    return project_metadata(root)[1]
+
+
+def normalize_dist_name(name: str, sep: str = "-") -> str:
+    return re.sub(r"[-_.]+", sep, name).lower()
+
+
+def _check_core_metadata(
+    data: bytes, label: str, name: str | None, version: str | None, expected_tag: str, sep: str = "-"
+) -> list[str]:
+    try:
+        msg = Parser().parsestr(data.decode("utf-8"), headersonly=True)
+        meta = {k: vals[0].strip() if len(vals := msg.get_all(k) or []) == 1 else "" for k in ("Name", "Version")}
+        if not all(meta.values()):
+            raise ValueError("must declare single non-empty Name and Version headers")
+    except UNREADABLE as error:
+        return [f"{label}: invalid metadata: {error}"]
+    got = f"{normalize_dist_name(meta['Name'], sep)}-{meta['Version']}"
+    want = f"{normalize_dist_name(name, sep)}-{version}" if name and version else expected_tag
+    return [f"{label}: metadata declares {meta['Name']} {meta['Version']}, not {want}"] if want and got != want else []
+
+
+WHEEL_DIST_INFO_FILES = frozenset({"METADATA", "WHEEL", "entry_points.txt", "RECORD", "licenses/LICENSE"})
+WHEEL_REQUIRED_ASSETS = ("agent_chat/web/index.html", "agent_chat/skills/agent-chat/SKILL.md")
+PYTHON_PACKAGE = "agent_chat"
 
 
 # Sources of the modules that packages copy into their own lib/, and the test suites: never packed, no package.json.
@@ -130,16 +160,16 @@ def package_directories(root: Path) -> list[Path]:
     return sorted(path for path in base.iterdir() if path.is_dir() and path.name not in SOURCE_ONLY)
 
 
-def tracked_integration_files(root: Path) -> list[str]:
-    result = subprocess.run(
-        ["git", "ls-files", "-z", INTEGRATIONS],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=60,
-    )
+def git_tracked_files(root: Path, pathspec: str | None = None) -> list[str]:
+    command = ["git", "ls-files", "-z"]
+    if pathspec is not None:
+        command.append(pathspec)
+    result = subprocess.run(command, cwd=root, capture_output=True, text=True, check=True, timeout=60)
     return sorted(path for path in result.stdout.split("\0") if path)
+
+
+def tracked_integration_files(root: Path) -> list[str]:
+    return git_tracked_files(root, INTEGRATIONS)
 
 
 def tarball_name(harness: str, version: str) -> str:
@@ -274,7 +304,7 @@ def pack(root: Path, dist: Path) -> None:
             if directory.name == NATIVE_HARNESS:
                 build_waiters(root, staged)
             subprocess.run(
-                [npm, "pack", str(staged), "--pack-destination", str(dist), "--silent"],
+                [npm, "pack", "--ignore-scripts", str(staged), "--pack-destination", str(dist), "--silent"],
                 check=True,
                 timeout=120,
             )
@@ -291,7 +321,10 @@ def sha256(path: Path) -> str:
 
 def regular_file(path: Path) -> bool:
     """A regular file and not a link: a link in the artifact directory can point anywhere."""
-    return path.is_file() and not path.is_symlink()
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def only_one(dist: Path, pattern: str, errors: list[str]) -> Path | None:
@@ -305,45 +338,155 @@ def only_one(dist: Path, pattern: str, errors: list[str]) -> Path | None:
     return found[0]
 
 
-def check_sdist(dist: Path, tracked: Sequence[str]) -> list[str]:
+def _validated_tar_entries(
+    archive: tarfile.TarFile, path: Path, errors: list[str]
+) -> list[tuple[tarfile.TarInfo, str]]:
+    """Check raw headers, gzip trailer, duplicates, member types and canonical paths for a .tar.gz."""
+    members = archive.getmembers()
+    raw_names = header_names(path)
+    # Both walks stop at the end-of-archive blocks, before the gzip trailer.
+    read_to_the_end(path)
+    if len(raw_names) != len(members):
+        raise ValueError(f"the headers hold {len(raw_names)} members and tarfile reads {len(members)}")
+    entries: list[tuple[tarfile.TarInfo, str]] = []
+    seen: set[str] = set()
+    for member, raw in zip(members, raw_names, strict=True):
+        if raw.rstrip("/") != member.name.rstrip("/"):
+            raise ValueError(f"member {member.name!r} has the header name {raw!r}")
+        # A directory header may end in one slash, as GNU tar writes it. Nothing else may.
+        spelled = raw.removesuffix("/") if member.isdir() else raw
+        # Two spellings of one path (`package/lib`, `package/./lib`) are one member twice.
+        normalized = posixpath.normpath(spelled)
+        if normalized in seen:
+            errors.append(f"{path.name}: duplicate member {spelled} (path {normalized})")
+        seen.add(normalized)
+        # A link, device or fifo never belongs in a release archive.
+        if member.type not in REGULAR_OR_DIRECTORY:
+            errors.append(f"{path.name}: member {member.name} is not a regular file or directory")
+        elif not is_canonical(spelled):
+            errors.append(f"{path.name}: member {raw!r} has a non-canonical path")
+        else:
+            entries.append((member, spelled))
+    return entries
+
+
+def check_sdist(
+    dist: Path,
+    tracked: Sequence[str],
+    *,
+    project_name: str | None = None,
+    version: str | None = None,
+    expected_files: Sequence[str] | None = None,
+) -> list[str]:
     errors: list[str] = []
     if not tracked:
         return [f"git ls-files {INTEGRATIONS} lists nothing, so the sdist check would prove nothing"]
-    sdist = only_one(dist, "*.tar.gz", errors)
-    if sdist is None:
+    if (sdist := only_one(dist, "*.tar.gz", errors)) is None:
         return errors
+    expected_top = f"{normalize_dist_name(project_name)}-{version}" if project_name and version else None
+    if expected_top and sdist.name != f"{expected_top}.tar.gz":
+        errors.append(f"{sdist.name}: expected archive name {expected_top}.tar.gz")
+    files, directories, tops, pkg_info = set(), set(), set(), None
     try:
         with tarfile.open(sdist, "r:gz") as archive:
-            # The first component is the sdist's own top directory, `<name>-<version>/`. Only a
-            # regular file counts: a directory or a link named like a tracked file holds nothing.
-            names = {
-                member.name.split("/", 1)[1]
-                for member in archive.getmembers()
-                if member.isfile() and "/" in member.name
-            }
+            for member, spelled in _validated_tar_entries(archive, sdist, errors):
+                if "/" not in spelled:
+                    tops.add(spelled) if member.isdir() else errors.append(f"{sdist.name}: outside top dir: {spelled}")
+                    continue
+                top, relative = spelled.split("/", 1)
+                tops.add(top)
+                (directories if member.isdir() else files).add(relative)
+                if member.isfile() and relative == "PKG-INFO":
+                    handle = archive.extractfile(member)
+                    pkg_info = handle.read() if handle is not None else None
     except UNREADABLE as error:
         return [f"{sdist.name}: cannot read the archive: {error}"]
-    errors.extend(f"{sdist.name}: missing tracked file {path}" for path in tracked if path not in names)
+    if expected_top and tops != {expected_top}:
+        errors.append(f"{sdist.name}: top-level directories {sorted(tops)!r}, expected [{expected_top!r}]")
+    elif len(tops) > 1:
+        errors.append(f"{sdist.name}: multiple top-level directories {sorted(tops)!r}")
+    required = set(tracked) | (set(expected_files) if expected_files is not None else set())
+    allowed = required | {"PKG-INFO"}
+    errors.extend(f"{sdist.name}: missing tracked file {p}" for p in sorted(required - files))
+    errors.extend(f"{sdist.name}: unexpected {p}" for p in sorted(files - allowed))
+    parents = {str(parent) for name in allowed for parent in PurePosixPath(name).parents} - {"."}
+    errors.extend(f"{sdist.name}: unexpected directory {name}" for name in sorted(directories - parents))
+    if pkg_info is None:
+        errors.extend([f"{sdist.name}: missing PKG-INFO metadata"] if expected_top else [])
+    else:
+        tag = next(iter(tops)) if len(tops) == 1 else ""
+        errors.extend(_check_core_metadata(pkg_info, sdist.name, project_name, version, tag))
     return errors
 
 
-def check_wheel(dist: Path) -> list[str]:
+def check_wheel(
+    dist: Path,
+    *,
+    project_name: str | None = None,
+    version: str | None = None,
+    expected_files: Sequence[str] | None = None,
+) -> list[str]:
     errors: list[str] = []
-    wheel = only_one(dist, "*.whl", errors)
-    if wheel is None:
+    if (wheel := only_one(dist, "*.whl", errors)) is None:
         return errors
+    expected_slug = f"{normalize_dist_name(project_name, '_')}-{version}" if project_name and version else None
+    expected_dist_info = f"{expected_slug}.dist-info" if expected_slug else None
+    if expected_slug and not wheel.name.startswith(f"{expected_slug}-"):
+        errors.append(f"{wheel.name}: expected filename prefix '{expected_slug}-'")
+    files, seen, metadata_bytes = set(), set(), None
     try:
         with zipfile.ZipFile(wheel) as archive:
-            names = archive.namelist()
+            if (bad_member := archive.testzip()) is not None:
+                errors.append(f"{wheel.name}: bad CRC for {bad_member}")
+            for info in archive.infolist():
+                name, normalized = info.filename, posixpath.normpath(info.filename)
+                if normalized in seen:
+                    errors.append(f"{wheel.name}: duplicate member {name} (path {normalized})")
+                seen.add(normalized)
+                if INTEGRATIONS in name.replace("\\", "/").split("/"):
+                    errors.append(f"{wheel.name}: holds {name}")
+                if info.is_dir() or stat.S_IFMT(info.external_attr >> 16) not in (0, stat.S_IFREG):
+                    errors.append(f"{wheel.name}: member {name} is not a regular file")
+                elif not is_canonical(name):
+                    errors.append(f"{wheel.name}: member {name!r} has a non-canonical path")
+                else:
+                    files.add(name)
+            dist_infos = {n.split("/", 1)[0] for n in files if "/" in n and n.split("/", 1)[0].endswith(".dist-info")}
+            if expected_dist_info and dist_infos != {expected_dist_info}:
+                errors.append(f"{wheel.name}: dist-info {sorted(dist_infos)!r}, expected [{expected_dist_info!r}]")
+            elif len(dist_infos) > 1:
+                errors.append(f"{wheel.name}: multiple dist-info directories {sorted(dist_infos)!r}")
+            active = expected_dist_info or (next(iter(dist_infos)) if len(dist_infos) == 1 else None)
+            if active and f"{active}/METADATA" in files:
+                metadata_bytes = archive.read(f"{active}/METADATA")
     except UNREADABLE as error:
         return [f"{wheel.name}: cannot read the archive: {error}"]
-    if not any(name.startswith("agent_chat/") for name in names):
-        errors.append(f"{wheel.name}: holds no agent_chat/ path, so the integrations check would prove nothing")
-    # Any segment, with a backslash read as a separator: `agent_chat/integrations/pi/package.json`
-    # is as wrong as a top-level path.
-    errors.extend(
-        f"{wheel.name}: holds {name}" for name in names if INTEGRATIONS in name.replace("\\", "/").split("/")
-    )
+    pkg_prefix = f"{PYTHON_PACKAGE}/"
+    pkg_files = {name for name in files if name.startswith(pkg_prefix)}
+    if not pkg_files:
+        errors.append(f"{wheel.name}: holds no {pkg_prefix} path, so the integrations check would prove nothing")
+    allowed_dist_info = {f"{active}/{rel}" for rel in WHEEL_DIST_INFO_FILES} if active else set()
+    if expected_dist_info:
+        errors.extend(f"{wheel.name}: missing {name}" for name in sorted(allowed_dist_info - files))
+    if metadata_bytes is not None:
+        tag = active.removesuffix(".dist-info") if active else ""
+        errors.extend(_check_core_metadata(metadata_bytes, wheel.name, project_name, version, tag, "_"))
+    if expected_files is not None:
+        expected_pkg = set(expected_files)
+        errors.extend(f"{wheel.name}: missing {n}" for n in sorted(expected_pkg - pkg_files))
+        errors.extend(f"{wheel.name}: unexpected {n}" for n in sorted(files - expected_pkg - allowed_dist_info))
+        errors.extend(
+            f"{wheel.name}: missing {kind} under {pkg_prefix}"
+            for suffix, kind in ((".py", "Python modules"), (".sql", "SQL migrations"))
+            if not any(name.endswith(suffix) for name in pkg_files)
+        )
+        errors.extend(f"{wheel.name}: missing {name}" for name in WHEEL_REQUIRED_ASSETS if name not in pkg_files)
+    else:
+        errors.extend(
+            f"{wheel.name}: unexpected {n}"
+            for n in sorted(files - allowed_dist_info)
+            if not n.startswith(pkg_prefix) or {"conftest.py", "test", "tests"} & set(n.split("/"))
+        )
     return errors
 
 
@@ -380,6 +523,7 @@ class Contents(NamedTuple):
     package: dict
     license: bytes | None
     modes: dict[str, int]
+    payloads: dict[str, bytes]
 
 
 def is_canonical(name: str) -> bool:
@@ -472,36 +616,15 @@ def header_names(path: Path) -> list[str]:
 
 
 def read_tarball(path: Path, errors: list[str]) -> Contents:
-    """The members under ``package/``, the parsed ``package.json`` and the ``LICENSE`` bytes of one tarball."""
+    """The members under ``package/``, the parsed ``package.json``, ``LICENSE`` and file bytes of one tarball."""
     files: set[str] = set()
     directories: set[str] = set()
-    seen: set[str] = set()
     wanted: dict[str, tarfile.TarInfo] = {}
     with tarfile.open(path, "r:gz") as archive:
-        members = archive.getmembers()
-        raw_names = header_names(path)
-        # Both walks stop at the end-of-archive blocks, before the gzip trailer.
-        read_to_the_end(path)
-        if len(raw_names) != len(members):
-            raise ValueError(f"the headers hold {len(raw_names)} members and tarfile reads {len(members)}")
-        for member, raw in zip(members, raw_names, strict=True):
-            if raw.rstrip("/") != member.name.rstrip("/"):
-                raise ValueError(f"member {member.name!r} has the header name {raw!r}")
-            # A directory header may end in one slash, as GNU tar writes it. Nothing else may.
-            spelled = raw.removesuffix("/") if member.isdir() else raw
-            # Two spellings of one path (`package/lib`, `package/./lib`) are one member twice.
-            normalized = posixpath.normpath(spelled)
-            if normalized in seen:
-                errors.append(f"{path.name}: duplicate member {spelled} (path {normalized})")
-            seen.add(normalized)
-            # A link, device or fifo never belongs in a package that a user extracts.
-            if member.type not in REGULAR_OR_DIRECTORY:
-                errors.append(f"{path.name}: member {member.name} is not a regular file or directory")
-            elif not is_canonical(spelled):
-                errors.append(f"{path.name}: member {raw!r} has a non-canonical path")
-            elif member.isdir() and spelled == TARBALL_PREFIX.rstrip("/"):
+        for member, spelled in _validated_tar_entries(archive, path, errors):
+            if member.isdir() and spelled == TARBALL_PREFIX.rstrip("/"):
                 continue
-            elif not spelled.startswith(TARBALL_PREFIX):
+            if not spelled.startswith(TARBALL_PREFIX):
                 errors.append(f"{path.name}: member {spelled} is outside {TARBALL_PREFIX}")
             else:
                 relative = spelled[len(TARBALL_PREFIX) :]
@@ -515,19 +638,31 @@ def read_tarball(path: Path, errors: list[str]) -> Contents:
 
         manifest, license_text = read("package.json"), read(LICENSE)
         modes = {name: member.mode & 0o7777 for name, member in wanted.items()}
+        payloads = {
+            name: data
+            for name in wanted
+            if name not in NATIVE_PROGRAMS and name != LICENSE and (data := read(name)) is not None
+        }
     if manifest is None:
         errors.append(f"{path.name}: no package.json at the package root")
-        return Contents(files, directories, {}, license_text, modes)
+        return Contents(files, directories, {}, license_text, modes, payloads)
     package = json.loads(manifest.decode("utf-8"))
     if not isinstance(package, dict):
         raise ValueError("package.json is not a JSON object")
-    return Contents(files, directories, package, license_text, modes)
+    return Contents(files, directories, package, license_text, modes, payloads)
 
 
-def check_tarball(path: Path, harness: str, version: str, tracked: Sequence[str], license_text: bytes) -> list[str]:
+def check_tarball(
+    path: Path,
+    harness: str,
+    version: str,
+    tracked: Sequence[str],
+    license_text: bytes,
+    source_dir: Path | None = None,
+) -> list[str]:
     errors: list[str] = []
     try:
-        files, directories, package, shipped_license, modes = read_tarball(path, errors)
+        files, directories, package, shipped_license, modes, payloads = read_tarball(path, errors)
     except UNREADABLE as error:
         return [f"{path.name}: cannot read the archive: {error}"]
     if package.get("name") != f"agent-chat-{harness}":
@@ -559,6 +694,13 @@ def check_tarball(path: Path, harness: str, version: str, tracked: Sequence[str]
     errors.extend(f"{path.name}: unexpected directory {name}" for name in sorted(directories - parents))
     if shipped_license is not None and shipped_license != license_text:
         errors.append(f"{path.name}: {LICENSE} differs from the repository {LICENSE}")
+    if source_dir is not None:
+        for rel in sorted((expected - {LICENSE, GO_LICENSE} - set(programs)) & files):
+            expected_file = source_dir / rel
+            if not regular_file(expected_file):
+                errors.append(f"{path.name}: source {rel} is missing or not a regular file")
+            elif payloads.get(rel) != expected_file.read_bytes():
+                errors.append(f"{path.name}: {rel} differs from the source tree")
     for entry in sorted(set(entry_points(package))):
         if entry not in files and not any(name.startswith(f"{entry}/") for name in files):
             errors.append(f"{path.name}: declared entry point {entry} is not in the tarball")
@@ -588,8 +730,28 @@ def check_tarballs(root: Path, dist: Path, version: str, tracked: Sequence[str])
     else:
         license_text = license_file.read_bytes()
         for name in sorted(expected.keys() & found.keys()):
-            errors.extend(check_tarball(found[name], expected[name], version, tracked, license_text))
+            h = expected[name]
+            errors.extend(check_tarball(found[name], h, version, tracked, license_text, root / INTEGRATIONS / h))
     errors.extend(check_sums(dist, found))
+    return errors
+
+
+def check_dist_entries(dist: Path, *, integrations_only: bool) -> list[str]:
+    errors: list[str] = []
+    for child in sorted(dist.iterdir()):
+        name = child.name
+        if child.is_symlink():
+            errors.append(f"{dist}: {name} is a link, not a regular file")
+        elif not regular_file(child):
+            errors.append(f"{dist}: unexpected non-file entry {name}")
+        elif name == SUMS or name.endswith(".tgz"):
+            continue
+        elif not integrations_only and (
+            name.endswith((".whl", ".tar.gz")) or (name == ".gitignore" and child.read_bytes() in (b"*", b"*\n"))
+        ):
+            continue
+        else:
+            errors.append(f"{dist}: unexpected file {name}")
     return errors
 
 
@@ -643,15 +805,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     dist: Path = args.dist_dir
     if args.pack:
         pack(ROOT, dist)
-    if not dist.is_dir():
+    if dist.is_symlink() or not dist.is_dir():
         print(f"{dist} is not a directory", file=sys.stderr)
         return 1
-    version = project_version(ROOT)
+    project_name, version = project_metadata(ROOT)
     tracked = tracked_integration_files(ROOT)
-    errors: list[str] = []
+    errors: list[str] = check_dist_entries(dist, integrations_only=args.integrations_only)
     if not args.integrations_only:
-        errors.extend(check_sdist(dist, tracked))
-        errors.extend(check_wheel(dist))
+        all_tracked = git_tracked_files(ROOT)
+        pkg_tracked = [path for path in all_tracked if path.startswith(f"{PYTHON_PACKAGE}/")]
+        errors.extend(
+            check_sdist(dist, tracked, project_name=project_name, version=version, expected_files=all_tracked)
+        )
+        errors.extend(check_wheel(dist, project_name=project_name, version=version, expected_files=pkg_tracked))
     errors.extend(check_tarballs(ROOT, dist, version, tracked))
     for error in errors:
         print(f"FAIL {error}", file=sys.stderr)
