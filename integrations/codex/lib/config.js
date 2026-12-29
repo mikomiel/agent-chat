@@ -32,5 +32,8 @@ const readConfig = readerFor(["idleReleaseSeconds", "noticeBodies", "toolRoute"]
 // failure. `trust` is for tests: the file-system seams of trust.js (lstat, realpath, uid).
 export function loadConfig(env = process.env, name = CODEX_CHAT_CONFIG_ENV, trust = {}) {
   if (env.AGENT_CHAT_DELEGATED_CHILD === "1") return null
-  return readConfig(env[name], path => trustedFile(path, { ...trust, refuse: "CHAT_CONFIG_UNTRUSTED" }))
+  return readConfig(env[name], path => {
+    const found = trustedFile(path, { ...trust, refuse: "CHAT_CONFIG_UNTRUSTED" })
+    return { ...found, dev: Number(found.dev), ino: Number(found.ino) }
+  })
 }

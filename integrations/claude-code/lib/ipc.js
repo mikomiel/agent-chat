@@ -11,6 +11,7 @@ import { lstatSync } from "node:fs"
 import os from "node:os"
 import { join } from "node:path"
 import { ipcFor, refusal } from "./ipc-core.js"
+import { trustedDirectory, trustedSocket } from "./trust.js"
 
 export { MAX_LINE, setupHash } from "./ipc-core.js"
 
@@ -35,10 +36,13 @@ export function paths(directory, sessionId) {
 }
 
 export function assertPrivateDirectory(directory) {
-  const info = lstatSync(directory)
-  if (!info.isDirectory() || info.uid !== process.geteuid() || (info.mode & 0o777) !== 0o700) {
+  const real = trustedDirectory(directory, { refuse: "CHAT_SOCKET_DIRECTORY" })
+  const info = lstatSync(real, { bigint: true })
+  if (!info.isDirectory() || info.uid !== BigInt(process.geteuid()) || (Number(info.mode) & 0o777) !== 0o700) {
     throw refusal("CHAT_SOCKET_DIRECTORY")
   }
+  return real
 }
 
-export const { connect, serve, connectOrStart } = ipcFor({ fitting })
+const trustPath = path => trustedSocket(path, { refuse: "CHAT_SOCKET_UNTRUSTED" })
+export const { connect, serve, connectOrStart } = ipcFor({ fitting, trustPath })

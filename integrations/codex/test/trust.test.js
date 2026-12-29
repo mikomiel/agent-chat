@@ -33,6 +33,22 @@ test("a socket of the current user in a directory only the current user or root 
   assert.equal(trustedSocket(SOCKET, good({ "/run/user/app": { kind: "dir", uid: 0, mode: 0o755 } })).path, SOCKET, "a root-owned directory counts")
 })
 
+test("bigint inodes above 2^53 are compared exactly when re-checking the directory chain", () => {
+  const counts = new Map()
+  const lstat = path => {
+    const seen = (counts.get(path) ?? 0) + 1
+    counts.set(path, seen)
+    const dir = path === "/run/user/app"
+    const isSock = path === SOCKET
+    return {
+      isDirectory: () => !isSock, isSocket: () => isSock, isSymbolicLink: () => false,
+      uid: BigInt(dir || isSock ? ME : 0), mode: BigInt(isSock ? 0o600 : dir ? 0o700 : 0o755),
+      dev: 1n, ino: dir ? (seen <= 2 ? 9007199254740992n : 9007199254740993n) : 1n,
+    }
+  }
+  assert.throws(() => trustedSocket(SOCKET, { lstat, realpath: p => p, uid: ME, refuse: "TEST_UNTRUSTED" }), untrusted)
+})
+
 for (const [label, over] of [
   ["a socket owned by another user", { [SOCKET]: { kind: "socket", uid: OTHER, mode: 0o600 } }],
   ["a path that is a regular file", { [SOCKET]: { kind: "file", uid: ME, mode: 0o600 } }],
