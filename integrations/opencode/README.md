@@ -792,7 +792,7 @@ below one by one.
   before it sends its end request. The removal is best effort: when it
   succeeds, a new open of its path finds nothing. An installed core without
   #149 discards it only after a successful end. The plugin ends a worker by
-  closing its stdin, and then sends `SIGTERM` after 3 seconds and `SIGKILL`
+  closing its stdin, and then sends `SIGTERM` after 4 seconds and `SIGKILL`
   after 5. With #149 in the installed core, a kill during that shutdown leaves
   the session online only until its lease expires, with the instance file
   already discarded if that best-effort removal succeeded. A late put that lands while a
