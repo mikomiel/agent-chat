@@ -126,6 +126,8 @@ function decode(buffer) {
 // app-server --listen unix://PATH` leaves it (to a socket in its own private directory): the check follows it, and the connection
 // goes to the socket at the end.
 const UNTRUSTED = "CHAT_APPSERVER_UNTRUSTED"
+const defaultLstat = path => lstatSync(path, { bigint: true })
+const sameSocket = (a, b) => BigInt(a.dev) === BigInt(b.dev) && BigInt(a.ino) === BigInt(b.ino)
 function trusted(path, lstat) {
   try { return trustedSocket(path, { refuse: UNTRUSTED, lstat, follow: MAX_LINK_HOPS }) } catch (error) {
     throw error?.code === "ENOENT" || error?.code === "ENOTDIR" ? failure("APP_SERVER_CLOSED") : error
@@ -141,11 +143,11 @@ function trusted(path, lstat) {
 // connection that this one must reach too: a socket that has been replaced since is refused as untrusted, before anything
 // is connected to. `lstat` replaces the file system that the trust check looks at, for tests. `answerRequests` false leaves every
 // request from the server unanswered (see `readMode`).
-export function openAppServer(path, { createConnection = net.createConnection, connectMs = CONNECT_MS, lstat = lstatSync, expect = null, answerRequests = true } = {}) {
+export function openAppServer(path, { createConnection = net.createConnection, connectMs = CONNECT_MS, lstat = defaultLstat, expect = null, answerRequests = true } = {}) {
   return new Promise((resolve, reject) => {
     let identity
     try { identity = trusted(path, lstat) } catch (error) { return reject(error) }
-    if (expect && (identity.dev !== expect.dev || identity.ino !== expect.ino)) return reject(failure(UNTRUSTED))
+    if (expect && !sameSocket(identity, expect)) return reject(failure(UNTRUSTED))
     const socket = createConnection(identity.path)
     const key = randomBytes(16).toString("base64")
     const accept = createHash("sha1").update(key + GUID).digest("base64")
@@ -228,7 +230,7 @@ export function openAppServer(path, { createConnection = net.createConnection, c
       same() {
         try {
           const seen = trusted(path, lstat)
-          return seen.dev === identity.dev && seen.ino === identity.ino
+          return sameSocket(seen, identity)
         } catch { return false }
       },
       request,
@@ -309,13 +311,13 @@ const statusOf = record => (typeof record.status?.type === "string" ? STATUS[rec
 // The thread behind one hook session. `open` is replaceable so tests can run a fake server on a real socket; `now` and `sleep`
 // are the clock of a wake's deadlines, `wall` the wall clock of its `wallUntil` check, and `lstat` is the file system that
 // `replaced` looks at, for tests.
-export function createThread({ path, threadId, open = openAppServer, now = monotonic, wall = () => Date.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), lstat = lstatSync }) {
+export function createThread({ path, threadId, open = openAppServer, now = monotonic, wall = () => Date.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), lstat = defaultLstat }) {
   let provider = null // the provider of the bound thread: what each later record is compared with, whatever socket it comes from
   // What the queue probe answered, and on which socket: { route, dev, ino }. `route` is true when the documented answer came
   // back and false when it did not. A probe says what the app-server behind one socket does, so it counts only for the socket
   // it was taken on: another device or inode (a replaced socket, another app-server) has not been probed.
   let probed = null
-  const probedOn = identity => (probed !== null && probed.dev === identity.dev && probed.ino === identity.ino ? probed.route : null)
+  const probedOn = identity => (probed !== null && sameSocket(probed, identity) ? probed.route : null)
 
   async function withConnection(task, options) {
     const link = await open(path, options)
@@ -440,7 +442,7 @@ export function createThread({ path, threadId, open = openAppServer, now = monot
       if (probed === null) return false
       let seen
       try { seen = trusted(path, lstat) } catch { return false }
-      return seen.dev !== probed.dev || seen.ino !== probed.ino
+      return !sameSocket(seen, probed)
     },
 
     // Check the thread before the receiver joins: it must be loaded with a documented status (idle, active or systemError),
