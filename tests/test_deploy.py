@@ -660,18 +660,32 @@ def test_ansible_server_template_writes_pool_max_size_only_when_it_is_set():
     for condition in (
         "agent_chat_pool_max_size | string == '' or agent_chat_pool_max_size | int >= 4",
         "agent_chat_pool_max_size | string == '' or agent_chat_pool_max_size | int <= 64",
+        "agent_chat_pool_max_size | string == '' or agent_chat_version[1:] is version('0.18.0', '>=')",
     ):
         assert condition in checks
 
 
 def test_ansible_playbook_supports_hash_pinned_requirements_file():
+    play = _playbook()
     checks = _task("Check the variables")["ansible.builtin.assert"]["that"]
     assert (
         "agent_chat_requirements_file | string == '' "
         "or not agent_chat_requirements_file is search(agent_chat_written_paths)"
     ) in checks
+    assert "agent_chat_requirements_stat.stat.checksum[:12]" in play["vars"]["agent_chat_venv_suffix"]
+    assert play["vars"]["agent_chat_venv"].endswith("{{ agent_chat_venv_suffix }}")
+    guard = _task("Require the requirements lockfile to be root-owned and closed to other writers")
+    assert "agent_chat_requirements_stat.stat.uid == 0" in guard["ansible.builtin.assert"]["that"]
+    assert "not agent_chat_requirements_stat.stat.wgrp" in guard["ansible.builtin.assert"]["that"]
+    assert "not agent_chat_requirements_stat.stat.woth" in guard["ansible.builtin.assert"]["that"]
     cmd = _task("Install Agent Chat into its versioned virtual environment")["ansible.builtin.shell"]["cmd"]
     assert "--require-hashes --only-binary=:all: -r {{ agent_chat_requirements_file | quote }}" in cmd
+    names = [task["name"] for task in play["tasks"]]
+    assert (
+        names.index("Check the requirements lockfile when set")
+        < names.index("Require the requirements lockfile to be root-owned and closed to other writers")
+        < names.index("Look for the release virtual environment")
+    )
 
 
 def test_ansible_playbook_refuses_the_live_instance_limit_out_of_range_or_for_an_older_release():
@@ -839,19 +853,25 @@ def test_ansible_playbook_installs_one_immutable_environment_per_install_variant
     # Turning MCP on or off changes the extras. A name that holds the extras gives the new variant its own
     # environment next to the running one, so no pip run reaches the environment that `current` points at.
     venv = play["vars"]["agent_chat_venv"]
-    assert venv == "{{ agent_chat_root }}/venvs/{{ agent_chat_version }}-{{ agent_chat_extras | replace(',', '-') }}"
+    assert (
+        venv
+        == "{{ agent_chat_root }}/venvs/{{ agent_chat_version }}-{{ agent_chat_extras | replace(',', '-') }}"
+        "{{ agent_chat_venv_suffix }}"
+    )
     assert "'server,mcp' if agent_chat_mcp_enabled else 'server'" in play["vars"]["agent_chat_extras"]
     assert "sessionyard[{{ agent_chat_extras }}]" in _flat(play["vars"]["agent_chat_requirement"])
 
-    def environment(extras: str) -> str:
+    def environment(extras: str, suffix: str = "") -> str:
         return (
             venv.replace("{{ agent_chat_root }}", "/base")
             .replace("{{ agent_chat_version }}", "TAG")
             .replace("{{ agent_chat_extras | replace(',', '-') }}", extras.replace(",", "-"))
+            .replace("{{ agent_chat_venv_suffix }}", suffix)
         )
 
     assert environment("server") == "/base/venvs/TAG-server"
     assert environment("server,mcp") == "/base/venvs/TAG-server-mcp"
+    assert environment("server", "-req-0123456789ab") == "/base/venvs/TAG-server-req-0123456789ab"
 
     # The stamp is one file inside its environment, with no extras in the name: the directory is the variant. It is
     # written last, so an interrupted install runs again, and a stamped environment is never installed into again.
@@ -1241,9 +1261,9 @@ def test_ansible_playbook_reports_no_change_on_a_rerun_and_restarts_on_a_config_
     for name in ("Install the server configuration", "Install the MCP configuration", "Install the systemd units"):
         notify = _task(name)["notify"]
         assert "Restart Agent Chat" in ([notify] if isinstance(notify, str) else notify), name
-    # One environment per release and per set of extras: the rollback and the install stamp both depend on it.
+    # One environment per release, extras and lockfile digest: the rollback and the install stamp both depend on it.
     assert _playbook()["vars"]["agent_chat_venv"].endswith(
-        "/venvs/{{ agent_chat_version }}-{{ agent_chat_extras | replace(',', '-') }}"
+        "/venvs/{{ agent_chat_version }}-{{ agent_chat_extras | replace(',', '-') }}{{ agent_chat_venv_suffix }}"
     )
 
 
@@ -1466,7 +1486,11 @@ DSN_LINK_SAMPLES = (
 def _expand(text: str) -> str:
     """Fill the play's derived path variables into a template. Only the forms that the play uses are replaced."""
     play_vars = _playbook()["vars"]
-    fixed = {"{{ agent_chat_version }}": "v0.7.0", "{{ agent_chat_extras | replace(',', '-') }}": "server"}
+    fixed = {
+        "{{ agent_chat_version }}": "v0.7.0",
+        "{{ agent_chat_extras | replace(',', '-') }}": "server",
+        "{{ agent_chat_venv_suffix }}": "",
+    }
     while "{{" in text:
         before = text
         for template, value in fixed.items():
