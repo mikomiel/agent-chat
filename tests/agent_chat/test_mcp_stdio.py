@@ -778,12 +778,35 @@ def test_thin_maps_http_refusals_handles_sse_frames_validates_types_and_caps_bod
                 body = b"".join(b"data: " + line + b"\n" for line in payload.splitlines()) + b"\n"
                 ctype = "text/event-stream"
             elif mode == "oversized":
-                body, ctype = b"x" * (32 * 1024 * 1024 + 1), "application/json"
+                total = 64 * 1024 * 1024 + 1
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(total))
+                self.end_headers()
+                chunk = b"x" * (1024 * 1024)
+                try:
+                    for remaining in range(total, 0, -len(chunk)):
+                        self.wfile.write(chunk[:remaining] if remaining < len(chunk) else chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+                return
             elif mode == "large_ok":
-                body = b'{"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"' + (
-                    b"x" * (27 * 1024 * 1024 - 72)
-                ) + b'"}]}}'
-                ctype = "application/json"
+                prefix = b'{"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"'
+                suffix = b'"}]}}'
+                filler = 34 * 1024 * 1024 - len(prefix) - len(suffix)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(prefix) + filler + len(suffix)))
+                self.end_headers()
+                chunk = b"x" * (1024 * 1024)
+                try:
+                    self.wfile.write(prefix)
+                    for remaining in range(filler, 0, -len(chunk)):
+                        self.wfile.write(chunk[:remaining] if remaining < len(chunk) else chunk)
+                    self.wfile.write(suffix)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+                return
             else:
                 body, ctype = payload, "application/json"
             self.send_response(200)
@@ -792,7 +815,7 @@ def test_thin_maps_http_refusals_handles_sse_frames_validates_types_and_caps_bod
             self.end_headers()
             try:
                 self.wfile.write(body)
-            except BrokenPipeError:
+            except (BrokenPipeError, ConnectionResetError):
                 return
 
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
@@ -832,7 +855,7 @@ def test_thin_maps_http_refusals_handles_sse_frames_validates_types_and_caps_bod
             session, {"id": 5, "method": "tools/call", "params": {"name": "send", "arguments": [1]}}
         )
         assert bad_args["result"]["structuredContent"]["error"]["code"] == "INVALID_REQUEST"
-        assert thin.MAX_RESPONSE_BYTES == 32 * 1024 * 1024
+        assert thin.MAX_RESPONSE_BYTES == 64 * 1024 * 1024
         state["mode"] = "large_ok"
         large = thin._answer(
             session, {"id": 6, "method": "tools/call", "params": {"name": "history", "arguments": {}}}

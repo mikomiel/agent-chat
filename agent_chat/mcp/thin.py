@@ -40,9 +40,11 @@ Session = StdioSession | ForwardSession
 CONNECT_SECONDS = 3.0
 # Longer than the service takes for one tool call.
 ANSWER_SECONDS = 30.0
-# Matches MAX_STDIN: FastMCP duplicates escaped history pages across structuredContent and double-JSON-escaped
-# content[0].text (100 * 16_384 * (7 + 9) = 26_214_400 bytes plus envelope overhead).
-MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+# FastMCP duplicates escaped history pages across structuredContent and double-JSON-escaped content[0].text.
+# Worst-case 100 messages (16 recipients + sender each): 26_214_400-byte bodies (100 * 16_384 * (7 + 9)),
+# 7_398_400-byte native_session_id/title pairs (100 * 17 * (256 * (2 + 4) + 128 * (10 + 12))), plus remaining
+# metadata fields exceeds 32 MiB (33_612_800 bytes before remaining fields), so cap at 64 MiB.
+MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 _HTTP_REFUSAL_CODES = {401: "UNAUTHENTICATED", 403: "FORBIDDEN", 413: "PAYLOAD_TOO_LARGE"}
 NO_ANSWER = "the shared MCP service gave no usable answer; try again later"
 # The sent writes that are no publication set a state, so a repeat changes nothing more.
