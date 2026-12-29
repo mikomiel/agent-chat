@@ -251,8 +251,8 @@ def test_resolved_by_attribution():
     assert viewed["thread_resolved_by_principal_id"] == actor.principal_id
 
     def respond(sql, _params):
-        if "SELECT room_id" in sql:
-            return _Cursor(row={"room_id": room, "root_message_id": uuid4()})
+        if "FROM agent_chat.threads t" in sql:
+            return _Cursor(row={"room_id": room, "root_message_id": uuid4(), "live": True})
         if "SELECT ref_key" in sql:
             return _Cursor(row={"ref_key": "pr:o/r#1", "resolved_at": None, "resolved_by_principal_id": None})
         if "SELECT count(*) AS n FROM agent_chat.principal_toggle_ledger" in sql:

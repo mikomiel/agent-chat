@@ -28,7 +28,6 @@ Without the field a claim is sent once, and one that gets no answer ends the wor
 
 import json
 import os
-import re
 import select
 import signal
 import sys
@@ -39,8 +38,16 @@ from typing import Any
 from uuid import UUID
 
 from . import instance_client, instance_file
-from .client import Interrupted, defer_signal
-from .contract import LEASE_SECONDS, ChatError, DeliveryClaim, DeliveryResult, ReceiptDelivery, check_heartbeat
+from .client import Interrupted, defer_signal, redact_value
+from .contract import (
+    CLIENT_STEP_SECONDS,
+    LEASE_SECONDS,
+    ChatError,
+    DeliveryClaim,
+    DeliveryResult,
+    ReceiptDelivery,
+    check_heartbeat,
+)
 
 MAX_FRAME = 128 * 1024
 REQUEST_SECONDS = 20
@@ -76,7 +83,7 @@ SETTLE_MARGIN_SECONDS = 1.0
 # that an ordinary claim has from its submission. The server admits a claim for up to 2.25 s of them
 # (`storage.REQUEST_MARGIN_SECONDS`), so one with less could be admitted after this worker gave it up.
 CLAIM_RETRY_SECONDS = 3.5
-CLAIM_SUBMIT_SECONDS = 3.0
+CLAIM_SUBMIT_SECONDS = CLIENT_STEP_SECONDS
 CLAIM_SETTLE_SECONDS = 1.0
 
 
@@ -156,12 +163,11 @@ def _parent_left() -> bool:
 
 
 def _write(frame: dict[str, Any], credentials: tuple[str, ...]) -> None:
-    rendered = json.dumps(frame, ensure_ascii=True)
     # Lifecycle replies contain metadata only. Never pass a reflected credential
     # to the parent even if an upstream response contains it in a label.
-    for credential in credentials:
-        if credential:
-            rendered = re.sub(re.escape(credential), "[REDACTED]", rendered, flags=re.IGNORECASE)
+    if any(credentials):
+        frame = redact_value(frame, credentials)
+    rendered = json.dumps(frame, ensure_ascii=True)
     data = (rendered + "\n").encode("ascii")
     if len(data) > MAX_FRAME:
         raise ChatError("INVALID_RESPONSE")

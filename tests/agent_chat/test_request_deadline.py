@@ -25,8 +25,10 @@ import psycopg
 import pytest
 from psycopg.conninfo import make_conninfo
 
-from agent_chat import deliveries, events, publication, sessions, storage
+from agent_chat import client as http_client
+from agent_chat import deliveries, events, instance_worker, publication, sessions, storage
 from agent_chat.auth import authenticate
+from agent_chat.mcp import thin
 from agent_chat.models import (
     DELIVERY_MAX_AGE_SECONDS,
     ChatError,
@@ -38,11 +40,10 @@ from agent_chat.models import (
 from agent_chat.storage import connect
 from tests.agent_chat.conftest import seed_actor
 
-#: The CLI's per-socket-step timeout (`agent_chat/client.py`).
-CLIENT_STEP = 3.0
-#: The server's whole-request budget for a claim under the production limits: the 3 s lock limit of
-#: `storage.connect` less the request margin. Spelled out here so the tests state the number they pin.
-SERVER_BUDGET = 2.25
+#: The CLI's per-socket-step timeout, imported from `agent_chat.client` so drift fails immediately.
+CLIENT_STEP = http_client.CLIENT_STEP_SECONDS
+#: The server's whole-request budget for a claim under the production limits: the lock limit less the request margin.
+SERVER_BUDGET = storage.LOCK_TIMEOUT_MS / 1000 - storage.REQUEST_MARGIN_SECONDS
 #: Seconds from the deadline beyond which a release has a fixed outcome: granted before, refused after.
 FIXED_SIDE = 0.7
 
@@ -58,6 +59,14 @@ CLEAN_FULL_BATCH_ROUND_TRIPS = 28
 SETTLED_FULL_BATCH_ROUND_TRIPS = 28
 
 CLOCK = "agent_chat.event_clock WHERE singleton FOR UPDATE"
+
+
+def test_timeout_constants_are_shared_across_boundaries():
+    assert CLIENT_STEP == 3.0
+    assert SERVER_BUDGET == 2.25
+    assert SERVER_BUDGET < CLIENT_STEP
+    assert instance_worker.CLAIM_SUBMIT_SECONDS == CLIENT_STEP
+    assert thin.CONNECT_SECONDS == CLIENT_STEP
 
 
 @pytest.fixture

@@ -471,8 +471,8 @@ def test_principal_publication_and_wake_ceilings():
         key, tid, mid = ("direct" if direct else "other"), uuid4(), uuid4()
         row = {
             "id": mid, "thread_id": tid, "delivery_batch_id": None, "kind": "question", "position": 1,
-            "too_old": False, "handed_at": None, "acknowledged_at": None, "replying_message_id": None,
-            "uncertainty_reason": None,
+            "sender_session_id": None, "too_old": False, "handed_at": None, "acknowledged_at": None,
+            "replying_message_id": None, "uncertainty_reason": None,
         }
         db_w = _FakeDB(lambda _sql, _p: _Cursor())
         with (
@@ -501,8 +501,8 @@ def test_unified_toggle_ledger_shared_across_multi_room_mute_and_resolve():
             return _Cursor(row={"principal_id": actor.principal_id, "muted": False})
         if "FROM agent_chat.memberships" in sql:
             return _Cursor(rows=[{"room_id": r} for r in rooms])
-        if "SELECT room_id, root_message_id" in sql:
-            return _Cursor(row={"room_id": rooms[0], "root_message_id": uuid4()})
+        if "FROM agent_chat.threads t" in sql:
+            return _Cursor(row={"room_id": rooms[0], "root_message_id": uuid4(), "live": True})
         if "SELECT ref_key, resolved_at" in sql or "UPDATE agent_chat.threads" in sql:
             return _Cursor(row={"ref_key": "pr:o/r#1", "resolved_at": None, "resolved_by_principal_id": None})
         if "SELECT count(*) AS n FROM agent_chat.principal_toggle_ledger" in sql:

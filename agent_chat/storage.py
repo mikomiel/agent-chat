@@ -18,6 +18,7 @@ from psycopg.abc import PQGen
 from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 
+from .contract import LOCK_TIMEOUT_MS, REQUEST_MARGIN_SECONDS
 from .models import ChatError
 
 RV = TypeVar("RV")
@@ -44,18 +45,10 @@ LEGACY_DIGESTS: dict[int, frozenset[str]] = {
 }
 
 
-#: Seconds a claim deadline keeps free below the session's lock limit, for what follows its last check: RELEASE and
-#: COMMIT, two round trips that wait on no lock, the response and its transport, and the request's own transit before
-#: it was accepted. Production's 3 s lock limit equals the CLI's 3 s socket step (`agent_chat/client.py`), so an
-#: admission that passes the check at most 2.25 s after the claim was accepted leaves 0.75 s for those, and only a
-#: commit, response and transit slower than that together still land after the client gave the claim up (issue
-#: #177). The two values are coupled only by this comment: raising the lock limit in `connect`, or lowering the
-#: client step, moves the deadline to or past the client step and reopens #177.
+#: Seconds a claim deadline keeps free below the session's lock limit, and the lock limit itself, are owned by
+#: `agent_chat.contract` and imported by `storage.py`, `client.py`, `instance_worker.py`, and `mcp/thin.py` so the
+#: server admission budget (`LOCK_TIMEOUT_MS / 1000 - REQUEST_MARGIN_SECONDS`) and client step stay coupled.
 #: tests/agent_chat/test_request_deadline.py pins the production budget.
-REQUEST_MARGIN_SECONDS = 0.75
-
-#: The session limits `connect` sets. A request deadline is measured from the lock limit.
-LOCK_TIMEOUT_MS = 3000
 STATEMENT_TIMEOUT_MS = 5000
 #: Client-side connect and TCP retransmission timeouts, plus margin above `statement_timeout` for client-side waits.
 CONNECT_TIMEOUT_SECONDS = 3
@@ -175,6 +168,14 @@ class PoolSlot:
         return self._claimed.acquire(blocking=False)
 
 
+class _PoolWaiter:
+    """One queued slot waiter. `closed` distinguishes close() wakeup from slot handover."""
+
+    def __init__(self, notify: Callable[[], None]) -> None:
+        self.notify = notify
+        self.closed = False
+
+
 def _close_quietly(db: BoundedConnection) -> None:
     with contextlib.suppress(Exception):
         db.close()
@@ -215,7 +216,7 @@ class ConnectionPool:
         self._idle: list[tuple[BoundedConnection, float]] = []
         self._lock = threading.Lock()
         self._slots_in_use = 0
-        self._waiters: deque[Callable[[], None]] = deque()
+        self._waiters: deque[_PoolWaiter] = deque()
         self._closed = False
 
     def _is_usable(self, db: BoundedConnection, stored_at: float, now: float) -> bool:
@@ -230,11 +231,13 @@ class ConnectionPool:
             if fd < 0:
                 return False
             # An idle connection must have no unread bytes or socket error waiting; readable data means the server
-            # sent EOF, Terminate or a fatal error while the connection sat idle.
-            readable, _, errored = select.select([fd], [], [fd], 0)
+            # sent EOF, Terminate or a fatal error while the connection sat idle. poll() avoids select()'s 1024-FD cap.
+            poller = select.poll()
+            poller.register(fd, select.POLLIN | select.POLLPRI | select.POLLERR | select.POLLHUP | select.POLLNVAL)
+            events = poller.poll(0)
         except (OSError, ValueError):
             return False
-        return not (readable or errored)
+        return not events
 
     def _sweep_expired_locked(self, now: float) -> list[BoundedConnection]:
         kept: list[tuple[BoundedConnection, float]] = []
@@ -274,13 +277,15 @@ class ConnectionPool:
     def slots_in_use(self) -> int:
         return self._slots_in_use
 
-    def _take_slot(self, wake: Callable[[], None]) -> bool:
-        """Take a free slot, or queue `wake`, which is called once when a slot has been handed over to its owner."""
+    def _take_slot(self, waiter: _PoolWaiter) -> bool:
+        """Take a free slot, or queue `waiter`, which is notified on handover or pool close."""
         with self._lock:
+            if self._closed:
+                raise PoolExhaustedError("connection pool closed")
             if self._slots_in_use < self._max_size:
                 self._slots_in_use += 1
                 return True
-            self._waiters.append(wake)
+            self._waiters.append(waiter)
             return False
 
     def _free_slot(self) -> None:
@@ -288,14 +293,16 @@ class ConnectionPool:
             if not self._waiters:
                 self._slots_in_use -= 1
                 return
-            wake = self._waiters.popleft()
-        wake()
+            waiter = self._waiters.popleft()
+        waiter.notify()
 
-    def _stop_waiting(self, wake: Callable[[], None]) -> None:
+    def _stop_waiting(self, waiter: _PoolWaiter) -> None:
         """Leave the queue, or pass on the slot that was handed over before the waiter could use it."""
         with self._lock:
-            if wake in self._waiters:
-                self._waiters.remove(wake)
+            if waiter in self._waiters:
+                self._waiters.remove(waiter)
+                return
+            if waiter.closed:
                 return
         self._free_slot()
 
@@ -310,18 +317,22 @@ class ConnectionPool:
         granted = asyncio.Event()
 
         def wake() -> None:
-            loop.call_soon_threadsafe(granted.set)
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(granted.set)
 
-        if not self._take_slot(wake):
+        waiter = _PoolWaiter(wake)
+        if not self._take_slot(waiter):
             try:
                 async with asyncio.timeout(self._acquire_timeout):
                     await granted.wait()
+                if waiter.closed:
+                    raise PoolExhaustedError("connection pool closed")
             except TimeoutError:
-                self._stop_waiting(wake)
+                self._stop_waiting(waiter)
                 self._on_timeout()
                 raise PoolExhaustedError("connection pool exhausted") from None
             except BaseException:
-                self._stop_waiting(wake)
+                self._stop_waiting(waiter)
                 raise
         slot = PoolSlot()
         try:
@@ -332,15 +343,17 @@ class ConnectionPool:
 
     def _wait_in_thread(self) -> None:
         granted = threading.Event()
-        wake = granted.set
-        if self._take_slot(wake):
+        waiter = _PoolWaiter(granted.set)
+        if self._take_slot(waiter):
             return
         try:
             if not granted.wait(self._acquire_timeout):
                 self._on_timeout()
                 raise PoolExhaustedError("connection pool exhausted")
+            if waiter.closed:
+                raise PoolExhaustedError("connection pool closed")
         except BaseException:
-            self._stop_waiting(wake)
+            self._stop_waiting(waiter)
             raise
 
     @contextmanager
@@ -403,6 +416,12 @@ class ConnectionPool:
             self._closed = True
             stale = self._idle
             self._idle = []
+            waiters = list(self._waiters)
+            self._waiters.clear()
+            for waiter in waiters:
+                waiter.closed = True
+        for waiter in waiters:
+            waiter.notify()
         for db, _ in stale:
             _close_quietly(db)
 

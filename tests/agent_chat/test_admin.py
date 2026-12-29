@@ -188,6 +188,63 @@ def test_a_crlf_line_ending_of_the_credential_file_is_not_part_of_the_dsn(workdi
     assert admin.read_dsn(admin.load_config(write_config(workdir)), environ) == uri
 
 
+def test_admin_config_and_dsn_refuse_symlink_and_fifo_and_allow_other_owner(workdir, monkeypatch):
+    import os
+    import threading
+
+    cfg_path = write_config(workdir, enabled=True)
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat(cfg_path).st_uid + 1)
+    loaded = admin.load_config(cfg_path)
+    assert loaded.enabled is True
+
+    cfg_link = workdir / "config-link.json"
+    cfg_link.symlink_to(cfg_path)
+    with pytest.raises(admin.AdminError) as exc:
+        admin.load_config(str(cfg_link))
+    assert exc.value.code == "CONFIG_UNREADABLE"
+
+    cfg_fifo = workdir / "config.fifo"
+    os.mkfifo(cfg_fifo, 0o600)
+    errors: list[BaseException] = []
+
+    def try_cfg_fifo() -> None:
+        try:
+            admin.load_config(str(cfg_fifo))
+        except BaseException as err:
+            errors.append(err)
+
+    t_cfg = threading.Thread(target=try_cfg_fifo, daemon=True)
+    t_cfg.start()
+    t_cfg.join(timeout=1.0)
+    assert not t_cfg.is_alive() and len(errors) == 1 and isinstance(errors[0], admin.AdminError)
+    assert errors[0].code == "CONFIG_UNREADABLE"
+
+    dsn_real = workdir / "real-dsn"
+    dsn_real.write_text("postgresql://chat@db.example.invalid/agent_chat\n", encoding="utf-8")
+    dsn_link = workdir / "credentials" / "agent-chat-dsn"
+    dsn_link.symlink_to(dsn_real)
+    environ = {"CREDENTIALS_DIRECTORY": str(workdir / "credentials")}
+    with pytest.raises(admin.AdminError) as exc:
+        admin.read_dsn(loaded, environ)
+    assert exc.value.code == "DSN_CREDENTIAL_UNREADABLE"
+
+    dsn_link.unlink()
+    os.mkfifo(dsn_link, 0o600)
+    dsn_errors: list[BaseException] = []
+
+    def try_dsn_fifo() -> None:
+        try:
+            admin.read_dsn(loaded, environ)
+        except BaseException as err:
+            dsn_errors.append(err)
+
+    t_dsn = threading.Thread(target=try_dsn_fifo, daemon=True)
+    t_dsn.start()
+    t_dsn.join(timeout=1.0)
+    assert not t_dsn.is_alive() and len(dsn_errors) == 1 and isinstance(dsn_errors[0], admin.AdminError)
+    assert dsn_errors[0].code == "DSN_CREDENTIAL_UNREADABLE"
+
+
 def test_dsn_is_read_only_from_the_credential_file(workdir, no_listener):
     # A DSN in the environment or argv is never consulted.
     environ = {"DATABASE_URL": SECRET_DSN, "DSN": SECRET_DSN, "AGENT_CHAT_DSN": SECRET_DSN}
