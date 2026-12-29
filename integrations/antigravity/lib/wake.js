@@ -10,10 +10,12 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs"
@@ -181,6 +183,18 @@ export function wakeDirectory(temporary = os.tmpdir(), stateDirectory = null) {
   return resolveWakeDirectory(validatedTemp(temporary), stateDirectory)
 }
 
+function cleanupWakeDirectory(directory) {
+  try {
+    const entries = readdirSync(directory)
+    if (!entries.every(name => name === "wait.js")) return
+    if (readdirSync(directory).some(name => name.endsWith(".sock"))) return
+    if (entries.length) unlinkSync(join(directory, "wait.js"))
+    rmdirSync(directory)
+  } catch (error) {
+    if (!["ENOENT", "ENOTEMPTY", "EACCES"].includes(error?.code)) throw error
+  }
+}
+
 // Rejects when the directory is not private or the socket cannot be served: there is then no wake, and nothing asks for one.
 export async function openWake(conversationId, onWaiter, temporary = os.tmpdir(), stateDirectory = null) {
   const realTemp = validatedTemp(temporary)
@@ -219,5 +233,6 @@ export async function openWake(conversationId, onWaiter, temporary = os.tmpdir()
   writeFileSync(copy, readFileSync(WAITER), { flag: "wx", mode: 0o600 })
   renameSync(copy, script)
   const listener = await serve(socket, (_first, link) => onWaiter(link))
-  return { text: armText(`node ${quote(script)} ${quote(basename(socket, ".sock"))}`), close: listener.close }
+  const close = () => { listener.close(); cleanupWakeDirectory(directory) }
+  return { text: armText(`node ${quote(script)} ${quote(basename(socket, ".sock"))}`), close }
 }

@@ -6,6 +6,7 @@ import {
   chmodSync,
   closeSync,
   constants,
+  existsSync,
   fchmodSync,
   fstatSync,
   linkSync,
@@ -195,7 +196,10 @@ test("concurrent first-time openWake calls share the created wake directory", as
     openWake("conversation-a", () => {}, w.temporary, w.state),
     openWake("conversation-b", () => {}, w.temporary, w.state),
   ])
-  t.after(() => { first.close(); second.close() })
   const directory = wakeDirectory(w.temporary, w.state)
   assert.equal(readdirSync(directory).filter(name => name.endsWith(".sock")).length, 2)
+  first.close()
+  assert.equal(existsSync(directory), true)
+  second.close()
+  assert.equal(existsSync(directory), false)
 })
