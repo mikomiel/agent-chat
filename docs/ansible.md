@@ -53,9 +53,10 @@ On the target host:
 - Outbound HTTPS to the Python package index (`pypi.org` and
   `files.pythonhosted.org`) during the install.
 - Root access through `become`.
-- A PostgreSQL server that the host can reach, with an empty database and the
-  role that owns it. The playbook creates neither; see section 1 of
-  [self-hosting.md](self-hosting.md).
+- A PostgreSQL **16+** server that the host can reach, with an empty UTF-8
+  database and the role that owns it. The playbook creates neither; see section
+  1 of [self-hosting.md](self-hosting.md). Note the peer-auth role-name note
+  below (`agent-chat` vs `agent_chat`).
 
 ## Provide the DSN
 
@@ -390,7 +391,9 @@ never reads the file.
 - One host and one instance. The playbook does not create PostgreSQL, TLS,
   firewall rules, backups or log shipping.
 - It was run end to end on Debian 12 (systemd 252, Python 3.11, PostgreSQL 15)
-  inside a systemd container with ansible-core 2.18. That run installed
+  inside a systemd container with ansible-core 2.18. (The minimum supported
+  database version is **PostgreSQL 16+**; see section 1 of
+  [self-hosting.md](self-hosting.md).) That run installed
   `sessionyard` 0.7.0 from PyPI and upgraded to a simulated 0.7.1 that adds one
   migration. It covered the refusal of a tag before 0.7.0, the gate refusal on
   a fresh host and on an upgrade (the live state stayed byte-identical), the

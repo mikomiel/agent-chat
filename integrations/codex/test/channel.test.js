@@ -61,18 +61,27 @@ test("wake rows keep only the four identifier fields", () => {
   assert.deepEqual(wakeRows([row(1)]), [{ id: id(1), kind: "question", room_id: joined.room_id, history_after: "1001" }])
 })
 
-test("wake rows refuse anything a peer could have shaped", () => {
+test("wake rows accept INT64_MAX and refuse anything a peer could have shaped", () => {
+  assert.deepEqual(
+    wakeRows([{ ...row(1), history_after: "9223372036854775807" }]),
+    [{ id: id(1), kind: "question", room_id: joined.room_id, history_after: "9223372036854775807" }],
+  )
   const bad = [
     null, [], {}, [null], ["text"],
     [{ ...row(1), id: "not-a-uuid" }],
     [{ ...row(1), room_id: "not-a-uuid" }],
     [{ ...row(1), history_after: "12 34" }],
     [{ ...row(1), history_after: "-1" }],
+    [{ ...row(1), history_after: "9223372036854775808" }],
+    [{ ...row(1), history_after: "9999999999999999999" }],
     [{ ...row(1), history_after: 1001 }],
     [{ ...row(1), kind: "instruction" }],
     [row(1), { ...row(2), kind: "" }],
   ]
-  for (const rows of bad) assert.equal(wakeRows(rows), null, JSON.stringify(rows))
+  for (const rows of bad) {
+    assert.equal(wakeRows(rows), null, JSON.stringify(rows))
+    assert.equal(renderWake(rows), null, JSON.stringify(rows))
+  }
 })
 
 test("the wake text is fixed prose and an identifier-only notice", () => {
@@ -99,7 +108,7 @@ test("the wake text is the fixed line and the rows only: no interpreter path, no
 // The bound is the whole text, the prefix included, counted here by hand from rows at their widest: UUIDs, the longest kind
 // and a 19-digit cursor.
 test("a wake of rows at their widest fits up to the output cap, and one row more does not render", () => {
-  const widest = number => ({ id: id(number), kind: "consultation", room_id: joined.room_id, history_after: "9".repeat(19) })
+  const widest = number => ({ id: id(number), kind: "consultation", room_id: joined.room_id, history_after: "9223372036854775807" })
   const width = bytes(JSON.stringify(widest(1)))
   const size = count => bytes(WAKE_PREFIX) + 2 + count * width + (count - 1)
   let most = 1
@@ -148,7 +157,7 @@ for (const route of ROUTES) {
     }
     if (route === "mcp") assert.doesNotMatch(text, /--room|--key|CLI/)
     if (route === "mcp-with-cli-fallback") assert.ok(text.includes("Only if MCP is unavailable, use the binding's CLI; never replay an uncertain send or reply automatically on the other transport.\n"))
-    const widest = number => ({ id: id(number), kind: "consultation", room_id: joined.room_id, history_after: "9".repeat(19) })
+    const widest = number => ({ id: id(number), kind: "consultation", room_id: joined.room_id, history_after: "9223372036854775807" })
     const width = bytes(JSON.stringify(widest(1)))
     const size = count => bytes(prefix) + 2 + count * width + (count - 1)
     let most = 1

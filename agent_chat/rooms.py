@@ -154,16 +154,19 @@ def participants(
                    floor(extract(epoch FROM clock_timestamp() - i.lane_since))::integer AS lane_age_seconds,
                    COALESCE(i.repositories, '{}'::jsonb) AS repositories,
                    (SELECT max(m.created_at) FROM agent_chat.messages m
-                    WHERE m.sender_session_id = s.id AND m.room_id = %(room)s AND m.body IS NOT NULL)
+                    WHERE m.sender_session_id = s.id AND m.room_id = %(room)s
+                      AND m.body IS NOT NULL AND m.expires_at > clock_timestamp())
                        AS last_published_at,
                    (SELECT count(*) FROM agent_chat.messages m
                     WHERE m.sender_session_id = s.id AND m.room_id = %(room)s AND m.body IS NOT NULL
                       AND m.created_at > clock_timestamp() - interval '24 hours') AS messages_24h,
                    COALESCE(announced.refs, '[]'::jsonb) AS announced_refs,
                    CASE WHEN %(seen)s::boolean THEN GREATEST(
-                       (SELECT max(b.heartbeat_at) FROM agent_chat.instances b WHERE b.session_id = s.id),
+                       (SELECT max(b.heartbeat_at) FROM agent_chat.instances b
+                        WHERE b.session_id = s.id AND b.heartbeat_at > clock_timestamp() - interval '720 hours'),
                        (SELECT max(m.created_at) FROM agent_chat.messages m
-                        WHERE m.sender_session_id = s.id AND m.room_id = %(room)s AND m.body IS NOT NULL)
+                        WHERE m.sender_session_id = s.id AND m.room_id = %(room)s
+                          AND m.body IS NOT NULL AND m.expires_at > clock_timestamp())
                    ) END AS last_seen_at,
                    CASE WHEN %(refs)s::boolean THEN (
                        SELECT COALESCE(jsonb_agg(jsonb_build_object('ref_key', r.ref_key, 'last_at', r.last_at)
@@ -222,6 +225,7 @@ def participants(
                     FROM agent_chat.threads t
                     JOIN agent_chat.messages root ON root.id = t.root_message_id
                     WHERE t.room_id = %(room)s AND t.ref_key LIKE 'pr:%%' AND root.sender_session_id = s.id
+                      AND root.body IS NOT NULL AND root.expires_at > clock_timestamp()
                     ORDER BY root.created_at DESC
                     LIMIT 20
                 ) x

@@ -69,7 +69,7 @@ function ledger(ids, on) {
         else { for (const id of batch.ids) done.add(id); batch = null }
         return {}
       }
-      return op === "receipts" ? { receipts: [] } : {}
+      return op === "receipts" ? { receipts: [] } : op === "status" ? { muted: false } : {}
     },
   }
 }

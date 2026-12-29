@@ -73,7 +73,7 @@ test("route: toolRoute mcp-with-cli-fallback announces the mcp lines, the CLI on
 // the cli route's.
 test("route: every route's longest binding fits MAX_BINDING_BYTES, and every route's notice keeps the cli route's room", async () => {
   const ID = "00000000-0000-4000-8000-000000000000"
-  const widestRow = { id: ID, kind: "consultation", room_id: ID, history_after: "9".repeat(19) }
+  const widestRow = { id: ID, kind: "consultation", room_id: ID, history_after: "9223372036854775807" }
   const widestFrame = validRow(ID, { kind: "consultation", history_after: "9223372036854775807", body: "x".repeat(16384), body_truncated: true, sender_session_id: null, sender_principal_id: ID, created_at: "0001-01-01T00:00:00.000000+00:00" })
   const behindWorst = MAX_OUTPUT_BYTES - MAX_BINDING_BYTES - bytes("\n\n") - bytes(CHAT_PREFIX)
   const alone = MAX_OUTPUT_BYTES - bytes(CHAT_PREFIX)
@@ -436,7 +436,7 @@ test("route: on cli metadata rows that fit only beside the binding without the r
       config: { toolRoute, python: baseConfig.python + "x".repeat(length) },
       handlers: deliverable({
         pending: () => ({ messages: ids }),
-        claim: fields => ({ dispatch: true, attempt_id: "attempt-1", reservation_ms: 30_000, messages: fields.messages.map(id => validRow(id, { kind: "consultation", history_after: "9".repeat(19) })) }),
+        claim: fields => ({ dispatch: true, attempt_id: "attempt-1", reservation_ms: 30_000, messages: fields.messages.map(id => validRow(id, { kind: "consultation", history_after: "9223372036854775807" })) }),
       }),
     })
     r.worker.log.length = 0
