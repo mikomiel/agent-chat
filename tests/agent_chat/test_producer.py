@@ -142,8 +142,8 @@ def test_status_exec_is_isolated_and_uses_only_the_lease_environment(tmp_path):
     alias.unlink()
 
     open_dir = tmp_path / "open_dir"
-    open_dir.mkdir(mode=0o777)
-    os.chmod(open_dir, 0o777)
+    open_dir.mkdir(mode=0o770)
+    os.chmod(open_dir, 0o770)
     in_open = open_dir / "lease.py"
     in_open.write_text(f"print({json.dumps(json.dumps(status))})\n", encoding="utf-8")
     in_open.chmod(0o755)
