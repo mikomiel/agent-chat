@@ -451,7 +451,11 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     const differs = typeof first.setup_hash === "string" && first.setup_hash !== setup
     // Another process with another setup changes nothing, and the messages of this setup are not for it.
     if (differs && !moves && first.owner_pid !== owner) return link.send({ context: null })
-    if (!turn) return onStop(first, link)
+    // A stop from another process while the watched owner runs changes nothing, even with a matching setup.
+    if (!turn) {
+      if (first.owner_pid !== undefined && first.owner_pid !== owner && ownerRunning()) return link.send({ ok: true })
+      return onStop(first, link)
+    }
     // The server settles a claim of an ended instance as uncertain, so a running delivery ends first and a later turn retires.
     // A latch lasts for one Antigravity process: a conversation resumed in a new one gets a new receiver, which joins again.
     if ((differs || (moves && off)) && !delivering) return shutdown(() => link.send({ retired: true }))

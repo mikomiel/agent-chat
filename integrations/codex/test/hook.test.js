@@ -318,12 +318,16 @@ test("a config directory that is not private keeps every hook silent", async () 
   finally { rmSync(w.root, { recursive: true, force: true }) }
 })
 
-test("a stop event reports the mode and prints nothing, whatever the receiver answers", async () => {
+test("a stop event reports the mode, proven owner and setup digest, keeps the 3.5s wait, and prints nothing", async () => {
   const result = await run("stop", base, { reply: { context: "should never be printed", ack: true, message: "nor this" } })
   assert.equal(result.code, 0)
-  assert.deepEqual(result.calls, [{ op: "stop", permission_mode: "default" }])
+  assert.deepEqual(result.calls, [{ op: "stop", owner_pid: 100, permission_mode: "default", setup_hash: result.setup_hash }])
+  assert.deepEqual(result.waits, [3_500])
   assert.deepEqual(result.stdout, [])
   assert.deepEqual(result.sent, [])
+  const unproven = await run("stop", base, { provenOwner: () => null, reply: { ok: true } })
+  assert.deepEqual(unproven.calls, [{ op: "stop", permission_mode: "default", setup_hash: unproven.setup_hash }])
+  assert.deepEqual(unproven.waits, [3_500])
 })
 
 test("an interrupt reports a stop and prints nothing, whatever the receiver answers", async () => {

@@ -2176,6 +2176,45 @@ test("a stop and a wait of a replaced process with another setup change nothing,
   assert.equal(r.exitCode, undefined)
 })
 
+test("a stop and a wait of a replaced process with a matching setup change nothing while the watched owner runs", async () => {
+  const messages = []
+  const r = await rig({ handlers: { pending: () => ({ messages }) } })
+  const hash = setupHash(baseConfig, null)
+  const own = { owner_pid: 5151, setup_hash: hash }
+  const old = { owner_pid: 4242, setup_hash: hash }
+  await r.op({ op: "start", wait_ms: 0, ...own })
+  await r.op(turn({ permission_mode: "plan", ...own }))
+  assert.equal(r.receiver.state(), "plan")
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", ...old })).sent, [{ ok: true }])
+  assert.equal(r.receiver.state(), "plan", "a non-owner stop with matching setup leaves plan mode intact")
+  await r.op({ op: "stop", permission_mode: "default", ...own })
+  const wake = hookDouble({ events: r.events })
+  void r.receiver.handle({ op: "wait", ...own }, wake)
+  assert.deepEqual((await r.op({ op: "wait", ...old })).sent, [{ cancelled: true }])
+  assert.deepEqual(wake.sent, [], "the waiter of the watched owner is not cancelled")
+  messages.push("msg-1")
+  await r.clock.advance(2_000)
+  assert.match(wake.sent[0].context, /msg-1/)
+  assert.equal(r.exitCode, undefined)
+})
+
+test("a non-owner stop marks that pid so a delayed resume wait leaves plan mode and the waiter intact", async () => {
+  const messages = []
+  const r = await rig({ handlers: { pending: () => ({ messages }) } })
+  const hash = setupHash(baseConfig, null)
+  const own = { owner_pid: 5151, setup_hash: hash }
+  const old = { owner_pid: 4242, setup_hash: hash }
+  await r.op({ op: "start", wait_ms: 0, ...own })
+  await r.op(turn({ permission_mode: "plan", ...own }))
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", ...old })).sent, [{ ok: true }])
+  const wake = hookDouble({ events: r.events })
+  void r.receiver.handle({ op: "wait", ...own }, wake)
+  assert.deepEqual((await r.op({ op: "wait", resume: true, ...old })).sent, [{ cancelled: true }])
+  assert.equal(r.receiver.state(), "plan", "delayed resume wait from the stopped non-owner does not move watch or clear plan mode")
+  assert.deepEqual(wake.sent, [], "watched owner's waiter stays active")
+  assert.equal(r.exitCode, undefined)
+})
+
 test("a waiter of a process with another setup ends when the first process takes the session back", async () => {
   let grant
   const messages = ["msg-1"]
