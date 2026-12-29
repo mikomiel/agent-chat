@@ -2298,3 +2298,114 @@ def test_eligible_recipients_and_claim_exclude_self_without_dropping_operator_me
             deliveries.DeliveryClaim(messages=(op_msg_id,)),
             [{**base_row, "id": op_msg_id, "sender_session_id": None}],
         )
+
+
+def test_self_recipient_rows_are_excluded_from_status_expiry_and_retention_deferral(
+    process_api, credentials, target, send, db
+):
+    token, binding = target
+    answered = question(process_api, credentials, send, binding)
+    op_msg = question(process_api, credentials, send, binding)
+    self_reply = send(process_api, credentials, "self reply", token, kind="reply", reply_to=answered["id"])
+    db.execute(
+        """INSERT INTO agent_chat.recipients(message_id, session_id)
+           VALUES (%s, %s) ON CONFLICT (message_id, session_id) DO NOTHING""",
+        (self_reply["id"], binding["session_id"]),
+    )
+    self_q = send(
+        process_api, credentials, "self question", token, kind="question", recipients=[binding["session_id"]]
+    )
+    assert offered(process_api, token) == [op_msg["id"]]
+    status_body = process_api.request("GET", "/v1/instance/status", token=token)[1]
+    assert status_body["pending"] == 1
+    assert status_body["uncertain"] == 0
+
+    for msg_id in (self_reply["id"], self_q["id"]):
+        age_recipient(db, msg_id, "25 hours")
+    with db.transaction():
+        events.lock(db)
+        assert expire_undelivered(db) == 0
+    for msg_id in (self_reply["id"], self_q["id"]):
+        row = db.execute(
+            "SELECT uncertainty_reason FROM agent_chat.recipients WHERE message_id = %s AND session_id = %s",
+            (msg_id, binding["session_id"]),
+        ).fetchone()
+        assert row["uncertainty_reason"] is None
+        receipt_count = db.execute(
+            "SELECT count(*) AS n FROM agent_chat.events WHERE kind = 'receipt' AND message_id = %s",
+            (msg_id,),
+        ).fetchone()["n"]
+        assert receipt_count == 0
+    status_body = process_api.request("GET", "/v1/instance/status", token=token)[1]
+    assert status_body["uncertain"] == 0
+
+    # Pre-existing settled self-recipient rows stay excluded from status and gauge, while operator rows still settle.
+    db.execute(
+        "UPDATE agent_chat.recipients SET uncertainty_reason = 'expired_undelivered' "
+        "WHERE message_id = %s AND session_id = %s",
+        (self_q["id"], binding["session_id"]),
+    )
+    assert process_api.request("GET", "/v1/instance/status", token=token)[1]["uncertain"] == 0
+    assert gauge(process_api, "agent_chat_delivery_uncertain") == 0
+    age_recipient(db, op_msg["id"], "25 hours")
+    with db.transaction():
+        events.lock(db)
+        assert expire_undelivered(db) == 1
+    assert process_api.request("GET", "/v1/instance/status", token=token)[1]["uncertain"] == 1
+    assert gauge(process_api, "agent_chat_delivery_uncertain") == 1
+
+    # Retention membership deferral ignores undelivered self-recipient rows but keeps operator-addressed rooms.
+    self_room, op_room = uuid4(), uuid4()
+    db.execute("INSERT INTO agent_chat.rooms VALUES (%s, %s, 'Self')", (self_room, "self-" + self_room.hex[:8]))
+    db.execute("INSERT INTO agent_chat.rooms VALUES (%s, %s, 'Op')", (op_room, "op-" + op_room.hex[:8]))
+    self_actor = seed_actor(db, self_room)
+    op_actor = seed_actor(db, op_room)
+    op_sender = seed_actor(db, op_room, operator=True)
+    for room, actor, sender_principal, sender_session in (
+        (self_room, self_actor, self_actor.principal_id, self_actor.session_id),
+        (op_room, op_actor, op_sender.principal_id, None),
+    ):
+        db.execute(
+            "UPDATE agent_chat.instances SET ended_at = clock_timestamp() - interval '169 hours', "
+            "heartbeat_at = clock_timestamp() - interval '169 hours' WHERE session_id = %s",
+            (actor.session_id,),
+        )
+        msg_id, thread_id = uuid4(), uuid4()
+        db.execute("INSERT INTO agent_chat.threads(id, room_id, root_message_id) VALUES (%s, %s, %s)",
+                   (thread_id, room, msg_id))
+        db.execute(
+            "INSERT INTO agent_chat.messages(id, room_id, thread_id, sender_principal_id, sender_session_id, "
+            "kind, body) VALUES (%s, %s, %s, %s, %s, 'question', 'deferral check')",
+            (msg_id, room, thread_id, sender_principal, sender_session),
+        )
+        db.execute("INSERT INTO agent_chat.recipients(message_id, session_id) VALUES (%s, %s)",
+                   (msg_id, actor.session_id))
+    prune(db)
+    remaining = {
+        (row["room_id"], row["session_id"])
+        for row in db.execute(
+            "SELECT room_id, session_id FROM agent_chat.memberships WHERE room_id = ANY(%s::uuid[])",
+            ([self_room, op_room],),
+        ).fetchall()
+    }
+    assert remaining == {(op_room, op_actor.session_id)}
+
+
+def test_status_expiry_retention_and_uncertain_gauge_exclude_self_without_dropping_operator():
+    import inspect
+
+    from agent_chat.api import create_app
+
+    for fn in (sessions.status, deliveries.expire_undelivered):
+        sql = inspect.getsource(fn)
+        assert "m.sender_session_id IS DISTINCT FROM r.session_id" in sql
+        assert "sender_session_id <>" not in sql
+        assert "sender_session_id !=" not in sql
+    retention_sql = inspect.getsource(prune)
+    assert "msg.sender_session_id IS DISTINCT FROM r.session_id" in retention_sql
+    assert "sender_session_id <>" not in retention_sql
+    assert "sender_session_id !=" not in retention_sql
+    api_sql = inspect.getsource(create_app)
+    assert api_sql.count("m.sender_session_id IS DISTINCT FROM r.session_id") >= 2
+    assert "sender_session_id <>" not in api_sql
+    assert "sender_session_id !=" not in api_sql
