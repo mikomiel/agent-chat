@@ -90,6 +90,7 @@ func TestConfigRefusesPlace(t *testing.T) {
 		},
 		"missing file":   os.Remove,
 		"readable group": func(path string) error { return os.Chmod(path, 0o640) },
+		"hard link":      func(path string) error { return os.Link(path, path+".hard") },
 		"symlink": func(path string) error {
 			if err := os.Rename(path, path+".real"); err != nil {
 				return err
@@ -140,6 +141,12 @@ func TestSetupHash(t *testing.T) {
 				`"idleWakeHoldSeconds":60.0,"noticeBodies":true,"mcpSessionArgument":false,"toolRoute":"mcp"}`,
 			"", "a34edfc7891a7648d56a3d6d3ae8e721c291cb5342375692c7edaa43a040ce10",
 		},
+		{with(`"hostToken":"\ud800"`), "", "677c295a0d734fbce9ac2d26026a342242277eb82cff3ed9ec6c75a5c6c1a60c"},
+		{with(`"hostToken":"\uD800"`), "", "677c295a0d734fbce9ac2d26026a342242277eb82cff3ed9ec6c75a5c6c1a60c"},
+		{with(`"hostToken":"\udc00x\ud83d"`), "", "482d91a173b67cea554d65d704db558045d565ce6d8a64e4d634b460e926c5e6"},
+		{with(`"hostToken":"\ud800\ud83d\ude00"`), "", "a9e2b3dc05e238d3f4df8098db06175f1be3b96f934a38e01822504f5e9079a8"},
+		{with(`"hostToken":"\\ud800"`), "", "843fd10fc06962b464fe7517f9ca093b4e2b866974d6a60bca60ae30291c1774"},
+		{with(`"idleReleaseSeconds":-0`), "", "4f3f6a7926bd8204fc9d21d18280cd16aae12d4ceec7c7e2f4962a04fbed7794"},
 	} {
 		configFile(t, c.text)
 		t.Setenv("AGENT_CHAT_CONNECTION_KEY", c.key)
@@ -182,7 +189,10 @@ func TestSocketPath(t *testing.T) {
 	if err := os.Chmod(open, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	for _, refused := range []string{link, long, open, filepath.Join(directory, "missing")} {
+	for _, refused := range []string{
+		link, link + "/", link + "/.", link + "///", link + "/./.",
+		long, open, filepath.Join(directory, "missing"),
+	} {
 		if got, err := socketPath(refused, "m"); err == nil {
 			t.Errorf("%s: got %q", refused, got)
 		}
