@@ -11,7 +11,7 @@ import { createLifecycle } from "../lib/lifecycle.js"
 import { createDelivery, inboxIDOf } from "../lib/delivery.js"
 import { EVENT_TYPES } from "../lib/manager.js"
 import { loadConfig } from "../lib/config.js"
-import { renderNotice } from "../lib/notice.js"
+import { batchFits, renderNotice } from "../lib/notice.js"
 import { BINDING_KEY, CHAT_PREFIX, CHAT_SOURCE, MAX_CONTEXT_BYTES, NOTICE_BOUND } from "../lib/channel.js"
 
 // The idle delivery and the idle release, end to end below the plugin: a real owner, manager, lifecycle and binding context, over a host double
@@ -99,6 +99,7 @@ function strictWorker(answers = {}) {
     heartbeat: () => ({}),
     pending: () => ({ messages: [MESSAGE.id] }),
     claim: () => ({ dispatch: true, attempt_id: attemptID(++counters.claims), reservation_ms: 20_000, messages: [MESSAGE] }),
+    status: () => ({ muted: false }),
     settle: () => ({}),
     receipts: () => ({ receipts: [] }),
   }
@@ -176,7 +177,7 @@ function hostContext({ info, synthetic, hook = true, registration } = {}) {
 }
 
 // One member over the real parts. `worker` is one worker for every session, or a function of the join's identity.
-function build({ config = DELIVERING, host = hostContext(), worker, clock = fakeClock(), registry = createRegistry(), delivery = createDelivery(clock), monotonic = clock.now } = {}) {
+function build({ config = DELIVERING, host = hostContext(), worker, clock = fakeClock(), registry = createRegistry(), delivery = createDelivery(clock), monotonic = clock.now, sleep } = {}) {
   const workers = []
   const ticks = []
   const parts = {
@@ -195,6 +196,7 @@ function build({ config = DELIVERING, host = hostContext(), worker, clock = fake
     },
   }
   const member = createMember(host, config, parts, {
+    ...(sleep ? { sleep } : {}),
     managerOptions: { setTimeoutImpl: clock.setTimeoutImpl, clearTimeoutImpl: clock.clearTimeoutImpl, monotonic, delivery },
   })
   const detach = registry.attach(member)
@@ -351,7 +353,7 @@ test("an eligible session: busy, pending, claim, one admission, then not-eligibl
   t.after(() => h.detach())
   await join(h)
   assert.equal(await idle(h), undefined)
-  assert.deepEqual(h.workers[0].ops(), ["heartbeat", "heartbeat", "pending", "claim", "heartbeat"])
+  assert.deepEqual(h.workers[0].ops(), ["heartbeat", "heartbeat", "pending", "claim", "status", "heartbeat"])
   const states = h.workers[0].requests.filter(item => item.op === "heartbeat").map(item => item.fields.state)
   assert.deepEqual(states, [UNKNOWN, BUSY, UNKNOWN]) // the join's own, the hook's busy, then busy does not outlive the hook
   assert.equal(h.workers[0].requests[2].fields, undefined)
@@ -411,9 +413,9 @@ test("the admitted text is the delivery line and the shared renderer's notice, i
   }
 })
 
-test("a batch that fills the context limit is admitted whole, and one message more cannot be rendered, so it is settled and not admitted", async t => {
+test("a batch that fits batchFits is admitted whole, and one message more is not claimed", async t => {
   const rows = count => Array.from({ length: count }, (_, index) => ({ ...MESSAGE, id: `44444444-4444-4444-8444-${String(index).padStart(12, "0")}`, history_after: String(index) }))
-  const fits = count => renderNotice(JOINED, BASE.python, rows(count), { bound: NOTICE_BOUND }) !== null
+  const fits = count => batchFits(count, { joined: JOINED, python: BASE.python, bound: NOTICE_BOUND })
   let largest = 1
   while (fits(largest + 1)) largest += 1
   assert.ok(largest > 10 && largest < 200, `${largest} rows fit`) // the search ended inside the range of the fixture
@@ -429,14 +431,13 @@ test("a batch that fills the context limit is admitted whole, and one message mo
   assert.equal(full.host.calls.synthetic.length, 1)
   const bytes = Buffer.byteLength(full.host.calls.synthetic[0].text, "utf8")
   assert.ok(bytes <= MAX_CONTEXT_BYTES, `${bytes} bytes`)
-  assert.ok(bytes > MAX_CONTEXT_BYTES - 200, `${bytes} bytes: the batch fills the limit`)
 
   const over = build({ worker: workerFor(largest + 1) })
   t.after(() => over.detach())
   await join(over)
   await idle(over)
   assert.deepEqual(over.host.calls.synthetic, [])
-  assert.deepEqual(over.workers[0].requests.find(item => item.op === "settle").fields, { attempt: attemptID(1), result: { outcome: "deferred", reason: "offline" } })
+  assert.equal(over.workers[0].ops().includes("claim"), false)
 })
 
 test("a session with no agent in its record is not Plan: the check is the one the brief states", async t => {
@@ -556,7 +557,7 @@ test("a hook that runs out of time while the admission is in flight settles that
   await pastBudget(h, idle(h))
   await flush()
   assert.equal(h.host.calls.synthetic.length, 1)
-  assert.deepEqual(h.workers[0].ops(), ["heartbeat", "heartbeat", "pending", "claim", "heartbeat", "settle"])
+  assert.deepEqual(h.workers[0].ops(), ["heartbeat", "heartbeat", "pending", "claim", "status", "heartbeat", "settle"])
   assert.deepEqual(lastRequest(h).fields, { attempt: attemptID(1), result: UNCERTAIN })
   assert.equal(h.workers[0].counters.overlaps, 0)
 })
@@ -577,14 +578,14 @@ test("an input that synthetic accepted is not abandoned at the budget: a stalled
   await flush()
   assert.equal(h.host.calls.synthetic.length, 1) // accepted: the hook now waits for its cleanup heartbeat
   await pastBudget(h, running) // the budget ends the hook, and must leave the accepted input alone
-  assert.deepEqual(worker.ops(), ["heartbeat", "heartbeat", "pending", "claim", "heartbeat"])
+  assert.deepEqual(worker.ops(), ["heartbeat", "heartbeat", "pending", "claim", "status", "heartbeat"])
   h.clock.advance(3_000) // well before the reservation deadline, which is 20 s after the claim
   h.registry.dispatch(delivered("ses_a", inboxIDOf(attemptID(1))))
   await flush()
   assert.equal(worker.ops().includes("settle"), false) // the stalled heartbeat holds the worker: nothing is sent yet
   gate.resolve()
   await flush()
-  assert.deepEqual(worker.ops(), ["heartbeat", "heartbeat", "pending", "claim", "heartbeat", "settle"])
+  assert.deepEqual(worker.ops(), ["heartbeat", "heartbeat", "pending", "claim", "status", "heartbeat", "settle"])
   assert.deepEqual(lastRequest(h).fields, { attempt: attemptID(1), result: HANDED })
   assert.equal(worker.counters.overlaps, 0)
 })
@@ -602,9 +603,9 @@ test("the hook's deadline is read on the clock before the claim: a pause that de
     assert.deepEqual(h.host.calls.prompt, [], `${pause}`)
     assert.deepEqual(lastRequest(h).fields.state, UNKNOWN, `${pause}`)
   }
-  // The same fixture claims when the pause is shorter than the budget.
+  // The same fixture claims when at least CLAIM_MARGIN_MS (500 ms) remains.
   const clock = fakeClock()
-  const h = await eligible(t, { clock, worker: strictWorker({ pending: () => { clock.jump(BUDGET_MS - 1); return { messages: [MESSAGE.id] } } }) })
+  const h = await eligible(t, { clock, worker: strictWorker({ pending: () => { clock.jump(BUDGET_MS - 500); return { messages: [MESSAGE.id] } } }) })
   await idle(h)
   assert.equal(claimsOf(h), 1)
   assert.equal(h.host.calls.synthetic.length, 1)
@@ -662,9 +663,9 @@ test("the hook's deadline is read last, after the attempt is open and its timer 
     const { h, worker, ended } = await run(pause)
     assert.deepEqual(h.host.calls.synthetic, [], `${pause}`)
     assert.deepEqual(h.host.calls.prompt, [], `${pause}`)
-    assert.deepEqual(worker.ops(), ["heartbeat", "heartbeat", "pending", "claim", "settle", "heartbeat"], `${pause}`)
-    assert.deepEqual(worker.requests[4].fields, { attempt: attemptID(1), result: DEFERRED }, `${pause}`) // nothing was written
-    assert.deepEqual(worker.requests[5].fields.state, UNKNOWN, `${pause}`)
+    assert.deepEqual(worker.ops(), ["heartbeat", "heartbeat", "pending", "claim", "status", "settle", "heartbeat"], `${pause}`)
+    assert.deepEqual(worker.requests[5].fields, { attempt: attemptID(1), result: DEFERRED }, `${pause}`) // nothing was written
+    assert.deepEqual(worker.requests[6].fields.state, UNKNOWN, `${pause}`)
     assert.equal(worker.counters.overlaps, 0, `${pause}`)
     assert.equal(ended, true, `${pause}: the attempt that was opened is closed again`)
   }
@@ -691,10 +692,10 @@ test("the claim key is made before the last deadline check, so nothing runs betw
     assert.deepEqual(h.host.calls.synthetic, [], `${pause}`)
     assert.deepEqual(h.workers[0].ops(), ["heartbeat", "heartbeat", "pending", "heartbeat"], `${pause}`)
   }
-  // The same fixture claims when the pause is shorter than the budget.
+  // The same fixture claims when at least CLAIM_MARGIN_MS (500 ms) remains.
   const clock = fakeClock()
   const h = await eligible(t, { clock })
-  pausing = () => clock.jump(BUDGET_MS - 1)
+  pausing = () => clock.jump(BUDGET_MS - 500)
   await idle(h)
   assert.equal(claimsOf(h), 1)
 })
@@ -887,8 +888,8 @@ test("a grant that cannot be rendered settles deferred offline, and one with too
   const empty = await eligible(t, { worker: strictWorker({ claim: () => ({ dispatch: true, attempt_id: attemptID(1), reservation_ms: 20_000, messages: [] }) }) })
   await idle(empty)
   assert.deepEqual(empty.host.calls.synthetic, [])
-  assert.deepEqual(empty.workers[0].ops(), ["heartbeat", "heartbeat", "pending", "claim", "settle", "heartbeat"])
-  assert.deepEqual(empty.workers[0].requests[4].fields, { attempt: attemptID(1), result: { outcome: "deferred", reason: "offline" } })
+  assert.deepEqual(empty.workers[0].ops(), ["heartbeat", "heartbeat", "pending", "claim", "status", "settle", "heartbeat"])
+  assert.deepEqual(empty.workers[0].requests[5].fields, { attempt: attemptID(1), result: { outcome: "deferred", reason: "offline" } })
 
   for (const reservation of [0, 400, 500, "soon", undefined]) {
     const short = await eligible(t, { worker: strictWorker({ claim: () => ({ dispatch: true, attempt_id: attemptID(2), reservation_ms: reservation, messages: [MESSAGE] }) }) })
@@ -986,7 +987,7 @@ test("a rejected or throwing admission settles uncertain, and the event of an in
     const h = await eligible(t, { host: hostContext({ synthetic }) })
     await idle(h)
     await flush()
-    assert.deepEqual(h.workers[0].ops(), ["heartbeat", "heartbeat", "pending", "claim", "heartbeat", "settle"])
+    assert.deepEqual(h.workers[0].ops(), ["heartbeat", "heartbeat", "pending", "claim", "status", "heartbeat", "settle"])
     assert.deepEqual(lastRequest(h).fields, { attempt: attemptID(1), result: UNCERTAIN })
     h.registry.dispatch(delivered("ses_a", inboxIDOf(attemptID(1)))) // too late to change the answer
     await flush()
@@ -1415,4 +1416,108 @@ test("idle release: a session whose chat is latched off is not released, and no 
   await s.tickAt(HOUR)
   await s.see("session.execution.started")
   assert.equal(s.workers.length, 1)
+})
+
+test("muted post-claim status, claim margin, and post-status plan mode recheck block admission", async t => {
+  const muted = await eligible(t, { worker: strictWorker({ status: () => ({ muted: true }) }) })
+  await idle(muted)
+  assert.deepEqual(muted.host.calls.synthetic, [])
+  assert.deepEqual(muted.workers[0].requests.find(r => r.op === "settle").fields.result, { outcome: "deferred", reason: "muted" })
+
+  const clock = fakeClock()
+  const tight = await eligible(t, { clock, worker: strictWorker({ pending: () => { clock.jump(BUDGET_MS - 499); return { messages: [MESSAGE.id] } } }) })
+  await idle(tight)
+  assert.equal(claimsOf(tight), 0)
+
+  let checks = 0
+  const host = hostContext({ info: id => ({ id, agent: ++checks >= 3 ? "plan" : "build" }) })
+  const planned = await eligible(t, { host })
+  await idle(planned)
+  assert.deepEqual(planned.host.calls.synthetic, [])
+  assert.deepEqual(planned.workers[0].requests.find(r => r.op === "settle").fields.result, { outcome: "deferred", reason: "plan" })
+})
+
+test("post-claim verify blocks admission on stream reset, lost binding, and disabled worker", async t => {
+  let resetHolder = null
+  const resetCase = await eligible(t, {
+    worker: strictWorker({
+      claim: () => {
+        resetHolder.member.reset()
+        return { dispatch: true, attempt_id: attemptID(1), reservation_ms: 20_000, messages: [MESSAGE] }
+      },
+    }),
+  })
+  resetHolder = resetCase
+  await idle(resetCase)
+  assert.deepEqual(resetCase.host.calls.synthetic, [])
+  assert.deepEqual(resetCase.workers[0].requests.find(r => r.op === "settle").fields.result, DEFERRED)
+
+  let lostHolder = null
+  const lostCase = await eligible(t, {
+    worker: strictWorker({
+      claim: () => {
+        lostHolder.host.entries.clear()
+        return { dispatch: true, attempt_id: attemptID(1), reservation_ms: 20_000, messages: [MESSAGE] }
+      },
+    }),
+  })
+  lostHolder = lostCase
+  await idle(lostCase)
+  assert.deepEqual(lostCase.host.calls.synthetic, [])
+  assert.deepEqual(lostCase.workers[0].requests.find(r => r.op === "settle").fields.result, DEFERRED)
+
+  let goneHolder = null
+  const goneCase = await eligible(t, {
+    worker: strictWorker({
+      claim: () => {
+        goneHolder.registry.dispatch(ev("session.deleted", "ses_a"))
+        return { dispatch: true, attempt_id: attemptID(1), reservation_ms: 20_000, messages: [MESSAGE] }
+      },
+    }),
+  })
+  goneHolder = goneCase
+  await idle(goneCase)
+  assert.deepEqual(goneCase.host.calls.synthetic, [])
+  assert.equal(goneCase.workers[0].requests.some(r => r.op === "settle"), false)
+})
+
+test("onIdle gates while disconnected and resumes on reconnect without server.connected", async t => {
+  const host = hostContext()
+  const dropFirst = defer(t)
+  const retrySleep = defer(t)
+  let subscriptions = 0
+  let inBackoff = false
+  host.event.subscribe = options => {
+    subscriptions += 1
+    if (subscriptions === 1) {
+      return (async function* () {
+        yield { type: "server.connected" }
+        await dropFirst.promise
+        throw new Error("disconnect")
+      })()
+    }
+    return (async function* () {
+      yield ev("session.created", "ses_a")
+      await new Promise(resolve => options.signal.addEventListener("abort", resolve, { once: true }))
+    })()
+  }
+  const h = build({
+    host,
+    sleep: async () => {
+      inBackoff = true
+      await retrySleep.promise
+    },
+  })
+  t.after(() => h.detach())
+  await join(h)
+  assert.equal(callbackOf(h) !== undefined, true)
+  dropFirst.resolve()
+  await flush()
+  assert.equal(inBackoff, true)
+  assert.equal(callbackOf(h)({ sessionID: "ses_a" }), undefined, "onIdle gated during disconnect backoff")
+  retrySleep.resolve()
+  await flush()
+  assert.equal(subscriptions, 2)
+  await idle(h)
+  assert.equal(claimsOf(h), 1, "onIdle resumed on reconnect with no server.connected event")
 })

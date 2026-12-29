@@ -196,7 +196,7 @@ def test_batch_handoff_is_not_ack_and_replay_is_not_dispatch(process_api, creden
     process_api.restart()
     assert claim(process_api, token, [first["id"], second["id"]], key)[1]["dispatch"] is False
     status = process_api.request("GET", "/v1/instance/status", token=token)[1]
-    assert status["wake_budget"]["used"] == 1 and status["pending"] == 2
+    assert status["wake_budget"]["used"] == 1 and status["pending"] == 0
     acknowledged = process_api.request("POST", f"/v1/messages/{first['id']}/ack", {}, token)
     assert acknowledged[0] == 200 and acknowledged[1]["handed_at"] and acknowledged[1]["acknowledged_at"]
 
@@ -2233,3 +2233,68 @@ def test_divergent_backoff_offers_and_claims_ready_sibling_while_other_is_in_bac
         refusal(claim(process_api, token, [m2["id"]]), 409, "DELIVERY_BATCH_CONFLICT")
         status, third = claim(process_api, token, [m1["id"]])
         assert status == 200 and third["attempt"]["ordinal"] == 3
+
+
+def test_self_recipient_rows_are_excluded_from_pending_and_claim(process_api, credentials, target, send, db):
+    token, binding = target
+    answered = question(process_api, credentials, send, binding)
+    op_msg = question(process_api, credentials, send, binding)
+    self_reply = send(process_api, credentials, "self reply", token, kind="reply", reply_to=answered["id"])
+    db.execute(
+        """INSERT INTO agent_chat.recipients(message_id, session_id, stored_at)
+           VALUES (%s, %s, clock_timestamp() - interval '2 hours')
+           ON CONFLICT (message_id, session_id) DO UPDATE
+           SET stored_at = clock_timestamp() - interval '2 hours'""",
+        (self_reply["id"], binding["session_id"]),
+    )
+    assert offered(process_api, token) == [op_msg["id"]]
+    assert gauge(process_api) == 1
+    assert gauge(process_api, "agent_chat_delivery_oldest_pending_seconds") < 7200
+    refusal(claim(process_api, token, [self_reply["id"]]), 409, "DELIVERY_INELIGIBLE")
+
+
+def test_eligible_recipients_and_claim_exclude_self_without_dropping_operator_messages(monkeypatch):
+    import inspect
+
+    from agent_chat.api import create_app
+
+    assert "m.sender_session_id IS DISTINCT FROM r.session_id" in deliveries._ELIGIBLE_RECIPIENTS
+    assert "m.sender_session_id <> r.session_id" not in deliveries._ELIGIBLE_RECIPIENTS
+    metrics_sql = inspect.getsource(create_app)
+    assert "AND m.sender_session_id IS DISTINCT FROM r.session_id" in metrics_sql
+    assert "m.sender_session_id <> r.session_id" not in metrics_sql
+    actor = models.Actor(uuid4(), uuid4(), uuid4())
+    fake_db = SimpleNamespace(execute=lambda _sql, _params=None: SimpleNamespace(fetchone=lambda: None))
+    monkeypatch.setattr(deliveries, "_blocked", lambda _db, _actor: False)
+    base_row = {
+        "thread_id": uuid4(),
+        "delivery_batch_id": None,
+        "kind": "reply",
+        "position": 1,
+        "too_old": False,
+        "handed_at": None,
+        "acknowledged_at": None,
+        "replying_message_id": None,
+        "uncertainty_reason": None,
+    }
+    self_msg_id = uuid4()
+    with pytest.raises(models.ChatError, match="^DELIVERY_INELIGIBLE$"):
+        deliveries._claim(
+            fake_db,
+            actor,
+            uuid4(),
+            deliveries.DeliveryClaim(messages=(self_msg_id,)),
+            [{**base_row, "id": self_msg_id, "sender_session_id": actor.session_id}],
+        )
+    monkeypatch.setattr(
+        deliveries, "consultations", lambda _db, ids: {tid: {"direct": False, "open": False} for tid in ids}
+    )
+    op_msg_id = uuid4()
+    with pytest.raises(models.ChatError, match="^CONSULTATION_LIMIT$"):
+        deliveries._claim(
+            fake_db,
+            actor,
+            uuid4(),
+            deliveries.DeliveryClaim(messages=(op_msg_id,)),
+            [{**base_row, "id": op_msg_id, "sender_session_id": None}],
+        )

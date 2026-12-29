@@ -9,7 +9,10 @@ import { readerFor } from "./config-core.js"
 export const ANTIGRAVITY_CHAT_CONFIG_ENV = "AGENT_CHAT_ANTIGRAVITY_CONFIG"
 // The digest of the harness process's connection key, never the key: what a hook gives the receiver that it starts.
 export const CONNECTION_KEY_DIGEST_ENV = "AGENT_CHAT_CONNECTION_KEY_DIGEST"
-const readConfig = readerFor(["idleReleaseSeconds", "noticeBodies", "toolRoute"])
+const readConfig = readerFor(
+  ["idleReleaseSeconds", "noticeBodies", "toolRoute"],
+  { idleWake: value => typeof value === "boolean" },
+)
 
 export function loadConfig(env = process.env, name = ANTIGRAVITY_CHAT_CONFIG_ENV) {
   if (env.AGENT_CHAT_DELEGATED_CHILD === "1") return null

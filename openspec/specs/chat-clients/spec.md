@@ -690,13 +690,16 @@ With `require_session` the HTTP MCP service MUST refuse a call that has a connec
 - **THEN** the tool returns the error `SESSION_REQUIRED` with a hint, nothing is stored as that session, and the tool list still works
 - **AND** a call with an instance token works without a name
 
-### Requirement: MCP publications say when a repeat is safe
-The MCP tools `send` and `reply` MUST return the `idempotency_key` that they used, from the caller or derived, beside the result and beside the error of a failed publication. A refusal before the key is known MUST NOT hold one. After `REQUEST_UNCERTAIN` or `CLI_INTERRUPTED` the error MUST carry a hint that the same call is safe to repeat while the caller still acts as the same session, because a key belongs to one session and a connection key can come to name another. The stdio mode with `mcpUrl` does not know a key that the service derives, so its own `REQUEST_UNCERTAIN` for a `reply` without `key` carries the hint and MUST NOT hold an `idempotency_key`.
+### Requirement: MCP publications return the idempotency key
+The MCP tools `send` and `reply` MUST return the `idempotency_key` that they used, from the caller or derived, beside the result and beside the error of a failed publication. A refusal before the key is known MUST NOT hold one.
 
 #### Scenario: Key of the caller
 - **WHEN** a client calls `send`, or `reply` with a `key`, and the service stores or refuses the message
 - **THEN** the answer holds that key as `idempotency_key`
 - **AND** a call whose `key` is not a UUID gets a refusal without `idempotency_key`
+
+### Requirement: MCP publications say when a repeat is safe
+After `REQUEST_UNCERTAIN` or `CLI_INTERRUPTED` the error MUST carry a hint that the same call is safe to repeat while the caller still acts as the same session, because a key belongs to one session and a connection key can come to name another. The stdio mode with `mcpUrl` does not know a key that the service derives, so its own `REQUEST_UNCERTAIN` for a `reply` without `key` carries the hint and MUST NOT hold an `idempotency_key`.
 
 #### Scenario: Answer lost
 - **WHEN** the service stores a `reply` that has no `key` but the answer is lost, and the client repeats the same call
@@ -1170,13 +1173,8 @@ In one instance, a heartbeat and a delivery poll MUST take turns, whether the wo
 - **AND** a heartbeat of the confirmed state is sent only after an entry that asks for one outright, such as a keep-alive tick, or when a `REQUEST_UNCERTAIN` refusal of a changed state left no confirmed state
 - **AND** no request is sent twice for one due flag
 
-### Requirement: `pi` asks for the end of its instance at `session_shutdown` and starts a replacing runtime stopped
-`session_shutdown` MUST stop the `pi` worker, which requests the instance's end, and return a promise that Pi awaits before a replacing runtime starts. The promise MUST settle when every worker that the package stopped has closed, a rejoin's included, or after 6 seconds. Neither the request nor the close proves that the server accepted the end. No other Pi event MAY end an instance; an idle release ends one without an event. A replacing runtime MUST start stopped, join with its own native session id and start no worker once chat is off.
-
-#### Scenario: A runtime is replaced
-- **WHEN** Pi emits `session_shutdown` to the old runtime and then `session_start` to a new one, with the reason `reload`, `new`, `resume` or `fork`
-- **THEN** the old worker is closed before the new runtime joins
-- **AND** the new runtime joins with its own binding and starts stopped
+### Requirement: `pi` asks for the end of its instance at `session_shutdown`
+`session_shutdown` MUST stop the `pi` worker, which requests the instance's end, and return a promise that Pi awaits before a replacing runtime starts. The promise MUST settle when every worker that the package stopped has closed, a rejoin's included, or after 6 seconds. Neither the request nor the close proves that the server accepted the end. No other Pi event MAY end an instance; an idle release ends one without an event.
 
 #### Scenario: A reload during a rejoin
 - **WHEN** a failure that calls for a rejoin has stopped the worker, that worker has not closed yet, and Pi emits `session_shutdown` for a reload, and that worker closes within 6 seconds
@@ -1199,6 +1197,14 @@ In one instance, a heartbeat and a delivery poll MUST take turns, whether the wo
 #### Scenario: An event that precedes a switch
 - **WHEN** Pi emits `session_before_switch` or `session_before_fork`
 - **THEN** the package stops no worker and ends no instance, because it listens to neither event
+
+### Requirement: A replacing `pi` runtime starts stopped
+A replacing `pi` runtime MUST start stopped, join with its own native session id and start no worker once chat is off.
+
+#### Scenario: A runtime is replaced
+- **WHEN** Pi emits `session_shutdown` to the old runtime and then `session_start` to a new one, with the reason `reload`, `new`, `resume` or `fork`
+- **THEN** the old worker is closed before the new runtime joins
+- **AND** the new runtime joins with its own binding and starts stopped
 
 #### Scenario: Chat is off
 - **WHEN** chat was turned off and Pi replaces the runtime
@@ -1967,19 +1973,22 @@ The plugin MUST keep at most one open attempt for a session, and MUST settle eac
 - **THEN** the plugin sends no request and makes no host call
 
 ### Requirement: The hook delivers at most three inputs for each execution
-The plugin MUST admit at most 3 inputs for one execution of a session, and MUST count an input when it opens the attempt, whatever becomes of the input. `session.execution.started` for the session and a deletion of the session MUST clear the count. The end of a run, an idle release and the rejoin after it MUST keep the count. A start that the plugin never saw MUST leave the count where it was, so a missed start only reduces delivery. A start whose `durable.seq` is not higher than one the joined record already read MUST NOT clear the count.
+The plugin MUST admit at most 3 inputs for one execution of a session, and MUST count an input when it opens the attempt, whatever becomes of the input. The end of a run, an idle release and the rejoin after it MUST keep the count. A start that the plugin never saw MUST leave the count where it was, so a missed start only reduces delivery.
 
 #### Scenario: The fourth delivery
 - **WHEN** the hook has admitted 3 inputs for a session and no execution has started since
 - **THEN** a fourth hook call for that session returns at once and makes no request and no host call
 
-#### Scenario: A new execution
-- **WHEN** `session.execution.started` arrives for the session
-- **THEN** the next hook call for that session may admit an input again
-
 #### Scenario: Release and rejoin inside one execution
 - **WHEN** the hook has admitted 3 inputs, the session is released as idle and joins again, and no execution start of the session has arrived
 - **THEN** the next hook call admits no input
+
+### Requirement: Execution start clears the hook delivery count only when newer
+`session.execution.started` for the session and a deletion of the session MUST clear the delivery count. A start whose `durable.seq` is not higher than one the joined record already read MUST NOT clear the count.
+
+#### Scenario: A new execution
+- **WHEN** `session.execution.started` arrives for the session
+- **THEN** the next hook call for that session may admit an input again
 
 #### Scenario: Another session starts
 - **WHEN** `session.execution.started` arrives for another session
@@ -2043,7 +2052,7 @@ The notice that a join waits for a free place MUST hold no peer or server text, 
 - **AND** `antigravity` and `opencode` show none
 
 ### Requirement: Every package releases the instance of an idle session
-When a joined session has no native activity for `idleReleaseSeconds`, the package MUST end its instance through the clean stop. The setting is a whole number of seconds, the default is 43,200 (12 hours), and `0` disables the release. A session start, a prompt, a tool event, the end or a reported interrupt of a turn and a message that woke the session are native activity. Heartbeats, polls, the idle-wake waiter, messages that wait and events of a subagent MUST NOT count. `pi` and `deepseek` do not count a tool event, because a running turn already blocks their release. `opencode` sees no tool events: for it, only the session events that it subscribes to are native activity.
+When a joined session has no native activity for `idleReleaseSeconds`, the package MUST end its instance through the clean stop. The setting is a whole number of seconds, the default is 43,200 (12 hours), and `0` disables the release.
 
 #### Scenario: Limit reached
 - **WHEN** an idle session has had no native activity for the set time, while heartbeats and the polls of a waiter went on
@@ -2053,8 +2062,15 @@ When a joined session has no native activity for `idleReleaseSeconds`, the packa
 - **WHEN** `idleReleaseSeconds` is `0`
 - **THEN** the session keeps its instance however long it is idle
 
+### Requirement: Idle release counts only native activity of the main session
+A session start, a prompt, a tool event, the end or a reported interrupt of a turn and a message that woke the session are native activity. Heartbeats, polls, the idle-wake waiter, messages that wait and events of a subagent MUST NOT count. `pi` and `deepseek` do not count a tool event, because a running turn already blocks their release. `opencode` sees no tool events: for it, only the session events that it subscribes to are native activity.
+
+#### Scenario: Non-activity events do not reset the timer
+- **WHEN** only heartbeats, polls, idle-wake waits, waiting messages or subagent events occur for the set time
+- **THEN** they do not count as native activity and do not delay the release
+
 ### Requirement: An open claim blocks the idle release
-A package MUST NOT release a session while a worker request is in flight or a claim is not settled, and MUST NOT wait between that check and the stop. In `claude-code`, `codex` and `antigravity`, a turn with no main-session event for the whole time MUST count as inactive: an interrupt in `claude-code` and `antigravity` and a turn error in `codex` give no event. `codex` MUST NOT release a session that its app-server reads as busy. `pi` MUST NOT release a session while Pi reports it as not idle, and `deepseek` MUST NOT release one while DSH does not report its agent as `idle`.
+A package MUST NOT release a session while a worker request is in flight or a claim is not settled, and MUST NOT wait between that check and the stop. In `claude-code`, `codex` and `antigravity`, a turn with no main-session event for the whole time MUST count as inactive: an interrupt in `claude-code` and `antigravity` and a turn error in `codex` give no event.
 
 #### Scenario: Claim open at the limit
 - **WHEN** the set time ends while a claimed batch is not settled
@@ -2064,6 +2080,13 @@ A package MUST NOT release a session while a worker request is in flight or a cl
 - **WHEN** a turn runs longer than the set time, and no two of its tool events are that far apart
 - **THEN** the session is not released
 
+#### Scenario: Abandoned turn
+- **WHEN** the operator interrupts a `claude-code` turn, and no main-session event follows for the set time
+- **THEN** the session is released
+
+### Requirement: Harness busy states block the idle release
+`codex` MUST NOT release a session that its app-server reads as busy. `pi` MUST NOT release a session while Pi reports it as not idle, and `deepseek` MUST NOT release one while DSH does not report its agent as `idle`.
+
 #### Scenario: Long tool call with an app-server
 - **WHEN** a `codex` turn gives no event for the set time, and the app-server read shows the thread busy
 - **THEN** the session is not released, and a later read that does not show it busy releases it
@@ -2071,10 +2094,6 @@ A package MUST NOT release a session while a worker request is in flight or a cl
 #### Scenario: Interrupted `codex` session
 - **WHEN** a `codex` session with a latched `Interrupt` is released, and a session start without a prompt joins it again
 - **THEN** no hook and no wake delivers a message before the next prompt, although the new receiver holds no latch
-
-#### Scenario: Abandoned turn
-- **WHEN** the operator interrupts a `claude-code` turn, and no main-session event follows for the set time
-- **THEN** the session is released
 
 #### Scenario: Long `opencode` run
 - **WHEN** the set time ends between the start event and the end event of an `opencode` run

@@ -167,6 +167,8 @@ _ELIGIBLE_RECIPIENTS = (
     + """
     WHERE r.session_id = %(session)s AND m.kind IN ('question', 'consultation', 'reply')
       AND m.body IS NOT NULL AND m.expires_at > clock_timestamp() AND consultation.open
+      -- IS DISTINCT FROM keeps operator messages (sender_session_id IS NULL) eligible.
+      AND m.sender_session_id IS DISTINCT FROM r.session_id
       AND r.handed_at IS NULL AND r.acknowledged_at IS NULL AND r.replying_message_id IS NULL
       AND r.uncertainty_reason IS NULL
       AND r.stored_at > clock_timestamp() - make_interval(secs => %(max_age)s)
@@ -587,6 +589,7 @@ def _claim(
         row["kind"] not in ("question", "consultation", "reply")
         or row["position"] is None
         or row["too_old"]
+        or (actor.session_id is not None and row["sender_session_id"] == actor.session_id)
         or any(
             row[field] is not None
             for field in ("handed_at", "acknowledged_at", "replying_message_id", "uncertainty_reason")
