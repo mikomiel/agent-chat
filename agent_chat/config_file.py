@@ -27,10 +27,25 @@ _RULES = {
 }
 
 
+class _DuplicateKey(ValueError):
+    """Raised when a JSON object repeats a key."""
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for key, value in pairs:
+        if key in out:
+            raise _DuplicateKey
+        out[key] = value
+    return out
+
+
 def parse_config(model: type[ModelT], raw: bytes) -> ModelT:
     """`raw` as a `model`. A refusal is a `ValueError` whose text names each refused field and its rule."""
     try:
-        document = json.loads(raw.decode("utf-8"))
+        document = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+    except _DuplicateKey:
+        raise ValueError("the file contains a duplicate key") from None
     except (ValueError, RecursionError):
         raise ValueError("the file is not valid JSON") from None
     if not isinstance(document, dict):
