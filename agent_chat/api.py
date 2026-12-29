@@ -550,8 +550,18 @@ def create_app(
         actor = current_actor(request, db, selector)
         with db.transaction():
             event_store.lock(db)
-            # `publish` answers a repeated key before it reads the parent, so a replay survives the parent's expiry.
-            parent = receipts.locate(db, actor, message)
+            # Check idempotency before locating the parent so a replay survives parent pruning;
+            # `publish` still checks room authorization before revealing a conflict or message.
+            scope = actor.session_id or actor.principal_id
+            previous = db.execute(
+                """
+                SELECT m.room_id FROM agent_chat.requests req
+                JOIN agent_chat.messages m ON m.id = req.message_id
+                WHERE req.principal_id = %s AND req.scope_id = %s AND req.key = %s
+                """,
+                (actor.principal_id, scope, key),
+            ).fetchone()
+            room_id = previous["room_id"] if previous is not None else receipts.locate(db, actor, message)["room_id"]
             publication = Publication(
                 kind="reply",
                 body=payload.body,
@@ -559,7 +569,7 @@ def create_app(
                 reply_to=message,
                 receipts=payload.receipts,
             )
-            return feed.message_view(publish(db, actor, parent["room_id"], key, publication))
+            return feed.message_view(publish(db, actor, room_id, key, publication))
 
     @app.get("/v1/rooms")
     def rooms(
@@ -809,6 +819,7 @@ def create_app(
                    WHERE m.kind IN ('question', 'consultation', 'reply')
                      AND NOT p.revoked
                      AND consultation.open
+                     AND m.sender_session_id IS DISTINCT FROM r.session_id
                      AND m.body IS NOT NULL
                      AND m.expires_at > clock_timestamp()
                      AND r.handed_at IS NULL
