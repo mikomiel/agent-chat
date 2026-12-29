@@ -9,7 +9,7 @@ import { INSTANCE_LIMIT_NOTICE } from "../lib/notice.js"
 import { startWorker } from "../lib/worker.js"
 import { MAX_BINDING_BYTES, MAX_OUTPUT_BYTES } from "../lib/channel.js"
 import {
-  ROOM, baseConfig, uid, validRow, bytes, settle, workerDouble, hookDouble, rig, turn, deliverable,
+  ROOM, APP_SERVER, baseConfig, uid, validRow, bytes, settle, workerDouble, hookDouble, rig, turn, deliverable, wakeDouble,
 } from "./receiver-doubles.js"
 
 test("a session start joins, reports unknown and stopped, and announces the binding", async () => {
@@ -614,6 +614,49 @@ test("an interrupt from a process that a resume replaced does not stop the sessi
   running = false
   await r.op({ op: "interrupt", owner_pid: 4242 })
   assert.equal(r.receiver.state(), "stopped", "the watched process is gone: nothing says that this one was replaced")
+})
+
+test("a stop from a non-owner process while the watched owner runs does not overwrite plan mode or move the watch", async () => {
+  let running = true
+  const r = await rig({ alive: pid => pid !== 5151 || running, handlers: deliverable() })
+  await r.begin()
+  const own = setupHash(baseConfig, null)
+  await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, setup_hash: own })
+  await r.op(turn({ permission_mode: "plan", owner_pid: 5151, setup_hash: own }))
+  assert.equal(r.receiver.state(), "plan")
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", owner_pid: 4242, setup_hash: own })).sent, [{ ok: true }])
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", owner_pid: 4242 })).sent, [{ ok: true }])
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", owner_pid: "4242", setup_hash: own })).sent, [{ ok: true }])
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", owner_pid: 4242, setup_hash: "f".repeat(64) })).sent, [{ context: null }])
+  assert.equal(r.receiver.state(), "plan", "none of the non-owner stops cleared plan mode")
+  await r.op({ op: "stop", permission_mode: "default", owner_pid: 5151, setup_hash: own })
+  assert.equal(r.receiver.state(), null, "the watched owner's stop still transitions to idle")
+  await r.op(turn({ permission_mode: "plan", owner_pid: 5151, setup_hash: own }))
+  running = false
+  await r.op({ op: "stop", permission_mode: "default", owner_pid: 4242, setup_hash: own })
+  assert.equal(r.receiver.state(), null, "once the watched owner is gone, a stop still counts")
+})
+
+test("a watched owner's stop after a setup change transitions to idle and latches outdated without retiring", async () => {
+  const thread = wakeDouble()
+  const r = await rig({ alive: pid => pid === 5151, handlers: deliverable(), thread })
+  await r.begin()
+  const own = setupHash({ ...baseConfig, appServer: APP_SERVER }, null)
+  const changed = setupHash({ ...baseConfig, appServer: APP_SERVER, noticeBodies: true }, null)
+  await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, setup_hash: own })
+  await r.op(turn({ permission_mode: "plan", owner_pid: 5151, setup_hash: own }))
+  assert.equal(r.receiver.state(), "plan")
+  const stopped = await r.op({ op: "stop", permission_mode: "default", owner_pid: 5151, setup_hash: changed })
+  assert.deepEqual(stopped.sent, [{ ok: true }])
+  assert.equal(r.receiver.state(), null, "watched owner's changed-setup stop transitions to idle")
+  assert.equal(r.worker.state.stops, 0, "receiver keeps its worker running")
+  assert.equal(r.exitCode, undefined, "receiver does not retire on Stop")
+  r.events.length = 0
+  await r.clock.advance(2_000)
+  assert.equal(thread.wakes.length, 0, "outdated receiver does not wake with stale config/key")
+  assert.equal(r.events.includes("claim"), false, "outdated receiver does not claim")
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", setup_hash: changed })).sent, [{ context: null }], "unproven changed-setup stop is ignored")
+  assert.deepEqual((await r.op(turn({ permission_mode: "default", owner_pid: 5151, setup_hash: changed }))).sent, [{ retired: true }], "a later turn still retires and replaces the receiver")
 })
 
 // A receipt for an announcement sent before a start is not kept: the start dropped the receipts, and a write it confirms may
