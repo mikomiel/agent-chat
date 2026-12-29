@@ -254,3 +254,29 @@ jobs:
         with:
           # No PR comment: the job keeps the read-only workflow token.
           comment-summary-in-pr: never
+
+  specs-and-alerts:
+    name: specs-and-alerts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Validate OpenSpec specifications
+        env:
+          OPENSPEC_TELEMETRY: '0'
+        run: npm exec --yes --ignore-scripts --package @fission-ai/openspec@2.4.2 -- openspec validate --all --strict
+      - name: Test Prometheus alert rules
+        env:
+          PROMTOOL_VERSION: 3.17.0
+          PROMTOOL_SHA256: 9a73a05033c76ccec9dba2285eabdd897d347186908fa79417356f915fdb9427
+        run: |
+          set -euo pipefail
+          archive="prometheus-${PROMTOOL_VERSION}.linux-amd64.tar.gz"
+          curl -fsSL -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROMTOOL_VERSION}/${archive}"
+          printf '%s  %s\n' "${PROMTOOL_SHA256}" "${RUNNER_TEMP}/${archive}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" "prometheus-${PROMTOOL_VERSION}.linux-amd64/promtool"
+          "${RUNNER_TEMP}/prometheus-${PROMTOOL_VERSION}.linux-amd64/promtool" test rules deploy/observability/agent-chat-alerts.test.yml

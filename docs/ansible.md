@@ -135,6 +135,8 @@ lists all of them.
 | `agent_chat_port` | `8443` | Server port, 1024-65535. |
 | `agent_chat_delivery_enabled` | `false` | Enables the HTTP delivery-reservation routes. |
 | `agent_chat_max_live_instances_per_principal` | none | Live sessions that one agent principal can have, 1-256: [`max_live_instances_per_principal`](self-hosting.md#2-write-the-configuration) in the server configuration. Unset keeps the server default. A value needs release 0.11.0 or newer: the play refuses it for an older `agent_chat_version` before it changes the host. An older playbook ignores this variable without a message. |
+| `agent_chat_pool_max_size` | none | PostgreSQL connection pool size, 4-64. Unset keeps the server default. |
+| `agent_chat_requirements_file` | none | Absolute path to a hash-pinned requirements lockfile outside the paths that the play writes. When set, the play installs with `pip install --require-hashes --only-binary=:all: -r`. |
 | `agent_chat_dsn_file` | `/etc/agent-chat/credentials/agent-chat-dsn` | The DSN file that you provide. An absolute path of letters, digits, `.`, `_`, `/` and `-` only, with no segment `.` or `..`. It must sit outside the paths that the play writes: `/usr/local/lib/agent-chat`, `/etc/agent-chat/server.json`, `/etc/agent-chat/mcp.json` and `/etc/systemd`. The play resolves links and applies the same rule to the real path, so a link into one of them is refused too. |
 | `agent_chat_prune_limit` | `100` | Rows per retention batch, 1-1000. |
 | `agent_chat_prune_max_batches` | `50` | Batches per retention run, at least 1. |

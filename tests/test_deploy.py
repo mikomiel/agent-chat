@@ -396,6 +396,7 @@ SERVER_VALUES = {
     "agent_chat_public_origin": "https://chat.example.invalid",
     "agent_chat_delivery_enabled": False,
     "agent_chat_max_live_instances_per_principal": "",
+    "agent_chat_pool_max_size": "",
     "agent_chat_mcp_port": "8951",
     "agent_chat_mcp_public_origin": "https://mcp.example.invalid",
     "agent_chat_mcp_enable_writes": False,
@@ -649,6 +650,28 @@ def test_ansible_server_template_writes_the_live_instance_limit_only_when_it_is_
     assert "max_live_instances_per_principal" not in _render("server.json.j2", SERVER_VALUES)
     server = _render("server.json.j2", {**SERVER_VALUES, "agent_chat_max_live_instances_per_principal": "256"})
     assert ServerConfig.model_validate(server).max_live_instances_per_principal == 256
+
+
+def test_ansible_server_template_writes_pool_max_size_only_when_it_is_set():
+    assert "pool_max_size" not in _render("server.json.j2", SERVER_VALUES)
+    server = _render("server.json.j2", {**SERVER_VALUES, "agent_chat_pool_max_size": "32"})
+    assert ServerConfig.model_validate(server).pool_max_size == 32
+    checks = _task("Check the variables")["ansible.builtin.assert"]["that"]
+    for condition in (
+        "agent_chat_pool_max_size | string == '' or agent_chat_pool_max_size | int >= 4",
+        "agent_chat_pool_max_size | string == '' or agent_chat_pool_max_size | int <= 64",
+    ):
+        assert condition in checks
+
+
+def test_ansible_playbook_supports_hash_pinned_requirements_file():
+    checks = _task("Check the variables")["ansible.builtin.assert"]["that"]
+    assert (
+        "agent_chat_requirements_file | string == '' "
+        "or not agent_chat_requirements_file is search(agent_chat_written_paths)"
+    ) in checks
+    cmd = _task("Install Agent Chat into its versioned virtual environment")["ansible.builtin.shell"]["cmd"]
+    assert "--require-hashes --only-binary=:all: -r {{ agent_chat_requirements_file | quote }}" in cmd
 
 
 def test_ansible_playbook_refuses_the_live_instance_limit_out_of_range_or_for_an_older_release():
@@ -1328,6 +1351,14 @@ MATCH_SAMPLES = {
     ("agent_chat_max_live_instances_per_principal",): (
         ("", "1", "256"),
         ("-1", "1.5", "None", "1\n2"),
+    ),
+    ("agent_chat_pool_max_size",): (
+        ("", "4", "64"),
+        ("-1", "1.5", "None", "1\n2"),
+    ),
+    ("agent_chat_requirements_file",): (
+        ("/etc/agent-chat/requirements.lock", "/run/locks/agent-chat.txt"),
+        ("requirements.lock", "/etc/a b", "/etc/a:b", ""),
     ),
     ("agent_chat_dsn_file",): (
         ("/etc/agent-chat/credentials/agent-chat-dsn", "/run/keys/dsn.v2"),
