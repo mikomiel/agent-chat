@@ -2233,3 +2233,56 @@ def test_divergent_backoff_offers_and_claims_ready_sibling_while_other_is_in_bac
         refusal(claim(process_api, token, [m2["id"]]), 409, "DELIVERY_BATCH_CONFLICT")
         status, third = claim(process_api, token, [m1["id"]])
         assert status == 200 and third["attempt"]["ordinal"] == 3
+
+
+def test_self_recipient_rows_are_excluded_from_pending_and_claim(process_api, credentials, target, send, db):
+    token, binding = target
+    answered = question(process_api, credentials, send, binding)
+    op_msg = question(process_api, credentials, send, binding)
+    self_reply = send(process_api, credentials, "self reply", token, kind="reply", reply_to=answered["id"])
+    db.execute(
+        "INSERT INTO agent_chat.recipients(message_id, session_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+        (self_reply["id"], binding["session_id"]),
+    )
+    assert offered(process_api, token) == [op_msg["id"]]
+    refusal(claim(process_api, token, [self_reply["id"]]), 409, "DELIVERY_INELIGIBLE")
+
+
+def test_eligible_recipients_and_claim_exclude_self_without_dropping_operator_messages(monkeypatch):
+    assert "m.sender_session_id IS DISTINCT FROM r.session_id" in deliveries._ELIGIBLE_RECIPIENTS
+    assert "m.sender_session_id <> r.session_id" not in deliveries._ELIGIBLE_RECIPIENTS
+    actor = models.Actor(uuid4(), uuid4(), uuid4())
+    fake_db = SimpleNamespace(execute=lambda _sql, _params=None: SimpleNamespace(fetchone=lambda: None))
+    monkeypatch.setattr(deliveries, "_blocked", lambda _db, _actor: False)
+    base_row = {
+        "thread_id": uuid4(),
+        "delivery_batch_id": None,
+        "kind": "reply",
+        "position": 1,
+        "too_old": False,
+        "handed_at": None,
+        "acknowledged_at": None,
+        "replying_message_id": None,
+        "uncertainty_reason": None,
+    }
+    self_msg_id = uuid4()
+    with pytest.raises(models.ChatError, match="^DELIVERY_INELIGIBLE$"):
+        deliveries._claim(
+            fake_db,
+            actor,
+            uuid4(),
+            deliveries.DeliveryClaim(messages=(self_msg_id,)),
+            [{**base_row, "id": self_msg_id, "sender_session_id": actor.session_id}],
+        )
+    monkeypatch.setattr(
+        deliveries, "consultations", lambda _db, ids: {tid: {"direct": False, "open": False} for tid in ids}
+    )
+    op_msg_id = uuid4()
+    with pytest.raises(models.ChatError, match="^CONSULTATION_LIMIT$"):
+        deliveries._claim(
+            fake_db,
+            actor,
+            uuid4(),
+            deliveries.DeliveryClaim(messages=(op_msg_id,)),
+            [{**base_row, "id": op_msg_id, "sender_session_id": None}],
+        )
