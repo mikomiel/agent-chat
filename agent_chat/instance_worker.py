@@ -28,7 +28,6 @@ Without the field a claim is sent once, and one that gets no answer ends the wor
 
 import json
 import os
-import re
 import select
 import signal
 import sys
@@ -39,7 +38,7 @@ from typing import Any
 from uuid import UUID
 
 from . import instance_client, instance_file
-from .client import Interrupted, defer_signal
+from .client import Interrupted, defer_signal, redact_value
 from .contract import (
     CLIENT_STEP_SECONDS,
     LEASE_SECONDS,
@@ -164,12 +163,11 @@ def _parent_left() -> bool:
 
 
 def _write(frame: dict[str, Any], credentials: tuple[str, ...]) -> None:
-    rendered = json.dumps(frame, ensure_ascii=True)
     # Lifecycle replies contain metadata only. Never pass a reflected credential
     # to the parent even if an upstream response contains it in a label.
-    for credential in credentials:
-        if credential:
-            rendered = re.sub(re.escape(credential), "[REDACTED]", rendered, flags=re.IGNORECASE)
+    if any(credentials):
+        frame = redact_value(frame, credentials)
+    rendered = json.dumps(frame, ensure_ascii=True)
     data = (rendered + "\n").encode("ascii")
     if len(data) > MAX_FRAME:
         raise ChatError("INVALID_RESPONSE")

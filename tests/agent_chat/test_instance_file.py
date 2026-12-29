@@ -2,7 +2,10 @@ import errno
 import json
 import os
 import stat
+import subprocess
+import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -143,7 +146,84 @@ def test_sweep_examines_a_bounded_number_of_names(tmp_path):
         path.write_text("{}")
         _age(path, 10 * instance_file.SWEEP_STALE_SECONDS)
     assert instance_file.sweep_stale(tmp_path, uuid4()) == instance_file.SWEEP_NAMES
-    assert len(list(tmp_path.iterdir())) == 20
+    assert len(list(tmp_path.glob("*.json"))) == 20
+    assert instance_file.sweep_stale(tmp_path, uuid4()) == 20
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_sweep_cursor_persists_across_processes(tmp_path):
+    tmp_path.chmod(0o700)
+    for i in range(instance_file.SWEEP_NAMES + 10):
+        (tmp_path / f"00000000-0000-4000-8000-{i:012x}.json").write_text("{}")
+    stale = [tmp_path / f"ffffffff-0000-4000-8000-{i:012x}.json" for i in range(5)]
+    for path in stale:
+        path.write_text("{}")
+        _age(path, 10 * instance_file.SWEEP_STALE_SECONDS)
+    repo = str(Path(__file__).resolve().parents[2])
+    code = (
+        "import sys; from pathlib import Path; from uuid import UUID; "
+        "from agent_chat.instance_file import sweep_stale; "
+        "print(sweep_stale(Path(sys.argv[1]), UUID(sys.argv[2])))"
+    )
+    env = {**os.environ, "PYTHONPATH": repo, "PYTHONDONTWRITEBYTECODE": "1"}
+    def run() -> int:
+        done = subprocess.run(
+            [sys.executable, "-c", code, str(tmp_path), str(uuid4())],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return int(done.stdout.strip())
+    assert run() == 0
+    cursor = tmp_path / ".sweep-cursor"
+    assert stat.S_IMODE(cursor.stat().st_mode) == 0o600
+    assert all(path.exists() for path in stale)
+    assert run() == len(stale)
+    assert not any(path.exists() for path in stale)
+    assert not cursor.exists()
+
+
+@pytest.mark.parametrize("kind", ["symlink", "mode", "corrupt", "too_long"])
+def test_sweep_ignores_unsafe_sweep_cursor(tmp_path, kind):
+    tmp_path.chmod(0o700)
+    stale = tmp_path / f"{uuid4()}.json"
+    stale.write_text("{}")
+    _age(stale, 10 * instance_file.SWEEP_STALE_SECONDS)
+    cursor = tmp_path / ".sweep-cursor"
+    target = tmp_path / "target.txt"
+    target.write_text("ffffffff-0000-4000-8000-000000000000.json\n")
+    if kind == "symlink":
+        cursor.symlink_to(target)
+    elif kind == "mode":
+        cursor.write_text("ffffffff-0000-4000-8000-000000000000.json\n")
+        cursor.chmod(0o644)
+    elif kind == "corrupt":
+        cursor.write_bytes(b"\xff\xfe/bad\0\n")
+    else:
+        cursor.write_text("a" * 81 + "\n")
+    directory_fd = instance_file._directory(tmp_path)
+    try:
+        assert instance_file._read_sweep_cursor(directory_fd) == ""
+    finally:
+        os.close(directory_fd)
+    assert instance_file.sweep_stale(tmp_path, uuid4()) == 1
+    assert not stale.exists()
+    assert target.exists() and target.read_text() == "ffffffff-0000-4000-8000-000000000000.json\n"
+
+
+def test_sweep_cursor_clears_stale_entries_behind_many_fresh_files(tmp_path):
+    stale = []
+    for i in range(320):
+        path = tmp_path / f"{uuid4()}.json"
+        path.write_text("{}")
+        if i < 20:
+            stale.append(path)
+            _age(path, 10 * instance_file.SWEEP_STALE_SECONDS)
+    own = uuid4()
+    for _ in range(3):
+        instance_file.sweep_stale(tmp_path, own)
+    assert not any(path.exists() for path in stale)
 
 
 def test_sweep_and_touch_ignore_an_unusable_directory(tmp_path):

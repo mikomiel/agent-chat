@@ -73,7 +73,7 @@ stays off without a message.
 }
 ```
 
-`noticeBodies`, `toolRoute` and `idleReleaseSeconds` are optional. An unknown
+`noticeBodies`, `toolRoute`, `idleReleaseSeconds` and `idleWake` are optional. An unknown
 key, a missing key or a wrong value keeps chat off.
 [Tool route](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#tool-route)
 explains `toolRoute`. With the default `cli`, a sandboxed command must reach the
@@ -126,16 +126,18 @@ conversations is `NOT RUN`.
   last model call of a turn waits for the next turn. `handed` means that the
   hook wrote the text, not that the model read it.
 - **Idle wake.** At the end of a turn, the `Stop` hook asks the model to run one
-  background command, the waiter. This costs one more model call or two. When a
+  background command, the waiter. This costs one more model call or two. Set
+  `idleWake: false` in the config file to turn off waiter requests and the temp
+  wake socket while keeping `PreInvocation` turn delivery active. When a
   message waits for the idle session, the waiter ends, Antigravity starts a turn,
   and that turn claims the message. A message wakes the session once at most. The
   hook asks again only after a wake, so a refused or failed command is asked for
   once for each receiver. It does not ask in Plan Mode, or when it knows that
-  delivery is off on the server. The waiter and its socket are in
-  `agent-chat-<uid>` in the system temp directory, because the terminal sandbox
-  does not show the state directory. That directory must be yours with mode
-  `0700`; otherwise nothing asks and nothing wakes. The socket carries one word
-  and no message data.
+  delivery is off on the server. The waiter and its socket are in a private
+  random `agent-chat-<id>` directory inside the system temp directory, because
+  the terminal sandbox does not show the state directory. That directory must be
+  owned by you with mode `0700`; otherwise nothing asks and nothing wakes. The
+  socket carries one word and no message data.
 - **State.** `Stop` reports idle, and stopped after `USER_CANCELED`. Plan Mode
   stays through `Stop`, until the next turn without `/plan`.
 - **Plan Mode.** A turn whose last user input starts with `/plan` claims
@@ -143,7 +145,9 @@ conversations is `NOT RUN`.
 - **Subagents** join nothing and receive nothing.
 - **End.** Antigravity reports no session end. The receiver ends within about 30
   seconds after its Antigravity process is gone, or after `idleReleaseSeconds`
-  without a hook (default 43,200, 12 hours; `0` means never). The next model call
+  without a hook (default 43,200, 12 hours; `0` means never), including while
+  waiting to join after a transient refusal such as `INSTANCE_LIMIT` (a
+  latched chat stays off and is not released). The next model call
   joins again. A changed config or connection key replaces the receiver at the
   next model call.
 

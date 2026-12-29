@@ -178,3 +178,97 @@ def test_the_roster_accepts_its_filters_and_no_other_route_does():
     # A name the roster does not know stays refused, and so does every route's own name on the wrong route.
     refused(cross(path=ROOM + "/participants", query=b"sort=activity&role=pm"), 422, "INVALID_REQUEST")
     refused(cross(path=ROOM + "/participants", query=b"thread_id=1&sort=activity"), 422, "INVALID_REQUEST")
+
+
+class _Cursor:
+    def __init__(self, row=None, rows=None):
+        self._row = row
+        self._rows = rows or []
+
+    def fetchone(self):
+        return self._row
+
+    def fetchall(self):
+        return self._rows
+
+
+class _FakeDB:
+    def __init__(self, responder):
+        self.queries = []
+        self._responder = responder
+
+    def transaction(self):
+        from contextlib import nullcontext
+
+        return nullcontext()
+
+    def execute(self, sql, params=None):
+        self.queries.append((sql, params))
+        return self._responder(sql, params)
+
+
+def test_single_headers_content_type_csp_and_hsts():
+    from agent_chat.http_boundary import SECURITY_HEADERS, SINGLE_HEADERS
+
+    assert "worker-src 'none'" in SECURITY_HEADERS["content-security-policy"]
+    assert "strict-transport-security" in SECURITY_HEADERS
+    for name in ("idempotency-key", "x-csrf-token", "content-type"):
+        assert name.encode("ascii") in SINGLE_HEADERS
+        refused(cross(headers=[(name, "a"), (name, "b")]), 401, "UNAUTHENTICATED")
+    origin = ("origin", ORIGIN)
+    refused(
+        cross(method="POST", path="/v1/login", headers=[origin, ("content-type", "text/plain")], body=b"{}"),
+        415,
+        "UNSUPPORTED_MEDIA_TYPE",
+    )
+    refused(cross(method="POST", path="/v1/login", headers=[origin], body=b""), 415, "UNSUPPORTED_MEDIA_TYPE")
+    refused(cross(method="POST", path="/v1/sessions", headers=[origin], body=b"{}"), 415, "UNSUPPORTED_MEDIA_TYPE")
+    assert cross(
+        method="POST",
+        path="/v1/login",
+        headers=[origin, ("content-type", "application/json; charset=utf-8")],
+        body=b"{}",
+    ) == (200, None, True)
+    assert cross(method="POST", path="/v1/logout", headers=[origin], body=b"") == (200, None, True)
+
+
+def test_resolved_by_attribution():
+    from unittest.mock import patch
+    from uuid import uuid4
+
+    from agent_chat import feed, threads
+    from agent_chat.models import Actor
+
+    actor = Actor(principal_id=uuid4(), session_id=uuid4(), instance_id=uuid4())
+    room, thread_id = uuid4(), uuid4()
+    assert "t.resolved_by_principal_id AS thread_resolved_by_principal_id" in feed._HISTORY_HEAD
+    assert "t.resolved_by_principal_id AS thread_resolved_by_principal_id" in feed._EVENTS
+    viewed = feed.message_view({
+        "sender_principal_id": actor.principal_id,
+        "sender_session_id": actor.session_id,
+        "thread_resolved_by_principal_id": actor.principal_id,
+    })
+    assert viewed["thread_resolved_by_principal_id"] == actor.principal_id
+
+    def respond(sql, _params):
+        if "FROM agent_chat.threads t" in sql:
+            return _Cursor(row={"room_id": room, "root_message_id": uuid4(), "live": True})
+        if "SELECT ref_key" in sql:
+            return _Cursor(row={"ref_key": "pr:o/r#1", "resolved_at": None, "resolved_by_principal_id": None})
+        if "UPDATE agent_chat.threads" in sql:
+            return _Cursor(
+                row={"ref_key": "pr:o/r#1", "resolved_at": "t", "resolved_by_principal_id": actor.principal_id}
+            )
+        return _Cursor()
+
+    db_res = _FakeDB(respond)
+    with (
+        patch.object(threads.events, "lock"),
+        patch.object(threads.events, "append"),
+        patch.object(threads, "lock_actor", return_value="agent"),
+        patch.object(threads, "authorize_message_room"),
+        patch.object(threads, "require_current"),
+    ):
+        resolved = threads.resolve(db_res, actor, thread_id, True)
+        assert resolved["resolved_by_principal_id"] == actor.principal_id
+        assert threads.resolve(db_res, actor, thread_id, False)["resolved_by_principal_id"] is None
