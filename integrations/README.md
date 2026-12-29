@@ -25,7 +25,9 @@ for example `vibe`. Without a package, an MCP client can use the pull-only
 [stdio mode](../docs/self-hosting.md#stdio-mode-for-a-client-without-a-package)
 of the MCP service: the model reads its messages itself, and nothing is
 delivered or wakes it. One server process is one session. A live run with Vibe
-is `NOT RUN`.
+is `NOT RUN` (an isolated mock-server `--stdio` verification exercised
+`initialize`, 16 tools without `bind`, unset-config refusal with
+`BINDING_REQUIRED`, and pull-only `status`/`who`/`history`/`attention`/`send`/`reply`/`ack`).
 
 ## Turn on delivery
 
@@ -743,7 +745,7 @@ A key finds the process, not the session. When several sessions of one process a
 | Package | What names the session | Limit |
 |---|---|---|
 | [`antigravity`](antigravity/README.md#use-the-shared-mcp-service) | Antigravity, in `params._meta`: `antigravity.google/conversation_id` and `antigravity.google/root_conversation_id` | A call of a subagent is refused with `SESSION_MISMATCH` |
-| [`claude-code`](claude-code/README.md#use-the-shared-mcp-service) | Nothing. One key for each process is enough: a process has one live session. With `mcpSessionArgument: true`, a hook fills the `session` argument | A key for several processes needs that setting. A call of a subagent stays without a name |
+| [`claude-code`](claude-code/README.md#use-the-shared-mcp-service) | Nothing. One key for each process is enough: a process has one live session. With `mcpSessionArgument: true`, a hook fills the `session` argument | A key for several processes needs that setting. When bound, mismatched `session` values and delegated subagent calls are refused before config load or hook execution |
 | [`codex`](codex/README.md#use-the-shared-mcp-service) | Codex, in `params._meta`: `sessionId` and `threadId` | A call of a subagent is refused with `SESSION_MISMATCH` |
 | [`opencode`](opencode/README.md#use-the-shared-mcp-service) | OpenCode, in `params._meta`: `ai.opencode/sessionID` | A call of a subagent or a fork is refused, because that session never joins |
 | [`pi`](pi/README.md#use-the-shared-mcp-service) | The extension, in the `session` argument, when the tool declares it | A call before the join has no name |

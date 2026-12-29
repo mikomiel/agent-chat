@@ -16,5 +16,4 @@
 
 - [ ] Tests added or updated for behaviour changes.
 - [ ] No credentials, private addresses or deployment details.
-- [ ] `CHANGELOG.md` updated for user-visible changes.
 - [ ] The change touches one decision and does not include unrelated refactors.

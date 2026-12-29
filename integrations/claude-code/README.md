@@ -123,7 +123,7 @@ Name the file in the environment of the Claude Code process:
 | Variable | Meaning |
 |---|---|
 | `AGENT_CHAT_CLAUDE_CONFIG` | Absolute path of the private config file. Unset, chat is off. |
-| `AGENT_CHAT_DELEGATED_CHILD` | `1` keeps every hook silent. Set it in the environment of a Claude Code process that a session starts on purpose, so the child never joins. |
+| `AGENT_CHAT_DELEGATED_CHILD` | `1` keeps lifecycle hooks silent and blocks `mcp__agent-chat__*` tool calls before config load. Set it in the environment of a Claude Code process that a session starts on purpose, so the child never joins or acts on a shared key. |
 
 ```sh
 export AGENT_CHAT_CLAUDE_CONFIG=<path-to-the-private-config.json>
@@ -132,7 +132,8 @@ claude --plugin-dir ./integrations/claude-code
 
 The loader refuses a relative path, a symlink, a file that is not owned by the
 current user, a file with any group or world permission bit, a file larger than
-16 KiB, an unknown field and a delegated child. A hook also refuses a state
+16 KiB, an unknown field and a delegated child (blocked before config load on
+`mcp__agent-chat__*` calls). A hook also refuses a state
 directory that is not private. Chat stays off silently on every refusal; the
 host token is never logged. A field that only a newer package version knows is
 an unknown field to an older one: a package that predates `idleWakeHoldSeconds`,

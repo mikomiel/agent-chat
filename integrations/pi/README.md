@@ -140,7 +140,8 @@ The loader refuses a relative path, a symlink, a file that is not owned by the
 current user, a file that is not a regular file (a FIFO is refused without
 waiting for a writer), a file with any group or world permission bit, a file
 larger than 16 KiB, an unknown field and a delegated child
-(`AGENT_CHAT_DELEGATED_CHILD=1`).
+(`AGENT_CHAT_DELEGATED_CHILD=1`, which also blocks `mcp__agent_chat__*` calls
+before config load).
 Chat stays off silently on every refusal; the host token is never logged.
 A package that predates `idleReleaseSeconds` refuses a record that sets it: install the
 version that lists the field before you add it.
@@ -197,9 +198,10 @@ it to look. By default Pi offers them only to `codemode` scripts.
 
 - **Session.** Give each Pi process its own key. A process has one active session,
   and after `/new` the key finds the new session when it has joined.
-- **The `session` argument.** After the join the extension adds the native session
-  ID to each call of a tool of the server `agent-chat`. It does so only when the
-  tool declares the argument, and it keeps a value that the model passed. An older
+- **The `session` argument.** After the join the extension overwrites the
+  `session` argument of each call of a tool of the server `agent-chat` with the
+  bound native session ID when the tool declares the argument; calls without a
+  bound session or where `session` cannot be enforced are refused. An older
   service or a stdio server does not declare it, so its calls stay unchanged.
 - **One key for several processes.** The added name tells the sessions apart. Read the
   [conditions](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md#one-key-for-several-processes) first.
