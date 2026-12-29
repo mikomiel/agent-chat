@@ -82,3 +82,21 @@ test("a directory that is a link or open to others gives no wake", async t => {
   await assert.rejects(w.open(), { code: "CHAT_SOCKET_DIRECTORY" })
   assert.deepEqual(readdirSync(join(w.temporary, "elsewhere")), [])
 })
+
+test("a waiter backs off after repeated failed connects and resets delay on reconnect", { timeout: 20_000 }, async t => {
+  const w = await place(t)
+  const first = await w.open()
+  const waiter = start(t, first.text)
+  const link = await w.accept()
+  first.close()
+  link.close()
+  // Retry 1 fires around 1000ms and fails; retry 2 backs off to +2000ms (~3000ms total).
+  await new Promise(resolve => setTimeout(resolve, 1_600))
+  const reopenedAt = Date.now()
+  await w.open()
+  const next = await w.accept()
+  const waitedMs = Date.now() - reopenedAt
+  assert.ok(waitedMs >= 900, `expected backed-off reconnect >= 900ms, got ${waitedMs}ms`)
+  await next.send("wake")
+  assert.deepEqual(await waiter.ended, [0, null])
+})

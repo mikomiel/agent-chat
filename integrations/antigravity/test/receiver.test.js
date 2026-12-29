@@ -601,3 +601,23 @@ test("the idle release applies with a waiter connected", async () => {
   assert.equal(r.exitCode, 0)
   assert.equal(r.clock.count(), 0, "every timer is cleared")
 })
+
+test("idleWake false disables waiter requests without delaying stop or blocking turn delivery", async () => {
+  const r = await rig({ config: { idleWake: false }, wakeText: () => ARM, handlers: offered() })
+  assert.match((await r.op(turn()))[0].context, /"instance_id"/)
+  const stopping = r.op(stop())
+  assert.deepEqual(await stopping, [{ ok: true }], "stop returns without waiting for RECONNECT_MS")
+  const delivered = await r.op(turn())
+  assert.match(delivered[0].context, /"id":"m1"/)
+})
+
+test("an unjoined non-latched receiver waiting on INSTANCE_LIMIT releases after idleReleaseSeconds", async () => {
+  const r = await rig({
+    config: { idleReleaseSeconds: 600 },
+    joins: [async () => { throw joinRefusal("INSTANCE_LIMIT") }],
+  })
+  await r.clock.advance(570_000)
+  assert.equal(r.exitCode, undefined)
+  await r.clock.advance(60_000)
+  assert.equal(r.exitCode, 0)
+})

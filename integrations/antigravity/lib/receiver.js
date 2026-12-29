@@ -385,11 +385,13 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   }
 
   // Plan Mode stays until the next turn says otherwise.
+  const idleWakeEnabled = config.idleWake !== false
   async function onStop(request, link) {
     active = mono()
     if (native !== "plan") native = "idle"
     if (request.stopped === true) stopped = true
     await within(report(), 3_000)
+    if (!idleWakeEnabled) return link.send({ ok: true })
     const due = () => (joined && chatState() === null && !deliveryOff && !waiters.length && !asked ? wakeText() : null)
     // The waiter of an earlier receiver connects within this time. An ask before that would leave the session with two.
     const early = born + RECONNECT_MS - mono()
@@ -451,7 +453,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // nothing is awaited between this check and the stop. A receiver that latched chat off stays, or the next one would forget
   // the latch.
   const idleLimit = (config.idleReleaseSeconds ?? IDLE_RELEASE_SECONDS) * 1_000
-  const idleTooLong = () => idleLimit > 0 && joined !== null && !inflight && mono() - active >= idleLimit
+  const idleTooLong = () => idleLimit > 0 && !off && !inflight && mono() - active >= idleLimit
 
   // Antigravity reports no session end, so this check is what ends a receiver. A running delivery ends first: a second
   // process can still wait for it, and its messages would be lost.
@@ -479,6 +481,6 @@ export async function runReceiver(argv, env) {
   })
   listener = await serve(where.socket, receiver.handle)
   void receiver.start()
-  wake = await openWake(sessionId, receiver.onWaiter).catch(() => null)
+  if (config.idleWake !== false) wake = await openWake(sessionId, receiver.onWaiter).catch(() => null)
   return 0
 }
