@@ -1024,3 +1024,39 @@ def test_receipts_delivered_refuses_an_id_it_did_not_ask_for(monkeypatch):
             instance_client.receipts_delivered(instance, ReceiptDelivery(receipts=(asked,)))
     instance = _canned(monkeypatch, lambda instance_id, _session: {"instance_id": instance_id, "delivered": []})
     assert instance_client.receipts_delivered(instance, ReceiptDelivery(receipts=(asked,))) == {"delivered": []}
+
+
+@pytest.mark.parametrize("bad_host", ["bad\u202e", "bad\u2028", "bad\U000e0041", "bad\nhost", "Bad.Host", ""])
+def test_join_instance_rejects_invalid_host(tmp_path, monkeypatch, bad_host):
+    from agent_chat import notice
+
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(mode=0o700)
+    session_id, instance_id, room_id = str(uuid4()), str(uuid4()), str(uuid4())
+    reply = {
+        "session_id": session_id, "instance_id": instance_id, "room_id": room_id,
+        "host": bad_host, "harness": "claude",
+    }
+    monkeypatch.setattr(instance_client.Client, "request", lambda self, *args, **kwargs: reply)
+    with pytest.raises(ChatError, match="^REQUEST_UNCERTAIN$"):
+        instance_client.join_instance(
+            state_dir, "native-1", uuid4(),
+            server_origin="http://127.0.0.1:8080", host_token="0" * 64, harness="claude", enabled=True,
+        )
+    joined = {
+        "instance_file": "/tmp/i.json", "room_id": room_id, "session_id": session_id,
+        "instance_id": instance_id, "host": "good-host", "harness": "claude",
+    }
+    assert notice.render_notice(joined, "/usr/bin/python3", [None], bound=5946, bodies=False) is None
+
+
+def test_receipt_validates_host_grammar():
+    base = {
+        "id": str(uuid4()), "message_id": str(uuid4()), "state": "handed",
+        "recipient_session_id": str(uuid4()), "recipient_harness": "claude",
+        "created_at": "2026-01-01T00:00:00+00:00",
+    }
+    for bad in ("Bad.Host", "bad\u202e", "bad\n", ""):
+        with pytest.raises(ValueError, match="invalid receipt"):
+            instance_client._receipt({**base, "recipient_host": bad})
+    assert instance_client._receipt({**base, "recipient_host": "good-host"})["recipient_host"] == "good-host"

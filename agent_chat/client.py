@@ -22,7 +22,7 @@ from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
-from .contract import HTTP_ERROR_STATUS, ChatError
+from .contract import CLIENT_STEP_SECONDS, HTTP_ERROR_STATUS, ChatError
 from .protocol import NATIVE_SESSION_HEADER, connection_key_digest, token_digest, validate_origin
 
 
@@ -619,7 +619,7 @@ class Client:
         port = origin.port or (443 if origin.scheme == "https" else 80)
         try:
             left = check()
-            timeout = 3.0 if left is None else max(0.001, min(3.0, left))
+            timeout = CLIENT_STEP_SECONDS if left is None else max(0.001, min(CLIENT_STEP_SECONDS, left))
             if origin.scheme == "https":
                 if self._upstream is not None and self._deadline is not None:
                     context = self._upstream.context()
@@ -671,7 +671,7 @@ class Client:
             connection.request(method, path, body=body, headers=headers)
             left = check()
             if left is not None and connection.sock is not None:
-                connection.sock.settimeout(max(0.001, min(3.0, left)))
+                connection.sock.settimeout(max(0.001, min(CLIENT_STEP_SECONDS, left)))
             response = connection.getresponse()
             status = response.status
             # Never inspect a redirect destination or relay a credential to it.
@@ -684,7 +684,7 @@ class Client:
                 # of only when a slow-dripping peer finally closes or fills the buffer.
                 left = check()
                 if left is not None and connection.sock is not None:
-                    connection.sock.settimeout(max(0.001, min(3.0, left)))
+                    connection.sock.settimeout(max(0.001, min(CLIENT_STEP_SECONDS, left)))
                 chunk = response.read1(65536)
                 if not chunk:
                     break

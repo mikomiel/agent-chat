@@ -259,7 +259,7 @@ def history(
         # `before` page must never answer with the forward head, or a caller paging backwards would re-read the
         # newest page instead of stopping.
         if before is not None:
-            next_cursor = page[0]["position"] if page else clock["position"]
+            next_cursor = page[0]["position"] if page else max(0, min(before, clock["retained_floor"]))
         else:
             next_cursor = page[-1]["position"] if more else clock["position"]
         for row in page:

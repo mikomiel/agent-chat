@@ -70,7 +70,7 @@ async function rig({ handlers = {}, joins = [], config = {}, alive = () => true,
       session_id: "11111111-1111-4111-8111-111111111111", instance_id: "22222222-2222-4222-8222-222222222222",
       room_id: ROOM, host: "synthetic-host", harness: "antigravity", instance_file: `/tmp/agent-chat-state/${bootId}.json`,
     }
-    const join = joins[r.bootIds.length] ?? (async () => joined)
+    const join = typeof joins === "function" ? joins : (joins[r.bootIds.length] ?? (async () => joined))
     r.bootIds.push(bootId)
     return {
       ready: join(joined), closed,
@@ -614,4 +614,63 @@ test("the idle release applies with a waiter connected", async () => {
   await r.clock.advance(630_000)
   assert.equal(r.exitCode, 0)
   assert.equal(r.clock.count(), 0, "every timer is cleared")
+})
+
+test("idleWake false disables waiter requests without delaying stop or blocking turn delivery", async () => {
+  const r = await rig({ config: { idleWake: false }, wakeText: () => ARM, handlers: offered() })
+  assert.match((await r.op(turn()))[0].context, /"instance_id"/)
+  const stopping = r.op(stop())
+  assert.deepEqual(await stopping, [{ ok: true }], "stop returns without waiting for RECONNECT_MS")
+  const delivered = await r.op(turn())
+  assert.match(delivered[0].context, /"id":"m1"/)
+})
+
+test("an unjoined non-latched receiver waiting on INSTANCE_LIMIT releases after idleReleaseSeconds", async () => {
+  const r = await rig({
+    config: { idleReleaseSeconds: 600 },
+    joins: async () => { throw joinRefusal("INSTANCE_LIMIT") },
+  })
+  await r.clock.advance(570_000)
+  assert.equal(r.exitCode, undefined)
+  assert.equal(r.ops("heartbeat").length, 0, "receiver remains unjoined")
+  await r.clock.advance(60_000)
+  assert.equal(r.exitCode, 0)
+  assert.equal(r.ops("heartbeat").length, 0, "never joined before idle release")
+})
+
+test("idle release waits while a join is in flight", async () => {
+  let resolveJoin
+  const r = await rig({
+    config: { idleReleaseSeconds: 1 },
+    joins: [joined => new Promise(resolve => { resolveJoin = () => resolve(joined) })],
+  })
+  await r.clock.advance(60_000)
+  assert.equal(r.exitCode, undefined, "watch does not shut down mid-join")
+  resolveJoin()
+  await settle()
+  assert.equal(r.ops("heartbeat").length, 1, "join completed cleanly before release")
+  await r.clock.advance(30_000)
+  assert.equal(r.exitCode, 0)
+})
+
+test("idle release waits across REQUEST_UNCERTAIN rejoin back-off until join settles", async () => {
+  const r = await rig({
+    config: { idleReleaseSeconds: 1 },
+    joins: [
+      async () => { throw joinRefusal("REQUEST_UNCERTAIN") },
+      async () => { throw joinRefusal("REQUEST_UNCERTAIN") },
+      async () => { throw joinRefusal("REQUEST_UNCERTAIN") },
+      async () => { throw joinRefusal("REQUEST_UNCERTAIN") },
+    ],
+  })
+  // Back-off with random=0.5: retries at 3.75s, 11.25s, 26.25s, 56.25s.
+  // The 30s watch tick lands mid-back-off (connecting=false) past idleReleaseSeconds=1.
+  await r.clock.advance(35_000)
+  assert.equal(r.exitCode, undefined, "watch does not drop kept boot id during uncertain back-off")
+  assert.equal(r.ops("heartbeat").length, 0, "still waiting in back-off before join succeeds")
+  await r.clock.advance(22_000)
+  assert.equal(r.exitCode, undefined, "still alive immediately after join succeeds at 56.25s")
+  assert.equal(r.ops("heartbeat").length, 1, "rejoin completed cleanly")
+  await r.clock.advance(30_000)
+  assert.equal(r.exitCode, 0)
 })
