@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import codecs
+import hashlib
+import html
 import http.client
 import ipaddress
 import json
@@ -415,6 +419,301 @@ class _DeadlineWatchdog:
         self._timer.function = lambda: None
 
 
+_REDACTED = "[REDACTED]"
+_MAX_DECODE_PASSES = 16
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+_JSON_ESC = re.compile(r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})')
+_JSON_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_HTML_ENTITY = re.compile(r"&(?:#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[A-Za-z][A-Za-z0-9]+;)")
+_BASE64_RUN = re.compile(r"[A-Za-z0-9+/_-]+={0,2}")
+_HEX_RUN = re.compile(r"[0-9a-fA-F]+")
+_WHITESPACE = re.compile(r"\s")
+_WS_BYTES = re.compile(rb"\s")
+_URL_TOKEN = re.compile(r"%[0-9a-fA-F]{2}|\+")
+
+
+def _decode_json_escapes(text: str, spans: list[tuple[int, int]]) -> tuple[str, list[tuple[int, int]], bool]:
+    if "\\" not in text:
+        return text, spans, False
+    out, out_spans, pos = [], [], 0
+    for m in _JSON_ESC.finditer(text):
+        s, e = m.span()
+        if s < pos:
+            continue
+        out.extend(text[pos:s])
+        out_spans.extend(spans[pos:s])
+        tok = m.group(0)[1:]
+        if tok[0] != "u":
+            out.append(_JSON_ESCAPES[tok])
+        else:
+            u = int(tok[1:], 16)
+            if 0xD800 <= u <= 0xDBFF and text[e : e + 2] == "\\u" and _HEX_DIGITS.issuperset(text[e + 2 : e + 6]):
+                lo = int(text[e + 2 : e + 6], 16) if e + 6 <= len(text) else -1
+                if 0xDC00 <= lo <= 0xDFFF:
+                    u, e = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00), e + 6
+            out.append(chr(u))
+        out_spans.append((spans[s][0], spans[e - 1][1]))
+        pos = e
+    return ("".join(out) + text[pos:], out_spans + spans[pos:], True) if pos else (text, spans, False)
+
+
+def _decode_url(
+    text: str, spans: list[tuple[int, int]], *, plus_as_space: bool = False
+) -> tuple[str, list[tuple[int, int]], bool]:
+    if "%" not in text and (not plus_as_space or "+" not in text):
+        return text, spans, False
+    out, out_spans = [], []
+    decoder, pending, changed, pos = codecs.getincrementaldecoder("utf-8")("replace"), None, False, 0
+
+    def flush() -> None:
+        nonlocal pending
+        if pending is not None:
+            tail = decoder.decode(b"", final=True)
+            out.append(tail)
+            out_spans.extend([pending] * len(tail))
+            pending = None
+
+    for match in _URL_TOKEN.finditer(text):
+        start, end, raw = match.start(), match.end(), match.group(0)
+        if start > pos:
+            flush()
+            out.append(text[pos:start])
+            out_spans.extend(spans[pos:start])
+        if raw == "+":
+            flush()
+            out.append(" " if plus_as_space else "+")
+            out_spans.append(spans[start])
+            changed = changed or plus_as_space
+        else:
+            span = (spans[start][0] if pending is None else pending[0], spans[end - 1][1])
+            decoded = decoder.decode(bytes((int(raw[1:], 16),)))
+            out.extend(decoded)
+            out_spans.extend([span] * len(decoded))
+            pending, changed = (None if decoded else span), True
+        pos = end
+    flush()
+    out.append(text[pos:])
+    out_spans.extend(spans[pos:])
+    return ("".join(out), out_spans, True) if changed else (text, spans, False)
+
+
+def _decode_html_entities(text: str, spans: list[tuple[int, int]]) -> tuple[str, list[tuple[int, int]], bool]:
+    if "&" not in text:
+        return text, spans, False
+    out, out_spans, changed, pos = [], [], False, 0
+    for match in _HTML_ENTITY.finditer(text):
+        start, end, raw = match.start(), match.end(), match.group(0)
+        decoded = html.unescape(raw)
+        out.extend(text[pos:start] + decoded)
+        piece = spans[start:end] if decoded == raw else [(spans[start][0], spans[end - 1][1])] * len(decoded)
+        out_spans.extend(spans[pos:start] + piece)
+        changed, pos = changed or decoded != raw, end
+    return ("".join(out) + text[pos:], out_spans + spans[pos:], True) if changed else (text, spans, False)
+
+
+def _replace_spans(text: str, matches: list[tuple[int, int]]) -> str:
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(matches):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    parts, pos = [], 0
+    for start, end in merged:
+        parts.extend((text[pos:start], _REDACTED))
+        pos = end
+    return "".join(parts) + text[pos:]
+
+
+def _digest(text: str) -> bytes:
+    return hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).digest()
+
+
+def _mark_unstable_spans(
+    cur_text: str, cur_spans: list[tuple[int, int]], cur_next: str,
+    next_spans: list[tuple[int, int]], matches: list[tuple[int, int]],
+) -> None:
+    i = j = end_bound = 0
+    while i < len(cur_spans) and j < len(next_spans):
+        if cur_spans[i] == next_spans[j] and cur_text[i] == cur_next[j]:
+            i, j = i + 1, j + 1
+            continue
+        left = right = j
+        while left > end_bound and not cur_next[left - 1].isspace() and cur_next[left - 1] not in "\"',=":
+            left -= 1
+        while right + 1 < len(next_spans) and not cur_next[right + 1].isspace() and cur_next[right + 1] not in "\"',=":
+            right += 1
+        matches.append((next_spans[left][0], next_spans[right][1]))
+        limit, end_bound = next_spans[right][1], right + 1
+        while i < len(cur_spans) and cur_spans[i][1] <= limit:
+            i += 1
+        j = end_bound
+
+
+class _Redactor:
+    def __init__(self, secrets: tuple[str, ...]) -> None:
+        self._literal = re.compile("|".join(re.escape(v) for v in secrets), re.IGNORECASE)
+        compact = sorted({c for v in secrets if len(c := _WHITESPACE.sub("", v)) >= 6}, key=len, reverse=True)
+        self._compact_literal = (
+            re.compile("|".join(re.escape(v) for v in compact), re.IGNORECASE) if compact else None
+        )
+        self._has_space_secret = any(" " in v for v in secrets)
+        byte_secrets = {
+            var.encode("utf-8", errors="surrogatepass")
+            for v in secrets if len(v.encode("utf-8", errors="surrogatepass")) >= 4
+            for var in (v, v.lower(), v.upper())
+        }
+        ordered = sorted(byte_secrets, key=len, reverse=True)
+        self._bytes = re.compile(b"|".join(re.escape(item) for item in ordered), re.IGNORECASE) if ordered else None
+        self._min_b64 = (len(ordered[-1]) * 4 + 2) // 3 if ordered else 0
+        self._min_hex = len(ordered[-1]) * 2 if ordered else 0
+        self._layer_hint = re.compile(
+            rb"%[0-9a-fA-F]{2}|\\[\"\\/bfnrtu]|&(?:#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[A-Za-z][A-Za-z0-9]+;)"
+            + rb"|[A-Za-z0-9+/_-]{" + str(self._min_b64).encode() + rb",}"
+        ) if ordered else None
+
+    def _scan_bytes(
+        self, raw: bytes, spans: list[tuple[int, int]], base: int, end: int, is_b64: bool,
+        matches: list[tuple[int, int]], pas: bool, depth: int,
+        seen: set[tuple[bool, int, int, bytes]], budget: list[int],
+    ) -> None:
+        if not raw or self._bytes is None:
+            return
+        for h in self._bytes.finditer(raw):
+            k0, k1 = h.start(), h.end() - 1
+            matches.append(
+                (spans[base + (k0 // 3) * 4][0], spans[min(end, base + (k1 // 3 + 1) * 4) - 1][1])
+                if is_b64 else (spans[base + k0 * 2][0], spans[base + k1 * 2 + 1][1])
+            )
+        has_ws = bool(_WS_BYTES.search(raw))
+        probe = _WS_BYTES.sub(b"", raw) if has_ws else raw
+        has_text = b"%" in raw or b"\\" in raw or b"&" in raw or (pas and b"+" in raw)
+        has_enc = bool((self._layer_hint and self._layer_hint.search(probe)) or (pas and b"+" in raw))
+        plus_hit = self._has_space_secret and not pas and b"+" in raw
+        if not has_enc and not plus_hit and not (self._compact_literal is not None and has_ws):
+            return
+        inner = raw.decode("latin-1")
+        root_span = (spans[base][0], spans[end - 1][1])
+        if (key := (pas, root_span[0], root_span[1], _digest(inner))) in seen:
+            return
+        if has_enc and (depth + 1 >= _MAX_DECODE_PASSES or budget[0] <= 0):
+            matches.append(root_span)
+            return
+        seen.add(key)
+        budget[0] -= 1
+        if is_b64:
+            q_end = (len(raw) + 2) // 3 * 4
+            quanta = [(spans[base + i][0], spans[min(end, base + i + 4) - 1][1]) for i in range(0, q_end, 4)]
+            inner_spans = [item for item in quanta for _ in range(3)][: len(raw)]
+        else:
+            inner_spans = [(spans[base + k * 2][0], spans[base + k * 2 + 1][1]) for k in range(len(raw))]
+        self._scan_view(inner, inner_spans, matches, pas, depth + 1, seen, budget)
+        for mode in ((pas,) if has_text else ()) + ((True,) if plus_hit else ()):
+            self._scan_decoded(inner, inner_spans, matches, mode, depth + 1, seen, budget)
+
+    def _scan_tokens(
+        self, text: str, spans: list[tuple[int, int]], matches: list[tuple[int, int]], pas: bool,
+        depth: int, seen: set[tuple[bool, int, int, bytes]], budget: list[int], *, compacted: bool = False,
+    ) -> None:
+        pat = self._compact_literal if compacted else self._literal
+        if pat is not None:
+            matches.extend((spans[m.start()][0], spans[m.end() - 1][1]) for m in pat.finditer(text))
+        if self._bytes is None:
+            return
+        for match in _BASE64_RUN.finditer(text):
+            run, (start, end) = match.group(0), match.span()
+            for offset in (0, 1, 2, 3) if len(run) >= self._min_b64 else ():
+                tail = run[offset:].rstrip("=")
+                tail = tail[:-1] if len(tail) % 4 == 1 else tail
+                if len(tail) < self._min_b64:
+                    continue
+                norm = tail.replace("-", "+").replace("_", "/")
+                try:
+                    raw = base64.b64decode(norm + "=" * (-len(norm) % 4), validate=True)
+                except ValueError:
+                    continue
+                self._scan_bytes(raw, spans, start + offset, end, True, matches, pas, depth, seen, budget)
+        for match in _HEX_RUN.finditer(text):
+            run, (start, end) = match.group(0), match.span()
+            for offset in (0, 1) if len(run) >= self._min_hex else ():
+                even_len = len(run) - offset - ((len(run) - offset) % 2)
+                if even_len >= self._min_hex:
+                    raw = bytes.fromhex(run[offset : offset + even_len])
+                    self._scan_bytes(raw, spans, start + offset, end, False, matches, pas, depth, seen, budget)
+
+    def _scan_view(
+        self, text: str, spans: list[tuple[int, int]], matches: list[tuple[int, int]],
+        pas: bool, depth: int, seen: set[tuple[bool, int, int, bytes]], budget: list[int],
+    ) -> None:
+        self._scan_tokens(text, spans, matches, pas, depth, seen, budget)
+        if _WHITESPACE.search(text):
+            compact = "".join(ch for ch in text if not ch.isspace())
+            if compact:
+                compact_spans = [sp for ch, sp in zip(text, spans) if not ch.isspace()]
+                self._scan_tokens(compact, compact_spans, matches, pas, depth, seen, budget, compacted=True)
+
+    def _scan_decoded(
+        self, text: str, identity: list[tuple[int, int]], matches: list[tuple[int, int]],
+        pas: bool, depth: int, seen: set[tuple[bool, int, int, bytes]], budget: list[int],
+    ) -> str:
+        cur_text, cur_spans = text, identity
+        span_key = (cur_spans[0][0], cur_spans[-1][1]) if cur_spans else (-1, -1)
+        seen.add((pas, span_key[0], span_key[1], _digest(cur_text)))
+        decoders = (_decode_json_escapes, lambda t, s: _decode_url(t, s, plus_as_space=pas), _decode_html_entities)
+        for pass_idx in range(_MAX_DECODE_PASSES - depth):
+            changed_any = False
+            for fn in decoders:
+                cur_next, next_spans, changed = fn(cur_text, cur_spans)
+                if changed and (key := (pas, span_key[0], span_key[1], _digest(cur_next))) not in seen:
+                    seen.add(key)
+                    cur_text, cur_spans, changed_any = cur_next, next_spans, True
+                    self._scan_view(cur_text, cur_spans, matches, pas, depth + pass_idx + 1, seen, budget)
+            if not changed_any:
+                return cur_text
+        # Fail closed past _MAX_DECODE_PASSES: redact unstable tokens while keeping surrounding text intact.
+        for fn in decoders:
+            cur_next, next_spans, changed = fn(cur_text, cur_spans)
+            if changed:
+                _mark_unstable_spans(cur_text, cur_spans, cur_next, next_spans, matches)
+        return cur_text
+
+    def redact_text(self, text: str) -> str:
+        if not text:
+            return text
+        matches: list[tuple[int, int]] = []
+        identity, seen, budget = [(i, i + 1) for i in range(len(text))], set(), [128]
+        self._scan_view(text, identity, matches, False, 0, seen, budget)
+        decoded = self._scan_decoded(text, identity, matches, False, 0, seen, budget)
+        if self._has_space_secret and ("+" in text or "+" in decoded):
+            self._scan_decoded(text, identity, matches, True, 0, seen, budget)
+        return _replace_spans(text, matches) if matches else text
+
+    def redact_value(self, value: Any) -> Any:
+        if isinstance(value, str):
+            return self.redact_text(value)
+        if isinstance(value, dict):
+            out: dict[Any, Any] = {}
+            for key, item in value.items():
+                new_key = self.redact_text(key) if isinstance(key, str) else key
+                if isinstance(key, str) and new_key != key and (new_key in out or new_key in value):
+                    idx = 2
+                    while f"{new_key}#{idx}" in out or f"{new_key}#{idx}" in value:
+                        idx += 1
+                    new_key = f"{new_key}#{idx}"
+                out[new_key] = self.redact_value(item)
+            return out
+        if isinstance(value, (list, tuple)):
+            items = [self.redact_value(item) for item in value]
+            return items if isinstance(value, list) else tuple(items)
+        return value
+
+
+def redact_value(value: Any, secrets: Sequence[str]) -> Any:
+    """Return `value` with active credential reflections redacted across nested keys and strings."""
+    unique = tuple(sorted({item for item in secrets if item}, key=len, reverse=True))
+    return _Redactor(unique).redact_value(value) if unique else value
+
+
 class Client:
     def __init__(
         self,
@@ -453,8 +752,7 @@ class Client:
     def redact(self, result: dict[str, Any]) -> dict[str, Any]:
         """`result` without this client's token and hidden strings. An upstream answer can reflect them in any key or
         value."""
-        secrets = "|".join(re.escape(json.dumps(value)[1:-1]) for value in (self._token, *self._hidden))
-        return json.loads(re.sub(secrets, "[REDACTED]", json.dumps(result), flags=re.IGNORECASE))
+        return redact_value(result, (self._token, *self._hidden))
 
     def request(
         self,
