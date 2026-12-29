@@ -116,8 +116,16 @@ export async function runHook(name, io) {
   return 0
 }
 
+export function receiverEnv(env, keyHash) {
+  return {
+    [ANTIGRAVITY_CHAT_CONFIG_ENV]: env[ANTIGRAVITY_CHAT_CONFIG_ENV],
+    ...(keyHash === null ? {} : { [CONNECTION_KEY_DIGEST_ENV]: keyHash }),
+    ...(env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR } : {}),
+    ...(env.HOME ? { HOME: env.HOME } : {}),
+  }
+}
+
 export function nodeIo() {
-  const raw = process.env[ANTIGRAVITY_CHAT_CONFIG_ENV]
   // A reader that closed the pipe gets EPIPE twice: through the write callback, which reports the write as failed, and then
   // as an 'error' event. Left unhandled, that event ends the hook with a trace before it can send its receipt.
   process.stdout.on("error", () => {})
@@ -131,12 +139,12 @@ export function nodeIo() {
       try { process.stdout.write(text, error => resolve(!error)) } catch { resolve(false) }
     }),
     // The receiver must outlive this hook, whose process group Antigravity kills at the timeout, and carry no session
-    // credential: it is detached, its stdio is ignored and its whole environment is the config path and the digest of the
-    // connection key, when there is one. The parent of this hook is the harness process: hooks.json starts it with `exec`.
+    // credential: it is detached, its stdio is ignored and its environment holds only the config path, optional key
+    // digest, and XDG_RUNTIME_DIR/HOME so it selects the same wake socket directory as the hook.
     startReceiver(config, conversationId, keyHash) {
       const child = spawn(process.execPath, [RECEIVER, conversationId, String(process.ppid)], {
         detached: true, stdio: "ignore", cwd: config.directory,
-        env: { [ANTIGRAVITY_CHAT_CONFIG_ENV]: raw, ...(keyHash === null ? {} : { [CONNECTION_KEY_DIGEST_ENV]: keyHash }) },
+        env: receiverEnv(process.env, keyHash),
       })
       child.on("error", () => {})
       child.unref()

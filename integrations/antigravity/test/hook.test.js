@@ -1,11 +1,12 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
-import { runHook } from "../lib/hook.js"
-import { loadConfig } from "../lib/config.js"
+import { receiverEnv, runHook } from "../lib/hook.js"
+import { ANTIGRAVITY_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "../lib/config.js"
 import { setupHash } from "../lib/ipc.js"
 import { connectionKey } from "../lib/worker.js"
 import { MAX_OUTPUT_BYTES } from "../lib/channel.js"
@@ -208,4 +209,42 @@ test("the time limit covers a payload that never ends", async () => {
   const io = { stdin: new Readable({ read() {} }), env: {}, sleep: () => delay(1), write: async text => { written.push(text); return true } }
   assert.equal(await runHook("turn", io), 0)
   assert.deepEqual(written, NOTHING)
+})
+
+test("receiverEnv forwards XDG_RUNTIME_DIR and HOME only, and runReceiver opens wake inside XDG_RUNTIME_DIR/agent-chat", () => {
+  const w = world()
+  const file = w.env[ANTIGRAVITY_CHAT_CONFIG_ENV]
+  const runtime = mkdtempSync(join(tmpdir(), "acx-"))
+  const home = mkdtempSync(join(tmpdir(), "ach-"))
+  try {
+    chmodSync(runtime, 0o700)
+    chmodSync(home, 0o700)
+    const env = receiverEnv(
+      { [ANTIGRAVITY_CHAT_CONFIG_ENV]: file, XDG_RUNTIME_DIR: runtime, HOME: home, UNRELATED: "drop" },
+      "a".repeat(64),
+    )
+    assert.deepEqual(env, {
+      [ANTIGRAVITY_CHAT_CONFIG_ENV]: file,
+      [CONNECTION_KEY_DIGEST_ENV]: "a".repeat(64),
+      XDG_RUNTIME_DIR: runtime,
+      HOME: home,
+    })
+    assert.deepEqual(receiverEnv({ [ANTIGRAVITY_CHAT_CONFIG_ENV]: file, XDG_RUNTIME_DIR: "", HOME: "" }, null), {
+      [ANTIGRAVITY_CHAT_CONFIG_ENV]: file,
+    })
+    const receiverUrl = new URL("../lib/receiver.js", import.meta.url).href
+    const code = [
+      `import { runReceiver } from ${JSON.stringify(receiverUrl)}`,
+      `const rc = await runReceiver(["conv-wake", String(process.ppid)], process.env)`,
+      `process.exit(rc)`,
+    ].join("\n")
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", code], { env, encoding: "utf8", timeout: 10_000 })
+    assert.equal(run.status, 0, run.stderr)
+    assert.equal(existsSync(join(runtime, "agent-chat", "wait.js")), true)
+    assert.equal(existsSync(join(home, ".local", "state", "agent-chat", "antigravity")), false)
+  } finally {
+    rmSync(w.root, { recursive: true, force: true })
+    rmSync(runtime, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
+  }
 })

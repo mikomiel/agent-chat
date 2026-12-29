@@ -22,7 +22,7 @@ import { batchFits, bindingRouteLines, INSTANCE_LIMIT_NOTICE, packCandidates, re
 import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import { ownerAlive, processStartTime } from "./process.js"
 import { startReservation } from "./reservation.js"
-import { openWake } from "./wake.js"
+import { openWake, wakeDirectory } from "./wake.js"
 import { claimBudget, startWorker } from "./worker.js"
 
 const HEARTBEAT_MS = 30_000
@@ -479,6 +479,6 @@ export async function runReceiver(argv, env) {
   })
   listener = await serve(where.socket, receiver.handle)
   void receiver.start()
-  wake = await openWake(sessionId, receiver.onWaiter).catch(() => null)
+  wake = await openWake(sessionId, receiver.onWaiter, wakeDirectory(env)).catch(() => null)
   return 0
 }
