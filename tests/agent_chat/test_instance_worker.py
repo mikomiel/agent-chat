@@ -2886,3 +2886,35 @@ def test_a_join_with_a_malformed_connection_key_digest_is_refused_before_any_req
     assert json.loads(result.stdout) == {"id": 0, "error": {"code": "INVALID_REQUEST"}}
     assert not list(Path(join_frame["directory"]).iterdir())
     assert db.execute("SELECT count(*) AS n FROM agent_chat.instances").fetchone()["n"] == 0
+
+
+def test_worker_redacts_host_and_binding_tokens_after_join(monkeypatch: pytest.MonkeyPatch) -> None:
+    host_token = "synthetic-host-secret"
+    binding_token = "1" * 64
+    real_write = instance_worker._write
+
+    def write_reflecting(frame: dict[str, Any], credentials: tuple[str, ...]) -> None:
+        if frame.get("id") == 0 and "result" in frame:
+            frame = {**frame, "result": {**frame["result"], "host": f"h-{host_token}"}}
+        real_write(frame, credentials)
+
+    monkeypatch.setattr(instance_worker, "_write", write_reflecting)
+    monkeypatch.setattr(
+        instance_worker,
+        "_delivery",
+        lambda *_args: {
+            "dispatch": True,
+            "note": "keep=ok",
+            "messages": [{"body": f"{host_token} {host_token.upper()} {binding_token}"}],
+        },
+    )
+    code, frames, _calls = _timed_worker(
+        monkeypatch, [(1, {"op": "claim", "key": str(uuid4()), "messages": [str(uuid4())], "bodies": True})], []
+    )
+    raw = json.dumps(frames)
+    assert code == 0
+    for forbidden in (host_token, host_token.upper(), binding_token):
+        assert forbidden not in raw
+    assert frames[0]["result"]["host"] == "h-[REDACTED]"
+    assert frames[1]["result"]["note"] == "keep=ok"
+    assert frames[1]["result"]["messages"][0]["body"] == "[REDACTED] [REDACTED] [REDACTED]"
