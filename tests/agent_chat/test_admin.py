@@ -2263,8 +2263,11 @@ def test_pg_dump_restore_list_and_revoke_principal(workdir, database, postgres_c
     from tests.agent_chat.conftest import _resolve_postgres_binaries
 
     pg_bin = _resolve_postgres_binaries()
+    with connect(database) as conn:
+        migrate(conn)
     token = secrets.token_hex(32)
-    ensure(workdir, database, token, *AGENT)
+    ensured = ensure(workdir, database, token, *AGENT)
+    assert ensured[0] == 0 and ensured[2] == "", ensured
     ensured_id = expected_id("alpha")
     dump_file = workdir / "agent-chat.dump"
     subprocess.run(
