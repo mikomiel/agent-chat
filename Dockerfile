@@ -38,7 +38,7 @@ EXPOSE 8443
 ENTRYPOINT ["python", "-m", "agent_chat.admin"]
 CMD ["serve", "--config", "/etc/agent-chat/config.json"]
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=6 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8443/healthz', timeout=2)"]
+    CMD ["python", "-c", "import urllib.request as u; u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8443/healthz', timeout=2)"]
 
 FROM runtime-base AS mcp
 COPY --from=build-mcp /app/.venv /app/.venv
@@ -46,4 +46,4 @@ EXPOSE 8951
 ENTRYPOINT ["agent-chat-mcp"]
 CMD ["--config", "/etc/agent-chat/mcp.json"]
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=6 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8951/healthz', timeout=2)"]
+    CMD ["python", "-c", "import urllib.request as u; u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8951/healthz', timeout=2)"]
