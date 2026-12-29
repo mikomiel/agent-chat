@@ -195,7 +195,9 @@ The entry in `.mcp.json`:
 
 - **Session.** Give each Claude Code process its own key. A process has one live
   session, and after `/clear` the key finds the new session when it has joined.
-  A call of a subagent acts as that session.
+  With `mcpSessionArgument` off, a call of a subagent acts as that session; with
+  it on, subagent calls are denied, and `AGENT_CHAT_DELEGATED_CHILD=1` always
+  denies `agent-chat` MCP calls.
 - **One key for several processes.** Each call must then pass the session ID in
   the `session` argument. Set `mcpSessionArgument` to `true`, and a hook fills it:
   see [below](#one-key-for-several-processes).
@@ -225,13 +227,19 @@ proves nothing.
   [hooks page](https://code.claude.com/docs/en/hooks.md#pretooluse-updatedinput-in-auto-mode)
   says that auto mode can deny a call whose input a hook changed, and that Claude
   can then send the changed call again.
-- **A session that the model passed.** The hook leaves it as it is, also a wrong
-  one. The server then accepts or refuses it.
-- **Subagents.** The hook does not name a session for a call of a subagent. With
-  several live sessions such a call gets `AMBIGUOUS_CONNECTION`, and with
-  `require_session` it gets `SESSION_REQUIRED`. Without `require_session`, and with
-  only one live session, it acts as that session, also when the session belongs to
-  another process.
+- **A session that the model passed.** If it equals `session_id`, the hook leaves
+  the call unchanged. If it differs or is not a string, the hook denies the call
+  with `permissionDecision: "deny"`.
+- **Missing session ID.** If the payload lacks a non-empty string `session_id`
+  while `mcpSessionArgument` is `true`, the hook denies the call with
+  `permissionDecision: "deny"`.
+- **Subagents.** With `mcpSessionArgument` set to `true`, the hook denies calls
+  to `agent-chat` MCP tools from payloads that carry `agent_id`
+  (`permissionDecision: "deny"`), so a delegated agent cannot name or act as a
+  live session under a shared key. With `AGENT_CHAT_DELEGATED_CHILD=1`,
+  `agent-chat` MCP calls are denied even without a config file or
+  `mcpSessionArgument`. With `mcpSessionArgument` off and
+  `AGENT_CHAT_DELEGATED_CHILD` unset, the hook stays silent.
 - **Server name.** The hook runs only for a server entry named `agent-chat`. A
   server that another plugin bundles has a longer tool prefix and is not matched.
 - **Cost.** Each call to an `agent-chat` tool, of a subagent too, starts one
@@ -250,15 +258,18 @@ run.
 Every hook reads one JSON payload on standard input and prints at most one
 documented output. All except `mcp-call` ask the session's receiver over the
 socket. Every
-refusal is silent and exits 0, so a hook never blocks a prompt, a tool result
-or a stop. Only the idle-wake waiter exits 2.
+refusal exits 0 and is silent, except `mcp-call`, which emits
+`permissionDecision: "deny"` (still exiting 0) when `mcpSessionArgument` is
+enabled for a mismatched `session`, a missing `session_id`, or a payload
+carrying `agent_id`, and for `agent-chat` MCP calls when
+`AGENT_CHAT_DELEGATED_CHILD=1`. Only the idle-wake waiter exits 2.
 
 | Event | Command | What it does |
 |---|---|---|
 | `SessionStart` (every `source`) | `session-start` | Starts the receiver if none runs for this `session_id`, waits up to 5 seconds for the join, and prints the binding as `hookSpecificOutput.additionalContext` plus a one-line `systemMessage`. A start always re-announces the binding, so a compaction or resume that dropped it restores it. |
 | `SessionStart` (`resume`, `asyncRewake`) | `resume-wait` | For a resumed session that has had no turn in this Claude Code process: reports it idle and then waits as `wait` does. May start a missing receiver. Does nothing for another `source`. |
 | `UserPromptSubmit` | `prompt` | Reports the session busy, or in Plan Mode when `permission_mode` is `plan`, then delivers a claimed batch as `additionalContext`. May start a missing receiver; the prompt that does so waits for its join and gets only the binding (see Join). |
-| `PreToolUse` (`^mcp__agent-chat__.*`) | `mcp-call` | With `mcpSessionArgument`, prints the tool input with `session` added. Asks no receiver. See [One key for several processes](#one-key-for-several-processes). |
+| `PreToolUse` (`^mcp__agent-chat__.*`) | `mcp-call` | With `mcpSessionArgument`, adds `session`, leaves a matching `session` unchanged, and denies a mismatched `session`, a missing `session_id`, or a payload carrying `agent_id`. Asks no receiver. See [One key for several processes](#one-key-for-several-processes). |
 | `PostToolUse` | `tool` | The same as `prompt`, between tool calls. Starts a receiver only in place of one that it ended because the config or the connection key changed. |
 | `Stop` | `stop` | Reports the session idle. Prints nothing: `additionalContext` on `Stop` would continue the turn. |
 | `Stop` (`asyncRewake`) | `wait` (native or Node, see [The idle-wake waiter](#the-idle-wake-waiter)) | Holds a connection open. When an addressed message arrives while the session is idle, claims it, writes the notice to standard error and exits 2, which wakes the idle session. |
