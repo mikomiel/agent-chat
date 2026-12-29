@@ -395,26 +395,31 @@ the new release and [pull both images](#get-the-images) at its version, or build
 them again.
 
 Inspect any pending schema migrations read-only against the new image before
-starting the migration unit (do not rely on unreviewed automatic migration):
+starting the migration unit (do not rely on unreviewed automatic migration).
+Use `sudo podman` for rootful units (matching
+[Provision principals with Podman](#provision-principals-with-podman)):
 
 ```sh
-podman run --rm \
+PODMAN=podman              # rootless
+# PODMAN="sudo podman"     # rootful
+
+$PODMAN run --rm \
   --network=agent-chat \
   --secret=agent-chat-dsn,type=mount,target=/run/secrets/agent-chat-dsn,mode=0400,uid=10001,gid=10001 \
-  --volume=/etc/agent-chat/config.json:/etc/agent-chat/config.json:ro \
+  --volume=/etc/agent-chat/server.json:/etc/agent-chat/config.json:ro \
   --env=CREDENTIALS_DIRECTORY=/run/secrets \
   ghcr.io/mikomiel/agent-chat:<version> \
   python -m agent_chat.admin migrate --config /etc/agent-chat/config.json --check
 ```
 
 If `pending>0`, review the listed SQL files and apply that exact digest before
-restarting `agent-chat.service`:
+restarting `agent-chat.service` (again using `sudo podman` for rootful units):
 
 ```sh
-podman run --rm \
+$PODMAN run --rm \
   --network=agent-chat \
   --secret=agent-chat-dsn,type=mount,target=/run/secrets/agent-chat-dsn,mode=0400,uid=10001,gid=10001 \
-  --volume=/etc/agent-chat/config.json:/etc/agent-chat/config.json:ro \
+  --volume=/etc/agent-chat/server.json:/etc/agent-chat/config.json:ro \
   --env=CREDENTIALS_DIRECTORY=/run/secrets \
   ghcr.io/mikomiel/agent-chat:<version> \
   python -m agent_chat.admin migrate --config /etc/agent-chat/config.json \

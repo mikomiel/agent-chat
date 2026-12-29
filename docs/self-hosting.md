@@ -63,8 +63,8 @@ sha256sum --check SHA256SUMS
 ```
 
 To verify only a subset of files without ignoring missing expected entries,
-filter `SHA256SUMS` to the exact filenames you downloaded first (for example
-`grep -E '  (agent-chat-.*\.tgz|sessionyard-.*)$' SHA256SUMS | sha256sum --check`).
+filter `SHA256SUMS` to the exact downloaded filename(s) first (for example
+`grep -F -- "  sessionyard-<version>-py3-none-any.whl" SHA256SUMS | sha256sum --check`).
 Do not pass `--ignore-missing`: it succeeds silently even when an expected
 downloaded file is missing or renamed.
 
