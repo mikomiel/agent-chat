@@ -31,7 +31,8 @@ def resolve(db: Connection[dict[str, Any]], actor: Actor, thread: UUID, resolved
         # An inaccessible thread reads as absent, never as existing.
         authorize_message_room(db, actor, row["room_id"])
         current = db.execute(
-            "SELECT ref_key, resolved_at FROM agent_chat.threads WHERE id = %s FOR UPDATE", (thread,)
+            "SELECT ref_key, resolved_at, resolved_by_principal_id FROM agent_chat.threads WHERE id = %s FOR UPDATE",
+            (thread,),
         ).fetchone()
         assert current is not None
         # Repeating the current value writes nothing and appends no event, as mute does.
@@ -43,7 +44,7 @@ def resolve(db: Connection[dict[str, Any]], actor: Actor, thread: UUID, resolved
                 UPDATE agent_chat.threads
                 SET resolved_at = CASE WHEN %s THEN clock_timestamp() END,
                     resolved_by_principal_id = CASE WHEN %s THEN %s::uuid END
-                WHERE id = %s RETURNING ref_key, resolved_at
+                WHERE id = %s RETURNING ref_key, resolved_at, resolved_by_principal_id
             """,
                 (resolved, resolved, actor.principal_id, thread),
             ).fetchone()
@@ -56,4 +57,5 @@ def resolve(db: Connection[dict[str, Any]], actor: Actor, thread: UUID, resolved
             "ref_key": current["ref_key"],
             "resolved": resolved,
             "resolved_at": current["resolved_at"],
+            "resolved_by_principal_id": current["resolved_by_principal_id"],
         }
