@@ -391,6 +391,20 @@ test("with two live owners a turn does not move the watch, and with the watched 
   assert.equal(r.exitCode, 0)
 })
 
+test("a stop from a non-owner process while the watched owner runs changes nothing, even with a matching setup", async () => {
+  const running = new Set([4242, 5151])
+  const r = await rig({ handlers: offered(), alive: pid => running.has(pid) })
+  await r.op(turn({ plan: true, setup_hash: own }))
+  const states = () => r.ops("heartbeat").length
+  const reported = states()
+  assert.deepEqual(await r.op(stop({ owner_pid: 5151, setup_hash: other })), [{ context: null }])
+  assert.deepEqual(await r.op(stop({ owner_pid: 5151, setup_hash: own, stopped: true })), [{ ok: true }])
+  assert.equal(r.ops("heartbeat").length, reported, "no heartbeat was sent for the non-owner stop")
+  assert.equal(r.receiver.state(), "plan")
+  await r.op(stop({ owner_pid: 4242, setup_hash: own, stopped: true }))
+  assert.equal(r.ops("heartbeat").at(-1).state.stopped, true, "the watched owner's stop still applies")
+})
+
 test("a session with no hook for the idle time ends through the clean stop, an abandoned turn too", async () => {
   for (const last of [turn(), stop()]) {
     const r = await rig({ config: { idleReleaseSeconds: 600 } })

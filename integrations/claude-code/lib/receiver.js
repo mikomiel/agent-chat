@@ -812,6 +812,12 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
 
   function handle(first, link) {
     if (lateEnd(first)) return link.send({ ok: true })
+    // A stop or a Stop's wait from a non-owner process while the watched owner runs changes nothing, even with a matching setup.
+    const isStopOrWait = first.op === "stop" || (first.op === "wait" && first.resume !== true)
+    if (isStopOrWait && first.owner_pid !== undefined && first.owner_pid !== owner && ownerRunning()) {
+      if (setupDiffers(first)) return link.send({ context: null })
+      return link.send(first.op === "stop" ? { ok: true } : { cancelled: true })
+    }
     contact = now()
     if (first.op === "turn" || first.op === "stop") turned.add(first.owner_pid)
     const resume = first.op === "wait" && first.resume === true

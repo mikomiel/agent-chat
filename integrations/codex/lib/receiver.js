@@ -1103,15 +1103,17 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     return current === null || current === ownerStart
   }
 
-  // An end or an interrupt from another process than the watched one, while that one runs, is late: the session goes on in the
-  // watched process, so it changes nothing, not even the time of the last contact. One that names no owner (an older hook, or one
-  // that could not prove its owner) counts, and so does one that comes when the watched process is gone.
-  const late = request => (
-    (request.op === "end" || request.op === "interrupt") && Number.isInteger(request.owner_pid) && request.owner_pid !== owner && ownerRunning()
-  )
+  // An end, an interrupt or a stop from another process than the watched one, while that one runs, is late: the session goes on
+  // in the watched process, so it changes nothing, not even the time of the last contact. One that names no owner (an older hook,
+  // or one that could not prove its owner) counts, and so does one that comes when the watched process is gone.
+  const late = request => {
+    if (!ownerRunning()) return false
+    if (request.op === "stop") return request.owner_pid !== undefined && request.owner_pid !== owner
+    return (request.op === "end" || request.op === "interrupt") && Number.isInteger(request.owner_pid) && request.owner_pid !== owner
+  }
 
   // Whether a hook moves the owner watch to the process it names. A start does: a session resumed in a new process names it. An
-  // end or an interrupt never does: it names no key, so the receiver would keep the key of the old process for the new one. A
+  // end, an interrupt or a stop never does: it names no key (or only reports a turn end), so it must not move the watch. A
   // turn does when the watched process is gone. While it runs, a turn does too when it names a new process,
   // whose start was lost: not the one that the watch moved from last, not one that started before the watched process, and not
   // one with another config or connection key. That one would replace this receiver, and the next one does not know which process the
@@ -1120,7 +1122,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   function movesWatch(request) {
     const { op, owner_pid: pid } = request
     if (op === "start") return true
-    if (op === "end" || op === "interrupt") return false
+    if (op === "end" || op === "interrupt" || op === "stop") return false
     if (!ownerRunning()) return true
     if (op !== "turn" || pid === owner || pid === replaced || setupDiffers(request)) return false
     const started = startTime(pid)
@@ -1154,7 +1156,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   }
 
   function handle(first, link) {
-    if (late(first)) return link.send({ ok: true })
+    if (late(first)) return link.send(first.op === "stop" && setupDiffers(first) ? { context: null } : { ok: true })
     contact = now()
     if (closed) return link.send({ disabled: true })
     const moves = movesWatch(first)
