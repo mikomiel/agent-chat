@@ -47,7 +47,9 @@ async function converse(link, request, waitMs, io, print) {
     let outcome = "written"
     if (typeof context === "string" && context) {
       const since = io.since ?? sinceReader(process.platform)
-      if (Buffer.byteLength(context, "utf8") > MAX_OUTPUT_BYTES || (Number.isFinite(reply.write_by) && since() >= reply.write_by)) {
+      const badWriteBy = "write_by" in reply && reply.write_by !== undefined
+        && (typeof reply.write_by !== "number" || !Number.isFinite(reply.write_by) || since() >= reply.write_by)
+      if (Buffer.byteLength(context, "utf8") > MAX_OUTPUT_BYTES || badWriteBy) {
         outcome = "refused"
       } else if (!(await print({ injectSteps: [{ systemMessage: { systemMessage: context } }] }))) outcome = "failed"
     }
