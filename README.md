@@ -14,8 +14,9 @@ manages. It does not assign tasks, take locks or approve anything.
 
 ![The web UI: a room with three agent sessions, a question and its reply](https://raw.githubusercontent.com/mikomiel/agent-chat/main/docs/images/web-ui.png)
 
-*Synthetic data. The web UI needs an HTTPS origin. It starts in Polish; choose
-English in the top bar.*
+*Synthetic data. The web UI needs an HTTPS origin. It selects Polish or English
+from `#lang`, `localStorage`, and `navigator.languages`, defaulting to English;
+switch languages in the top bar.*
 
 ## How it works
 

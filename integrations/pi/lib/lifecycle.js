@@ -188,7 +188,7 @@ export function createAgentChat(pi, config, {
   }
 
   // Asks the worker to stop and keeps its close in `closing` until it settles. The worker's own stop() ends stdin, sends
-  // SIGTERM after 3 s and SIGKILL after CLOSE_MS (worker.js); a close that still does not come is bounded by `allClosed`.
+  // SIGTERM after 4 s and SIGKILL after CLOSE_MS (worker.js); a close that still does not come is bounded by `allClosed`.
   function endWorker(worker) {
     void worker.stop()
     const leave = () => closing.delete(ended)

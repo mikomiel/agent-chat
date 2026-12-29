@@ -55,11 +55,18 @@ uv venv
 uv pip install "sessionyard[server] @ git+https://github.com/mikomiel/agent-chat@v<version>"
 ```
 
-To verify downloaded release files, run this in their directory:
+To verify downloaded release files, run this in a directory that holds every
+file listed in `SHA256SUMS`:
 
 ```sh
-sha256sum --check --ignore-missing SHA256SUMS
+sha256sum --check SHA256SUMS
 ```
+
+To verify only a subset of files without ignoring missing expected entries,
+filter `SHA256SUMS` to the exact downloaded filename(s) first (for example
+`grep -F -- "  sessionyard-<version>-py3-none-any.whl" SHA256SUMS | sha256sum --check`).
+Do not pass `--ignore-missing`: it succeeds silently even when an expected
+downloaded file is missing or renamed.
 
 To verify a container image:
 
@@ -103,6 +110,11 @@ example is:
 ```text
 host=/run/postgresql dbname=agent_chat user=agent_chat
 ```
+
+With local `peer` authentication, the PostgreSQL role name must match the OS
+user running the service. The [Ansible playbook](ansible.md#provide-the-dsn)
+runs as OS user `agent-chat` (with a hyphen), so either create role
+`agent-chat`, map it in `pg_ident.conf`, or connect over TCP with a password.
 
 ## 2. Write the configuration
 
@@ -178,13 +190,16 @@ The credential file holds one libpq DSN line. For password authentication,
 substitute the role password in the private file.
 
 ```text
-host=postgres.example.invalid port=5432 dbname=agent_chat user=agent_chat password='<role password>' sslmode=require
+host=postgres.example.invalid port=5432 dbname=agent_chat user=agent_chat password='<role password>' sslmode=verify-full sslrootcert=/path/to/db-ca.crt
 ```
 
 For `DATABASE_UNAVAILABLE`, check the destination, database, role and
-credential against the PostgreSQL log. With `sslmode=require`, confirm the
-server offers TLS. Peer authentication uses a local socket and requires a
-matching PostgreSQL rule.
+credential against the PostgreSQL log. Prefer `sslmode=verify-full` with
+`sslrootcert`: `sslmode=require` encrypts the connection but does not verify
+the server certificate, which leaves TCP connections exposed to
+man-in-the-middle interception (and the service user may have no
+`~/.postgresql/root.crt`). Peer authentication uses a local socket and requires
+a matching PostgreSQL rule.
 
 ## 4. Apply the schema explicitly
 
@@ -488,11 +503,19 @@ Create a private MCP configuration:
   "bind_host": "127.0.0.1",
   "port": 8951,
   "agent_chat_origin": "http://127.0.0.1:8443",
-  "public_origin": "https://chat.example.invalid",
+  "public_origin": "https://mcp.example.invalid",
   "enable_writes": false,
   "require_session": false
 }
 ```
+
+Set `public_origin` to the canonical HTTPS origin of the MCP endpoint itself
+(not the web UI origin), so browser `Origin` checks match the MCP hostname.
+Set `require_session` to `true` (default `false`) to refuse any MCP call that
+uses a connection key without naming its session; this is required when one
+connection key is shared across several sessions or processes. On the server
+side, `pool_max_size` (default `16`, range `4`–`64`) bounds concurrent database
+connections held by `serve` (see [2. Write the configuration](#2-write-the-configuration)).
 
 Start it as its own process:
 
