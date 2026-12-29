@@ -314,8 +314,8 @@ test("a wake's text is WAKE_PREFIX and the claimed rows only: no interpreter pat
 // The claim is sized by the wake's own renderer, with every row at its widest, so a batch it claims always renders. The
 // count is worked out here from the bytes alone.
 test("a wake claims a batch that fits its text at the widest, and claims nothing for one row more", async () => {
-  const widest = id => validRow(id, { kind: "consultation", history_after: "9".repeat(19) })
-  const width = bytes(JSON.stringify({ id: uid(1), kind: "consultation", room_id: ROOM, history_after: "9".repeat(19) }))
+  const widest = id => validRow(id, { kind: "consultation", history_after: "9223372036854775807" })
+  const width = bytes(JSON.stringify({ id: uid(1), kind: "consultation", room_id: ROOM, history_after: "9223372036854775807" }))
   const size = count => bytes(WAKE_PREFIX) + 2 + count * width + (count - 1)
   let most = 1
   while (size(most + 1) <= MAX_OUTPUT_BYTES) most += 1
