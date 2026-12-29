@@ -5,6 +5,7 @@
 // user sees, so no notice for the user is printed. A subagent never joins and never receives a delivery: its payload names
 // a root conversation other than its own, and the config loader refuses a process with AGENT_CHAT_DELEGATED_CHILD=1.
 import { spawn } from "node:child_process"
+import { isAbsolute } from "node:path"
 import { fileURLToPath } from "node:url"
 import { MAX_OUTPUT_BYTES } from "./channel.js"
 import { ANTIGRAVITY_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
@@ -47,7 +48,9 @@ async function converse(link, request, waitMs, io, print) {
     let outcome = "written"
     if (typeof context === "string" && context) {
       const since = io.since ?? sinceReader(process.platform)
-      if (Buffer.byteLength(context, "utf8") > MAX_OUTPUT_BYTES || (Number.isFinite(reply.write_by) && since() >= reply.write_by)) {
+      const badWriteBy = "write_by" in reply && reply.write_by !== undefined
+        && (typeof reply.write_by !== "number" || !Number.isFinite(reply.write_by) || since() >= reply.write_by)
+      if (Buffer.byteLength(context, "utf8") > MAX_OUTPUT_BYTES || badWriteBy) {
         outcome = "refused"
       } else if (!(await print({ injectSteps: [{ systemMessage: { systemMessage: context } }] }))) outcome = "failed"
     }
@@ -116,8 +119,14 @@ export async function runHook(name, io) {
   return 0
 }
 
+export function receiverEnv(env, keyHash) {
+  const out = { [ANTIGRAVITY_CHAT_CONFIG_ENV]: env[ANTIGRAVITY_CHAT_CONFIG_ENV] }
+  if (keyHash !== null) out[CONNECTION_KEY_DIGEST_ENV] = keyHash
+  if (typeof env.TMPDIR === "string" && isAbsolute(env.TMPDIR)) out.TMPDIR = env.TMPDIR
+  return out
+}
+
 export function nodeIo() {
-  const raw = process.env[ANTIGRAVITY_CHAT_CONFIG_ENV]
   // A reader that closed the pipe gets EPIPE twice: through the write callback, which reports the write as failed, and then
   // as an 'error' event. Left unhandled, that event ends the hook with a trace before it can send its receipt.
   process.stdout.on("error", () => {})
@@ -131,12 +140,13 @@ export function nodeIo() {
       try { process.stdout.write(text, error => resolve(!error)) } catch { resolve(false) }
     }),
     // The receiver must outlive this hook, whose process group Antigravity kills at the timeout, and carry no session
-    // credential: it is detached, its stdio is ignored and its whole environment is the config path and the digest of the
-    // connection key, when there is one. The parent of this hook is the harness process: hooks.json starts it with `exec`.
+    // credential: it is detached, its stdio is ignored and its whole environment is the config path, the digest of the
+    // connection key when present, and an absolute TMPDIR when set. The parent of this hook is the harness process:
+    // hooks.json starts it with `exec`.
     startReceiver(config, conversationId, keyHash) {
       const child = spawn(process.execPath, [RECEIVER, conversationId, String(process.ppid)], {
         detached: true, stdio: "ignore", cwd: config.directory,
-        env: { [ANTIGRAVITY_CHAT_CONFIG_ENV]: raw, ...(keyHash === null ? {} : { [CONNECTION_KEY_DIGEST_ENV]: keyHash }) },
+        env: receiverEnv(process.env, keyHash),
       })
       child.on("error", () => {})
       child.unref()

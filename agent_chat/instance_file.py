@@ -8,15 +8,17 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from .contract import ChatError, check_native_session_id, check_uuid
 from .protocol import token_digest, validate_origin
 
 # Housekeeping bounds: a record untouched this long (far beyond the 90 s lease; a live worker touches it at
-# every heartbeat) is an orphan, and a sweep looks at no more than this many directory names.
+# every heartbeat) is an orphan. Each sweep examines at most SWEEP_NAMES sorted names and advances a per-directory
+# name cursor so stale entries beyond the first page are still reached across subsequent sweeps.
 SWEEP_STALE_SECONDS = 3600
 SWEEP_NAMES = 200
+_SWEEP_CURSOR = ".sweep-cursor"
 
 
 @dataclass(frozen=True)
@@ -217,6 +219,62 @@ def touch_instance(directory: Path, boot_id: UUID) -> None:
         os.close(directory_fd)
 
 
+def _read_sweep_cursor(directory_fd: int) -> str:
+    try:
+        fd = os.open(_SWEEP_CURSOR, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+    except OSError:
+        return ""
+    try:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or (stat.S_IMODE(info.st_mode) & 0o077) != 0
+            or info.st_nlink != 1
+            or info.st_size > 128
+        ):
+            return ""
+        raw = os.read(fd, 129)
+        if len(raw) > 128:
+            return ""
+        cursor = raw.decode("utf-8").removesuffix("\n")
+        if not cursor or len(cursor.encode("utf-8")) > 80 or "/" in cursor or "\0" in cursor or "\n" in cursor:
+            return ""
+        return cursor
+    except (OSError, UnicodeDecodeError):
+        return ""
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _write_sweep_cursor(directory_fd: int, name: str) -> None:
+    tmp = f"{_SWEEP_CURSOR}.{uuid4().hex}"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
+    except OSError:
+        return
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(f"{name}\n".encode("utf-8"))
+        os.replace(tmp, _SWEEP_CURSOR, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+    except OSError:
+        try:
+            os.unlink(tmp, dir_fd=directory_fd)
+        except OSError:
+            pass
+
+
+def _clear_sweep_cursor(directory_fd: int) -> None:
+    try:
+        os.unlink(_SWEEP_CURSOR, dir_fd=directory_fd)
+    except OSError:
+        pass
+
+
 def sweep_stale(directory: Path, own: UUID) -> int:
     """Unlink sibling `<uuid>.json` regular files not touched for SWEEP_STALE_SECONDS; return the count.
 
@@ -231,8 +289,18 @@ def sweep_stale(directory: Path, own: UUID) -> int:
         return 0
     removed = 0
     try:
+        names = sorted(os.listdir(directory_fd))
+        after = _read_sweep_cursor(directory_fd)
+        batch = [name for name in names if name > after][:SWEEP_NAMES]
+        if not batch and after:
+            batch = names[:SWEEP_NAMES]
+        if len(batch) < SWEEP_NAMES:
+            if after:
+                _clear_sweep_cursor(directory_fd)
+        else:
+            _write_sweep_cursor(directory_fd, batch[-1])
         cutoff = time.time() - SWEEP_STALE_SECONDS
-        for name in os.listdir(directory_fd)[:SWEEP_NAMES]:
+        for name in batch:
             try:
                 if name == f"{own}.json" or name != f"{UUID(name.removesuffix('.json'))}.json":
                     continue

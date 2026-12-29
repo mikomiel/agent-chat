@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { createInterface } from "node:readline"
@@ -185,6 +185,11 @@ test("a conversation joins, receives in a turn, reports its stops, changes its s
     harness.kill("SIGKILL")
     // A failed test must not leave processes behind: stop exactly the ones this test started.
     for (const { pid, ppid } of ops("join")) for (const id of [pid, ppid]) if (Number.isInteger(id) && id > 1 && alive(id)) reap(id)
+    let wakeId = null
+    try { wakeId = readFileSync(join(state, "wake.id"), "utf8").trim() } catch (error) { if (error?.code !== "ENOENT") throw error }
+    if (wakeId && /^[0-9a-f]{12}$/.test(wakeId)) {
+      rmSync(join(realpathSync.native(process.platform === "win32" ? tmpdir() : "/tmp"), `agent-chat-${wakeId}`), { recursive: true, force: true })
+    }
     rmSync(root, { recursive: true, force: true })
   }
 })

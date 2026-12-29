@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import html
 import http.client
 import ipaddress
 import json
@@ -20,7 +22,7 @@ from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
-from .contract import HTTP_ERROR_STATUS, ChatError
+from .contract import CLIENT_STEP_SECONDS, HTTP_ERROR_STATUS, ChatError
 from .protocol import NATIVE_SESSION_HEADER, connection_key_digest, token_digest, validate_origin
 
 
@@ -415,6 +417,137 @@ class _DeadlineWatchdog:
         self._timer.function = lambda: None
 
 
+_REDACTED = "[REDACTED]"
+_JSON_ESC = re.compile(r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}\\u[0-9a-fA-F]{4}|u[0-9a-fA-F]{4})')
+_HTML_ENTITY = re.compile(r"&(?:#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[A-Za-z][A-Za-z0-9]+;)")
+_URL_PCT = re.compile(r"(?:%[0-9a-fA-F]{2})+")
+_URL_PLUS = re.compile(r"(?:%[0-9a-fA-F]{2})+|\+")
+_BASE64_RUN = re.compile(r"[A-Za-z0-9+/_-]+={0,2}")
+_HEX_RUN = re.compile(r"[0-9a-fA-F]+")
+_WHITESPACE = re.compile(r"\s")
+
+
+def _map_sub(
+    pat: re.Pattern[str], text: str, spans: list[tuple[int, int]], decode: Any
+) -> tuple[str, list[tuple[int, int]], bool]:
+    out, out_spans, pos, changed = [], [], 0, False
+    for m in pat.finditer(text):
+        s, e, raw = m.start(), m.end(), m.group(0)
+        dec = decode(raw)
+        out.extend(text[pos:s] + dec)
+        piece = spans[s:e] if dec == raw else [(spans[s][0], spans[e - 1][1])] * len(dec)
+        out_spans.extend(spans[pos:s] + piece)
+        changed, pos = changed or dec != raw, e
+    return ("".join(out) + text[pos:], out_spans + spans[pos:], True) if changed else (text, spans, False)
+
+
+def _replace_spans(text: str, matches: list[tuple[int, int]]) -> str:
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(matches):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    parts, pos = [], 0
+    for start, end in merged:
+        parts.extend((text[pos:start], _REDACTED))
+        pos = end
+    return "".join(parts) + text[pos:]
+
+
+def redact_value(value: Any, secrets: Sequence[str]) -> Any:
+    """Single-pass defense-in-depth redaction for accidental credential reflections across structured values and common
+    single-layer encodings (literal, whitespace-split literal, JSON escapes, URL percent-encoding, HTML entities,
+    Base64/Base64url, and hex). Intentionally single-pass; does not attempt to defeat multi-layer obfuscation or active
+    exfiltration by a compromised server."""
+    unique = tuple(sorted({s for s in secrets if s}, key=len, reverse=True))
+    if not unique:
+        return value
+    literal = re.compile("|".join(re.escape(v) for v in unique), re.IGNORECASE)
+    compact_items = sorted({c for v in unique if len(c := _WHITESPACE.sub("", v)) >= 6}, key=len, reverse=True)
+    compact_re = re.compile("|".join(re.escape(v) for v in compact_items), re.IGNORECASE) if compact_items else None
+    has_space = any(" " in v for v in unique)
+    b_items = sorted(
+        {var.encode("utf-8", "surrogatepass") for v in unique if len(v.encode("utf-8", "surrogatepass")) >= 4
+         for var in (v, v.lower(), v.upper())},
+        key=len, reverse=True,
+    )
+    byte_re = re.compile(b"|".join(re.escape(b) for b in b_items), re.IGNORECASE) if b_items else None
+    min_b64 = (len(b_items[-1]) * 4 + 2) // 3 if b_items else 0
+    min_hex = len(b_items[-1]) * 2 if b_items else 0
+
+    def scan(text: str) -> str:
+        if not text:
+            return text
+        spans, matches = [(i, i + 1) for i in range(len(text))], []
+
+        def hit(pat: re.Pattern[str], t: str, sp: list[tuple[int, int]]) -> None:
+            matches.extend((sp[m.start()][0], sp[m.end() - 1][1]) for m in pat.finditer(t))
+
+        hit(literal, text, spans)
+        if compact_re is not None and _WHITESPACE.search(text):
+            compact = "".join(c for c in text if not c.isspace())
+            hit(compact_re, compact, [p for c, p in zip(text, spans) if not c.isspace()])
+        def url_dec(raw: str) -> str:
+            return " " if raw == "+" else bytes.fromhex(raw.replace("%", "")).decode("utf-8", "replace")
+
+        for cond, pat, fn in (
+            ("\\" in text, _JSON_ESC, lambda r: json.loads(f'"{r}"')),
+            ("%" in text, _URL_PCT, url_dec),
+            (has_space and ("%" in text or "+" in text), _URL_PLUS, url_dec),
+            ("&" in text, _HTML_ENTITY, html.unescape),
+        ):
+            if cond and (res := _map_sub(pat, text, spans, fn))[2]:
+                hit(literal, res[0], res[1])
+        if byte_re is not None:
+            for m in _BASE64_RUN.finditer(text):
+                run, (start, end) = m.group(0), m.span()
+                for off in (0, 1, 2, 3) if len(run) >= min_b64 else ():
+                    tail = run[off:].rstrip("=")
+                    tail = tail[:-1] if len(tail) % 4 == 1 else tail
+                    if len(tail) < min_b64:
+                        continue
+                    try:
+                        norm = tail.replace("-", "+").replace("_", "/")
+                        raw = base64.b64decode(norm + "=" * (-len(norm) % 4), validate=True)
+                    except ValueError:
+                        continue
+                    for h in byte_re.finditer(raw):
+                        c0 = start + off + (h.start() // 3) * 4
+                        c1 = min(end, start + off + ((h.end() - 1) // 3 + 1) * 4)
+                        matches.append((spans[c0][0], spans[c1 - 1][1]))
+            for m in _HEX_RUN.finditer(text):
+                run, start = m.group(0), m.start()
+                for off in (0, 1) if len(run) >= min_hex else ():
+                    elen = len(run) - off - ((len(run) - off) % 2)
+                    if elen >= min_hex:
+                        for h in byte_re.finditer(bytes.fromhex(run[off : off + elen])):
+                            c0, c1 = start + off + h.start() * 2, start + off + h.end() * 2 - 1
+                            matches.append((spans[c0][0], spans[c1][1]))
+        return _replace_spans(text, matches) if matches else text
+
+    def walk(item: Any) -> Any:
+        if isinstance(item, str):
+            return scan(item)
+        if isinstance(item, dict):
+            out: dict[Any, Any] = {}
+            for k, v in item.items():
+                nk = scan(k) if isinstance(k, str) else k
+                if isinstance(k, str) and nk != k and (nk in out or nk in item):
+                    idx = 2
+                    while f"{nk}#{idx}" in out or f"{nk}#{idx}" in item:
+                        idx += 1
+                    nk = f"{nk}#{idx}"
+                out[nk] = walk(v)
+            return out
+        if isinstance(item, (list, tuple)):
+            items = [walk(x) for x in item]
+            return items if isinstance(item, list) else tuple(items)
+        return item
+
+    return walk(value)
+
+
 class Client:
     def __init__(
         self,
@@ -453,8 +586,7 @@ class Client:
     def redact(self, result: dict[str, Any]) -> dict[str, Any]:
         """`result` without this client's token and hidden strings. An upstream answer can reflect them in any key or
         value."""
-        secrets = "|".join(re.escape(json.dumps(value)[1:-1]) for value in (self._token, *self._hidden))
-        return json.loads(re.sub(secrets, "[REDACTED]", json.dumps(result), flags=re.IGNORECASE))
+        return redact_value(result, (self._token, *self._hidden))
 
     def request(
         self,
@@ -487,7 +619,7 @@ class Client:
         port = origin.port or (443 if origin.scheme == "https" else 80)
         try:
             left = check()
-            timeout = 3.0 if left is None else max(0.001, min(3.0, left))
+            timeout = CLIENT_STEP_SECONDS if left is None else max(0.001, min(CLIENT_STEP_SECONDS, left))
             if origin.scheme == "https":
                 if self._upstream is not None and self._deadline is not None:
                     context = self._upstream.context()
@@ -539,7 +671,7 @@ class Client:
             connection.request(method, path, body=body, headers=headers)
             left = check()
             if left is not None and connection.sock is not None:
-                connection.sock.settimeout(max(0.001, min(3.0, left)))
+                connection.sock.settimeout(max(0.001, min(CLIENT_STEP_SECONDS, left)))
             response = connection.getresponse()
             status = response.status
             # Never inspect a redirect destination or relay a credential to it.
@@ -552,7 +684,7 @@ class Client:
                 # of only when a slow-dripping peer finally closes or fills the buffer.
                 left = check()
                 if left is not None and connection.sock is not None:
-                    connection.sock.settimeout(max(0.001, min(3.0, left)))
+                    connection.sock.settimeout(max(0.001, min(CLIENT_STEP_SECONDS, left)))
                 chunk = response.read1(65536)
                 if not chunk:
                     break
