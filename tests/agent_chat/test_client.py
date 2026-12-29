@@ -81,6 +81,9 @@ def test_redact_repeats_prose_adjacent_collisions_and_bounds() -> None:
         (_b64(f"{B64_2} | {B64_2}"), "[REDACTED]IHwg[REDACTED]"),
     ]
     assert all(redact_value({"e": s}, (TOKEN, HIDDEN)) == {"e": exp} for s, exp in cases)
+    plus_cases = ("ab&plus;cd", r"ab\u002Bcd", "ab&plus;cd".encode().hex(), r"ab\u002Bcd".encode().hex(),
+                  _b64("ab&plus;cd"), _b64("ab&plus;cd").encode().hex())
+    assert all(redact_value({"e": s}, ("ab cd",)) == {"e": "[REDACTED]"} for s in plus_cases)
     col = redact_value({TOKEN_HEX: 1, TOKEN_B64: 2, "[REDACTED]": 3}, (TOKEN,))
     assert len(col) == 3 and sorted(col.values()) == [1, 2, 3] and col["[REDACTED]"] == 3
     for val in (URL_5, _repeat(lambda v: quote(v, safe=""), HIDDEN, 25)):

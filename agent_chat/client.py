@@ -609,7 +609,9 @@ class _Redactor:
             inner_spans = [(spans[base + k * 2][0], spans[base + k * 2 + 1][1]) for k in range(len(raw))]
         self._scan_view(inner, inner_spans, matches, pas, depth + 1, seen, budget)
         for mode in ((pas,) if has_text else ()) + ((True,) if plus_hit else ()):
-            self._scan_decoded(inner, inner_spans, matches, mode, depth + 1, seen, budget)
+            decoded = self._scan_decoded(inner, inner_spans, matches, mode, depth + 1, seen, budget)
+            if self._has_space_secret and not mode and not plus_hit and "+" in decoded:
+                self._scan_decoded(inner, inner_spans, matches, True, depth + 1, seen, budget)
 
     def _scan_tokens(
         self, text: str, spans: list[tuple[int, int]], matches: list[tuple[int, int]], pas: bool,
