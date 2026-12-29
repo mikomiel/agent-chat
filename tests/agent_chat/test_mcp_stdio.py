@@ -745,3 +745,79 @@ def test_a_lost_join_answer_ends_its_worker_before_the_boot_is_planned_again(
         parent.stop()
         operations.close()
     assert db.execute("SELECT count(*) AS n FROM agent_chat.instances WHERE ended_at IS NULL").fetchone()["n"] == 0
+
+
+def test_thin_maps_http_refusals_handles_sse_frames_validates_types_and_caps_body(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    state = {"mode": "ok"}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            req = json.loads(self.rfile.read(length) if length else b"{}")
+            req_id = req.get("id", 1)
+            mode = state["mode"]
+            if mode in ("401", "403", "413"):
+                body = b"{}"
+                self.send_response(int(mode))
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            payload = json.dumps({
+                "jsonrpc": "2.0", "id": req_id,
+                "result": {"content": [{"type": "text", "text": "ok"}], "isError": False},
+            }, indent=2 if mode == "sse_multi" else None).encode()
+            if mode == "sse_empty":
+                body, ctype = b": ping\n\ndata:\n\ndata: " + payload + b"\n\n", "text/event-stream; charset=utf-8"
+            elif mode == "sse_multi":
+                body = b"".join(b"data: " + line + b"\n" for line in payload.splitlines()) + b"\n"
+                ctype = "text/event-stream"
+            elif mode == "oversized":
+                body, ctype = b"x" * 2048, "application/json"
+            else:
+                body, ctype = payload, "application/json"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, _format: str, *_args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        session = stdio.ForwardSession(f"http://127.0.0.1:{server.server_address[1]}/mcp", "ack_" + "T" * 44)
+        expected = {"401": "UNAUTHENTICATED", "403": "FORBIDDEN", "413": "PAYLOAD_TOO_LARGE"}
+        for status, code in expected.items():
+            state["mode"] = status
+            for tool_name in ("send", "nonexistent_tool", "status"):
+                res = thin._answer(
+                    session, {"id": 1, "method": "tools/call", "params": {"name": tool_name, "arguments": {}}}
+                )
+                assert res["result"]["structuredContent"]["error"]["code"] == code
+            res = thin._answer(session, {"id": 2, "method": "resources/list", "params": {}})
+            assert res["error"] == {"code": -32000, "message": code}
+        for mode in ("sse_empty", "sse_multi"):
+            state["mode"] = mode
+            res = thin._answer(session, {"id": 3, "method": "tools/call", "params": {"name": "send", "arguments": {}}})
+            assert res["result"]["isError"] is False
+        assert thin._answer(session, {"id": 4, "method": "tools/call", "params": [1]})["error"]["code"] == -32602
+        bad_args = thin._answer(
+            session, {"id": 5, "method": "tools/call", "params": {"name": "send", "arguments": [1]}}
+        )
+        assert bad_args["result"]["structuredContent"]["error"]["code"] == "INVALID_REQUEST"
+        monkeypatch.setattr(thin, "MAX_RESPONSE_BYTES", 1024)
+        state["mode"] = "oversized"
+        huge = thin._answer(session, {"id": 6, "method": "tools/call", "params": {"name": "status", "arguments": {}}})
+        assert huge["result"]["structuredContent"]["error"]["code"] == "TRANSPORT_UNAVAILABLE"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

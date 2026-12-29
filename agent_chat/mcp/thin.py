@@ -40,6 +40,8 @@ Session = StdioSession | ForwardSession
 CONNECT_SECONDS = 3.0
 # Longer than the service takes for one tool call.
 ANSWER_SECONDS = 30.0
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+_HTTP_REFUSAL_CODES = {401: "UNAUTHENTICATED", 403: "FORBIDDEN", 413: "PAYLOAD_TOO_LARGE"}
 NO_ANSWER = "the shared MCP service gave no usable answer; try again later"
 # The sent writes that are no publication set a state, so a repeat changes nothing more.
 UNSURE_CHANGE = (
@@ -63,9 +65,31 @@ print(json.dumps([tool.to_mcp_tool().model_dump(mode="json", by_alias=True, excl
 
 
 class _NoAnswer(Exception):
-    def __init__(self, *, sent: bool):
+    def __init__(self, *, sent: bool, code: str | None = None):
         super().__init__()
         self.sent = sent
+        self.code = code
+
+
+def _sse_frames(data: bytes) -> list[bytes]:
+    """Extract non-empty SSE event payloads, joining multiline `data:` lines per event."""
+    frames: list[bytes] = []
+    buf: list[bytes] = []
+    for raw_line in data.splitlines():
+        if not raw_line:
+            if buf:
+                payload = b"\n".join(buf)
+                if payload:
+                    frames.append(payload)
+                buf = []
+        elif raw_line.startswith(b"data:"):
+            value = raw_line[5:]
+            buf.append(value[1:] if value.startswith(b" ") else value)
+    if buf:
+        payload = b"\n".join(buf)
+        if payload:
+            frames.append(payload)
+    return frames
 
 
 def _objects(value: Any) -> TypeGuard[list[dict[str, Any]]]:
@@ -144,13 +168,15 @@ def _forward(session: Session, request_id: Any, method: str, params: dict[str, A
         )
         # A redirect is not followed, so the key reaches no other destination.
         response = connection.getresponse()
-        data = response.read()
+        if response.status in _HTTP_REFUSAL_CODES:
+            raise _NoAnswer(sent=sent, code=_HTTP_REFUSAL_CODES[response.status])
         if response.status != 200:
             raise ValueError("refused")
-        if response.getheader("Content-Type", "").startswith("text/event-stream"):
-            frames = [line[5:] for line in data.splitlines() if line.startswith(b"data:")]
-        else:
-            frames = [data]
+        data = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(data) > MAX_RESPONSE_BYTES:
+            raise ValueError("response too large")
+        content_type = (response.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
+        frames = _sse_frames(data) if content_type == "text/event-stream" else [data]
         for message in map(json.loads, frames):
             if isinstance(message, dict) and message.get("id") == request_id:
                 return _member(method, message)
@@ -197,11 +223,15 @@ def _offered(session: Session, name: str) -> bool:
 def _call(session: Session, request_id: Any, params: dict[str, Any]) -> dict[str, Any]:
     name = str(params.get("name"))
     started = time.monotonic()
+    raw_arguments = params.get("arguments")
+    arguments = {} if raw_arguments is None else raw_arguments
     if not _offered(session, name):
         answer = {"result": _failure("UNKNOWN_TOOL")}
+    elif not isinstance(arguments, dict):
+        answer = {"result": _failure("INVALID_REQUEST", "arguments must be an object")}
     else:
         # This process or the harness names the session, so an argument could only contradict that.
-        arguments = {key: value for key, value in (params.get("arguments") or {}).items() if key != "session"}
+        arguments = {key: value for key, value in arguments.items() if key != "session"}
         call = {"name": name, "arguments": arguments}
         if session.native_session_id is None and "_meta" in params:
             call["_meta"] = params["_meta"]
@@ -211,8 +241,10 @@ def _call(session: Session, request_id: Any, params: dict[str, Any]) -> dict[str
         except ChatError as error:
             answer = {"result": _failure(error.code)}
         except _NoAnswer as error:
+            if error.code is not None:
+                answer = {"result": _failure(error.code)}
             # A write that was sent may be stored.
-            if error.sent and name not in registered_tool_names(False):
+            elif error.sent and name not in registered_tool_names(False):
                 publication = name in ("send", "reply")
                 beside = _caller_key(arguments) if publication else {}
                 hint = RETRY_HINT if publication else UNSURE_CHANGE
@@ -242,7 +274,12 @@ def _tools(session: Session, request_id: Any) -> dict[str, Any]:
 
 def _answer(session: Session, request: dict[str, Any]) -> dict[str, Any]:
     request_id, method = request["id"], request["method"]
-    params = {key: value for key, value in (request.get("params") or {}).items() if key != "_meta"}
+    raw_params = request.get("params")
+    if raw_params is None:
+        raw_params = {}
+    elif not isinstance(raw_params, dict):
+        return {"error": {"code": -32602, "message": "Invalid params"}}
+    params = {key: value for key, value in raw_params.items() if key != "_meta"}
     if method == "initialize":
         requested = params.get("protocolVersion")
         return {"result": {
@@ -256,12 +293,12 @@ def _answer(session: Session, request: dict[str, Any]) -> dict[str, Any]:
     if method == "tools/list":
         return _tools(session, request_id)
     if method == "tools/call":
-        return _call(session, request_id, request.get("params") or {})
+        return _call(session, request_id, raw_params)
     if method in RESOURCE_METHODS:
         try:
             return _forward(session, request_id, method, params)
-        except _NoAnswer:
-            return {"error": {"code": -32000, "message": NO_ANSWER}}
+        except _NoAnswer as error:
+            return {"error": {"code": -32000, "message": error.code or NO_ANSWER}}
     return {"error": {"code": -32601, "message": "Method not found"}}
 
 

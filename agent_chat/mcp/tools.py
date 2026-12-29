@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import time
+from bisect import bisect_right
 from collections.abc import Callable
 from typing import Annotated, Any, Literal, NamedTuple
 from urllib.parse import urlencode
@@ -52,6 +53,7 @@ from ..models import (
     TitleDeclaration,
     WorkDeclaration,
 )
+from ..notice import ESCAPED_RANGES
 from ..protocol import MAX_CURSOR, cursor
 from . import CONNECTION_HINTS, RETRY_HINT, canonical_uuid
 from . import READ_TOOL_NAMES as READ_TOOL_NAMES
@@ -245,6 +247,34 @@ def _keyed(key: str, publish: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     return {**_outcome(publish), "idempotency_key": key}
 
 
+_ESCAPED_STARTS = [first for first, _ in ESCAPED_RANGES]
+
+
+def _escape_text(value: str) -> str:
+    """Escape control, bidi, invisible, surrogate, and tag code points while keeping TAB and LF."""
+    out: list[str] = []
+    changed = False
+    for char in value:
+        point = ord(char)
+        index = bisect_right(_ESCAPED_STARTS, point) - 1
+        if index >= 0 and point <= ESCAPED_RANGES[index][1]:
+            out.append(f"\\u{point:04x}" if point <= 0xFFFF else f"\\u{{{point:x}}}")
+            changed = True
+        else:
+            out.append(char)
+    return "".join(out) if changed else value
+
+
+def _escape_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return _escape_text(value)
+    if isinstance(value, list):
+        return [_escape_value(item) for item in value]
+    if isinstance(value, dict):
+        return {_escape_text(key) if isinstance(key, str) else key: _escape_value(item) for key, item in value.items()}
+    return value
+
+
 def _read(client: Client, path: str, field: str, kind: type = list) -> dict[str, Any]:
     """The answer to a read. `field` is one that every answer of this route has. Only a refusal holds `error`, so the
     `error` of a result always comes from this process, with a code of a closed set."""
@@ -391,7 +421,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
                 after=after, before=str(MAX_CURSOR) if latest else before, limit=limit, thread_id=thread,
                 ref_key=ref_key, sender_role=sender_role,
             )
-            return _read(client, f"/v1/rooms/{room_id}/history?{query}", "messages")
+            return _escape_value(_read(client, f"/v1/rooms/{room_id}/history?{query}", "messages"))
         return _run(connect, call)
 
     @mcp.tool(annotations=_READ)
@@ -412,7 +442,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
             _check(waiting_for=waiting_for, after=after, limit=limit)
             room_id = _room(client, room)
             query = _query(waiting_for=waiting_for, after=after, limit=limit)
-            return _read(client, f"/v1/rooms/{room_id}/attention?{query}", "items")
+            return _escape_value(_read(client, f"/v1/rooms/{room_id}/attention?{query}", "items"))
         return _run(connect, call)
 
     @mcp.tool(annotations=_READ)

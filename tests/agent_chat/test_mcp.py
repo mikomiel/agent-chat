@@ -1741,3 +1741,38 @@ def test_a_refused_configuration_is_named_without_its_values(tmp_path, capsys, m
         path.write_text(content, encoding="utf-8")
     assert mcp_main.main(["--config", str(path)]) == 2
     assert capsys.readouterr() == ("", f"agent-chat-mcp: {line}\n")
+
+
+def test_history_and_attention_escape_bidi_and_tag_controls():
+    from fastmcp import FastMCP
+
+    from agent_chat.mcp import tools as mcp_tools
+
+    hostile = "hello\u202e\u2028\U000e0041\tline\nend"
+    room_id = str(uuid4())
+
+    class FakeClient:
+        def redact(self, value: dict[str, object]) -> dict[str, object]:
+            return value
+
+        def request(self, method: str, path: str, *_args: object, **_kwargs: object) -> dict[str, object]:
+            if path == "/v1/rooms":
+                return {"rooms": [{"slug": "r", "id": room_id}]}
+            if "/history?" in path:
+                return {"messages": [{"body": hostile, "sender_label": "a\u2066b"}], "next_cursor": None}
+            if "/attention?" in path:
+                return {"items": [{"excerpt": hostile}], "next_cursor": None}
+            raise AssertionError(path)
+
+    mcp = FastMCP("test-escape")
+    mcp_tools.register(mcp, FakeClient, enable_writes=False)
+    listed = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
+    hist = asyncio.run(listed["history"].run({"room": room_id}))
+    attn = asyncio.run(listed["attention"].run({"room": room_id}))
+    hist_text = hist.structured_content["messages"][0]["body"]
+    attn_text = attn.structured_content["items"][0]["excerpt"]
+    expected = "hello\\u202e\\u2028\\u{e0041}\tline\nend"
+    assert hist_text == expected
+    assert attn_text == expected
+    assert hist.structured_content["messages"][0]["sender_label"] == "a\\u2066b"
+    assert mcp_tools._escape_value("zażółć \U0001f600\t\n") == "zażółć \U0001f600\t\n"
