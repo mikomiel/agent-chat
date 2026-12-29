@@ -24,6 +24,7 @@ Exit status: 0 clean, 1 findings, 2 usage or environment failure.
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import subprocess
@@ -36,6 +37,14 @@ SKIP_SUFFIXES = {
     ".whl", ".so", ".woff", ".woff2", ".ttf", ".pyc",
 }
 
+_INTERNAL_HOSTNAME = re.compile(
+    r"(?i)(?:^|[^\w.])(?:\w+/)?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:internal|intranet|lan|local))\b"
+)
+_INTERNAL_HOSTNAME_ALLOWLIST = (
+    re.compile(r"""(?i)(?:^|[\s"'`])env\.local$"""),
+    re.compile(r"(?i)\w+/env\.local$"),
+)
+
 RULES: list[tuple[str, re.Pattern[str]]] = [
     ("private-ipv4", re.compile(r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b")),
     ("estate-absolute-path", re.compile(r"/(?:opt|srv|home)/[A-Za-z0-9._-]+/")),
@@ -43,7 +52,7 @@ RULES: list[tuple[str, re.Pattern[str]]] = [
     # class of value as an uppercase one, and a tree scan corrected by hand once
     # already missed the lowercase form.
     ("container-number", re.compile(r"(?i)\bct\d{2,4}\b")),
-    ("internal-hostname", re.compile(r"\b[a-z0-9][a-z0-9-]*\.(?:internal|intranet|lan)\b")),
+    ("internal-hostname", _INTERNAL_HOSTNAME),
     ("private-key-block", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
     ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}")),
     ("github-pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}")),
@@ -52,79 +61,135 @@ RULES: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 
+def _fail(message: str) -> None:
+    print(message, file=sys.stderr)
+    raise SystemExit(2)
+
+
+def _decode_path(path: Path) -> str:
+    return os.fsencode(path).decode("utf-8")
+
+
 def extra_rules() -> list[tuple[str, re.Pattern[str]]]:
-    name = os.environ.get("ESTATE_IDENTIFIERS", ".estate-identifiers")
+    explicit = "ESTATE_IDENTIFIERS" in os.environ
+    name = os.environ["ESTATE_IDENTIFIERS"] if explicit else ".estate-identifiers"
+    if explicit and not name:
+        _fail("ESTATE_IDENTIFIERS is set to an empty path")
     path = Path(name)
-    if not path.is_file():
+    if not path.exists():
+        if explicit:
+            _fail(f"{path}: ESTATE_IDENTIFIERS file does not exist")
         return []
+    if not path.is_file():
+        _fail(f"{path}: rules path is not a regular file")
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        _fail(f"{path}: cannot read rules file: {exc}")
     rules: list[tuple[str, re.Pattern[str]]] = []
-    for index, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for index, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
         try:
             rules.append((f"private-rule-{index}", re.compile(line)))
         except re.error as exc:
-            print(f"{path}: {index}: unusable regular expression: {exc}", file=sys.stderr)
-            raise SystemExit(2) from exc
+            _fail(f"{path}: {index}: unusable regular expression: {exc}")
     return rules
+
+
+def _walk_files() -> list[Path]:
+    found: list[Path] = []
+    for current, dirs, files in os.walk(".", onerror=lambda exc: _fail(f"cannot traverse repository tree: {exc}")):
+        dirs[:] = sorted(name for name in dirs if name not in SKIP_DIRS)
+        for name in sorted(files):
+            path = Path(current, name)
+            try:
+                _decode_path(path)
+            except UnicodeDecodeError as exc:
+                _fail(f"filename is not valid UTF-8: {exc}")
+            found.append(path)
+    return found
 
 
 def tracked_files() -> list[Path]:
     try:
-        out = subprocess.run(
-            ["git", "ls-files", "-z"],
-            capture_output=True,
-            check=True,
-            text=True,
-        ).stdout
+        raw = subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
-        return [
-            p
-            for p in Path(".").rglob("*")
-            if p.is_file() and not (set(p.parts) & SKIP_DIRS)
-        ]
-    files = [Path(p) for p in out.split("\0") if p]
-    if files:
-        return files
-    return [
-        p
-        for p in Path(".").rglob("*")
-        if p.is_file() and not (set(p.parts) & SKIP_DIRS)
-    ]
+        return _walk_files()
+    try:
+        files = [Path(entry.decode("utf-8")) for entry in raw.split(b"\0") if entry]
+    except UnicodeDecodeError as exc:
+        _fail(f"tracked filename is not valid UTF-8: {exc}")
+    return files or _walk_files()
+
+
+def _matches(name: str, pattern: re.Pattern[str], line: str) -> bool:
+    if name != "internal-hostname":
+        return pattern.search(line) is not None
+    return any(
+        not any(allow.search(match.group(0)) for allow in _INTERNAL_HOSTNAME_ALLOWLIST)
+        for match in pattern.finditer(line)
+    )
 
 
 def _scan_lines(lines: list[str], rules: list[tuple[str, re.Pattern[str]]], label: str) -> int:
     findings = 0
     for number, line in enumerate(lines, 1):
         for name, pattern in rules:
-            if pattern.search(line):
+            if _matches(name, pattern, line):
                 print(f"{label}:{number}: {name}")
                 findings += 1
     return findings
 
 
-def _scan_files(rules: list[tuple[str, re.Pattern[str]]]) -> int:
-    findings = 0
-    for path in tracked_files():
-        if path.suffix.lower() in SKIP_SUFFIXES or set(path.parts) & SKIP_DIRS:
+def _scan_files(paths: list[Path], rules: list[tuple[str, re.Pattern[str]]], *, explicit: bool) -> tuple[int, int]:
+    findings = errors = 0
+    for path in paths:
+        try:
+            label = _decode_path(path)
+        except UnicodeDecodeError as exc:
+            print(f"filename is not valid UTF-8: {exc}", file=sys.stderr)
+            errors += 1
+            continue
+        if not explicit and (path.suffix.lower() in SKIP_SUFFIXES or set(path.parts) & SKIP_DIRS):
             continue
         try:
-            text = path.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
+            if explicit and not path.is_file():
+                raise FileNotFoundError("path does not exist or is not a regular file")
+            text = path.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"{label}: cannot scan file: {exc}", file=sys.stderr)
+            errors += 1
             continue
-        findings += _scan_lines(text.splitlines(), rules, str(path))
-    return findings
+        findings += _scan_lines(text.splitlines(), rules, label)
+    return findings, errors
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--stdin", action="store_true", help="scan UTF-8 text from standard input")
+    parser.add_argument("paths", nargs="*", type=Path, help="explicit files to scan instead of tracked files")
+    args = parser.parse_args(argv)
+    if args.stdin and args.paths:
+        parser.error("--stdin cannot be combined with explicit file paths")
     rules = RULES + extra_rules()
-    if "--stdin" in sys.argv[1:]:
-        findings = _scan_lines(sys.stdin.read().splitlines(), rules, "stdin")
+    errors = 0
+    if args.stdin:
+        try:
+            text = sys.stdin.buffer.read().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"stdin: cannot scan input: {exc}", file=sys.stderr)
+            return 2
+        findings = _scan_lines(text.splitlines(), rules, "stdin")
     else:
-        findings = _scan_files(rules)
+        findings, errors = _scan_files(args.paths or tracked_files(), rules, explicit=bool(args.paths))
     if findings:
         print(f"{findings} finding(s); this content must not be public", file=sys.stderr)
+    if errors:
+        print(f"{errors} error(s); scan incomplete", file=sys.stderr)
+        return 2
+    if findings:
         return 1
     print("no estate identifiers found")
     return 0
