@@ -17,7 +17,7 @@ from uuid import UUID, uuid5
 
 from pydantic import ValidationError
 
-from .client import Client, Interrupted, resolve_origin
+from .client import Client, Interrupted, redact_value, resolve_origin
 from .instance_file import read_instance
 from .models import (
     COORDINATION_KINDS,
@@ -673,9 +673,9 @@ def main() -> int:
     key = getattr(args, "key", None)
     if key is not None:
         output["idempotency_key"] = str(key)
-    rendered = json.dumps(output, ensure_ascii=True)
     if token:
-        rendered = re.sub(re.escape(token), "[REDACTED]", rendered, flags=re.IGNORECASE)
+        output = redact_value(output, (token,))
+    rendered = json.dumps(output, ensure_ascii=True)
     try:
         if args is not None and args.command == "state" and "result" in output:
             print(STATE_HEADER)
