@@ -638,3 +638,25 @@ test("idle release waits while a join is in flight", async () => {
   await r.clock.advance(30_000)
   assert.equal(r.exitCode, 0)
 })
+
+test("idle release waits across REQUEST_UNCERTAIN rejoin back-off until join settles", async () => {
+  const r = await rig({
+    config: { idleReleaseSeconds: 1 },
+    joins: [
+      async () => { throw joinRefusal("REQUEST_UNCERTAIN") },
+      async () => { throw joinRefusal("REQUEST_UNCERTAIN") },
+      async () => { throw joinRefusal("REQUEST_UNCERTAIN") },
+      async () => { throw joinRefusal("REQUEST_UNCERTAIN") },
+    ],
+  })
+  // Back-off with random=0.5: retries at 3.75s, 11.25s, 26.25s, 56.25s.
+  // The 30s watch tick lands mid-back-off (connecting=false) past idleReleaseSeconds=1.
+  await r.clock.advance(35_000)
+  assert.equal(r.exitCode, undefined, "watch does not drop kept boot id during uncertain back-off")
+  assert.equal(r.ops("heartbeat").length, 0, "still waiting in back-off before join succeeds")
+  await r.clock.advance(22_000)
+  assert.equal(r.exitCode, undefined, "still alive immediately after join succeeds at 56.25s")
+  assert.equal(r.ops("heartbeat").length, 1, "rejoin completed cleanly")
+  await r.clock.advance(30_000)
+  assert.equal(r.exitCode, 0)
+})

@@ -99,6 +99,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let asked = false // the model was asked for a waiter; only a wake clears it
   let inflight = 0
   let connecting = false
+  let uncertainJoin = false
   const born = mono()
   let active = born // the last turn or stop hook of this session, or the last wake
   let owner = ownerPid // the Antigravity process that the owner check follows
@@ -222,7 +223,11 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     const code = typeof error?.workerCode === "string" && error.workerCode ? error.workerCode : error?.code
     const join = error?.operation === "join"
     if (!REJOIN_AFTER.has(code) || (JOIN_REJOIN_CODES.has(code) && !join)) return disable()
-    if (join) boot.failed(code)
+    if (join) {
+      boot.failed(code)
+      if (code === "STALE_INSTANCE") uncertainJoin = false
+      else if (code !== "INSTANCE_LIMIT") uncertainJoin = true
+    }
     stopLive()
     let delay
     try { delay = policy.next(code) } catch { return disable() }
@@ -254,6 +259,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
         bootId = id
         policy.succeeded()
         full = false
+        uncertainJoin = false
         heartbeatTimer = setIntervalImpl(() => { void guard(exclusive(beat)) }, HEARTBEAT_MS)
         await guard(exclusive(beat))
       } catch (error) {
@@ -455,11 +461,11 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   }
 
   // Issue #371: a session with no hook for the whole time gives its live place back, and the next turn starts a new receiver.
-  // A turn counts too: Esc fires no Stop hook, so an abandoned turn looks busy for ever. A request or join in flight blocks, and
+  // A turn counts too: Esc fires no Stop hook, so an abandoned turn looks busy for ever. A request, in-flight join, or pending uncertain rejoin blocks, and
   // nothing is awaited between this check and the stop. A receiver that latched chat off stays, or the next one would forget
   // the latch.
   const idleLimit = (config.idleReleaseSeconds ?? IDLE_RELEASE_SECONDS) * 1_000
-  const idleTooLong = () => idleLimit > 0 && !off && !inflight && !connecting && mono() - active >= idleLimit
+  const idleTooLong = () => idleLimit > 0 && !off && !inflight && !connecting && !uncertainJoin && mono() - active >= idleLimit
 
   // Antigravity reports no session end, so this check is what ends a receiver. A running delivery ends first: a second
   // process can still wait for it, and its messages would be lost.
