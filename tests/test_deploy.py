@@ -667,27 +667,61 @@ def test_ansible_server_template_writes_pool_max_size_only_when_it_is_set():
         assert condition in checks
 
 
-def test_ansible_playbook_supports_hash_pinned_requirements_file():
+def test_ansible_playbook_supports_hash_pinned_requirements_file(tmp_path):
+    import hashlib
+
     play = _playbook()
     checks = _task("Check the variables")["ansible.builtin.assert"]["that"]
+    assert "agent_chat_requirements_file | string == '' or not agent_chat_requirements_file is search('/$')" in checks
     assert (
         "agent_chat_requirements_file | string == '' "
         "or not agent_chat_requirements_file is search(agent_chat_written_paths)"
     ) in checks
     assert "agent_chat_requirements_stat.stat.checksum[:12]" in play["vars"]["agent_chat_venv_suffix"]
     assert play["vars"]["agent_chat_venv"].endswith("{{ agent_chat_venv_suffix }}")
+    no_alias = _task("Require the requirements lockfile not to alias the DSN path")["ansible.builtin.assert"]["that"]
+    assert "agent_chat_requirements_file != agent_chat_dsn_file" in no_alias
+    assert "agent_chat_requirements_file != agent_chat_dsn_real.stdout" in no_alias
+    dir_stat = _task("Look at the directories on the way to the requirements lockfile")["ansible.builtin.stat"]
+    assert dir_stat["follow"] is False and dir_stat["get_checksum"] is False
+    dir_guard = _task(
+        "Require the directories on the way to the requirements lockfile to be owned by root "
+        "and closed to other writers"
+    )["ansible.builtin.assert"]["that"]
+    assert "item.stat.uid == 0 and not item.stat.wgrp and not item.stat.woth" in dir_guard
+    meta_stat = _task("Inspect the requirements lockfile metadata when set")["ansible.builtin.stat"]
+    assert meta_stat["follow"] is False and meta_stat["get_checksum"] is False
     guard = _task("Require the requirements lockfile to be root-owned and closed to other writers")
-    assert "agent_chat_requirements_stat.stat.uid == 0" in guard["ansible.builtin.assert"]["that"]
-    assert "not agent_chat_requirements_stat.stat.wgrp" in guard["ansible.builtin.assert"]["that"]
-    assert "not agent_chat_requirements_stat.stat.woth" in guard["ansible.builtin.assert"]["that"]
+    guard_that = guard["ansible.builtin.assert"]["that"]
+    for item in (
+        "agent_chat_requirements_meta.stat.exists",
+        "agent_chat_requirements_meta.stat.isreg",
+        "agent_chat_requirements_meta.stat.uid == 0",
+        "not agent_chat_requirements_meta.stat.wgrp",
+        "not agent_chat_requirements_meta.stat.woth",
+        "agent_chat_requirements_meta.stat.nlink == 1",
+        "agent_chat_dsn.stat.exists",
+        "agent_chat_requirements_meta.stat.dev != agent_chat_dsn.stat.dev "
+        "or agent_chat_requirements_meta.stat.inode != agent_chat_dsn.stat.inode",
+    ):
+        assert item in guard_that
+    checksum_stat = _task("Check the requirements lockfile when set")["ansible.builtin.stat"]
+    assert checksum_stat["follow"] is False and checksum_stat["get_checksum"] is True
+    assert checksum_stat["checksum_algorithm"] == "sha256"
     cmd = _task("Install Agent Chat into its versioned virtual environment")["ansible.builtin.shell"]["cmd"]
-    install_pos = cmd.index("--require-hashes --only-binary=:all: -r {{ agent_chat_requirements_file | quote }}")
+    copy_pos = cmd.index(
+        "/usr/bin/python3 -I -c {{ agent_chat_requirements_copy | quote }} "
+        "{{ agent_chat_requirements_file | quote }} {{ agent_chat_requirements_stat.stat.checksum | quote }} "
+        '"$verified_req"'
+    )
+    trap_pos = cmd.index("trap 'rm -f \"$verified_req\"' EXIT")
+    install_pos = cmd.index('--require-hashes --only-binary=:all: -r "$verified_req"')
     verify_pos = cmd.index(
         "{{ agent_chat_venv | quote }}/bin/python -I -c {{ agent_chat_version_check | quote }}"
         " {{ agent_chat_version[1:] | quote }}"
     )
     touch_pos = cmd.index("touch {{ agent_chat_stamp | quote }}")
-    assert install_pos < verify_pos < touch_pos
+    assert trap_pos < copy_pos < install_pos < verify_pos < touch_pos
     post_check = _task("Require the installed sessionyard version to match agent_chat_version")
     assert post_check["changed_when"] is False
     assert post_check["when"] == "agent_chat_requirements_file | string != ''"
@@ -700,13 +734,67 @@ def test_ansible_playbook_supports_hash_pinned_requirements_file():
     ]
     names = [task["name"] for task in play["tasks"]]
     assert (
-        names.index("Check the requirements lockfile when set")
+        names.index("Require the requirements lockfile not to alias the DSN path")
+        < names.index("Look at the directories on the way to the requirements lockfile")
+        < names.index(
+            "Require the directories on the way to the requirements lockfile to be owned by root "
+            "and closed to other writers"
+        )
+        < names.index("Inspect the requirements lockfile metadata when set")
         < names.index("Require the requirements lockfile to be root-owned and closed to other writers")
+        < names.index("Check the requirements lockfile when set")
         < names.index("Look for the release virtual environment")
         < names.index("Install Agent Chat into its versioned virtual environment")
         < names.index("Require the installed sessionyard version to match agent_chat_version")
         < names.index("Create the directory for the staged configuration")
     )
+    copy_snippet = play["vars"]["agent_chat_requirements_copy"]
+    req_file = tmp_path / "req.lock"
+    req_bytes = b"sessionyard==0.20.1\n"
+    req_file.write_bytes(req_bytes)
+    req_file.chmod(0o600)
+    digest = hashlib.sha256(req_bytes).hexdigest()
+    # Normalize st_uid=0 in subprocess probe so tests work on both root and non-root runners.
+    root_probe = (
+        "import os, types\n"
+        "_real_fstat = os.fstat\n"
+        "os.fstat = lambda fd: types.SimpleNamespace(**{k: 0 if k == 'st_uid' else getattr(s, k) "
+        "for k in ('st_mode', 'st_uid', 'st_nlink')}) if (s := _real_fstat(fd)) else None\n"
+        f"{copy_snippet}\n"
+    )
+    ok_dst = tmp_path / "ok.lock"
+    assert subprocess.run([sys.executable, "-I", "-c", root_probe, str(req_file), digest, str(ok_dst)]).returncode == 0
+    assert ok_dst.read_bytes() == req_bytes and (ok_dst.stat().st_mode & 0o777) == 0o600
+    bad_hash = tmp_path / "bad-hash.lock"
+    hash_res = subprocess.run(
+        [sys.executable, "-I", "-c", root_probe, str(req_file), "0" * 64, str(bad_hash)],
+        capture_output=True,
+        text=True,
+    )
+    assert hash_res.returncode != 0 and "sha256" in hash_res.stderr and not bad_hash.exists()
+    hardlink = tmp_path / "hard.lock"
+    os.link(req_file, hardlink)
+    hard_dst = tmp_path / "hard-out.lock"
+    hard_res = subprocess.run(
+        [sys.executable, "-I", "-c", root_probe, str(req_file), digest, str(hard_dst)], capture_output=True, text=True
+    )
+    assert hard_res.returncode != 0 and "metadata unsafe" in hard_res.stderr and not hard_dst.exists()
+    hardlink.unlink()
+    req_file.chmod(0o664)
+    mode_dst = tmp_path / "mode-out.lock"
+    mode_res = subprocess.run(
+        [sys.executable, "-I", "-c", root_probe, str(req_file), digest, str(mode_dst)], capture_output=True, text=True
+    )
+    assert mode_res.returncode != 0 and "metadata unsafe" in mode_res.stderr and not mode_dst.exists()
+    req_file.chmod(0o600)
+    symlink = tmp_path / "link.lock"
+    symlink.symlink_to(req_file)
+    link_dst = tmp_path / "link-out.lock"
+    link_res = subprocess.run(
+        [sys.executable, "-I", "-c", copy_snippet, str(symlink), digest, str(link_dst)], capture_output=True, text=True
+    )
+    assert link_res.returncode != 0 and not link_dst.exists()
+
     snippet = play["vars"]["agent_chat_version_check"]
     probe = (
         "import importlib.metadata, sys\n"
@@ -1261,6 +1349,7 @@ def test_ansible_playbook_never_reads_the_dsn_and_passes_it_as_a_credential():
         "Look at the directories on the way to the DSN file",
         "Require the directories on the way to the DSN file to be owned by root and closed to other writers",
         "Require the DSN file outside the paths the play writes",
+        "Require the requirements lockfile not to alias the DSN path",
     }
     text = (ANSIBLE / "playbook.yml").read_text()
     for banned in ("slurp", "lookup(", "fetch", "password"):
