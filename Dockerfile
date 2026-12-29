@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 ARG PYTHON_VERSION=3.12
 
-FROM ghcr.io/astral-sh/uv:0.13.8 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 
 FROM python:${PYTHON_VERSION}-slim-bookworm AS build-base
 COPY --from=uv /uv /uvx /bin/

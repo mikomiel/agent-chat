@@ -130,7 +130,7 @@ changes, which does not replace the full suite:
 uv run python -m pytest -q tests/agent_chat/test_client_boundary.py \
   tests/agent_chat/test_client_deadline.py tests/agent_chat/test_http_boundary.py \
   tests/agent_chat/test_instance_file.py tests/agent_chat/test_producer.py \
-  tests/test_pr_policy.py tests/test_workflow_policy.py
+  tests/test_workflow_policy.py
 ```
 
 ## Releases and licence
