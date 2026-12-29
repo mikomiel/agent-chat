@@ -2425,7 +2425,7 @@ def test_the_state_card_asks_the_server_again_once_when_the_soonest_entry_lapses
 def test_the_csp_is_restrictive_and_the_viewer_stays_free_of_inline_code(ui):
     expected = (
         "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; "
-        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        "worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     )
     for path in ("/", "/ui/chat.js", "/ui/chat.css", "/ui/Manrope-Variable.ttf"):
         response = ui.context.request.get(ui.origin + path)
