@@ -655,8 +655,34 @@ test("a watched owner's stop after a setup change transitions to idle and latche
   await r.clock.advance(2_000)
   assert.equal(thread.wakes.length, 0, "outdated receiver does not wake with stale config/key")
   assert.equal(r.events.includes("claim"), false, "outdated receiver does not claim")
-  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", setup_hash: changed })).sent, [{ context: null }], "unproven changed-setup stop is ignored")
   assert.deepEqual((await r.op(turn({ permission_mode: "default", owner_pid: 5151, setup_hash: changed }))).sent, [{ retired: true }], "a later turn still retires and replaces the receiver")
+})
+
+test("changed-setup stop without owner_pid or after owner exit latches outdated and calls onStop", async () => {
+  for (const mode of ["absent", "after-exit"]) {
+    let running = true
+    const thread = wakeDouble()
+    const r = await rig({ alive: pid => pid === 5151 && running, handlers: deliverable(), thread })
+    await r.begin()
+    const own = setupHash({ ...baseConfig, appServer: APP_SERVER }, null)
+    const changed = setupHash({ ...baseConfig, appServer: APP_SERVER, noticeBodies: true }, null)
+    await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, setup_hash: own })
+    await r.op(turn({ permission_mode: "plan", owner_pid: 5151, setup_hash: own }))
+    assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", owner_pid: 4242, setup_hash: changed })).sent, [{ context: null }])
+    assert.equal(r.receiver.state(), "plan", "proven non-owner stop while owner runs is still ignored")
+    if (mode === "after-exit") running = false
+    const req = mode === "absent"
+      ? { op: "stop", permission_mode: "default", setup_hash: changed }
+      : { op: "stop", permission_mode: "default", owner_pid: 4242, setup_hash: changed }
+    assert.deepEqual((await r.op(req)).sent, [{ ok: true }], mode)
+    assert.equal(r.receiver.state(), null, mode)
+    assert.equal(r.worker.state.stops, 0, mode)
+    assert.equal(r.exitCode, undefined, mode)
+    r.events.length = 0
+    await r.clock.advance(2_000)
+    assert.equal(thread.wakes.length, 0, mode)
+    assert.equal(r.events.includes("claim"), false, mode)
+  }
 })
 
 // A receipt for an announcement sent before a start is not kept: the start dropped the receipts, and a write it confirms may

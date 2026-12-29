@@ -1164,10 +1164,10 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     const differs = setupDiffers(first)
     // A stop replaces no receiver: it goes on with the setup that the turn ended with, so a config or key change before
     // Stop does not retire the receiver without a prompt or turn hook to start its replacement, while latching `outdated`
-    // so stale config/key is not used for new claims or wakes. From another process with another setup it changes nothing.
+    // so stale config/key is not used for new claims or wakes. A stop from another proven process while the watched owner
+    // runs was already dropped by `late()`. When the owner is gone or `owner_pid` is absent, handle it conservatively.
     if (first.op === "stop") {
-      if (differs && first.owner_pid !== owner) return link.send({ context: null })
-      if (watched && typeof first.setup_hash === "string") outdated = differs
+      if (typeof first.setup_hash === "string" && (watched || differs)) outdated = differs
       return onStop(first, link)
     }
     if (differs && !watched) return link.send({ context: null })
