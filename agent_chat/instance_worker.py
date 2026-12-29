@@ -27,6 +27,7 @@ Without the field a claim is sent once, and one that gets no answer ends the wor
 """
 
 import json
+import os
 import re
 import select
 import signal
@@ -111,8 +112,33 @@ def _deferrable(
     return run
 
 
+_WAKE_READ_FD: int | None = None
+_STDIN_BUF = bytearray()
+
+
 def _read(expected: int) -> dict[str, Any] | None:
-    raw = sys.stdin.buffer.readline(MAX_FRAME + 1)
+    if _WAKE_READ_FD is not None:
+        stdin_fd = sys.stdin.buffer.fileno()
+        while (newline := _STDIN_BUF.find(b"\n")) == -1 and len(_STDIN_BUF) <= MAX_FRAME:
+            ready, _, _ = select.select([stdin_fd, _WAKE_READ_FD], [], [])
+            if _WAKE_READ_FD in ready:
+                try:
+                    os.read(_WAKE_READ_FD, 64)
+                except BlockingIOError:
+                    pass
+                continue
+            chunk = os.read(stdin_fd, MAX_FRAME + 1 - len(_STDIN_BUF))
+            if not chunk:
+                break
+            _STDIN_BUF.extend(chunk)
+        if newline != -1:
+            raw = bytes(_STDIN_BUF[: newline + 1])
+            del _STDIN_BUF[: newline + 1]
+        else:
+            raw = bytes(_STDIN_BUF)
+            _STDIN_BUF.clear()
+    else:
+        raw = sys.stdin.buffer.readline(MAX_FRAME + 1)
     if not raw:
         return None
     if len(raw) > MAX_FRAME or not raw.endswith(b"\n"):
@@ -463,6 +489,17 @@ def main() -> int:
     signal.signal(signal.SIGALRM, _deferrable(_interrupt, _note_alarmed))
     signal.signal(signal.SIGTERM, _deferrable(_interrupt, _note_terminated))
     signal.signal(CANCEL_SIGNAL, _deferrable(_cancel))
+    global _WAKE_READ_FD
+    wake_r: int | None = None
+    wake_w: int | None = None
+    prev_wakeup = -1
+    _STDIN_BUF.clear()
+    if hasattr(signal, "set_wakeup_fd") and callable(getattr(sys.stdin.buffer, "fileno", None)):
+        wake_r, wake_w = os.pipe()
+        os.set_blocking(wake_r, False)
+        os.set_blocking(wake_w, False)
+        prev_wakeup = signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
+        _WAKE_READ_FD = wake_r
     signal.setitimer(signal.ITIMER_REAL, REQUEST_SECONDS)
     try:
         request = _read(0)
@@ -486,12 +523,15 @@ def main() -> int:
             },
             credentials,
         )
-        # Host authority is not needed again. Do not retain it across idle waits.
-        credentials = (instance.binding.token,)
+        # Keep host_token beside the binding token for the worker lifetime so
+        # post-join replies, including claim bodies, cannot reflect it.
         request = None
         # Local housekeeping after the join reply: peers' records untouched for an hour. No content, no network.
         instance_file.sweep_stale(directory, instance.binding.boot_id)
         while True:
+            # Housekeeping helpers swallow OSError, which includes Interrupted(TimeoutError).
+            if terminated:
+                raise Interrupted("worker interrupted")
             sequence += 1
             signal.setitimer(signal.ITIMER_REAL, IDLE_SECONDS)
             request = _read(sequence)
@@ -570,6 +610,13 @@ def main() -> int:
             except (ChatError, OSError, KeyboardInterrupt):
                 code = 1  # the server lease remains the fallback, not a success claim
         signal.setitimer(signal.ITIMER_REAL, 0)
+        _WAKE_READ_FD = None
+        _STDIN_BUF.clear()
+        if wake_w is not None:
+            signal.set_wakeup_fd(prev_wakeup)
+            os.close(wake_w)
+        if wake_r is not None:
+            os.close(wake_r)
     return code
 
 
