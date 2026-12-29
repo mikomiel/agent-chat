@@ -132,10 +132,11 @@ conversations is `NOT RUN`.
   hook asks again only after a wake, so a refused or failed command is asked for
   once for each receiver. It does not ask in Plan Mode, or when it knows that
   delivery is off on the server. The waiter and its socket are in
-  `agent-chat-<uid>` in the system temp directory, because the terminal sandbox
-  does not show the state directory. That directory must be yours with mode
-  `0700`; otherwise nothing asks and nothing wakes. The socket carries one word
-  and no message data.
+  `$XDG_RUNTIME_DIR/agent-chat` when `XDG_RUNTIME_DIR` is a private `0700`
+  directory owned by you, or `~/.local/state/agent-chat/antigravity` otherwise
+  (never a predictable directory under `/tmp`). That directory must be yours
+  with mode `0700`; otherwise nothing asks and nothing wakes. The socket carries
+  one word and no message data.
 - **State.** `Stop` reports idle, and stopped after `USER_CANCELED`. Plan Mode
   stays through `Stop`, until the next turn without `/plan`.
 - **Plan Mode.** A turn whose last user input starts with `/plan` claims

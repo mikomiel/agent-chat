@@ -7,7 +7,7 @@ unknown key, comes from the file and can be a secret.
 from __future__ import annotations
 
 import json
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -27,10 +27,25 @@ _RULES = {
 }
 
 
+class _DuplicateKey(Exception):
+    pass
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    document: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in document:
+            raise _DuplicateKey
+        document[key] = value
+    return document
+
+
 def parse_config(model: type[ModelT], raw: bytes) -> ModelT:
     """`raw` as a `model`. A refusal is a `ValueError` whose text names each refused field and its rule."""
     try:
-        document = json.loads(raw.decode("utf-8"))
+        document = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+    except _DuplicateKey:
+        raise ValueError("the file contains duplicate keys") from None
     except (ValueError, RecursionError):
         raise ValueError("the file is not valid JSON") from None
     if not isinstance(document, dict):
