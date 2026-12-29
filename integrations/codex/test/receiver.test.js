@@ -637,6 +637,23 @@ test("a stop from a non-owner process while the watched owner runs does not over
   assert.equal(r.receiver.state(), null, "once the watched owner is gone, a stop still counts")
 })
 
+test("a watched owner's stop after a setup change transitions to idle without retiring the receiver", async () => {
+  const r = await rig({ alive: pid => pid === 5151, handlers: deliverable() })
+  await r.begin()
+  const own = setupHash(baseConfig, null)
+  const changed = setupHash({ ...baseConfig, noticeBodies: true }, null)
+  await r.op({ op: "start", wait_ms: 0, owner_pid: 5151, setup_hash: own })
+  await r.op(turn({ permission_mode: "plan", owner_pid: 5151, setup_hash: own }))
+  assert.equal(r.receiver.state(), "plan")
+  const stopped = await r.op({ op: "stop", permission_mode: "default", owner_pid: 5151, setup_hash: changed })
+  assert.deepEqual(stopped.sent, [{ ok: true }])
+  assert.equal(r.receiver.state(), null, "watched owner's changed-setup stop transitions to idle")
+  assert.equal(r.worker.state.stops, 0, "receiver keeps its worker running")
+  assert.equal(r.exitCode, undefined, "receiver does not retire on Stop")
+  assert.deepEqual((await r.op({ op: "stop", permission_mode: "default", setup_hash: changed })).sent, [{ context: null }], "unproven changed-setup stop is ignored")
+  assert.deepEqual((await r.op(turn({ permission_mode: "default", owner_pid: 5151, setup_hash: changed }))).sent, [{ retired: true }], "a later turn still retires and replaces the receiver")
+})
+
 // A receipt for an announcement sent before a start is not kept: the start dropped the receipts, and a write it confirms may
 // be of text that the start's compaction removed.
 test("a receipt that lands after a start reset does not mark the binding announced", async () => {

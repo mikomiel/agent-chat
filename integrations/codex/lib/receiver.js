@@ -1162,6 +1162,13 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     const moves = movesWatch(first)
     const watched = moves || first.owner_pid === owner
     const differs = setupDiffers(first)
+    // A stop replaces no receiver: it goes on with the setup that the turn ended with, so a config or key change before
+    // Stop does not retire the receiver without a prompt or turn hook to start its replacement. From another process with
+    // another setup it changes nothing.
+    if (first.op === "stop") {
+      if (differs && first.owner_pid !== owner) return link.send({ context: null })
+      return onStop(first, link)
+    }
     if (differs && !watched) return link.send({ context: null })
     if (watched && typeof first.setup_hash === "string") outdated = differs
     if (differs && !mustStay(first)) return shutdown(() => link.send({ retired: true }))
@@ -1170,7 +1177,6 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     switch (first.op) {
       case "start": return onStart(first, link)
       case "turn": return onTurn(first, link).finally(receiptsPass)
-      case "stop": return onStop(first, link)
       case "interrupt": return onInterrupt(first, link)
       case "end": return onEnd(first, link)
       default: return link.send({ error: "bad_op" })
