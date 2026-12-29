@@ -880,6 +880,20 @@ test("an unusable title never invalidates the heartbeat", async () => {
   assert.equal(beat.fields.state.title.length, 127)
   assert.equal(beat.fields.state.title, "a".repeat(127))
   assert.doesNotMatch(beat.fields.state.title, /[\u0000-\u001f\u202e]|\s$/)
+
+  const s = fakePi()
+  const sCtx = {
+    mode: "tui", signal: undefined, isIdle: () => true,
+    sessionManager: { getSessionId: () => "native-2", getSessionName: () => "emoji \ud83d cut" },
+    ui: { notify: () => {}, setStatus: () => {} },
+  }
+  const sWorker = fakeWorker()
+  createAgentChat(s.pi, config, { ...timers, startProcess: () => sWorker, now: () => 1000 })
+  s.emit("session_start", {}, sCtx)
+  await flush()
+  const sBeat = sWorker.requests.find(row => row.op === "heartbeat")
+  assert.equal(sBeat.fields.state.title, "emoji \ufffd cut")
+  assert.equal(sBeat.fields.state.title.isWellFormed(), true)
 })
 
 test("a mutating status request that consumes the reservation settles uncertain", async () => {
