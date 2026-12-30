@@ -250,13 +250,14 @@ def _end(
 
     `unshown` is the attempt of a grant whose parent left before it could show the batch. Its settlement gets one try
     of at most `LEFT_SETTLE_SECONDS`, and its failure changes nothing: the server then closes the attempt with the
-    instance. When the claim was slow, the parent's SIGTERM can come before the end is done. It is ignored from here
-    on, because the worker is ending already; the alarm and the parent's SIGKILL stay.
+    instance. When the claim was slow, the parent's SIGTERM can come before the end is done. It is ignored from the
+    first line on, because the worker is ending already; the alarm and the parent's SIGKILL stay.
     """
+    if unshown is not None:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     instance_file.discard_instance(directory, instance.binding.boot_id)
     signal.setitimer(signal.ITIMER_REAL, REQUEST_SECONDS)
     if unshown is not None:
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         deferred = DeliveryResult(outcome="deferred", reason="unknown")
         try:
             instance_client.settle(instance, unshown, deferred, deadline=monotonic() + LEFT_SETTLE_SECONDS)
@@ -643,6 +644,7 @@ def main() -> int:
             if unshown is not None:
                 if _parent_left():
                     break  # with no answer: the parent can show the batch only after one
+                # This was the last look. A parent that leaves from here on may have read the answer.
                 if operation == "claim":
                     granted = unshown
                 unshown = None  # before the first byte of the answer

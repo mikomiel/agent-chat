@@ -1073,6 +1073,10 @@ The instance worker MUST settle the attempt of a granted claim once, `deferred` 
 ### Requirement: The instance worker settles nothing by itself once the batch may have been shown
 The instance worker MUST NOT settle the attempt of a written grant by itself between the grant and the next request, after it began to write the answer to the first `status` request, or after any other request, because the parent may have shown the batch.
 
+#### Scenario: The parent leaves at the moment of the write
+- **WHEN** the parent leaves after the last look of the worker, which comes directly before the write
+- **THEN** this counts as leaving after the write, because the worker cannot know what the parent has read
+
 #### Scenario: The parent leaves after the grant was written
 - **WHEN** the parent leaves after the worker wrote the grant and before it sends another request
 - **THEN** the worker settles nothing by itself and ends the instance
