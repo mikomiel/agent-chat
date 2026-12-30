@@ -45,8 +45,9 @@ user.
 ## Prerequisites
 
 - Linux with systemd and cgroup v2.
-- Podman 5.x with Quadlet; the units are written for the generator shipped with
-  Podman 5.
+- Podman 5.x or 6.x with Quadlet. On 2026-12-30 the rootful units were run with
+  Podman 6.1.4 on AlmaLinux 10.3, with a reboot and an upgrade. Of the rootless
+  units, only a first start was run there, without Traefik.
 - An existing PostgreSQL database, role and DSN. The role must own the database.
 - An existing Traefik instance on the shared `traefik` network, with a TLS
   certificate covering the web and MCP hostnames.
@@ -126,7 +127,9 @@ sudo chcon -t container_file_t /etc/agent-chat/server.json /etc/agent-chat/mcp.j
 ```
 
 The units mount these files read-only without `:z`, so a rootless deployment user
-does not need to relabel a root-owned file.
+does not need to relabel a root-owned file. The label matters for a file that
+carries another label, for example after `mv` from a home directory. A forced
+relabel of the host removes the label, so run the `chcon` command again after one.
 
 These files contain no credential. The DSN is handled separately below.
 
@@ -153,8 +156,9 @@ For PostgreSQL on the Podman host, use the
 [host alias provided by Podman](https://docs.podman.io/en/latest/markdown/podman-run.1.html#add-host-host-ip).
 Use it as the DSN's `host` only if both containers can resolve it and reach
 PostgreSQL through it. Enable listening and `pg_hba.conf` access for the intended
-address, role and database only. Test the DSN with the one-shot migration
-check. If the rootless network cannot reach the host address, use a
+address, role and database only. The migration check in
+[Install and start the units](#install-and-start-the-units) tests the DSN before
+the first start. If the rootless network cannot reach the host address, use a
 reachable PostgreSQL endpoint. Container loopback reaches the container.
 
 Do not put the DSN in `server.json`, a unit file, a Compose environment, an
@@ -208,6 +212,12 @@ the external PostgreSQL host. The application containers publish no ports.
 
 ## Install and start the units
 
+The commands below start the `agent-chat` network first. The one-shot migration
+check needs that network. Run the check before you start the other units: it is
+the `migrate --check` command in [Upgrades](#upgrades), and on an empty database
+it lists every migration as pending. It changes nothing, and it fails at once
+with `DATABASE_UNAVAILABLE` when the DSN does not work.
+
 ### Rootless
 
 ```sh
@@ -223,6 +233,12 @@ install -m 0644 deploy/podman/agent-chat-mcp.container \
   ~/.config/containers/systemd/
 
 systemctl --user daemon-reload
+systemctl --user start agent-chat-network.service
+```
+
+Run the migration check. Then start the units:
+
+```sh
 systemctl --user start agent-chat-migrate.service agent-chat.service
 # Optional:
 systemctl --user start agent-chat-mcp.service
@@ -255,6 +271,12 @@ sudo install -m 0644 deploy/podman/agent-chat-mcp.container \
   /etc/containers/systemd/
 
 sudo systemctl daemon-reload
+sudo systemctl start agent-chat-network.service
+```
+
+Run the migration check. Then start the units:
+
+```sh
 sudo systemctl start agent-chat-migrate.service agent-chat.service
 # Optional:
 sudo systemctl start agent-chat-mcp.service
@@ -411,6 +433,14 @@ $PODMAN run --rm \
   ghcr.io/mikomiel/agent-chat:<version> \
   migrate --config /etc/agent-chat/config.json --check
 ```
+
+If migrations are pending, schedule a short maintenance window. `/readyz` fails
+on both origins from the apply until the restarted services are ready, because
+the old server refuses the new schema with `SCHEMA_MISMATCH`. The MCP origin
+returns last. In a rootful upgrade from 0.20.1 to 0.22.0 on 2026-12-30, with the
+images already pulled and no pause between the commands, readiness was missing
+for about 4 seconds on the web origin and 5 seconds on the MCP origin. Only
+readiness was measured.
 
 If `pending>0`, review the listed SQL files and apply that exact digest before
 restarting `agent-chat.service` (again using `sudo podman` for rootful units):

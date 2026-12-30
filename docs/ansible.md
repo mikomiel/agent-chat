@@ -39,10 +39,11 @@ On the control host:
 - ansible-core. The playbook uses only `ansible.builtin` modules and was run
   with 2.18.
 - A checkout of this repository that contains `deploy/ansible/`. Use the tag of
-  the release you install, so that the units and the product match. Releases
-  that predate the playbook are not covered: an older MCP service, for example,
-  has no `/readyz`, so the readiness check fails. Until a release ships the
-  playbook, use the main branch with the newest release.
+  the release you install, so that the units and the product match. Two cases
+  need a newer playbook than the release: a rollback uses the playbook of the
+  release that you leave, and a lockfile needs the playbook of 0.21.0 or newer.
+  Releases that predate the playbook are not covered: an older MCP service, for example,
+  has no `/readyz`, so the readiness check fails.
 
 On the target host:
 
@@ -154,10 +155,39 @@ Flags must be real booleans. In the inventory write `true` or `false`; with
 `-e name=true` passes a string and the playbook refuses it. Numbers and
 strings can use the plain `-e name=value` form.
 
+### Create the requirements lockfile
+
+`agent_chat_requirements_file` needs a lockfile with hashes for one release. Use
+a playbook of 0.21.0 or newer, also to install an older release: an older
+playbook ignores the variable without a message and installs without hashes.
+Create the file with [uv](https://docs.astral.sh/uv/) on a machine with the operating
+system and the processor architecture of the target:
+
+```sh
+echo 'sessionyard[server]==X.Y.Z' |
+  uv pip compile --generate-hashes --only-binary :all: --python-version 3.12 \
+    - -o requirements-X.Y.Z.lock
+```
+
+- Use the extras that match `agent_chat_mcp_enabled`: `[server]` for `false`,
+  `[server,mcp]` for `true`. The play does not check the extras: with `[server]`
+  and MCP enabled it passes the review gate, and the MCP service does not start.
+- Set `--python-version` to the version of `/usr/bin/python3` on the target.
+
+Install the file on the target as root, and name it in
+`agent_chat_requirements_file`:
+
+```sh
+install -d -m 0755 /etc/agent-chat
+install -o root -g root -m 0644 requirements-X.Y.Z.lock /etc/agent-chat/
+```
+
+Create a new file for each release, and keep the old one for a rollback.
+
 ## Run
 
 ```sh
-git checkout vX.Y.Z   # a release that ships deploy/ansible/, or main until one does
+git checkout vX.Y.Z   # the release that you install
 cp deploy/ansible/inventory.example.yml inventory.yml
 ${EDITOR:-vi} inventory.yml
 ansible-playbook -i inventory.yml deploy/ansible/playbook.yml
@@ -245,13 +275,18 @@ through, so the token comes from a private file. This is the operator example of
 section 5 of [self-hosting.md](self-hosting.md) under systemd:
 
 ```sh
-systemd-run --wait --pipe --collect --quiet \
+cat operator.token | systemd-run --wait --pipe --collect --quiet \
   -p User=agent-chat \
   -p LoadCredential=agent-chat-dsn:/etc/agent-chat/credentials/agent-chat-dsn \
   /usr/local/lib/agent-chat/current/bin/python -I -m agent_chat.admin \
   principal ensure --config /etc/agent-chat/server.json \
-  --kind operator --name operator --json < operator.token
+  --kind operator --name operator --json
 ```
+
+Keep the pipe from `cat`. With `< operator.token`, `systemd-run` passes the open
+file to PID 1. On an SELinux host, PID 1 cannot read a file with the label
+`admin_home_t`, which files in `/root` have, and the command fails. The same
+applies when you redirect the output to a file in `/root`.
 
 The token is 64 lowercase hexadecimal characters in a mode-0600 file, as in the
 walkthrough. Agents, viewers and producers use the same pattern with their own
@@ -345,7 +380,8 @@ readiness checks pass. The marker makes that rerun restart the services, also
 when the controller died before its handlers ran and every file already
 matches.
 
-To roll back, set the previous tag and run again. The previous release must be
+To roll back, keep the checkout of the newer release, set the previous tag and
+run again. The previous release must be
 one the playbook covers. Below 0.13.0, set `agent_chat_mcp_require_session` back
 to `false` first. Below 0.11.0, also remove
 `agent_chat_max_live_instances_per_principal`. When `agent_chat_mcp_enabled` has the value that the
@@ -356,9 +392,39 @@ of either variant, so the play refuses an old one that is no longer a real
 directory owned by root that neither its group nor others can write to.
 Migrations are append-only and are not reverted. If the
 database records more migrations than the older release ships,
-`migrate --check` stops with `SCHEMA_MISMATCH` before anything live changes;
-restore a database backup taken before the upgrade first. The playbook never
-deletes an old virtual environment: remove
+`migrate --check` stops with `SCHEMA_MISMATCH` before anything live changes. The
+old release then needs the database backup from before the upgrade. Data written
+after that backup is lost. Do these steps in this order:
+
+1. Close the routes to this host on the reverse proxy, and stop every client that
+   runs on this host. The play in step 5 starts the services, and until step 6 is
+   complete a token that you revoked after the backup works again.
+2. Stop the services and the retention timer. Leave out the MCP service if it is
+   not installed:
+
+   ```sh
+   systemctl stop agent-chat-mcp.service agent-chat.service \
+     agent-chat-prune.timer agent-chat-prune.service
+   ```
+
+3. Create a fresh database and restore the backup into it, as in
+   [Backup and restore](self-hosting.md#backup-and-restore). Keep the upgraded
+   database until the recovery is complete.
+4. Change `dbname` in the DSN file to the fresh database. Edit the file in place:
+   keep the path, the owner `root:root` and the mode 0600.
+5. Keep the checkout of the newer release. Set `agent_chat_version` to the
+   previous tag, and name its lockfile if you use one. Then run the playbook. The
+   play checks the restored schema, starts
+   the services and waits for `/readyz`.
+6. Complete the post-restore checklist in
+   [Backup and restore](self-hosting.md#backup-and-restore). A principal that you
+   revoked after the backup is active again until you do. Run its commands with
+   the `systemd-run` pattern of
+   [Provision the first principal](#provision-the-first-principal). For its
+   retention step, `systemctl start agent-chat-prune.service` is enough.
+7. Open the routes on the reverse proxy, and start the clients on this host.
+
+The playbook never deletes an old virtual environment: remove
 `/usr/local/lib/agent-chat/venvs/<old tag>-<extras>` (or `-req-<digest>` for a
 locked install) by hand once you no longer need it.
 
@@ -394,16 +460,26 @@ never reads the file.
 
 - One host and one instance. The playbook does not create PostgreSQL, TLS,
   firewall rules, backups or log shipping.
-- It was run end to end on Debian 12 (systemd 252, Python 3.11, PostgreSQL 15)
-  inside a systemd container with ansible-core 2.18. (The minimum supported
-  database version is **PostgreSQL 16+**; see section 1 of
-  [self-hosting.md](self-hosting.md).) That run installed
-  `sessionyard` 0.7.0 from PyPI and upgraded to a simulated 0.7.1 that adds one
-  migration. It covered the refusal of a tag before 0.7.0, the gate refusal on
-  a fresh host and on an upgrade (the live state stayed byte-identical), the
-  apply, a rerun with `changed=0`, MCP turned on and off, an interrupted
-  activation that the next run finished, and the `SCHEMA_MISMATCH` refusal of a
-  rollback. It did not cover a real host or another distribution. Other
+- It was run end to end on 2026-12-30 on one virtual machine with AlmaLinux 10.3,
+  SELinux enforcing, systemd 257, Python 3.12.16 and PostgreSQL 16.16, with
+  ansible-core 2.18.20 on the same machine and with MCP enabled:
+  - Install of 0.20.1 from a hash-pinned lockfile, then the upgrade to 0.22.0,
+    which adds one migration. The playbook of 0.22.0 did both, because the one of
+    0.20.1 has no `agent_chat_requirements_file`. A second run of each release
+    reported `changed=0`.
+  - Install of 0.20.1 with its own playbook and without a lockfile, then the
+    upgrade with the playbook of 0.22.0. The play replaced the server unit and
+    the MCP unit, which differ, and the services ran with the new ones. The
+    configuration files of the two playbooks were identical.
+  - The refusals of the credential path and of the release directory.
+  - The return to 0.20.1 after the migration: `SCHEMA_MISMATCH` before any live
+    change, then the recovery from a backup in the order above.
+- That run did not cover a separate control host, a database over TLS, an MCP
+  tool call on the native services, or a database with messages in it.
+- An older run on Debian 12 in a systemd container installed 0.7.0. It used
+  PostgreSQL 15, which is below the supported minimum of **PostgreSQL 16+** (see
+  section 1 of [self-hosting.md](self-hosting.md)). It also covered MCP turned on
+  and off and an interrupted activation that the next run finished. Other
   distributions with systemd 247 or newer and Python 3.11 should work but were
   not exercised.
 - Setting `agent_chat_mcp_enabled` to `false` stops and disables the MCP service
