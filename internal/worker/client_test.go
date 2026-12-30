@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 )
@@ -462,5 +463,21 @@ func TestClientParity(t *testing.T) {
 		if c.got != c.want {
 			t.Errorf("%s: Go has %s, Python has %s", c.name, c.got, c.want)
 		}
+	}
+}
+
+// A line end can come later than the chunk before it.
+func TestChunksThatComeByteByByte(t *testing.T) {
+	from := bufio.NewReader(iotest.OneByteReader(strings.NewReader("4\r\n{\"ok\r\n7\r\n\":true}\r\n0\r\n\r\nnext")))
+	var body strings.Builder
+	err := readChunks(from, func(size int64) error {
+		_, err := io.CopyN(&body, from, size)
+		return err
+	})
+	if err != nil || body.String() != `{"ok":true}` {
+		t.Errorf("body %q, %v", body.String(), err)
+	}
+	if rest, _ := io.ReadAll(from); string(rest) != "next" {
+		t.Errorf("rest %q", rest)
 	}
 }
