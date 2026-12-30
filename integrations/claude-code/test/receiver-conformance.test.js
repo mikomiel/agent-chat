@@ -133,7 +133,9 @@ async function startServer() {
 
   const http = createServer(async (request, response) => {
     let text = ""
-    for await (const chunk of request) text += chunk
+    try {
+      for await (const chunk of request) text += chunk
+    } catch { return } // a client that is killed during its request has asked for nothing
     const sent = text ? JSON.parse(text) : undefined
     const token = (request.headers.authorization ?? "").replace("Bearer ", "")
     const { op, instance, boot = instance?.boot, status = 200, body, ...result } = answer(`${request.method} ${request.url}`, token, sent, request.headers["agent-chat-connection-key-digest"])

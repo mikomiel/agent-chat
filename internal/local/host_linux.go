@@ -1,4 +1,4 @@
-package wait
+package local
 
 import (
 	"errors"
@@ -9,9 +9,9 @@ import (
 	"syscall"
 )
 
-// sinceMS reads the clock that os.uptime reads in Node. It counts time in suspend, which Go's monotonic clock does not.
+// SinceMS reads the clock that os.uptime reads in Node. It counts time in suspend, which Go's monotonic clock does not.
 // The hook and the receiver compare values of it, so both must read the same source.
-func sinceMS() (float64, error) {
+func SinceMS() (float64, error) {
 	raw, err := os.ReadFile("/proc/uptime")
 	if err != nil {
 		return 0, err

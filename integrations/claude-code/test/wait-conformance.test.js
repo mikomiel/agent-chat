@@ -54,6 +54,8 @@ const WAKES = {
   "a config of mode 0400": { mode: 0o400 },
   "a state directory behind a short symlink": { parent: "p" },
   "a state directory behind a symlink that is over the path limit": { parent: "p".repeat(120) },
+  "a state directory below a sticky directory that others can write": { rootMode: 0o1777 },
+  "a state directory behind 8 links": { parent: "p", links: 8 },
   "a config with a BOM": rawConfig("", "\ufeff"),
   "a config with a repeated key": rawConfig(',"hostToken":"u"'),
   "every optional key": config({ idleReleaseSeconds: 0, noticeBodies: true, mcpSessionArgument: false, toolRoute: "mcp" }),
@@ -106,6 +108,12 @@ const NEVER_ASKS = {
   "an unknown tool route": config({ toolRoute: "x" }),
   "noticeBodies as a string": config({ noticeBodies: "y" }),
   "a state directory of mode 0750": { dirMode: 0o750 },
+  "a state directory below a directory that its group can write": { rootMode: 0o770 },
+  "a state directory below a directory that others can write": { rootMode: 0o707 },
+  "a state directory behind a link in a directory that its group can write": { rootMode: 0o770, parent: "p" },
+  "a state directory behind 9 links": { parent: "p", links: 9 },
+  "a state directory whose name holds U+FFFD": { state: "\ufffd" },
+  "a socket name that is a symlink": { linkedSocket: true },
   "no receiver": { deaf: true },
 }
 
@@ -140,14 +148,18 @@ const REFUSES = {
 const SIGNALS = Object.fromEntries(["SIGTERM", "SIGINT", "SIGHUP"].map(signal => [signal, { ...send(), signal }]))
 
 async function run(t, options) {
-  const root = mkdtempSync(join(tmpdir(), "wc-"))
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "wc-"))) // the cases count the links
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const state = join(root, "s")
+  const name = options.state ?? "s"
+  const state = join(root, name)
   mkdirSync(state)
   chmodSync(state, options.dirMode ?? 0o700)
   const file = join(root, "c.json")
-  if (options.parent) symlinkSync(root, join(root, options.parent))
-  const directory = options.parent ? join(root, options.parent, "s") : state
+  if (options.parent) {
+    const links = [...Array.from({ length: (options.links ?? 1) - 1 }, (_, index) => join(root, `l${index}`)), join(root, options.parent)]
+    links.forEach((link, index) => symlinkSync(links[index - 1] ?? root, link))
+  }
+  const directory = options.parent ? join(root, options.parent, name) : state
   const json = JSON.stringify({ ...BASE, directory, ...options.config })
   writeFileSync(file, options.raw?.(json) ?? json)
   chmodSync(file, options.mode ?? 0o600)
@@ -178,8 +190,11 @@ async function run(t, options) {
       }
     })
   })
-  const name = createHash("sha256").update(session).digest("hex").slice(0, 16)
-  if (!options.deaf) await new Promise(resolve => server.listen(join(state, `claude-${name}.sock`), resolve))
+  const socket = join(state, `claude-${createHash("sha256").update(session).digest("hex").slice(0, 16)}.sock`)
+  const bound = options.linkedSocket ? join(root, "bound.sock") : socket
+  if (options.linkedSocket) symlinkSync(bound, socket)
+  if (!options.deaf) await new Promise(resolve => server.listen(bound, resolve))
+  if (options.rootMode) chmodSync(root, options.rootMode)
   t.after(() => server.close())
 
   const before = since()
