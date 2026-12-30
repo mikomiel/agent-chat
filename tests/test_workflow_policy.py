@@ -780,3 +780,30 @@ def test_uv_is_pinned_to_one_version_everywhere() -> None:
         r"ghcr\.io/astral-sh/uv:(\d+\.\d+\.\d+)\b", (ROOT / "Dockerfile").read_text(encoding="utf-8")
     )
     assert pins == {image}
+
+
+def test_specs_and_alerts_job_pins_tools_and_requirements_fit_strict_limit() -> None:
+    """Keep specs-and-alerts tool pins intact and OpenSpec requirements within the strict 500-char limit."""
+    steps = workflow("ci.yml")["jobs"]["specs-and-alerts"]["steps"]
+    by_name = {step["name"]: step for step in steps if "name" in step}
+    openspec = by_name["Validate OpenSpec specifications"]
+    assert openspec["env"]["OPENSPEC_TELEMETRY"] == "0"
+    assert (
+        openspec["run"]
+        == "npm exec --yes --ignore-scripts --package @fission-ai/openspec@2.4.2 -- openspec validate --all --strict"
+    )
+    promtool = by_name["Test Prometheus alert rules"]
+    assert promtool["env"]["PROMTOOL_VERSION"] == "3.17.0"
+    assert re.fullmatch(r"[0-9a-f]{64}", promtool["env"]["PROMTOOL_SHA256"])
+    assert "sha256sum -c -" in promtool["run"]
+    assert "promtool\" test rules deploy/observability/agent-chat-alerts.test.yml" in promtool["run"]
+    specs = sorted((ROOT / "openspec" / "specs").glob("*/spec.md"))
+    assert len(specs) >= 4
+    too_long = [
+        (spec.relative_to(ROOT).as_posix(), idx + 2, len(lines[idx + 1]))
+        for spec in specs
+        for lines in [spec.read_text(encoding="utf-8").splitlines()]
+        for idx, line in enumerate(lines)
+        if line.startswith("### Requirement:") and len(lines[idx + 1]) > 500
+    ]
+    assert too_long == []
