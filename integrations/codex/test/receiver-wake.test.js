@@ -204,6 +204,52 @@ test("after a handed wake and the Stop of its turn, the next poll wakes at once"
   assert.deepEqual(r.events, ["pending", "claim", "status", "settle:handed", "heartbeat:busy"])
 })
 
+// #597: a mute check that meets a brief outage sends nothing to the app-server, so the attempt is deferred and the batch
+// is offered again. `leg` is the status request: the first one, or the one that `ready` sends right before the add.
+for (const leg of [1, 2]) {
+  test(`a brief outage of status request ${leg} of a wake settles deferred once, with no rejoin`, async () => {
+    let asked = null // counted from the idle poll on: the turn of idleSession asks a status of its own
+    const thread = wakeDouble()
+    thread.wake = async request => { // as lib/appserver.js: `ready` is asked before the add
+      const held = await request.ready()
+      if (held !== null) return { outcome: "deferred", reason: held }
+      thread.adds.push(request)
+      return { outcome: "handed", reason: null }
+    }
+    const r = await rig({ thread, handlers: deliverable({ status: () => (asked !== null && ++asked === leg ? { refused: "SERVICE_UNAVAILABLE" } : { muted: false }) }) })
+    await idleSession(r)
+    thread.adds.length = 0
+    asked = 0
+    await r.clock.advance(WAKE_POLL_MS)
+    assert.equal(asked, leg, "the outage met the status request of this leg")
+    assert.deepEqual(thread.adds, [], "nothing is queued")
+    assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), [{ outcome: "deferred", reason: "unknown" }])
+    assert.deepEqual([r.worker.bootIds.length, r.worker.state.stops], [1, 0], "no rejoin")
+    await r.clock.advance(12_000)
+    assert.equal(r.worker.ops("claim").length, 2, "the batch is offered again")
+    assert.equal(thread.adds.length, 1)
+  })
+}
+
+test("a brief outage of the status request after a hook's grant settles deferred once, with no rejoin", async () => {
+  let asked = 0
+  const r = await rig({ handlers: deliverable({ status: () => (++asked === 1 ? { refused: "TRANSPORT_UNAVAILABLE" } : { muted: false }) }) })
+  await r.begin()
+  await r.op(turn())
+  assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), [{ outcome: "deferred", reason: "unknown" }])
+  assert.deepEqual([r.worker.bootIds.length, r.worker.state.stops], [1, 0], "no rejoin")
+  assert.match((await r.op(turn())).sent[0].context, /00000000-0000-4000-8000-000000000001/, "the batch is offered again")
+})
+
+test("a settlement that fails after a status outage still ends the worker", async () => {
+  const settleFails = () => { throw Object.assign(new Error("CHAT_WORKER_REFUSED"), { code: "CHAT_WORKER_REFUSED", workerCode: "SERVICE_UNAVAILABLE", operation: "settle" }) }
+  const r = await rig({ handlers: deliverable({ status: () => ({ refused: "SERVICE_UNAVAILABLE" }), settle: settleFails }) })
+  await r.begin()
+  await r.op(turn())
+  assert.equal(r.worker.ops("settle").length, 1)
+  assert.equal(r.worker.state.stops, 1)
+})
+
 // The claim and status calls sit between the clearing read and the add, so a hook event can land there.
 test("a hook event after the clearing read and before the add sends no add, and settles deferred with the matching reason", async () => {
   for (const { event, reason } of [

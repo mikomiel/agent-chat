@@ -671,8 +671,9 @@ export function createAgentChat(pi, config, {
       if (live !== record) return
       const stateRefusal = refused(state)
       if (stateRefusal) {
-        if (REJOIN_AFTER.has(stateRefusal)) throw Object.assign(new Error(stateRefusal), { code: stateRefusal, operation: "status" })
-        result = { outcome: "deferred", reason: stateRefusal }
+        const outage = BRIEF_OUTAGE.has(stateRefusal) // nothing was shown, so the batch can be offered again (#597)
+        if (REJOIN_AFTER.has(stateRefusal) && !outage) throw Object.assign(new Error(stateRefusal), { code: stateRefusal, operation: "status" })
+        result = { outcome: "deferred", reason: outage ? "unknown" : stateRefusal }
       } else if (state.muted !== false) result = { outcome: "deferred", reason: state.muted === true ? "muted" : "unknown" }
       else if (left() <= 500) {
         // The status round trip can consume the reservation; an expired

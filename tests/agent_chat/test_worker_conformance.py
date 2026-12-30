@@ -532,7 +532,9 @@ def test_invalid_join_refuses_before_http_or_disk_write(
          [(200, WHO | {"delivered": [FIRST]})], {"result": {"delivered": [FIRST]}}, [MARK_SENT]),
         ("receipts_unasked", [{"op": "receipts_delivered", "receipts": [FIRST]}], [(200, WHO | {"delivered": [KEY]})],
          _refused("REQUEST_UNCERTAIN"), [("POST", DELIVERED, {"receipts": [FIRST]})]),
-        ("status_500", [{"op": "status"}], [(500, {})], _error("SERVICE_UNAVAILABLE"), [STATUS_SENT]),
+        # A status that got no answer read nothing and changed nothing: refused, and the worker serves on (#597).
+        ("status_500", [{"op": "status"}], [(500, {})], _refused("SERVICE_UNAVAILABLE"), [STATUS_SENT]),
+        ("status_closed", [{"op": "status"}], [b""], _refused("TRANSPORT_UNAVAILABLE"), [STATUS_SENT]),
         ("status_redirect", [{"op": "status"}], [(302, {})], _error("REDIRECT_REFUSED"), [STATUS_SENT]),
         ("status_reflects_bearer", [{"op": "status"}], ["reflect"], {"result": WHO | {"note": "[REDACTED]"}},
          [STATUS_SENT]),

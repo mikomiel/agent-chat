@@ -1003,6 +1003,30 @@ A `settle` try of the instance worker that the request deadline cuts MUST report
 - **THEN** the worker answers its parent with `REQUEST_UNCERTAIN` and ends
 - **AND** a pause between tries that ends after the deadline starts no try, and the worker answers with the code of the last failure
 
+### Requirement: A brief outage of the status request after a grant defers the attempt
+The instance worker MUST answer a `status` request that fails with `TRANSPORT_UNAVAILABLE` or `SERVICE_UNAVAILABLE` as refused and serve on, until such failures last 90 seconds with no answered `status` or `claim`. A package that gets that answer between a granted claim and the hand-over MUST send nothing to the harness, settle the attempt `deferred` with reason `unknown` and keep the worker.
+
+#### Scenario: The status request meets a brief outage
+- **WHEN** a claim is granted and the `status` request after it is refused with a brief-outage code
+- **THEN** the package settles the attempt once, `deferred` with reason `unknown`, and starts no rejoin
+- **AND** the server offers the batch again while it has an attempt left
+
+#### Scenario: A long outage
+- **WHEN** `status` requests fail for 90 seconds with no answered `status` or `claim` between them
+- **THEN** the worker ends with the code of the last failure
+
+#### Scenario: Outages that lie far apart
+- **WHEN** a `status` request fails, a later claim is answered, and the next `status` request fails more than 90 seconds after the first failure
+- **THEN** the worker answers it as refused and serves on
+
+#### Scenario: A lease that is gone
+- **WHEN** the `status` request fails with `STALE_INSTANCE`
+- **THEN** the worker ends and the package takes its rejoin path
+
+#### Scenario: The settlement fails too
+- **WHEN** the settlement of that attempt ends the worker
+- **THEN** the package handles it as any other worker error
+
 ### Requirement: A claim frame can carry the budget of the parent
 A `claim` frame MAY carry `budget_ms`, a whole number from 0 of milliseconds, counted from the receipt of the frame, in which the parent can still use an answer. Any other value MUST be `INVALID_REQUEST`. A claim without the field MUST be sent once, and one that gets no answer MUST end the worker.
 

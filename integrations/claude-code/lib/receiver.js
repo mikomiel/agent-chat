@@ -460,7 +460,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
           const state = await ask("status")
           if (!live) return false
           receiptState = receipts.muteSeen(receiptState, statusMute(state)) // the latest mute flag known, or unknown; it never throws
-          if (check(state, "status")) result = { outcome: "deferred", reason: "unknown" }
+          if (brief(state) || check(state, "status")) result = { outcome: "deferred", reason: "unknown" }
           else if (state.muted !== false) result = { outcome: "deferred", reason: state.muted === true ? "muted" : "unknown" }
           else if (left() <= MIN_RESERVATION_MS) result = gone() ? GONE : UNCERTAIN // the status call used the reservation
           else {

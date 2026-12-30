@@ -362,7 +362,7 @@ export function createLifecycle(bus, native, config, {
       if (!current()) return
       const statusRefusal = refusedBy(status)
       if (statusRefusal !== null) {
-        if (REJOIN_AFTER.has(statusRefusal)) throw refusedFailure(statusRefusal, "status")
+        if (REJOIN_AFTER.has(statusRefusal) && !BRIEF_OUTAGE.has(statusRefusal)) throw refusedFailure(statusRefusal, "status")
         settlement = { outcome: "deferred", reason: "unknown" }
         return
       }
@@ -496,3 +496,7 @@ export function createLifecycle(bus, native, config, {
 
 // The join-only codes are the previous instance's lease and a full server; the rejoin policy owns the wait.
 const REJOIN_AFTER = new Set([...REJOIN_CODES, ...JOIN_REJOIN_CODES])
+
+// What the worker answers a request with `refused` for while it keeps the binding. A status that answers so after a
+// grant settles the attempt deferred (#597).
+const BRIEF_OUTAGE = new Set(["SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "REQUEST_UNCERTAIN"])

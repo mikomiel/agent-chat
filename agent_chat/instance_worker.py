@@ -65,7 +65,10 @@ IDLE_SECONDS = 90
 # read or mark that fails, whatever the code or the length of the failure, answers `refused` and never ends the
 # worker, because the parent offers the receipt again at its next poll. Liveness stays with heartbeat, pending
 # and claim, which fail closed. The receipts read carries the session's mute flag, so a parent never asks `status`
-# for it: `status` is fatal in this worker, and a failed one would end the session over an advisory receipt.
+# for it, and `status` stays what a parent asks between a granted claim and the hand-over. A `status` that gets no
+# answer read nothing and changed nothing, so it follows the rule and the codes of `pending`: `refused`, and the parent
+# settles the attempt `deferred` (#597). It is asked only after a grant, so a claim that the server answered ends its
+# streak too: brief outages that lie far apart must not add up to a long one.
 PENDING_OUTAGE = frozenset({"TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE"})
 HEARTBEAT_OUTAGE = PENDING_OUTAGE | {"REQUEST_UNCERTAIN"}
 RECEIPTS_OPERATIONS = frozenset({"receipts", "receipts_delivered"})
@@ -583,7 +586,14 @@ def main() -> int:
                     elif result.get("messages"):
                         pending_at, pending_delay = None, 2.0
             elif operation == "status" and set(request) == {"id", "op"}:
-                result = instance_client.status(instance)
+                try:
+                    result = instance_client.status(instance)
+                except ChatError as error:
+                    if not _outage("status", error, PENDING_OUTAGE):
+                        raise
+                    result = {"refused": error.code}
+                else:
+                    failing_since.pop("status", None)
             elif operation == "receipts" and set(request) == {"id", "op"}:
                 # Receipts never wake: the parent outputs them at its next native boundary, then marks them.
                 result = _receipt(instance_client.receipts, instance)
@@ -596,6 +606,8 @@ def main() -> int:
                 ended = True
             else:
                 result = _delivery(instance, request, lambda: terminated, _parent_left)
+                if operation == "claim":
+                    failing_since.pop("status", None)
             _write({"id": sequence, "result": result}, credentials)
             if ended:
                 break

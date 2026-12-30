@@ -1228,6 +1228,31 @@ test("brief heartbeat and pending refusals keep the worker and the binding and s
   assert.equal(r.worker.bootIds.length, 1)
 })
 
+// #597: the mute check after a granted claim meets a brief outage. Nothing was shown, so the attempt is deferred and the
+// batch is offered again. A settlement that fails too ends the worker as any failed request does.
+test("a brief outage of the status request after a grant settles deferred once, with no rejoin", async () => {
+  for (const code of ["SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE"]) {
+    let asked = 0
+    const r = await rig({ handlers: {
+      pending: () => ({ messages: ["m1"] }),
+      status: () => (++asked === 1 ? { refused: code } : { muted: false }),
+    } })
+    await r.begin()
+    const timers = r.clock.count()
+    assert.deepEqual((await r.op(turn())).sent, [{ context: null }], "nothing is written")
+    assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), [{ outcome: "deferred", reason: "unknown" }])
+    assert.deepEqual([r.worker.bootIds.length, r.worker.state.stops, r.clock.count()], [1, 0, timers], "no rejoin")
+    assert.match((await r.op(turn())).sent[0].context, /"id":"m1"/, "the batch is offered again")
+    assert.equal(r.worker.ops("claim").length, 2)
+  }
+  const settleFails = () => { throw Object.assign(new Error("CHAT_WORKER_REFUSED"), { code: "CHAT_WORKER_REFUSED", workerCode: "SERVICE_UNAVAILABLE", operation: "settle" }) }
+  const r = await rig({ handlers: { pending: () => ({ messages: ["m1"] }), status: () => ({ refused: "SERVICE_UNAVAILABLE" }), settle: settleFails } })
+  await r.begin()
+  await r.op(turn())
+  assert.equal(r.worker.ops("settle").length, 1)
+  assert.equal(r.worker.state.stops, 1, "a failed settlement still rejoins")
+})
+
 test("a thrown worker error on a heartbeat still rejoins, even with a code that a refused reply would not rejoin on", async () => {
   const terminal = Object.assign(new Error("CHAT_WORKER_REFUSED"), {
     code: "CHAT_WORKER_REFUSED", workerCode: "SERVICE_UNAVAILABLE", operation: "heartbeat",

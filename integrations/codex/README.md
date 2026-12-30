@@ -622,8 +622,10 @@ sends its request: it does not wait for the worker to end its instance.
   with `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`:
   the core worker answers a brief outage that way and keeps its binding, so the
   receiver does nothing, no rejoin starts, no budget is spent, and the next
-  heartbeat is the retry. The same codes in a worker error, or in a refused
-  claim, status or settle reply, start the rejoin; `STALE_INSTANCE` always does,
+  heartbeat is the retry. A refused status reply with one of these codes, asked
+  after a granted claim, settles the attempt `deferred` and keeps the binding
+  too. The same codes in a worker error, or in a refused claim or settle reply,
+  start the rejoin; `STALE_INSTANCE` always does,
   and a `BINDING_CONFLICT` or an `INSTANCE_LIMIT` after the join ends chat. A
   worker request that gets no answer within the worker wrapper's 22-second deadline, the join
   included, is `REQUEST_UNCERTAIN`: the receiver stops that worker and rejoins.

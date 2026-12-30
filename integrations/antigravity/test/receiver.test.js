@@ -270,6 +270,22 @@ test("a brief outage keeps the worker and the binding", async () => {
   assert.deepEqual([r.bootIds.length, r.stops], [1, 0])
 })
 
+test("a brief outage of the status request after a grant settles deferred once, with no rejoin", async () => {
+  let asked = 0
+  const r = await rig({ handlers: offered({ status: () => (++asked === 1 ? { refused: "SERVICE_UNAVAILABLE" } : { muted: false }) }) })
+  assert.ok((await r.op(turn())).every(reply => !/"id":"m1"/.test(reply.context ?? "")), "nothing of the message is written")
+  assert.deepEqual(r.outcomes(), [{ outcome: "deferred", reason: "unknown" }])
+  assert.deepEqual([r.bootIds.length, r.stops], [1, 0], "no rejoin")
+  assert.match((await r.op(turn()))[0].context, /"id":"m1"/, "the batch is offered again")
+  assert.equal(r.ops("claim").length, 2)
+
+  // A settlement that fails too ends the worker, as before.
+  const settle = () => { throw Object.assign(new Error("CHAT_WORKER_REFUSED"), { code: "CHAT_WORKER_REFUSED", workerCode: "SERVICE_UNAVAILABLE", operation: "settle" }) }
+  const failing = await rig({ handlers: offered({ status: () => ({ refused: "SERVICE_UNAVAILABLE" }), settle }) })
+  await failing.op(turn())
+  assert.deepEqual([failing.ops("settle").length, failing.stops], [1, 1])
+})
+
 test("a join that waits for a free place tells the model nothing, and joins when there is one", async () => {
   const full = async () => { throw joinRefusal("INSTANCE_LIMIT") }
   const r = await rig({ joins: [full, full] })

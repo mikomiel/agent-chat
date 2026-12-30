@@ -483,7 +483,8 @@ export function createLifecycle(bus, delivery, config, {
       receiptState = receipts.muteSeen(receiptState, { muted: typeof status?.muted === "boolean" ? status.muted : null })
       const statusRefusal = refused(status)
       if (statusRefusal) {
-        if (REJOIN_AFTER.has(statusRefusal)) throw Object.assign(new Error(statusRefusal), { code: statusRefusal, operation: "status" })
+        if (REJOIN_AFTER.has(statusRefusal) && !BRIEF_OUTAGE.has(statusRefusal))
+          throw Object.assign(new Error(statusRefusal), { code: statusRefusal, operation: "status" })
         result = { outcome: "deferred", reason: isDeferredReason(statusRefusal) ? statusRefusal : "unknown" }
       } else if (status.muted !== false) {
         result = { outcome: "deferred", reason: status.muted === true ? "muted" : "unknown" }
