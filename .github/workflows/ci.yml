@@ -59,13 +59,14 @@ jobs:
                 case "$file" in
                   CHANGELOG.md|CONTRIBUTING.md|SECURITY.md|CODE_OF_CONDUCT.md|AGENTS.md|CLAUDE.md|docs/*.md|docs/*.svg|docs/*.png|deploy/traefik/*)
                     ;;
-                  README.md|LICENSE|integrations/*)
+                  README.md|LICENSE)
                     build=true
                     ;;
                   openspec/*|deploy/observability/*)
                     specs=true
                     ;;
-                  go.mod|go.sum|cmd/*|internal/*)
+                  # internal/wait/parity_test.go compares Go and JS config keys, constants, and routes.
+                  go.mod|go.sum|cmd/*|internal/*|integrations/*)
                     go=true
                     build=true
                     ;;

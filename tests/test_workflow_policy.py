@@ -807,3 +807,57 @@ def test_specs_and_alerts_job_pins_tools_and_requirements_fit_strict_limit() -> 
         if line.startswith("### Requirement:") and len(lines[idx + 1]) > 500
     ]
     assert too_long == []
+
+
+def test_path_filter_runs_go_and_build_for_integration_changes(tmp_path: Path) -> None:
+    """`internal/wait/parity_test.go` compares Go and JS files, so integration PRs must run `go` and `build`."""
+    steps = workflow("ci.yml")["jobs"]["path-filter"]["steps"]
+    (filter_step,) = [step for step in steps if step.get("id") == "filter"]
+    repo = tmp_path / "repo"
+    target = repo / "integrations" / "claude-code" / "lib" / "config.js"
+    target.parent.mkdir(parents=True)
+    target.write_text("export const A = 1;\n", encoding="utf-8")
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(repo), *args],
+            check=True,
+            text=True,
+            capture_output=True,
+            env=git_env,
+        ).stdout.strip()
+
+    git("init")
+    git("add", ".")
+    git("commit", "-m", "base")
+    base_sha = git("rev-parse", "HEAD")
+    target.write_text("export const A = 2;\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "change")
+    head_sha = git("rev-parse", "HEAD")
+
+    github_output = tmp_path / "github_output"
+    runner_temp = tmp_path / "runner_temp"
+    runner_temp.mkdir()
+    subprocess.run(
+        ["bash", "-c", filter_step["run"]],
+        cwd=repo,
+        check=True,
+        env={
+            **os.environ,
+            "EVENT_NAME": "pull_request",
+            "BASE_SHA": base_sha,
+            "HEAD_SHA": head_sha,
+            "GITHUB_OUTPUT": str(github_output),
+            "RUNNER_TEMP": str(runner_temp),
+        },
+    )
+    outputs = dict(line.split("=", 1) for line in github_output.read_text(encoding="utf-8").splitlines())
+    assert outputs == {"python": "false", "go": "true", "build": "true", "specs": "false"}
