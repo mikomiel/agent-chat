@@ -21,6 +21,8 @@ def token_digest(token: str) -> str:
 # The join carries the digest of a connection key in a header, not in the body: an older server refuses an unknown
 # body field and ignores an unknown header.
 CONNECTION_KEY_DIGEST_HEADER = "Agent-Chat-Connection-Key-Digest"
+# A header for the same reason: an older server refuses an unknown body field. It asks for the room and session names.
+JOIN_NAMES_HEADER = "Agent-Chat-Join-Names"
 # The percent-encoded native session ID that names one of the live instances under the presented connection key.
 NATIVE_SESSION_HEADER = "Agent-Chat-Native-Session"
 

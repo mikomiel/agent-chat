@@ -56,6 +56,42 @@ A `claude-code`, `codex` or `antigravity` join whose worker reply gives a bindin
 - **THEN** it is answered as disabled at once
 - **AND** nothing is polled or claimed
 
+### Requirement: A join asks for the room and session names and accepts an answer without them
+A registration MUST carry the header `Agent-Chat-Join-Names: 1`. The client MUST accept the five binding keys alone, or with all of `room_slug`, `room_label`, `session_label` and `session_title`. Any other key set or a wrong value type MUST be `REQUEST_UNCERTAIN`. The worker join reply MUST carry the names only when the service sent them.
+
+#### Scenario: A service that sends the names
+- **WHEN** the answer has all four names, with `session_title` a string or `null`
+- **THEN** the worker join reply carries the four values unchanged, apart from the redaction of credentials
+- **AND** `room_slug` matches the room slug grammar, and `room_label` and `session_label` are non-empty strings
+
+#### Scenario: A service that sends no names
+- **WHEN** the answer has only the five binding keys, as from a service that ignores the header
+- **THEN** the join succeeds and the worker join reply has exactly `session_id`, `instance_id`, `room_id`, `host`, `harness`, `instance_file` and `capabilities`
+
+#### Scenario: Some of the names, or another key
+- **WHEN** the answer has only some of the four names, an unknown key or a name of a wrong type
+- **THEN** the join fails with `REQUEST_UNCERTAIN`
+
+### Requirement: The join notice names the room and session
+When the worker join reply has a non-empty `room_slug` and `session_label`, the join notice of `claude-code`, `codex`, `deepseek`, `opencode` and `pi` MUST name them, and the title when there is one. Otherwise it MUST give the session and room IDs. Names from the reply MUST NOT enter the binding or the model context. The `opencode` host shows no notice.
+
+#### Scenario: A join with names
+- **WHEN** the reply has `room_slug` and `session_label` and no title
+- **THEN** the notice is `Agent Chat: joined room <slug> as <label>.`
+
+#### Scenario: A join with a title
+- **WHEN** the reply also has a non-empty `session_title`
+- **THEN** the notice is `Agent Chat: joined room <slug> as <label>, titled "<title>".`
+
+#### Scenario: A name with hidden characters
+- **WHEN** a name has a control, bidirectional or zero-width character, a newline, a tab or `"`
+- **THEN** the notice stays on one line: the first three kinds show as escapes, a newline or tab as a space and `"` as `'`
+- **AND** the slug, label and title are cut after 63, 200 and 128 bytes, between code points, with `...` added
+
+#### Scenario: A join without names
+- **WHEN** the reply has no `room_slug` or no `session_label`
+- **THEN** the notice is `Agent Chat: joined as <session ID> in room <room ID>.`
+
 ### Requirement: The CLI reads exactly one binding file
 For every command except `produce`, the CLI MUST take its identity only from the file named by `AGENT_CHAT_INSTANCE_FILE`. It MUST NOT scan a directory, choose the latest file, register by itself, or fall back to an agent credential. The file MUST be named `<boot_id>.json`, hold exactly the keys `native_session_id`, `boot_id`, `token` and `server_origin`, and be a regular single-link file of at most 4096 bytes with mode 0600 in a real directory with mode 0700 owned by the effective user.
 
@@ -741,7 +777,7 @@ The CLI command `reply MESSAGE --key KEY` without `--room` MUST also take its ro
 - **AND** the same command with another body fails with `IDEMPOTENCY_CONFLICT` and no hint
 
 ### Requirement: The adapter joins, heartbeats and ends one instance
-The adapter MUST join only when `enabled` is true and the harness is an admitted agent harness, MUST persist the binding secret first and then register with the agent credential and only the digest of that secret, and MUST heartbeat every 30 seconds by default. It MUST treat a join response that does not name exactly the session, instance, room, host and harness as `REQUEST_UNCERTAIN`. On stop it MUST discard the held instance's binding file, then end the instance.
+The adapter MUST join only when `enabled` is true and the harness is an admitted agent harness, MUST persist the binding secret first and then register with the agent credential and only the digest of that secret, and MUST heartbeat every 30 seconds by default. A join response other than session, instance, room, host and harness, alone or with all join names, is `REQUEST_UNCERTAIN`. On stop it MUST discard the held instance's binding file, then end the instance.
 
 #### Scenario: Join and heartbeat
 - **WHEN** an enabled adapter starts for a native session
@@ -1057,7 +1093,7 @@ The `pi` package MUST show `Agent Chat: no live instance` once 90 seconds have p
 - **THEN** that reply renews no lease
 
 ### Requirement: The `pi` footer is never blank after chat stops
-After chat fails closed, after `/agent-chat-off` and in a replacing runtime whose off latch holds, the `pi` footer MUST read `Agent Chat: no live instance`. Only `session_shutdown` MAY clear the footer. A Pi process with no valid chat configuration MUST register nothing and never touch the footer.
+After chat fails closed, after `/agent-chat-off` and in a replacing runtime whose off latch holds, the `pi` footer MUST read `Agent Chat: no live instance`. Only `session_shutdown` MAY clear the footer. A Pi process with no valid chat configuration MUST register nothing, except the notice and the tool block for a hard-linked config file, and MUST never touch the footer.
 
 #### Scenario: Chat fails closed
 - **WHEN** chat fails closed, for example with `REJOIN_BUDGET`, or the worker exits under a joined session
@@ -1075,6 +1111,7 @@ After chat fails closed, after `/agent-chat-off` and in a replacing runtime whos
 #### Scenario: No valid chat configuration
 - **WHEN** Pi starts with no configuration, or with one that the config loader refuses, such as a record with chat disabled
 - **THEN** the extension registers no handler and no command, and the footer is never touched
+- **AND** the one exception is a config file with a second hard link: the extension registers one `session_start` handler that only shows the `CONFIG_HARD_LINKED` notification, and one `tool_call` handler
 
 ### Requirement: `pi` sends a changed state at the next poll
 At every 2-second poll the `pi` package MUST compare the state that it would heartbeat with the last state that the worker confirmed, and send one heartbeat at once when they differ, not at the next 30-second tick. A changed state that the worker answered `refused` MUST stay unconfirmed and be sent again at the next poll. It MUST send nothing extra while the state holds, and no second heartbeat while one is in flight.
@@ -2017,6 +2054,43 @@ The README of the OpenCode package MUST state each limit named in the scenario b
 #### Scenario: A live run
 - **WHEN** the compatibility matrix is to record idle delivery as run
 - **THEN** a recorded run against one exact release shows that the hook fires, that the exact inbox id is delivered and settled `handed`, that an idle session gets no claim, that a session in Plan Mode gets no claim, that an Esc in the middle of a turn produces no hook call and no claim, that a forced error in the hook does not fail the turn, and the hook's measured latency
+
+### Requirement: A package refuses a config file with more than one hard link
+Each integration package MUST keep chat off when its private config file has a link count other than 1. When the file is otherwise private and within the size limit, `claude-code`, `codex`, `pi` and `deepseek` MUST say so with the code `CONFIG_HARD_LINKED`. The message MUST NOT hold a path or a value, enter the model context or need the file to be read. `antigravity` and `opencode` have no place to show it, and their READMEs MUST say so.
+
+#### Scenario: A config file with a second hard link
+- **WHEN** the file that the config variable names is private and valid, and has a second hard link
+- **THEN** the package stays off, as for any other refused config
+- **AND** it loads the file again when the second link is removed
+
+#### Scenario: The message at a session start
+- **WHEN** a `claude-code` or `codex` main session starts with such a file
+- **THEN** the `session-start` hook gives the message once, also when the record does not enable chat
+- **AND** every other hook, except as the next scenario says, a delegated agent and a delegated child give nothing
+
+#### Scenario: An MCP call in Claude Code
+- **WHEN** a `claude-code` session with such a file calls a tool of the MCP server `agent-chat`
+- **THEN** the hook denies the call, whatever the `session` argument is, because the refused record could have asked for the session check
+
+#### Scenario: The message in Pi
+- **WHEN** Pi starts with such a file
+- **THEN** the extension registers one `session_start` handler that shows the message as a notification
+- **AND** one `tool_call` handler that blocks each tool of the MCP server `agent-chat` and removes its `session` argument, and nothing else
+
+#### Scenario: The message in DeepSeek Harness
+- **WHEN** the `deepseek` plugin loads with such a file
+- **THEN** it logs the message once as a warning and registers nothing
+
+#### Scenario: A package with no place for the message
+- **WHEN** `antigravity` or `opencode` finds such a file
+- **THEN** it stays off and shows nothing
+
+### Requirement: Both `claude-code` waiters use the resolved state directory
+The Node waiter and the native waiter of `claude-code` MUST resolve the symlinks in the path of the state directory, and MUST use only the resolved path for the socket, for the limit of its length and in the setup hash. Both MUST refuse a state directory that is a symlink itself.
+
+#### Scenario: State directory behind a symlinked parent
+- **WHEN** the config names the state directory through a symlinked parent, also with a spelling over the length limit whose resolved path is within it
+- **THEN** both waiters connect to the socket in the resolved directory and send the setup hash that the receiver has
 
 ### Requirement: A package reports once that the server has delivery switched off
 When the worker answers a pending read `refused` with `DELIVERY_DISABLED`, `claude-code`, `codex`, `pi` and `deepseek` MUST give one fixed notice that holds that code and names the server setting `delivery_enabled`. They MUST give it once in the life of the session runtime, not at each poll and not again after a rejoin. The notice MUST hold no peer or server text and MUST NOT enter the model context. Every package MUST stay joined and ask again at its present cadence.
