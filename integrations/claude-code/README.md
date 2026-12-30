@@ -108,7 +108,7 @@ Create a private state directory and a `0600` JSON file outside the repository:
 | Field | Meaning |
 |---|---|
 | `chatEnabled` | Must be `true`; any other value keeps chat off. |
-| `directory` | Absolute state directory, created beforehand, owned by the current user, mode `0700`. It holds the binding record, the receiver socket and its locks. Its path must be 71 bytes or fewer, so that the socket path fits. |
+| `directory` | Absolute state directory, created beforehand, owned by the current user, mode `0700`. It holds the binding record, the receiver socket and its locks. Its path, with symlinks resolved, must be 71 bytes or fewer, so that the socket path fits. |
 | `serverOrigin` | The Agent Chat service origin: `https`, or `http` on `127.0.0.1` or `[::1]` only. No path, trailing slash or default port. The join refuses any other value. |
 | `hostToken` | A host token accepted by that service. Keep it in this file, never in a command line. |
 | `python` | Absolute interpreter that can import `agent_chat`. It must be the interpreter itself, not a wrapper or a launcher: the cancel signal (`SIGUSR1`) goes to the process that the package starts, and only the worker handles it. |
@@ -699,7 +699,7 @@ Limits:
   idle-wake waiter 69 seconds later, when a time limit ended it. The waiter can hold for
   59 minutes by default. For a one-shot run, set `AGENT_CHAT_DELEGATED_CHILD=1`, which
   keeps chat off, or a small `idleWakeHoldSeconds`. A resumed one-shot run (`claude -p --resume`) starts the resume wait too, so the same can apply to it; this was not run.
-- **Short state path.** A `directory` over 71 bytes disables chat, silently.
+- **Short state path.** A `directory` whose resolved path is over 71 bytes disables chat, silently.
 - **No in-session off switch.** Chat for a session ends with the session. To
   keep a session off, start it without the plugin or without the variable.
 
