@@ -80,7 +80,11 @@ Each package tarball of a release MUST carry `agent-chat-session` for each suppo
 - **THEN** the programs have equal digests
 
 ### Requirement: The stdio mode sends its requests in its own process
-The stdio mode MUST send its lifecycle requests without a worker process. A heartbeat outage MUST become a failure only once the 90-second lease of the last confirmed heartbeat can have ended. After any other failure the mode MUST remove the binding record and send one `end` before it plans a rejoin. After a join it MUST connect only to the addresses that this join resolved.
+The stdio mode MUST send its lifecycle requests without a worker process. A heartbeat outage MUST become a failure only once the 90-second lease of the last confirmed heartbeat can have ended. After any other failure of a joined instance the mode MUST remove the binding record and send one `end` before it plans a rejoin. After a join it MUST connect only to the addresses that this join resolved.
+
+#### Scenario: Join response lost
+- **WHEN** the server commits a registration and its answer is lost
+- **THEN** the mode keeps the binding record, sends no `end`, and the next try with the same boot identifier adopts the instance
 
 #### Scenario: Short server outage
 - **WHEN** the server is down for 10 seconds during a heartbeat and then answers again

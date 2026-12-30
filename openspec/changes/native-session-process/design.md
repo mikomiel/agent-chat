@@ -114,7 +114,7 @@ The mode uses in-process operations, but not the default ones of `Adapter`. Thos
 
 - A heartbeat outage is tolerated until the 90-second lease of the last confirmed heartbeat can have ended.
 - The join resolves the name once, and later requests use its addresses.
-- After any other failure, the record is removed and one `end` is sent before the adapter plans a rejoin.
+- After any other failure of a joined instance, the record is removed and one `end` is sent before the adapter plans a rejoin. A failed join is no such failure: its record and its boot identifier stay for the next try, because the registration can have committed, and only the same boot identifier adopts it.
 
 The worker child could finish its `end` after its parent was killed. One process cannot: after SIGKILL the instance waits for its lease.
 
