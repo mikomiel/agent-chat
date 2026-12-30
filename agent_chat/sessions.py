@@ -95,6 +95,7 @@ def register(
     request: Registration,
     *,
     connection_key_hash: str | None = None,
+    names: bool = False,
     live_limit: int = MAX_LIVE_INSTANCES_PER_PRINCIPAL,
 ) -> dict[str, Any]:
     if actor.session_id is not None or actor.instance_id is not None:
@@ -121,7 +122,8 @@ def register(
             )
             room = db.execute(
                 """
-                SELECT r.id FROM agent_chat.rooms r JOIN agent_chat.principal_rooms pr ON pr.room_id = r.id
+                SELECT r.id, r.slug, r.label
+                FROM agent_chat.rooms r JOIN agent_chat.principal_rooms pr ON pr.room_id = r.id
                 WHERE r.slug = 'homelab' AND pr.principal_id = %s FOR SHARE OF pr
             """,
                 (actor.principal_id,),
@@ -157,7 +159,8 @@ def register(
             )
             session = db.execute(
                 """
-                SELECT id FROM agent_chat.sessions WHERE principal_id = %s AND native_session_id = %s FOR UPDATE
+                SELECT id, label, title FROM agent_chat.sessions
+                WHERE principal_id = %s AND native_session_id = %s FOR UPDATE
             """,
                 (actor.principal_id, request.native_session_id),
             ).fetchone()
@@ -218,13 +221,22 @@ def register(
                 "INSERT INTO agent_chat.memberships VALUES (%s, %s) ON CONFLICT DO NOTHING",
                 (room["id"], session["id"]),
             )
-            return {
+            binding = {
                 "session_id": session["id"],
                 "instance_id": instance_id,
                 "room_id": room["id"],
                 "host": principal["host"],
                 "harness": principal["harness"],
             }
+            # Added only on request: a client that does not ask gets the same five keys.
+            if names:
+                binding.update(
+                    room_slug=room["slug"],
+                    room_label=room["label"],
+                    session_label=session["label"],
+                    session_title=session["title"],
+                )
+            return binding
     except UniqueViolation:
         # A reused token hash conflicts; its value never enters an HTTP error or log.
         raise ChatError("BINDING_CONFLICT") from None
