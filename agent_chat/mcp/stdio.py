@@ -43,9 +43,10 @@ if TYPE_CHECKING:
 
 CONFIG_VARIABLE = "AGENT_CHAT_MCP_STDIO_CONFIG"
 MAX_CONFIG_BYTES = 16 * 1024
-# The limit of one `end` request, and how long this process waits for its own clean end. It leaves a second of the
-# 5 seconds in which the process must be gone. An instance that is not ended by then waits for its lease.
-STOP_SECONDS = 4.0
+# The limit of one `end` request, and how long this process waits for its own clean end. It leaves two of the
+# 5 seconds in which the process must be gone: on a busy host the exit alone can take more than one. An instance that
+# is not ended by then waits for its lease.
+STOP_SECONDS = 3.0
 # The failures of a heartbeat that do not say that the instance is over. The last one is the request's own deadline.
 HEARTBEAT_OUTAGE = frozenset({"TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "REQUEST_UNCERTAIN", "CLI_INTERRUPTED"})
 # The keys of the private file and their types. They follow the records of the integration packages.

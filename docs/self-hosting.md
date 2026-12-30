@@ -724,7 +724,7 @@ the client:
   client that keeps one server for several conversations has one session for all
   of them. Subagents that can reach the server act as that session too. Exclude
   them in the client.
-- **End.** At a normal stop the process waits at most 4 seconds for the end of
+- **End.** At a normal stop the process waits at most 3 seconds for the end of
   its session. After a hard kill, or when Agent Chat does not answer in that
   time, the session ends up to 90 seconds after its last heartbeat.
 - **Outage.** The session stays through an outage that is shorter than its
