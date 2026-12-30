@@ -96,7 +96,7 @@ def test_the_review_signal_relays_every_event_and_holds_nothing() -> None:
             "gate",
             "review",
             ["CI", "review relay"],
-            "*/5 * * * *",
+            "7 * * * *",
             {"contents": "read", "pull-requests": "read", "checks": "read", "statuses": "write"},
         ),
         (
@@ -129,7 +129,11 @@ def test_merge_guard_runs_only_from_the_default_branch_and_a_full_pin(
     assert document["concurrency"]["cancel-in-progress"] is False
     assert set(document["jobs"]) == {job_id} | ({"release"} if mode == "merge" else set())
     job = document["jobs"][job_id]
-    assert set(job) == {"runs-on", "timeout-minutes", "steps"} | ({"outputs"} if mode == "merge" else set())
+    assert set(job) == {"runs-on", "timeout-minutes", "steps"} | (
+        {"if", "outputs"} if mode == "merge" else set()
+    )
+    if mode == "merge":
+        assert job["if"] == "github.event_name != 'workflow_run' || github.event.workflow_run.event != 'schedule'"
     assert job["runs-on"] == DEFAULT_RUNNER
     assert job["timeout-minutes"] <= 10
     checkout, execute = job["steps"]
