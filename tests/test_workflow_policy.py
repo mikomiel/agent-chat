@@ -728,7 +728,7 @@ def test_the_release_uploads_to_pypi_and_publishes_only_after_what_can_fail() ->
         "verify": None,
         "python": "verify",
         "packages": "verify",
-        "image": "verify",
+        "image": ["verify", "python", "packages"],
         "pypi": ["python", "packages", "image"],
         "finalize": ["verify", "python", "packages", "image", "pypi"],
     }
