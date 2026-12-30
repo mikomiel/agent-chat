@@ -134,7 +134,7 @@ The native receiver MUST give the hooks the same replies as the Node receiver, a
 - **THEN** the receiver hands nothing over and settles the attempt as uncertain
 
 ### Requirement: The native receiver names its process and its boot identifier in a pointer file
-Before each join the native receiver MUST write one pointer file for the native session into the state directory, through a temporary file and a rename. The file MUST have mode 0600 and MUST hold only the process identifier, the start time of the process and the boot identifier of the join.
+Before each join the native receiver MUST write one pointer file for the native session into the state directory, through a temporary file and a rename, while it holds the bind lock. The file MUST have mode 0600 and MUST hold only the process identifier, the start time of the process and the boot identifier of the join.
 
 #### Scenario: Join
 - **WHEN** a native receiver sends its registration
@@ -190,7 +190,7 @@ At a clean end the native receiver MUST remove the pointer while it holds the bi
 - **THEN** the pointer and the binding record are gone, and the server got `end`
 
 #### Scenario: Successor during a clean end
-- **WHEN** a new receiver starts while the old one ends
+- **WHEN** a new receiver starts while the old one ends, also when it won the socket because the socket path of the old one was missing
 - **THEN** the pointer that the new receiver wrote stays
 
 ### Requirement: A signal ends the instance of the native receiver

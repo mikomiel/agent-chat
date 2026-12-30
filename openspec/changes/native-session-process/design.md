@@ -65,7 +65,7 @@ Each requirement of the delta belongs to one track:
 
 ## Decision 4: Pointer and takeover (track B)
 
-**Pointer.** The file `claude-<digest>.boot` is next to the session socket. It has mode 0600 and holds one line, `<pid> <start time> <boot id>`: the process and the boot identifier of its newest join. It holds no token. The receiver writes it through a temporary file and a rename before each join. A failed write is handled as a failed write of the binding record.
+**Pointer.** The file `claude-<digest>.boot` is next to the session socket. It has mode 0600 and holds one line, `<pid> <start time> <boot id>`: the process and the boot identifier of its newest join. It holds no token. The receiver writes it through a temporary file and a rename before each join, while it holds the bind lock. Another process holds that lock only while it probes and binds, so a lock that is taken is tried again for up to 2 seconds. A write that still fails is handled as a failed write of the binding record.
 
 **Conditions.** A new process ends the old instance only when both hold:
 
@@ -82,7 +82,7 @@ The socket alone is not enough, because its path can be missing while its owner 
 4. It removes the old record after its own first join.
 5. A rejoin never reads the pointer. Otherwise two live processes could end each other's instances in turn.
 
-**Clean end.** The process removes the pointer under the bind lock, only while it still names its own boot identifier, and before it releases the listener. Later, a successor could write its pointer between the check and the removal. Without the bind lock, the process leaves the pointer: it does no harm once the record is gone.
+**Clean end.** The process removes the pointer under the bind lock, only while it still names its own boot identifier, and before it releases the listener. Every write holds that lock too, so no successor can write its pointer between the check and the removal, also when it won the socket because the path of this process was missing. Without the bind lock, the process leaves the pointer: it does no harm once the record is gone.
 
 SIGTERM, SIGINT and SIGHUP cause a clean end.
 
