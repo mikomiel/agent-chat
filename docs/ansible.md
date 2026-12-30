@@ -170,8 +170,9 @@ echo 'sessionyard[server]==X.Y.Z' |
 ```
 
 - Use the extras that match `agent_chat_mcp_enabled`: `[server]` for `false`,
-  `[server,mcp]` for `true`. The play does not check the extras: with `[server]`
-  and MCP enabled it passes the review gate, and the MCP service does not start.
+  `[server,mcp]` for `true`. The play stops before the review gate when the
+  packages of an extra are missing. A playbook of 0.22.0 or older does not check
+  this: it activates the release, and the MCP service does not start.
 - Set `--python-version` to the version of `/usr/bin/python3` on the target.
 
 Install the file on the target as root, and name it in
