@@ -1,5 +1,6 @@
 // agent-chat-session runs the processes of one Agent Chat session. `worker` does what `python -I -m
-// agent_chat.instance_worker` does.
+// agent_chat.instance_worker` does. `receiver` does what `node scripts/receiver.js` does in the Claude Code package, with the
+// worker in the same process.
 package main
 
 import (
@@ -8,16 +9,18 @@ import (
 	"syscall"
 
 	"github.com/mikomiel/agent-chat/internal/local"
+	"github.com/mikomiel/agent-chat/internal/receiver"
 	"github.com/mikomiel/agent-chat/internal/worker"
 )
 
 func main() {
-	command := ""
-	if len(os.Args) == 2 {
-		command = os.Args[1]
+	command, arguments := "", []string(nil)
+	if len(os.Args) > 1 {
+		command, arguments = os.Args[1], os.Args[2:]
 	}
-	if command != "probe" && command != "worker" {
-		fmt.Fprintln(os.Stderr, "usage: agent-chat-session probe | worker")
+	expected, known := map[string]int{"probe": 0, "worker": 0, "receiver": 2}[command]
+	if !known || len(arguments) != expected {
+		fmt.Fprintln(os.Stderr, "usage: agent-chat-session probe | worker | receiver <native session id> <owner pid>")
 		os.Exit(2)
 	}
 	if err := local.ForbidDump(); err != nil { // before a credential is read
@@ -32,11 +35,16 @@ func main() {
 	if err := silenceCrash(); err != nil {
 		os.Exit(1)
 	}
-	os.Exit(worker.Run())
+	if command == "worker" {
+		os.Exit(worker.Run())
+	}
+	if err := receiver.Run(arguments); err != nil { // nobody reads why, as with the Node receiver
+		os.Exit(1)
+	}
 }
 
 // silenceCrash gives the runtime /dev/null as stderr. The trace of a crash could show a credential to the parent. The
-// exit code of a crash stays 2, which the worker does not use.
+// exit code of a crash stays 2, which no command uses after this point.
 func silenceCrash() error {
 	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {
