@@ -29,6 +29,7 @@ from agent_chat.instance_file import InstanceSecret, prepare_instance
 from agent_chat.models import BACKOFF_SECONDS, Heartbeat
 from agent_chat.protocol import connection_key_digest
 from agent_chat.storage import connect
+from tests.agent_chat.test_worker_conformance import worker_cmd
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -52,7 +53,7 @@ def join_frame(process_api, credentials, tmp_path):
 
 def worker(*frames):
     return subprocess.run(
-        [sys.executable, "-m", "agent_chat.instance_worker"],
+        worker_cmd(),
         input="".join(json.dumps(frame) + "\n" for frame in frames),
         text=True,
         capture_output=True,
@@ -120,7 +121,7 @@ def test_clean_end_eof_and_failure_cleanup_remove_only_the_own_record(join_frame
 def test_failed_end_still_discards_the_record_and_leaves_the_instance_to_the_server_lease(join_frame, db):
     directory = Path(join_frame["directory"])
     with subprocess.Popen(
-        [sys.executable, "-m", "agent_chat.instance_worker"],
+        worker_cmd(),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
     ) as process:
         try:
@@ -217,7 +218,7 @@ def test_heartbeat_touches_only_the_own_record(join_frame, db):
     sibling = prepare_instance(directory, "other-native", uuid4(), server_origin=join_frame["server_origin"])
     sibling_path = directory / f"{sibling.boot_id}.json"
     with subprocess.Popen(
-        [sys.executable, "-m", "agent_chat.instance_worker"],
+        worker_cmd(),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
     ) as process:
         try:
@@ -1364,7 +1365,7 @@ def test_live_worker_survives_a_server_restart_and_keeps_its_instance(
     process_api, credentials, send, join_frame, db,
 ) -> None:
     with subprocess.Popen(
-        [sys.executable, "-m", "agent_chat.instance_worker"],
+        worker_cmd(),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
     ) as process:
         try:
@@ -1421,7 +1422,7 @@ def test_a_settle_waits_out_a_stalled_read_that_holds_the_event_clock(
     offered again. Now the worker sends the same settlement again, and the retry lands once the read lets go.
     """
     with subprocess.Popen(
-        [sys.executable, "-m", "agent_chat.instance_worker"],
+        worker_cmd(),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
     ) as process:
         try:
@@ -2863,7 +2864,7 @@ def test_a_join_registers_the_connection_key_digest_and_a_rejoin_moves_the_key(j
     instances = []
     for boot in (str(uuid4()), str(uuid4())):
         with subprocess.Popen(
-            [sys.executable, "-m", "agent_chat.instance_worker"],
+            worker_cmd(),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
         ) as process:
             joined = _frame(process, join_frame | {"boot_id": boot, "connection_key_hash": JOIN_DIGEST})
