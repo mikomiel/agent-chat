@@ -59,7 +59,7 @@ Each requirement of the delta belongs to one track:
 
 `start` writes the join frame to the pipe at once, before Node can report a failed start. So "the join frame was not sent" is not a usable test. The rule is: Python follows once, with the same boot identifier, only when the operating system started no native process. After a start, no second worker follows, because the join may have been sent. A program that starts and then fails is handled as a failed worker is today; the variable is the way back.
 
-**Receiver (track B).** The hook runs `probe` with a limit of 1 second inside the start lock, and starts Node when the answer is not exact. There is no automatic fallback after a good probe.
+**Receiver (track B).** The program takes the arguments of the Node script: `agent-chat-session receiver <native session id> <owner pid>`. The hook runs `probe` with a limit of 1 second inside the start lock, and starts Node when the answer is not exact. There is no automatic fallback after a good probe.
 
 **Variables.** Claude Code, Codex and Antigravity start their receiver with a fixed environment: the config path and the key digest, and for Antigravity `TMPDIR`. Their hooks must pass `AGENT_CHAT_NATIVE_WORKER` to the receiver explicitly, or the variable has no effect there. The worker's own environment stays empty.
 

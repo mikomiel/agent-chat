@@ -39,7 +39,7 @@ Each checkbox is one pull request. Each one needs green required checks and an i
 - [ ] 3.5 Add delivery and wake, with mute, retries and a suspended host.
 - [ ] 3.6 Add the sender receipts.
 - [ ] 3.7 Add the worker in the process, the pointer, the takeover, the signals and the operation limit. Needs 2.4.
-- [ ] 3.8 Select the native receiver in the hook, with `AGENT_CHAT_NATIVE_RECEIVER=0` for Node. The black-box suite passes through the hook with both. Needs 2.5.
+- [ ] 3.8 Select the native receiver in the hook, with `AGENT_CHAT_NATIVE_RECEIVER=0` for Node. The black-box suite passes through the hook with both. Its case for the operation limit needs a way to block one file system call of the native process, because a stop signal also stops the timer. Needs 2.5.
 - [ ] 3.9 Record a measurement in real use.
 
 **Stop point 2.** Stop when the measured saving is far below the prototype, which was about 17 MiB for the receiver and the worker of an idle Claude Code session.

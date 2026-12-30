@@ -114,7 +114,8 @@ The native receiver MUST give the hooks the same replies as the Node receiver, a
 
 #### Scenario: One black-box suite for both receivers
 - **WHEN** the receiver suite runs with the Node receiver and the Python worker, and again with the native receiver
-- **THEN** every case passes on both, except the cases of the pointer and the operation limit, which only the native receiver has
+- **THEN** every case passes on both
+- **AND** only these results differ: the number of processes, which process sends `end` after a kill, the takeover, and what follows an operation that does not return
 
 #### Scenario: Plan Mode
 - **WHEN** an addressed message waits and the session is in Plan Mode
