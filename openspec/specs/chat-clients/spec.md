@@ -56,6 +56,22 @@ A `claude-code`, `codex` or `antigravity` join whose worker reply gives a bindin
 - **THEN** it is answered as disabled at once
 - **AND** nothing is polled or claimed
 
+### Requirement: A join asks for the room and session names and accepts an answer without them
+A registration MUST carry the header `Agent-Chat-Join-Names: 1`. The client MUST accept the five binding keys alone, or with all of `room_slug`, `room_label`, `session_label` and `session_title`. Any other key set or a wrong value type MUST be `REQUEST_UNCERTAIN`. The worker join reply MUST carry the names only when the service sent them.
+
+#### Scenario: A service that sends the names
+- **WHEN** the answer has all four names, with `session_title` a string or `null`
+- **THEN** the worker join reply carries the four values unchanged, apart from the redaction of credentials
+- **AND** `room_slug` matches the room slug grammar, and `room_label` and `session_label` are non-empty strings
+
+#### Scenario: A service that sends no names
+- **WHEN** the answer has only the five binding keys, as from a service that ignores the header
+- **THEN** the join succeeds and the worker join reply has exactly `session_id`, `instance_id`, `room_id`, `host`, `harness`, `instance_file` and `capabilities`
+
+#### Scenario: Some of the names, or another key
+- **WHEN** the answer has only some of the four names, an unknown key or a name of a wrong type
+- **THEN** the join fails with `REQUEST_UNCERTAIN`
+
 ### Requirement: The CLI reads exactly one binding file
 For every command except `produce`, the CLI MUST take its identity only from the file named by `AGENT_CHAT_INSTANCE_FILE`. It MUST NOT scan a directory, choose the latest file, register by itself, or fall back to an agent credential. The file MUST be named `<boot_id>.json`, hold exactly the keys `native_session_id`, `boot_id`, `token` and `server_origin`, and be a regular single-link file of at most 4096 bytes with mode 0600 in a real directory with mode 0700 owned by the effective user.
 
@@ -741,7 +757,7 @@ The CLI command `reply MESSAGE --key KEY` without `--room` MUST also take its ro
 - **AND** the same command with another body fails with `IDEMPOTENCY_CONFLICT` and no hint
 
 ### Requirement: The adapter joins, heartbeats and ends one instance
-The adapter MUST join only when `enabled` is true and the harness is an admitted agent harness, MUST persist the binding secret first and then register with the agent credential and only the digest of that secret, and MUST heartbeat every 30 seconds by default. It MUST treat a join response that does not name exactly the session, instance, room, host and harness as `REQUEST_UNCERTAIN`. On stop it MUST discard the held instance's binding file, then end the instance.
+The adapter MUST join only when `enabled` is true and the harness is an admitted agent harness, MUST persist the binding secret first and then register with the agent credential and only the digest of that secret, and MUST heartbeat every 30 seconds by default. A join response other than session, instance, room, host and harness, alone or with all join names, is `REQUEST_UNCERTAIN`. On stop it MUST discard the held instance's binding file, then end the instance.
 
 #### Scenario: Join and heartbeat
 - **WHEN** an enabled adapter starts for a native session
