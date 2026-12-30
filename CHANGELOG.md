@@ -5,6 +5,40 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.21.0](https://github.com/mikomiel/agent-chat/compare/v0.20.1...v0.21.0) (2026-12-30)
+
+
+### Features
+
+* **quotas:** add indexed per-principal quota ledger and ceilings ([#537](https://github.com/mikomiel/agent-chat/issues/537)) ([b56e270](https://github.com/mikomiel/agent-chat/commit/b56e2701a217d2fd97af5bdad4121ae098ec3e93))
+
+
+### Bug Fixes
+
+* **antigravity:** add idleWake option and release idle unjoined receivers ([#535](https://github.com/mikomiel/agent-chat/issues/535)) ([234039a](https://github.com/mikomiel/agent-chat/commit/234039a398759c071cf6389e5723d75f09843fc8))
+* **antigravity:** use random wake temp dir with locked lifecycle cleanup ([#543](https://github.com/mikomiel/agent-chat/issues/543)) ([28d3486](https://github.com/mikomiel/agent-chat/commit/28d348659b52fd5cd45b2c4c51a22a4e86f092a3))
+* **claude-code:** harden Go waiter probe, deadlines, and trust checks ([#503](https://github.com/mikomiel/agent-chat/issues/503)) ([8767725](https://github.com/mikomiel/agent-chat/commit/87677256afcf689342aee386207a53f1475d5820))
+* **cli,worker:** redact structured and encoded credentials via redact_value ([#542](https://github.com/mikomiel/agent-chat/issues/542)) ([9af876a](https://github.com/mikomiel/agent-chat/commit/9af876a96503918acf837dd28e607b6c762c0e7a))
+* **client:** redact structured values and single-layer credential reflections ([#533](https://github.com/mikomiel/agent-chat/issues/533)) ([66d2443](https://github.com/mikomiel/agent-chat/commit/66d24430a2eb4f2b765153945e61f80c246b54d1))
+* **codex:** enforce INT64_MAX cursor bound and align SIGTERM comments ([#525](https://github.com/mikomiel/agent-chat/issues/525)) ([efaa13d](https://github.com/mikomiel/agent-chat/commit/efaa13daba84a581ee4ce205ddd576d88c0a82b1))
+* **codex:** lift bigint-safe path trust checks into shared module ([#527](https://github.com/mikomiel/agent-chat/issues/527)) ([f183484](https://github.com/mikomiel/agent-chat/commit/f1834845a79ee42ae20d4e22735779bfe174190a))
+* **config:** reject duplicate JSON keys in parse_config ([#528](https://github.com/mikomiel/agent-chat/issues/528)) ([9638ca6](https://github.com/mikomiel/agent-chat/commit/9638ca673b6d68561c1979248c06723b55856390))
+* **deliveries:** exclude self-recipient rows from pending and claim ([#545](https://github.com/mikomiel/agent-chat/issues/545)) ([05d110a](https://github.com/mikomiel/agent-chat/commit/05d110a3883de43c1eb73d005f7eb27516c1334b))
+* **deliveries:** exclude self-recipient rows from status, expiry, and retention ([#553](https://github.com/mikomiel/agent-chat/issues/553)) ([7f270b9](https://github.com/mikomiel/agent-chat/commit/7f270b97fb8d26e5cf8364c74dae3b06f09d4c22))
+* **deploy:** add healthchecks, observability updates, and 5s/6s /readyz timeouts ([#550](https://github.com/mikomiel/agent-chat/issues/550)) ([e554a09](https://github.com/mikomiel/agent-chat/commit/e554a09f46ea3573092b2dc2bc80c2c8422067d3))
+* harden HTTP boundary headers, content-type, and thread attribution ([#515](https://github.com/mikomiel/agent-chat/issues/515)) ([c912d18](https://github.com/mikomiel/agent-chat/commit/c912d18aa9e30c1608bf023deb22affc28d67606))
+* **integrations:** enforce bound session identity in Claude Code and Pi hooks ([#499](https://github.com/mikomiel/agent-chat/issues/499)) ([894a817](https://github.com/mikomiel/agent-chat/commit/894a817135788381e1c75efcab7eed2433f64a42))
+* **integrations:** guard non-owner stop/wait and avoid stop-triggered retirement ([#551](https://github.com/mikomiel/agent-chat/issues/551)) ([6fa2db9](https://github.com/mikomiel/agent-chat/commit/6fa2db93fd581ce0daf60599926ba61ac7a1dbcd))
+* **integrations:** raise worker SIGTERM grace from 3s to 4s ([#519](https://github.com/mikomiel/agent-chat/issues/519)) ([44f25c3](https://github.com/mikomiel/agent-chat/commit/44f25c39db233e8011ff8356098e04e330e68acf))
+* **integrations:** replace unpaired UTF-16 surrogates in Pi and DeepSeek titles ([#507](https://github.com/mikomiel/agent-chat/issues/507)) ([ccaf378](https://github.com/mikomiel/agent-chat/commit/ccaf3788e84971e4f5a17e66ab82e9152cf0eaea))
+* **integrations:** tighten OpenCode idle/stream gates and write_by/size guards ([#536](https://github.com/mikomiel/agent-chat/issues/536)) ([c2a9b36](https://github.com/mikomiel/agent-chat/commit/c2a9b363992cc2d0958ee9e42fd0b025662047f6))
+* **integrations:** use bigint fstat and bounded +1 reads in config-core ([#517](https://github.com/mikomiel/agent-chat/issues/517)) ([cc7f5f6](https://github.com/mikomiel/agent-chat/commit/cc7f5f6e75a2d34107c099916441debd30ecc8d4))
+* **mcp:** harden thin HTTP client with bounded read1, escaping, and host validation ([#547](https://github.com/mikomiel/agent-chat/issues/547)) ([a918272](https://github.com/mikomiel/agent-chat/commit/a918272a99cc04355dbd5fa363975abcffd63304))
+* retain host_token in instance worker redaction tuple after join ([#522](https://github.com/mikomiel/agent-chat/issues/522)) ([d424ff4](https://github.com/mikomiel/agent-chat/commit/d424ff49b8ffac4ee8803e96b36da634f1168a00))
+* **security:** harden local file opens, producer execution, and binding sweep ([#524](https://github.com/mikomiel/agent-chat/issues/524)) ([cf0c5fb](https://github.com/mikomiel/agent-chat/commit/cf0c5fbfae590c18d6c39e9a584aea3a730da6a8))
+* **server:** filter pending and metadata expiry, cursor stop, and self-wake ([#541](https://github.com/mikomiel/agent-chat/issues/541)) ([d4ff08c](https://github.com/mikomiel/agent-chat/commit/d4ff08cf946a65aff6e1a9ec461a9303b3098772))
+* use poll() with close wakeup in pool and centralize shared timeouts ([#509](https://github.com/mikomiel/agent-chat/issues/509)) ([fa48251](https://github.com/mikomiel/agent-chat/commit/fa48251f9d657ad588bcf1dccb290775a875a5e2))
+
 ## [0.20.1](https://github.com/mikomiel/agent-chat/compare/v0.20.0...v0.20.1) (2026-12-28)
 
 
