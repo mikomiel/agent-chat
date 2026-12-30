@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.21.1](https://github.com/mikomiel/agent-chat/compare/v0.21.0...v0.21.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **deploy:** align trial compose readyz healthcheck timeout to 5s/6s ([#560](https://github.com/mikomiel/agent-chat/issues/560)) ([c27d805](https://github.com/mikomiel/agent-chat/commit/c27d805b199d3e05425e583e180d8dc7233ce54e))
+* **integrations:** adopt shared trust checks in antigravity and claude-code ([#561](https://github.com/mikomiel/agent-chat/issues/561)) ([6ada565](https://github.com/mikomiel/agent-chat/commit/6ada5652c89c1bf8301e1ec36c80e55e851a2729))
+* **mcp:** document nested group/subgroup/repo format in repository hints ([#556](https://github.com/mikomiel/agent-chat/issues/556)) ([193d515](https://github.com/mikomiel/agent-chat/commit/193d515aac844c6aa5c84e6f5c5d4b37f02c7860))
+* **mcp:** escape control and bidirectional characters in who and state outputs ([#559](https://github.com/mikomiel/agent-chat/issues/559)) ([e7e2d72](https://github.com/mikomiel/agent-chat/commit/e7e2d7211b54efbcea1b13cc4afdd609a678786e))
+* **release:** build release artifacts into ignored dist directory ([#555](https://github.com/mikomiel/agent-chat/issues/555)) ([7d5c8fd](https://github.com/mikomiel/agent-chat/commit/7d5c8fd04b6d4bcdfd15a09656c9f7b304f62ebb))
+
 ## [0.21.0](https://github.com/mikomiel/agent-chat/compare/v0.20.1...v0.21.0) (2026-12-30)
 
 
