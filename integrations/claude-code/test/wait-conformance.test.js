@@ -2,7 +2,7 @@ import { describe, test } from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import net from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -86,6 +86,7 @@ const NEVER_ASKS = {
   "no config variable": env({ AGENT_CHAT_CLAUDE_CONFIG: undefined }),
   "a relative config path": env({ AGENT_CHAT_CLAUDE_CONFIG: "c.json" }),
   "a symlink to the config": { link: true },
+  "a config with a second hard link": { hardLink: true },
   "a config of mode 0640": { mode: 0o640 },
   "a config over 16 KiB": rawConfig("", "", " ".repeat(17_000)),
   "a config with invalid UTF-8": rawConfig(',"hostToken":"\xff"'),
@@ -147,6 +148,7 @@ async function run(t, options) {
   writeFileSync(file, options.raw?.(json) ?? json)
   chmodSync(file, options.mode ?? 0o600)
   if (options.link) symlinkSync(file, join(root, "l"))
+  if (options.hardLink) linkSync(file, join(root, "h"))
   const childEnv = { PATH: process.env.PATH, AGENT_CHAT_CLAUDE_CONFIG: options.link ? join(root, "l") : file, ...options.env }
   const session = options.session ?? "m"
 
