@@ -184,6 +184,19 @@ def test_sweep_cursor_persists_across_processes(tmp_path):
     assert not cursor.exists()
 
 
+def test_sweep_goes_on_after_a_page_that_ends_with_a_name_that_is_not_utf8(tmp_path):
+    tmp_path.chmod(0o700)
+    for i in range(instance_file.SWEEP_NAMES - 1):
+        (tmp_path / f"00000000-0000-4000-8000-{i:012x}.json").write_text("{}")
+    Path(os.fsdecode(os.fsencode(tmp_path) + b"/1\xff")).write_text("")
+    stale = tmp_path / "ffffffff-0000-4000-8000-000000000000.json"
+    stale.write_text("{}")
+    _age(stale, 10 * instance_file.SWEEP_STALE_SECONDS)
+    assert instance_file.sweep_stale(tmp_path, uuid4()) == 0
+    assert [name for name in os.listdir(tmp_path) if name.startswith(".")] == [".sweep-cursor"]
+    assert instance_file.sweep_stale(tmp_path, uuid4()) == 1 and not stale.exists()
+
+
 @pytest.mark.parametrize("kind", ["symlink", "mode", "corrupt", "too_long"])
 def test_sweep_ignores_unsafe_sweep_cursor(tmp_path, kind):
     tmp_path.chmod(0o700)
