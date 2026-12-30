@@ -1,4 +1,5 @@
-import { loadConfig } from "../lib/config.js"
+import { loadConfig, PI_CHAT_CONFIG_ENV } from "../lib/config.js"
+import { linkRefusal } from "../lib/config-core.js"
 import { createAgentChat, MCP_TOOL_PREFIX } from "../lib/lifecycle.js"
 
 // Pi calls the factory with its extension API only. `options` exists for the
@@ -16,6 +17,14 @@ export default function agentChatExtension(pi, options = {}) {
     return
   }
   const config = options.config ?? loadConfig(env)
-  if (config === null || config === undefined) return
+  if (config === null || config === undefined) {
+    const refusal = linkRefusal(env, PI_CHAT_CONFIG_ENV)
+    if (refusal) {
+      pi.on("session_start", (_event, ctx) => {
+        try { ctx?.ui?.notify(refusal, "info") } catch { /* advisory */ }
+      })
+    }
+    return
+  }
   createAgentChat(pi, config, options)
 }

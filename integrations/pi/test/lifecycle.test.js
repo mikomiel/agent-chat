@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, linkSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
@@ -3156,6 +3156,34 @@ test("the extension ends its instance on session_shutdown only, never on session
   const { handlers } = runtime("native-1")
   assert.ok(handlers.has("session_shutdown"))
   assert.deepEqual([...handlers.keys()].filter(name => name.startsWith("session_before_")), [])
+})
+
+test("a config file with a second hard link gets one session_start notice and nothing else", t => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-chat-pi-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, "chat.json")
+  writeFileSync(file, JSON.stringify(config))
+  chmodSync(file, 0o600)
+  linkSync(file, join(dir, "second.json"))
+  const env = { AGENT_CHAT_PI_CONFIG: file }
+  let started = 0
+  const fake = fakePi()
+  agentChatExtension(fake.pi, { env, startProcess: () => { started += 1; return fakeWorker() } })
+  assert.deepEqual([...fake.handlers.keys()], ["session_start"])
+  assert.equal(fake.handlers.get("session_start").length, 1)
+  const notices = []
+  const ctx = { ...fake.ctx, ui: { ...fake.ctx.ui, notify: (text, level) => notices.push([text, level]) } }
+  fake.emit("session_start", { type: "session_start", reason: "startup" }, ctx)
+  assert.deepEqual(notices, [["Agent Chat is off (CONFIG_HARD_LINKED): the config file has more than one hard link. Use a separate copy of the file.", "info"]])
+  assert.equal(notices[0][0].includes(dir) || notices[0][0].includes(config.hostToken), false)
+  assert.deepEqual([fake.commands, fake.statuses, fake.sent, started], [[], [], [], 0])
+  // A context without a usable UI must not fail the session start.
+  fake.emit("session_start", { type: "session_start", reason: "new" }, { ui: { notify: () => { throw new Error("no UI") } } })
+  fake.emit("session_start", { type: "session_start", reason: "new" }, undefined)
+  chmodSync(file, 0o640)
+  const other = fakePi()
+  agentChatExtension(other.pi, { env })
+  assert.equal(other.handlers.size, 0)
 })
 
 test("a Pi process with no valid chat configuration registers nothing and never touches the footer", t => {

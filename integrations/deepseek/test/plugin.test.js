@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, linkSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { classifyChatEligibility, createAgentChat, isChatEligibleAgent, isSubagentChild } from "../extensions/agent-chat.js"
@@ -130,6 +130,28 @@ test("a missing config registers nothing", () => {
   const { ctx, injected } = roots()
   createAgentChat({ env: {} })(ctx)
   assert.equal(injected.length, 0)
+})
+
+test("a config file with a second hard link logs one warning and registers nothing", () => {
+  const { dir, file } = configFile()
+  try {
+    linkSync(file, join(dir, "second.json"))
+    const env = { AGENT_CHAT_DEEPSEEK_CONFIG: file }
+    const { ctx, injected, logs } = roots()
+    createAgentChat({ env })(ctx)
+    assert.deepEqual(logs, [{
+      level: "warn",
+      message: "agent-chat: " + "Agent Chat is off (CONFIG_HARD_LINKED): the config file has more than one hard link. Use a separate copy of the file.",
+    }])
+    assert.equal(logs[0].message.includes(dir) || logs[0].message.includes(config.hostToken), false)
+    assert.equal(injected.length, 0)
+    const child = roots()
+    createAgentChat({ env: { ...env, AGENT_CHAT_DELEGATED_CHILD: "1" } })(child.ctx)
+    chmodSync(file, 0o640)
+    const open = roots()
+    createAgentChat({ env })(open.ctx)
+    assert.deepEqual([child.logs, child.injected, open.logs, open.injected], [[], [], [], []])
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
 test("a valid config injects the Web services only", () => {

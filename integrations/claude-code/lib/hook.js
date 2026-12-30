@@ -2,7 +2,8 @@
 // asks the session's receiver (lib/receiver.js) over its private socket and
 // prints at most one documented output. Only `mcp-call` needs no receiver.
 //
-// Every refusal is silent and exits 0: a hook must never block a prompt, a tool
+// Every refusal exits 0, and is silent except for a session start with a
+// hard-linked config file: a hook must never block a prompt, a tool
 // result or a stop. Only the idle-wake waiter exits 2, and only after the
 // notice is written, because that is the documented way for an asyncRewake hook
 // to wake the model. A delegated agent never joins and never receives a
@@ -16,6 +17,7 @@
 import { spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { CLAUDE_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
+import { linkRefusal } from "./config-core.js"
 import { assertPrivateDirectory, connect, connectOrStart, paths, setupHash, sinceReader } from "./ipc.js"
 import { MAX_OUTPUT_BYTES } from "./channel.js"
 import { connectionKey } from "./worker.js"
@@ -254,7 +256,11 @@ export async function runHook(name, io) {
     } catch { return 0 }
   }
   const config = loadConfig(io.env)
-  if (!config) return 0
+  if (!config) {
+    const refusal = name === "session-start" && !("agent_id" in payload) ? linkRefusal(io.env, CLAUDE_CHAT_CONFIG_ENV) : null
+    if (refusal) await io.write("stdout", `${JSON.stringify({ systemMessage: refusal })}\n`)
+    return 0
+  }
   if (name === "mcp-call") {
     try { return await Promise.race([nameSession(payload, config, io), io.sleep(limit).then(() => 0)]) }
     catch { return 0 }
