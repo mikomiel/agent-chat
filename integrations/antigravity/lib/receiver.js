@@ -321,7 +321,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
           if (unreachable()) return GONE
           if (!(left() > MIN_RESERVATION_MS)) return UNCERTAIN
           const state = await ask("status")
-          if (check(state, "status") || state.muted !== false) return deferred(state.muted === true ? "muted" : "unknown")
+          if (brief(state) || check(state, "status") || state.muted !== false) return deferred(state.muted === true ? "muted" : "unknown")
           if (!live) return GONE
           const text = renderNotice(joined, config.python, grant.messages ?? [], { bodies, bound, admittedAt: grant.admitted_at, route: config.toolRoute })
           // Nothing is awaited between these checks and the write, so once a write was attempted, a missing receipt is ambiguous.

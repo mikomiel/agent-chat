@@ -1187,6 +1187,56 @@ test("brief heartbeat and pending refusals keep the worker and the binding and s
   assert.equal(starts, 1)
 })
 
+test("a brief outage of the status request after a grant settles deferred once, with no rejoin", async () => {
+  const { pi, emit, ctx, sent } = fakePi()
+  let asked = 0
+  let starts = 0
+  const worker = fakeWorker({
+    answer: op => {
+      if (op === "pending") return { messages: [message.id] }
+      if (op === "claim") return {
+        dispatch: true, attempt_id: attempt, reservation_ms: 20_000,
+        messages: [{ ...message, room_id: joined.room_id, history_after: "history-cursor-1", body: "synthetic body", sender_session_id: "peer-1", created_at: message.created_at }],
+      }
+      if (op === "status") return ++asked === 1 ? { refused: "SERVICE_UNAVAILABLE" } : { muted: false }
+      return {}
+    },
+  })
+  const lifecycle = createAgentChat(pi, config, { ...timers, startProcess: () => { starts += 1; return worker }, now: () => 1000 })
+  emit("session_start", {}, ctx)
+  await flush()
+  emit("input", { source: "interactive" }, ctx)
+  // The connect-time poll may be the one that met the outage, so settle the count on what was sent.
+  for (let turn = 0; turn < 3 && !sent.length; turn++) await lifecycle.poll()
+  const settles = worker.requests.filter(row => row.op === "settle").map(row => row.fields.result)
+  assert.deepEqual(settles, [{ outcome: "deferred", reason: "unknown" }, { outcome: "handed", reason: null }])
+  assert.equal(worker.requests.filter(row => row.op === "claim").length, 2, "the batch is offered again")
+  assert.deepEqual([starts, worker.stops], [1, 0], "no rejoin")
+  assert.equal(sent.length, 1)
+})
+
+test("a settlement that fails after a status outage still rejoins", async t => {
+  t.after(() => { delete globalThis[Symbol.for("agent-chat.pi.disabled")] })
+  const { pi, emit, ctx } = fakePi()
+  const worker = fakeWorker({
+    answer: op => {
+      if (op === "pending") return { messages: [message.id] }
+      if (op === "claim") return { dispatch: true, attempt_id: attempt, reservation_ms: 20_000, messages: [message] }
+      if (op === "status") return { refused: "SERVICE_UNAVAILABLE" }
+      if (op === "settle") return Promise.reject(Object.assign(new Error("CHAT_WORKER_REFUSED"), { code: "CHAT_WORKER_REFUSED", workerCode: "SERVICE_UNAVAILABLE", operation: "settle" }))
+      return {}
+    },
+  })
+  const lifecycle = createAgentChat(pi, config, { ...timers, startProcess: () => worker, now: () => 1000 })
+  emit("session_start", {}, ctx)
+  await flush()
+  emit("input", { source: "interactive" }, ctx)
+  await lifecycle.poll()
+  await flush()
+  assert.equal(worker.requests.filter(row => row.op === "settle").length, 1)
+  assert.equal(worker.stops, 1)
+})
+
 test("a thrown worker error on a heartbeat still rejoins, even with a code that a refused reply would not rejoin on", async t => {
   t.after(() => { delete globalThis[Symbol.for("agent-chat.pi.disabled")] })
   const { pi, emit, ctx, notices } = fakePi()

@@ -380,6 +380,35 @@ test("a claim carries what is left of the hook's budget, and only to a worker th
   }
 })
 
+test("a brief outage of the status request after a grant settles deferred once, with no rejoin", async t => {
+  let asked = 0
+  const worker = strictWorker({ status: () => (++asked === 1 ? { refused: "SERVICE_UNAVAILABLE" } : { muted: false }) })
+  const h = build({ worker })
+  t.after(() => h.detach())
+  await join(h)
+  await idle(h)
+  assert.deepEqual(h.host.calls.synthetic, [], "nothing is admitted")
+  assert.deepEqual(worker.requests.filter(item => item.op === "settle").map(item => item.fields.result),
+    [{ outcome: "deferred", reason: "unknown" }])
+  await idle(h)
+  assert.equal(worker.counters.claims, 2, "the same worker claims the batch again")
+  assert.equal(h.host.calls.synthetic.length, 1)
+})
+
+test("a settlement that fails after a status outage still ends the worker", async t => {
+  const settle = () => Promise.reject(Object.assign(new Error("CHAT_WORKER_REFUSED"), { code: "CHAT_WORKER_REFUSED", workerCode: "SERVICE_UNAVAILABLE", operation: "settle" }))
+  const worker = strictWorker({ status: () => ({ refused: "SERVICE_UNAVAILABLE" }), settle })
+  let stops = 0
+  const stop = worker.stop
+  worker.stop = () => { stops += 1; return stop() }
+  const h = build({ worker })
+  t.after(() => h.detach())
+  await join(h)
+  await idle(h)
+  assert.equal(worker.ops().filter(op => op === "settle").length, 1)
+  assert.equal(stops, 1)
+})
+
 test("the hook admits one steer input with resume false and a msg_ id, and never prompts or waits", async t => {
   const h = build()
   t.after(() => h.detach())

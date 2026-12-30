@@ -775,9 +775,46 @@ def test_pending_request_uncertain_stays_fatal(monkeypatch: pytest.MonkeyPatch) 
     assert calls[-1] == (1, "/v1/instance/end")
 
 
-@pytest.mark.parametrize("code", ["TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "REQUEST_UNCERTAIN"])
-@pytest.mark.parametrize("operation", ["claim", "status", "end"])
-def test_claim_status_and_end_outages_stay_fatal(
+@pytest.mark.parametrize("code", ["TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE"])
+def test_status_outage_at_the_bound_ends_the_worker(monkeypatch: pytest.MonkeyPatch, code: str) -> None:
+    status = {"op": "status"}
+    code_, frames, calls = _timed_worker(
+        monkeypatch, [(5, status), (5 + LEASE - 0.1, status), (5 + LEASE, status)], [],
+        failures={"status": [ChatError(code)] * 3},
+    )
+    assert code_ == 1 and frames[-1] == {"id": 3, "error": {"code": code}}
+    assert [frame["result"] for frame in frames[1:3]] == [{"refused": code}] * 2
+    assert calls[-1] == (5 + LEASE, "/v1/instance/end")
+
+
+@pytest.mark.parametrize("between", ["claim", "status"])
+def test_an_answered_claim_or_status_ends_a_status_outage(monkeypatch: pytest.MonkeyPatch, between: str) -> None:
+    # A status is asked only after a grant, so two brief outages can lie far apart with no other status between them.
+    frames_in = {
+        "claim": {"op": "claim", "key": str(uuid4()), "messages": [str(uuid4())]},
+        "status": {"op": "status"},
+    }
+    failures = [ChatError("SERVICE_UNAVAILABLE"), None, ChatError("SERVICE_UNAVAILABLE")]
+    if between == "claim":
+        del failures[1]
+    code, frames, _calls = _timed_worker(
+        monkeypatch,
+        [(1, {"op": "status"}), (30, frames_in[between]), (1 + LEASE, {"op": "status"})],
+        [],
+        failures={"status": failures},
+    )
+    assert code == 0
+    assert frames[-1]["result"] == {"refused": "SERVICE_UNAVAILABLE"}
+
+
+@pytest.mark.parametrize(
+    ("operation", "code"),
+    [(operation, code) for operation in ("claim", "end")
+     for code in ("TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "REQUEST_UNCERTAIN")]
+    # A status is a GET, which the client never reports as uncertain: the rule of `pending`.
+    + [("status", "REQUEST_UNCERTAIN")],
+)
+def test_claim_and_end_outages_and_an_uncertain_status_stay_fatal(
     monkeypatch: pytest.MonkeyPatch, operation: str, code: str,
 ) -> None:
     """A settle outage is sent again until the request deadline instead (#176); its tests follow below."""

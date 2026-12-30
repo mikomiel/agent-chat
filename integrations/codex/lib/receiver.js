@@ -726,7 +726,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
           const state = await ask("status")
           if (live !== record) return false
           receiptState = receipts.muteSeen(receiptState, statusMute(state)) // the latest mute flag known, or unknown; it never throws
-          if (check(state, "status")) result = { outcome: "deferred", reason: "unknown" }
+          if (brief(state) || check(state, "status")) result = { outcome: "deferred", reason: "unknown" }
           else if (unreachable()) result = NOT_WRITTEN
           else if (state.muted !== false) result = { outcome: "deferred", reason: state.muted === true ? "muted" : "unknown" }
           else if (reservation - elapsed() <= MIN_RESERVATION_MS) result = tooShort // the status call used the reservation
@@ -747,7 +747,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
                   again = await ask("status")
                   if (live !== record || closed || failure) return "offline"
                   receiptState = receipts.muteSeen(receiptState, statusMute(again))
-                  if (check(again, "status")) return "unknown"
+                  if (brief(again) || check(again, "status")) return "unknown"
                 } catch (error) { readyFailure = error; return "offline" }
                 return again.muted === false ? null : again.muted === true ? "muted" : "unknown"
               }
