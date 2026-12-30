@@ -2138,7 +2138,7 @@ The next prompt or session start of a released `antigravity`, `claude-code`, `co
 - **THEN** the session waits for a free place as at any other join
 
 ### Requirement: An idle release is not a stop of chat
-An idle release MUST NOT latch chat off, give a failure message or start a rejoin timer. A package MUST NOT release a session whose chat is latched off. After a release, the `pi` footer MUST read `Agent Chat: no live instance`.
+An idle release MUST NOT latch chat off, give a failure message or start a rejoin timer. A package MUST NOT release a session whose chat is latched off; a latched `antigravity` receiver ends only as the next requirements permit. After a release, the `pi` footer MUST read `Agent Chat: no live instance`.
 
 #### Scenario: Waiter at the release
 - **WHEN** a session with an idle-wake waiter is released
@@ -2146,8 +2146,57 @@ An idle release MUST NOT latch chat off, give a failure message or start a rejoi
 - **AND** in `antigravity`, where the end of the waiter starts a turn, the waiter goes on without output and connects to the next receiver
 
 #### Scenario: Latched session
-- **WHEN** chat was latched off by a refusal, and the session then has no native activity for the set time
+- **WHEN** a package other than `antigravity` latched chat off by a refusal, and the session then has no native activity for the set time
 - **THEN** it is not released, and chat stays latched off
+
+### Requirement: Each fail-closed end of chat is a latch in `antigravity`
+In `antigravity`, chat is latched off after a final refusal, when the rejoin policy permits no more tries, after a worker failed to start or ended unexpectedly, and when a binding is incomplete or does not fit. A mute, a cancelled turn, Plan Mode, a wait for a free place and an idle release are not latches, and a receiver MUST NOT write a latch record for them.
+
+#### Scenario: Worker that ends unexpectedly
+- **WHEN** the worker of an `antigravity` receiver ends without a request to stop
+- **THEN** chat is latched off, and the receiver records the latch as after a refusal
+
+#### Scenario: Quiet session
+- **WHEN** an `antigravity` session is muted, its turn was cancelled or it is in Plan Mode, and it then has no native activity for the set time
+- **THEN** the idle release ends its receiver, no latch record exists, and the next turn joins
+
+### Requirement: A latched `antigravity` receiver ends when its latch is recorded
+When chat is latched off and no join or request is open, an `antigravity` receiver MUST write a latch record in its private state directory at its next owner check, and MUST then end. It MUST write the record before it releases its socket. When it cannot write the record, it MUST NOT end for that reason, and it tries again at the next check. `idleReleaseSeconds` does not change this.
+
+#### Scenario: Latched under a shared server
+- **WHEN** the server refuses the join of one conversation finally, and the shared Antigravity process goes on
+- **THEN** the receiver of that conversation ends at its next owner check
+- **AND** the next turn of the conversation in that process starts no receiver and gets no text
+
+#### Scenario: Record that cannot be written
+- **WHEN** the start time of the owner process cannot be read, or the write of the record fails
+- **THEN** the latched receiver stays, and chat stays latched off
+
+### Requirement: A latch record names its conversation, process and config file
+A latch record MUST name the conversation, the owner process with its start time, and the identity of the config file. The identity comes from the metadata of the file and not from its content. The record MUST NOT hold a credential, the connection key, or a digest that covers one of them. It does not cover a change of the connection key, because one harness process keeps one key.
+
+#### Scenario: Content of a record
+- **WHEN** a receiver that joined with a connection key records its latch
+- **THEN** the record is an empty file with mode `0600`, and its name holds neither the digest of the key nor the setup digest
+
+### Requirement: A latch record that holds stops the start of a receiver
+A turn hook of `antigravity` MUST NOT start a receiver while a latch record of its conversation holds. A record holds while the owner process that it names is proved to run, except for a hook of that process whose config file has another identity. When a hook cannot read what it needs to prove that a record holds, the record does not hold. The hook MUST remove a record of its conversation that does not hold, and each record whose owner process is gone.
+
+#### Scenario: New Antigravity process
+- **WHEN** the owner process of a record is gone, and a turn of the conversation runs in a new process
+- **THEN** the hook removes the record and starts a receiver, which joins
+
+#### Scenario: Config file written again
+- **WHEN** the config file is written after the latch, also with the same content
+- **THEN** the next turn removes the record and starts a receiver, which tries to join
+
+#### Scenario: Another process while the owner runs
+- **WHEN** a conversation has a record whose owner process runs, and its next turn comes from another process
+- **THEN** that turn starts no receiver, as a latched receiver that still runs answers it
+
+#### Scenario: Records that cannot be read
+- **WHEN** the hook cannot read the state directory, the start time of the owner or the metadata of the config file
+- **THEN** a record for which that is needed stops nothing, and the hook starts a receiver
 
 ### Requirement: A package keeps its delivery rules beside another wake producer
 Another extension, plugin or hook may wake or steer the same session. The producers are independent: they have no priority, no shared protocol and no coordination file, and a package has no configuration for wake producers. A package MUST NOT give an attempt more than one outcome, MUST report `handed` only for its own proof, and MUST deliver nothing while it reports Plan Mode.

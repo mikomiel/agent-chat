@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { createInterface } from "node:readline"
@@ -31,6 +31,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
   if (frame.op === "join") {
     dir = frame.directory
     log({ op: "join", pid: process.pid, ppid: process.ppid, harness: frame.harness, native: frame.native_session_id, origin: frame.server_origin, env: Object.keys(process.env) })
+    if (fs.existsSync(dir + "/refuse")) return process.stdout.write(JSON.stringify({ id: frame.id, error: { code: "UNAUTHENTICATED" } }) + "\\n")
     return reply(frame.id, {
       session_id: "11111111-1111-4111-8111-111111111111", instance_id: "22222222-2222-4222-8222-222222222222",
       room_id: "${ROOM}", host: "synthetic-host", harness: "antigravity", instance_file: dir + "/instance.json",
@@ -80,8 +81,10 @@ const alive = pid => { try { process.kill(pid, 0); return true } catch { return 
 // Cleanup kill: the process may exit between a liveness check and the kill, so a missing process is not a failure.
 const reap = pid => { try { process.kill(pid, "SIGKILL") } catch (error) { if (error?.code !== "ESRCH") throw error } }
 
-test("a conversation joins, receives in a turn, reports its stops, changes its setup and ends with its owner", { timeout: 120_000 }, async t => {
-  if (/\s/.test(process.execPath)) return t.skip("the fake worker needs an interpreter path without whitespace")
+const SKIP = /\s/.test(process.execPath) && "the fake worker needs an interpreter path without whitespace"
+
+// One state directory, config file and harness process.
+function world() {
   const root = mkdtempSync(join(tmpdir(), "acg-"))
   const state = join(root, "s")
   mkdirSync(state, { mode: 0o700 })
@@ -125,6 +128,22 @@ test("a conversation joins, receives in a turn, reports its stops, changes its s
     assert.equal(output.injectSteps.length, 1)
     return output.injectSteps[0].systemMessage.systemMessage
   }
+  const cleanup = () => {
+    harness.kill("SIGKILL")
+    // A failed test must not leave processes behind: stop exactly the ones this test started.
+    for (const { pid, ppid } of ops("join")) for (const id of [pid, ppid]) if (Number.isInteger(id) && id > 1 && alive(id)) reap(id)
+    let wakeId = null
+    try { wakeId = readFileSync(join(state, "wake.id"), "utf8").trim() } catch (error) { if (error?.code !== "ENOENT") throw error }
+    if (wakeId && /^[0-9a-f]{12}$/.test(wakeId)) {
+      rmSync(join(realpathSync.native(process.platform === "win32" ? tmpdir() : "/tmp"), `agent-chat-${wakeId}`), { recursive: true, force: true })
+    }
+    rmSync(root, { recursive: true, force: true })
+  }
+  return { state, file, config, socket, harness, ops, until, queue, hook, turn, text, cleanup }
+}
+
+test("a conversation joins, receives in a turn, reports its stops, changes its setup and ends with its owner", { timeout: 120_000, skip: SKIP }, async () => {
+  const { file, config, socket, harness, ops, until, queue, hook, turn, text, cleanup } = world()
   try {
     // The first turn: the hook starts the receiver, the receiver joins, the hook injects the binding.
     const binding = text(await turn())
@@ -181,15 +200,29 @@ test("a conversation joins, receives in a turn, reports its stops, changes its s
     await until(() => ops("stdin-closed").length === 2, "the worker to see its stdin close", 45_000)
     await until(() => !existsSync(socket), "the socket to be removed")
     await until(() => !alive(next.ppid), "the receiver to exit")
-  } finally {
-    harness.kill("SIGKILL")
-    // A failed test must not leave processes behind: stop exactly the ones this test started.
-    for (const { pid, ppid } of ops("join")) for (const id of [pid, ppid]) if (Number.isInteger(id) && id > 1 && alive(id)) reap(id)
-    let wakeId = null
-    try { wakeId = readFileSync(join(state, "wake.id"), "utf8").trim() } catch (error) { if (error?.code !== "ENOENT") throw error }
-    if (wakeId && /^[0-9a-f]{12}$/.test(wakeId)) {
-      rmSync(join(realpathSync.native(process.platform === "win32" ? tmpdir() : "/tmp"), `agent-chat-${wakeId}`), { recursive: true, force: true })
-    }
-    rmSync(root, { recursive: true, force: true })
-  }
+  } finally { cleanup() }
+})
+
+test("a refused conversation ends its receiver and stays off, until the config file is written again", {
+  timeout: 120_000, skip: SKIP || (!existsSync("/proc/self/stat") && "a latch is recorded only with /proc"),
+}, async () => {
+  const { state, file, config, socket, ops, until, turn, text, cleanup } = world()
+  const markers = () => readdirSync(state).filter(name => name.endsWith(".off"))
+  try {
+    writeFileSync(join(state, "refuse"), "")
+    assert.deepEqual(await turn(), {})
+    const [{ ppid }] = ops("join")
+    await until(() => !existsSync(socket), "the latched receiver to release its socket", 45_000)
+    await until(() => !alive(ppid), "the latched receiver to exit")
+    assert.equal(markers().length, 1)
+
+    // The refusal has gone, but chat stays off for this process and config.
+    rmSync(join(state, "refuse"))
+    for (const invocationNum of [0, 1]) assert.deepEqual(await turn({ invocationNum }), {})
+    assert.deepEqual([ops("join").length, existsSync(socket)], [1, false])
+
+    writeFileSync(file, JSON.stringify(config))
+    assert.match(text(await turn()), /Agent Chat is available to this session/)
+    assert.deepEqual([ops("join").length, markers()], [2, []])
+  } finally { cleanup() }
 })
