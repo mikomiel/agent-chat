@@ -70,11 +70,11 @@ jobs:
                     go=true
                     build=true
                     ;;
-                  scripts/check_release_artifacts.py|agent_chat/*|pyproject.toml|uv.lock)
+                  scripts/check_release_artifacts.py|agent_chat/*|pyproject.toml|uv.lock|Dockerfile|.dockerignore)
                     python=true
                     build=true
                     ;;
-                  tests/*|scripts/*|deploy/*|ruff.toml|Dockerfile|.dockerignore|docs/openapi.json)
+                  tests/*|scripts/*|deploy/*|ruff.toml|docs/openapi.json)
                     python=true
                     ;;
                   *)
@@ -338,6 +338,14 @@ jobs:
           uv venv --python 3.12 /tmp/agent-chat-client
           uv pip install --python /tmp/agent-chat-client/bin/python "${wheel}"
           (cd /tmp && /tmp/agent-chat-client/bin/python -I -c "import importlib.util, agent_chat; assert '/tmp/agent-chat-client/' in agent_chat.__file__, agent_chat.__file__; assert importlib.util.find_spec('psycopg') is None; import agent_chat.cli, agent_chat.client, agent_chat.protocol, agent_chat.instance_file")
+      # The release builds these images only after its tag exists. This finds a broken Dockerfile before that.
+      - name: Build both container images
+        run: |
+          set -euo pipefail
+          docker build --target server --tag agent-chat:ci .
+          docker build --target mcp --tag agent-chat-mcp:ci .
+          docker run --rm agent-chat:ci --help
+          docker run --rm agent-chat-mcp:ci --help
       - name: Save Go cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
