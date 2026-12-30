@@ -1,7 +1,6 @@
-package wait
+package local
 
 import (
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,11 +40,11 @@ func TestConfigHold(t *testing.T) {
 		minimal + strings.Repeat(" ", 16<<10-len(minimal)): 3540 * time.Second,
 	} {
 		configFile(t, text)
-		got := loadConfig()
+		got := Load()
 		if got == nil {
 			t.Errorf("%.200q was refused", text)
-		} else if got.hold != want || got.directory != "/tmp/s" {
-			t.Errorf("%.200q: hold %v in %q, want %v", text, got.hold, got.directory, want)
+		} else if got.Hold != want || got.Directory != "/tmp/s" {
+			t.Errorf("%.200q: hold %v in %q, want %v", text, got.Hold, got.Directory, want)
 		}
 	}
 }
@@ -74,7 +73,7 @@ func TestConfigRefusesContent(t *testing.T) {
 		minimal + strings.Repeat(" ", 16<<10-len(minimal)+1),
 	} {
 		configFile(t, text)
-		if loadConfig() != nil {
+		if Load() != nil {
 			t.Errorf("%.200q was accepted", text)
 		}
 	}
@@ -114,14 +113,53 @@ func TestConfigRefusesPlace(t *testing.T) {
 		},
 	} {
 		path := configFile(t, minimal)
-		if loadConfig() == nil {
+		if Load() == nil {
 			t.Fatal("the unchanged file was refused")
 		}
 		if err := change(path); err != nil {
 			t.Fatal(err)
 		}
-		if loadConfig() != nil {
+		if Load() != nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestConfigValues(t *testing.T) {
+	for text, want := range map[string]Config{
+		minimal: {ToolRoute: "cli", IdleRelease: 12 * time.Hour},
+		with(`"noticeBodies":true,"toolRoute":"mcp","idleReleaseSeconds":90`): {NoticeBodies: true, ToolRoute: "mcp", IdleRelease: 90 * time.Second},
+		with(`"noticeBodies":false,"idleReleaseSeconds":0`):                   {ToolRoute: "cli"},
+		with(`"idleReleaseSeconds":1e21`):                                     {ToolRoute: "cli", IdleRelease: 9223372036 * time.Second},
+	} {
+		configFile(t, text)
+		got := Load()
+		if got == nil {
+			t.Fatalf("%q was refused", text)
+		}
+		if got.NoticeBodies != want.NoticeBodies || got.ToolRoute != want.ToolRoute || got.IdleRelease != want.IdleRelease ||
+			got.ServerOrigin != "https://chat.example" || got.HostToken != "synthetic" {
+			t.Errorf("%q: got %+v", text, got)
+		}
+	}
+}
+
+// The file is accepted in each case, as the waiter needs.
+func TestPython(t *testing.T) {
+	for token, want := range map[string]string{
+		`"/opt/p\u0079"`:         "/opt/py",
+		`"/opt/\ud83d\ude00/py"`: "/opt/😀/py",
+		"\"/opt/\ufffd/py\"":     "/opt/\ufffd/py",
+		`"/opt/\ud800/py"`:       "",
+		`"/opt/\ude00\ud83d"`:    "",
+	} {
+		configFile(t, with(`"python":`+token))
+		loaded := Load()
+		if loaded == nil {
+			t.Fatalf("%s: the file was refused", token)
+		}
+		if got, err := loaded.Python(); got != want || (err != nil) != (want == "") {
+			t.Errorf("%s: got %q, %v, want %q", token, got, err, want)
 		}
 	}
 }
@@ -149,82 +187,22 @@ func TestSetupHash(t *testing.T) {
 		{with(`"idleReleaseSeconds":-0`), "", "4f3f6a7926bd8204fc9d21d18280cd16aae12d4ceec7c7e2f4962a04fbed7794"},
 	} {
 		configFile(t, c.text)
-		loaded := loadConfig()
+		loaded := Load()
 		if loaded == nil {
 			t.Fatalf("%.80q: refused", c.text)
 		}
-		if got, err := loaded.setupHash(loaded.directory, c.key); err != nil || got != c.want {
+		if got, err := loaded.SetupHash(loaded.Directory, KeyDigest(c.key)); err != nil || got != c.want {
 			t.Errorf("%.80q with key %q: got %s, %v, want hash %s", c.text, c.key, got, err, c.want)
 		}
 	}
 }
 
-// shortDirectory exists because the path of t.TempDir can exceed the limit of a socket path.
-func shortDirectory(t *testing.T) string {
-	t.Helper()
-	directory, err := os.MkdirTemp("/tmp", "acw-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(directory) })
-	return directory
-}
-
-func TestStateDirectory(t *testing.T) {
-	directory, err := filepath.EvalSymlinks(shortDirectory(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(directory, "link")
-	if err := os.Symlink(directory, link); err != nil {
-		t.Fatal(err)
-	}
-	state := filepath.Join(directory, "s")
-	if err := os.Mkdir(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, spelled := range []string{state, state + "/", directory + "//s/.", link + "/s", link + "/link/s/"} {
-		if got, err := stateDirectory(spelled); err != nil || got != state {
-			t.Errorf("%s: got %q, %v, want %q", spelled, got, err, state)
-		}
-	}
-	open := filepath.Join(directory, "open")
-	if err := os.Mkdir(open, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(open, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	for _, refused := range []string{
-		link, link + "/", link + "/.", link + "///", link + "/./.",
-		open, link + "/open", filepath.Join(directory, "missing"),
-	} {
-		if got, err := stateDirectory(refused); err == nil {
-			t.Errorf("%s: got %q", refused, got)
-		}
-	}
-}
-
 func TestSocketPath(t *testing.T) {
-	got, err := socketPath("/tmp/s", "zażółć")
+	got, err := SocketPath("/tmp/s", "zażółć")
 	if want := "/tmp/s/claude-7eefe5e3046c86ce.sock"; err != nil || got != want {
 		t.Errorf("got %q, %v, want %q", got, err, want)
 	}
-	if got, err := socketPath("/tmp/"+strings.Repeat("d", maxSocketPath), "m"); err == nil {
+	if got, err := SocketPath("/tmp/"+strings.Repeat("d", MaxSocketPath), "m"); err == nil {
 		t.Errorf("got %q", got)
-	}
-}
-
-func TestSinceIsHostUptime(t *testing.T) {
-	since, err := sinceMS()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var now syscall.Sysinfo_t
-	if err := syscall.Sysinfo(&now); err != nil {
-		t.Fatal(err)
-	}
-	if uptime := float64(now.Uptime) * 1000; math.Abs(uptime-since) > 5000 {
-		t.Errorf("got %v ms, the kernel says %v ms", since, uptime)
 	}
 }
