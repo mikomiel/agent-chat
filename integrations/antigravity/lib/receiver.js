@@ -18,8 +18,9 @@ import { isAbsolute } from "node:path"
 import { createBoot } from "./boot.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "./channel.js"
 import { IDLE_RELEASE_SECONDS } from "./config-core.js"
-import { CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
+import { ANTIGRAVITY_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
 import { assertPrivateDirectory, paths, serve, setupHash, sinceReader } from "./ipc.js"
+import { configIdentity, writeLatch } from "./latch.js"
 import { batchFits, bindingRouteLines, INSTANCE_LIMIT_NOTICE, packCandidates, renderNotice } from "./notice.js"
 import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import { ownerAlive, processStartTime } from "./process.js"
@@ -79,6 +80,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   startTime = processStartTime,
   notice = () => {}, // Antigravity has no place that shows it to the user, and it must not reach the model
   wakeText = () => null, // the text that asks for a waiter; null when there is no place for one
+  latch = () => false, // records the latch for the hooks that come after this process; false when it cannot
   release = () => {},
   exit = () => {},
 } = {}) {
@@ -319,7 +321,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
           if (unreachable()) return GONE
           if (!(left() > MIN_RESERVATION_MS)) return UNCERTAIN
           const state = await ask("status")
-          if (check(state, "status") || state.muted !== false) return deferred(state.muted === true ? "muted" : "unknown")
+          if (brief(state) || check(state, "status") || state.muted !== false) return deferred(state.muted === true ? "muted" : "unknown")
           if (!live) return GONE
           const text = renderNotice(joined, config.python, grant.messages ?? [], { bodies, bound, admittedAt: grant.admitted_at, route: config.toolRoute })
           // Nothing is awaited between these checks and the write, so once a write was attempted, a missing receipt is ambiguous.
@@ -468,15 +470,17 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
 
   // Issue #371: a session with no hook for the whole time gives its live place back, and the next turn starts a new receiver.
   // A turn counts too: Esc fires no Stop hook, so an abandoned turn looks busy for ever. A request, in-flight join, or pending uncertain rejoin blocks, and
-  // nothing is awaited between this check and the stop. A receiver that latched chat off stays, or the next one would forget
-  // the latch.
+  // nothing is awaited between this check and the stop. A receiver that latched chat off ends through `latchKept` alone, or the
+  // next one would forget the latch.
   const idleLimit = (config.idleReleaseSeconds ?? IDLE_RELEASE_SECONDS) * 1_000
   const idleTooLong = () => idleLimit > 0 && !off && !inflight && !connecting && !uncertainJoin && mono() - active >= idleLimit
+  // The record is written before the socket goes, so no hook finds neither. Without a record this receiver stays and tries again.
+  const latchKept = () => off && !inflight && !connecting && latch(owner, ownerStart)
 
   // Antigravity reports no session end, so this check is what ends a receiver. A running delivery ends first: a second
   // process can still wait for it, and its messages would be lost.
   function start() {
-    watchTimer = setIntervalImpl(() => { if ((!ownerRunning() && !delivering) || idleTooLong()) void shutdown() }, OWNER_CHECK_MS)
+    watchTimer = setIntervalImpl(() => { if ((!ownerRunning() && !delivering) || idleTooLong() || latchKept()) void shutdown() }, OWNER_CHECK_MS)
     if (!bindingFits(longestBinding())) return Promise.resolve(disable())
     return connect().catch(disable)
   }
@@ -486,6 +490,8 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
 
 export async function runReceiver(argv, env) {
   const [sessionId, owner] = argv
+  // Read before the config: a write between the two then ends the latch, and never keeps one for the new config.
+  const identity = configIdentity(env[ANTIGRAVITY_CHAT_CONFIG_ENV])
   const loaded = loadConfig(env)
   if (!loaded || typeof sessionId !== "string" || !sessionId) return 1
   const config = { ...loaded, directory: assertPrivateDirectory(loaded.directory) }
@@ -494,6 +500,7 @@ export async function runReceiver(argv, env) {
   let wake = null
   const receiver = createReceiver(config, { sessionId, ownerPid: Number(owner), connectionKeyHash: env[CONNECTION_KEY_DIGEST_ENV] ?? null }, {
     wakeText: () => wake?.text ?? null,
+    latch: (pid, start) => writeLatch(where.socket, pid, start, identity),
     release: () => { listener?.close(); wake?.close() },
     exit: code => process.exit(code),
   })

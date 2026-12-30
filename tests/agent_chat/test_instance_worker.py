@@ -29,6 +29,7 @@ from agent_chat.instance_file import InstanceSecret, prepare_instance
 from agent_chat.models import BACKOFF_SECONDS, Heartbeat
 from agent_chat.protocol import connection_key_digest
 from agent_chat.storage import connect
+from tests.agent_chat.test_worker_conformance import worker_cmd
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -52,7 +53,7 @@ def join_frame(process_api, credentials, tmp_path):
 
 def worker(*frames):
     return subprocess.run(
-        [sys.executable, "-m", "agent_chat.instance_worker"],
+        worker_cmd(),
         input="".join(json.dumps(frame) + "\n" for frame in frames),
         text=True,
         capture_output=True,
@@ -120,7 +121,7 @@ def test_clean_end_eof_and_failure_cleanup_remove_only_the_own_record(join_frame
 def test_failed_end_still_discards_the_record_and_leaves_the_instance_to_the_server_lease(join_frame, db):
     directory = Path(join_frame["directory"])
     with subprocess.Popen(
-        [sys.executable, "-m", "agent_chat.instance_worker"],
+        worker_cmd(),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
     ) as process:
         try:
@@ -217,7 +218,7 @@ def test_heartbeat_touches_only_the_own_record(join_frame, db):
     sibling = prepare_instance(directory, "other-native", uuid4(), server_origin=join_frame["server_origin"])
     sibling_path = directory / f"{sibling.boot_id}.json"
     with subprocess.Popen(
-        [sys.executable, "-m", "agent_chat.instance_worker"],
+        worker_cmd(),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
     ) as process:
         try:
@@ -774,9 +775,46 @@ def test_pending_request_uncertain_stays_fatal(monkeypatch: pytest.MonkeyPatch) 
     assert calls[-1] == (1, "/v1/instance/end")
 
 
-@pytest.mark.parametrize("code", ["TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "REQUEST_UNCERTAIN"])
-@pytest.mark.parametrize("operation", ["claim", "status", "end"])
-def test_claim_status_and_end_outages_stay_fatal(
+@pytest.mark.parametrize("code", ["TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE"])
+def test_status_outage_at_the_bound_ends_the_worker(monkeypatch: pytest.MonkeyPatch, code: str) -> None:
+    status = {"op": "status"}
+    code_, frames, calls = _timed_worker(
+        monkeypatch, [(5, status), (5 + LEASE - 0.1, status), (5 + LEASE, status)], [],
+        failures={"status": [ChatError(code)] * 3},
+    )
+    assert code_ == 1 and frames[-1] == {"id": 3, "error": {"code": code}}
+    assert [frame["result"] for frame in frames[1:3]] == [{"refused": code}] * 2
+    assert calls[-1] == (5 + LEASE, "/v1/instance/end")
+
+
+@pytest.mark.parametrize("between", ["claim", "status"])
+def test_an_answered_claim_or_status_ends_a_status_outage(monkeypatch: pytest.MonkeyPatch, between: str) -> None:
+    # A status is asked only after a grant, so two brief outages can lie far apart with no other status between them.
+    frames_in = {
+        "claim": {"op": "claim", "key": str(uuid4()), "messages": [str(uuid4())]},
+        "status": {"op": "status"},
+    }
+    failures = [ChatError("SERVICE_UNAVAILABLE"), None, ChatError("SERVICE_UNAVAILABLE")]
+    if between == "claim":
+        del failures[1]
+    code, frames, _calls = _timed_worker(
+        monkeypatch,
+        [(1, {"op": "status"}), (30, frames_in[between]), (1 + LEASE, {"op": "status"})],
+        [],
+        failures={"status": failures},
+    )
+    assert code == 0
+    assert frames[-1]["result"] == {"refused": "SERVICE_UNAVAILABLE"}
+
+
+@pytest.mark.parametrize(
+    ("operation", "code"),
+    [(operation, code) for operation in ("claim", "end")
+     for code in ("TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "REQUEST_UNCERTAIN")]
+    # A status is a GET, which the client never reports as uncertain: the rule of `pending`.
+    + [("status", "REQUEST_UNCERTAIN")],
+)
+def test_claim_and_end_outages_and_an_uncertain_status_stay_fatal(
     monkeypatch: pytest.MonkeyPatch, operation: str, code: str,
 ) -> None:
     """A settle outage is sent again until the request deadline instead (#176); its tests follow below."""
@@ -1364,7 +1402,7 @@ def test_live_worker_survives_a_server_restart_and_keeps_its_instance(
     process_api, credentials, send, join_frame, db,
 ) -> None:
     with subprocess.Popen(
-        [sys.executable, "-m", "agent_chat.instance_worker"],
+        worker_cmd(),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
     ) as process:
         try:
@@ -1421,7 +1459,7 @@ def test_a_settle_waits_out_a_stalled_read_that_holds_the_event_clock(
     offered again. Now the worker sends the same settlement again, and the retry lands once the read lets go.
     """
     with subprocess.Popen(
-        [sys.executable, "-m", "agent_chat.instance_worker"],
+        worker_cmd(),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
     ) as process:
         try:
@@ -2863,7 +2901,7 @@ def test_a_join_registers_the_connection_key_digest_and_a_rejoin_moves_the_key(j
     instances = []
     for boot in (str(uuid4()), str(uuid4())):
         with subprocess.Popen(
-            [sys.executable, "-m", "agent_chat.instance_worker"],
+            worker_cmd(),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
         ) as process:
             joined = _frame(process, join_frame | {"boot_id": boot, "connection_key_hash": JOIN_DIGEST})

@@ -237,11 +237,11 @@ def _read_sweep_cursor(directory_fd: int) -> str:
         raw = os.read(fd, 129)
         if len(raw) > 128:
             return ""
-        cursor = raw.decode("utf-8").removesuffix("\n")
-        if not cursor or len(cursor.encode("utf-8")) > 80 or "/" in cursor or "\0" in cursor or "\n" in cursor:
+        cursor = raw.removesuffix(b"\n")
+        if not cursor or len(cursor) > 80 or any(byte in cursor for byte in b"/\0\n"):
             return ""
-        return cursor
-    except (OSError, UnicodeDecodeError):
+        return os.fsdecode(cursor)
+    except OSError:
         return ""
     finally:
         try:
@@ -259,7 +259,7 @@ def _write_sweep_cursor(directory_fd: int, name: str) -> None:
     try:
         with os.fdopen(fd, "wb") as stream:
             os.fchmod(stream.fileno(), 0o600)
-            stream.write(f"{name}\n".encode("utf-8"))
+            stream.write(os.fsencode(name) + b"\n")  # a name from `listdir` need not be UTF-8
         os.replace(tmp, _SWEEP_CURSOR, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
     except OSError:
         try:

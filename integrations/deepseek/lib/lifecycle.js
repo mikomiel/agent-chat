@@ -50,7 +50,7 @@ import os from "node:os"
 import { createBoot } from "./boot.js"
 import { MAX_CONTEXT_BYTES, NOTICE_BOUND } from "./channel.js"
 import { IDLE_RELEASE_SECONDS } from "./config-core.js"
-import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
+import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, joinNotice, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
@@ -483,7 +483,8 @@ export function createLifecycle(bus, delivery, config, {
       receiptState = receipts.muteSeen(receiptState, { muted: typeof status?.muted === "boolean" ? status.muted : null })
       const statusRefusal = refused(status)
       if (statusRefusal) {
-        if (REJOIN_AFTER.has(statusRefusal)) throw Object.assign(new Error(statusRefusal), { code: statusRefusal, operation: "status" })
+        if (REJOIN_AFTER.has(statusRefusal) && !BRIEF_OUTAGE.has(statusRefusal))
+          throw Object.assign(new Error(statusRefusal), { code: statusRefusal, operation: "status" })
         result = { outcome: "deferred", reason: isDeferredReason(statusRefusal) ? statusRefusal : "unknown" }
       } else if (status.muted !== false) {
         result = { outcome: "deferred", reason: status.muted === true ? "muted" : "unknown" }
@@ -531,7 +532,7 @@ export function createLifecycle(bus, delivery, config, {
       joined = result
       policy.succeeded()
       fullSaid = false
-      notify(`Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.`)
+      notify(joinNotice(joined))
       if (key.notice) { notify(key.notice); key.notice = null }
       publishContext()
       heartbeatTimer = setIntervalImpl(() => { if (idleTooLong()) releaseIdle(); else void drive({ heartbeat: true }) }, HEARTBEAT_MS)

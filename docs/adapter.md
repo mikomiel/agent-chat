@@ -73,10 +73,10 @@ performs no name resolution. TLS still verifies the server's host name, and the
 `Host` header still carries it.
 
 When none of the addresses accepts a connection, the request fails with
-`TRANSPORT_UNAVAILABLE`. A heartbeat or pending request answers it as a
-tolerated outage for less than the server lease; a status request still ends the
-worker, and so does a claim request that the worker may not repeat ([claim
-budget](../integrations/README.md#claim-budget)).
+`TRANSPORT_UNAVAILABLE`. A heartbeat, pending or status request answers it as a
+tolerated outage for less than the server lease; a claim request that the worker
+may not repeat ([claim budget](../integrations/README.md#claim-budget)) ends the
+worker.
 
 ### Settle requests
 

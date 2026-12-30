@@ -6,13 +6,19 @@ compatible worker executable without changing these tests.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import hashlib
 import json
 import os
+import select
 import shlex
 import signal
 import subprocess
 import sys
 import threading
+import time
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -36,7 +42,7 @@ RECEIPT = {
 BEAT = (200, WHO | STATE | {"heartbeat_at": "2026-01-02T03:04:05Z", "big": 12345678901234567890})
 
 
-def _worker_cmd() -> list[str]:
+def worker_cmd() -> list[str]:
     override = os.environ.get("AGENT_CHAT_WORKER_CMD")
     return shlex.split(override) if override else [sys.executable, "-I", "-m", "agent_chat.instance_worker"]
 
@@ -59,6 +65,14 @@ def _grant(
     return 200, {"attempt": attempt, "dispatch": dispatch, "messages": list(messages)}
 
 
+def _error(code: str) -> dict[str, Any]:
+    return {"error": {"code": code}}
+
+
+def _refused(code: str) -> dict[str, Any]:
+    return {"result": {"refused": code}}
+
+
 PAIR = (_msg(FIRST, BODY), _msg(SECOND, "ż" * 5000, session_id=None))
 # The keys of a join result without names. The header and name keys are literals: they are the wire contract.
 JOIN_KEYS = {"session_id", "instance_id", "room_id", "host", "harness", "instance_file", "capabilities"}
@@ -68,7 +82,60 @@ NAMES = {
 }
 
 
+HEARTBEAT = "/v1/instance/heartbeat"
+STATUS = "/v1/instance/status"
+FEED = "/v1/instance/receipts/feed"
+DELIVERED = f"{FEED}/delivered"
+RESULT = f"/v1/instance/deliveries/{ATTEMPT}/result"
+# One request as the service must see it: method, path and JSON body.
+Sent = tuple[str, str, dict[str, Any] | None]
+BEAT_SENT: Sent = ("POST", HEARTBEAT, STATE)
+PENDING_SENT: Sent = ("GET", "/v1/instance/deliveries/pending", None)
+CLAIM_SENT: Sent = ("POST", "/v1/instance/deliveries/claim", {"messages": [FIRST, SECOND]})  # sorted
+SETTLE_SENT: Sent = ("POST", RESULT, {"outcome": "deferred", "reason": "busy"})
+DEFER_SENT: Sent = ("POST", RESULT, {"outcome": "deferred", "reason": "unknown"})
+FEED_SENT: Sent = ("GET", FEED, None)
+MARK_SENT: Sent = ("POST", DELIVERED, {"receipts": [FIRST, SECOND]})  # sorted, each once
+STATUS_SENT: Sent = ("GET", STATUS, None)
+END_SENT: Sent = ("POST", "/v1/instance/end", {})
+SETTLED = (200, WHO | {"id": ATTEMPT, "outcome": "deferred", "reason": "busy"})
+DEFERRED = (200, WHO | {"id": ATTEMPT, "outcome": "deferred", "reason": "unknown"})
+FED = (200, WHO | {"receipts": [], "muted": False})
+SETTLE_RESULT = {"result": {"attempt_id": ATTEMPT, "outcome": "deferred", "reason": "busy"}}
+NOT_JSON = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1\r\n\r\n{"
+CUT_BODY = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 99\r\n\r\n{"
+CANCELLED = _refused("CLI_INTERRUPTED")
+# A worker that takes signals on another thread needs a moment before the next frame, or the two race.
+SIGNAL_PAUSE = 0.2
+# The claim results, as the parent gets them. Rows keep the service's order, not the order of the claim.
+META = {"room_id": ROOM, "history_after": "12", "kind": "question"}
+GRANT = {"dispatch": True, "attempt_id": ATTEMPT, "reservation_ms": 25500}
+PLAIN_GRANT = GRANT | {"messages": [{"id": FIRST} | META, {"id": SECOND} | META]}
+FULL = META | {
+    "sender_principal_id": SENDER, "thread_id": THREAD, "created_at": "2026-01-02T01:04:05.120000+00:00",
+}
+BODIES_GRANT = GRANT | {
+    "admitted_at": "2026-01-02T03:04:05+00:00",
+    "messages": [
+        FULL | {"id": FIRST, "body": BODY, "body_truncated": False, "sender_session_id": SENDER},
+        FULL | {"id": SECOND, "body": "ż" * 2048, "body_truncated": True, "sender_session_id": None},
+    ],
+}
+
+
+class _Hold:
+    """A script step that keeps its request without an answer until `release`, then gives `reply`."""
+
+    def __init__(self, reply: Any = None) -> None:
+        self.reply = reply
+        self.reached = threading.Event()
+        self.release = threading.Event()
+
+
 class _ScriptedServer(ThreadingHTTPServer):
+    """Answers each request after the join with the next step: a status and JSON reply, raw bytes and a close, or a
+    `_Hold`."""
+
     daemon_threads = True
 
     def __init__(
@@ -98,19 +165,30 @@ class _ScriptedServer(ThreadingHTTPServer):
                 else:
                     srv.bearer = auth.removeprefix("Bearer ")
                     step = srv.script.pop(0) if srv.script else (200, WHO)
-                    status, reply = (200, WHO | {"note": srv.bearer.upper()}) if step == "reflect" else step
                 srv.seen.append({
-                    "method": self.command, "path": self.path, "body": body,
+                    "method": self.command, "path": self.path, "body": body, "authorization": auth,
+                    "accept": self.headers.get("Accept"), "content_type": self.headers.get("Content-Type"),
                     "connection_key_digest": self.headers.get("Agent-Chat-Connection-Key-Digest"),
                     "idempotency_key": self.headers.get("Idempotency-Key"),
                     "join_names": self.headers.get("Agent-Chat-Join-Names"),
                 })
+                if self.path != "/v1/sessions":
+                    if isinstance(step, _Hold):
+                        step.reached.set()
+                        step.release.wait(60)
+                        step = step.reply if step.reply is not None else b""
+                    if isinstance(step, bytes):
+                        self.wfile.write(step)
+                        self.close_connection = True
+                        return
+                    status, reply = (200, WHO | {"note": srv.bearer.upper()}) if step == "reflect" else step
                 data = json.dumps(reply).encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                self.wfile.write(data)
+                with contextlib.suppress(OSError):  # a cancelled request has closed its connection
+                    self.wfile.write(data)
 
             do_GET = do_POST = _handle
 
@@ -135,7 +213,7 @@ def _join_frame(origin: str, target_dir: Path, **overrides: Any) -> dict[str, An
 
 def _start(directory: Path) -> subprocess.Popen[str]:
     return subprocess.Popen(
-        _worker_cmd(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        worker_cmd(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, cwd=ROOT, env={},
     )
 
@@ -148,6 +226,64 @@ def _ask(process: subprocess.Popen[str], frame: dict[str, Any] | str) -> dict[st
     line = process.stdout.readline()
     assert line.endswith("\n"), f"worker exited before reply for {raw!r}"
     return json.loads(line)
+
+
+def _requests(bearer: str, *sent: Sent) -> list[dict[str, Any]]:
+    """Every request of one worker, whole: the join, `sent` and the end. Only headers of the contract are compared."""
+    assert len(bearer) == 64 and bearer != HOST_TOKEN
+    join = {
+        "native_session_id": "native", "boot_id": BOOT,
+        "instance_token_hash": hashlib.sha256(bearer.encode("ascii")).hexdigest(),
+    }
+    return [
+        {
+            "method": method, "path": path, "body": body,
+            "authorization": f"Bearer {HOST_TOKEN if path == '/v1/sessions' else bearer}",
+            "accept": "application/json", "content_type": None if body is None else "application/json",
+            "connection_key_digest": CONN_DIGEST if path == "/v1/sessions" else None,
+            "idempotency_key": KEY if path == CLAIM_SENT[1] else None,
+            "join_names": "1" if path == "/v1/sessions" else None,
+        }
+        for method, path, body in (("POST", "/v1/sessions", join), *sent, END_SENT)
+    ]
+
+
+@contextlib.contextmanager
+def _joined(tmp_path: Path, script: list[Any]) -> Iterator[tuple[subprocess.Popen[str], _ScriptedServer, Path]]:
+    """A joined worker, its server and its binding directory."""
+    directory = tmp_path / "binding"
+    directory.mkdir(mode=0o700)
+    server = _ScriptedServer(script)
+    process = _start(directory)
+    try:
+        assert "result" in _ask(process, _join_frame(server.origin, directory))
+        yield process, server, directory
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        for step in script:
+            if isinstance(step, _Hold):
+                step.release.set()
+        server.close()
+
+
+def _send(process: subprocess.Popen[str], frame: dict[str, Any]) -> None:
+    assert process.stdin is not None
+    process.stdin.write(json.dumps(frame) + "\n")
+    process.stdin.flush()
+
+
+def _reply(process: subprocess.Popen[str]) -> dict[str, Any]:
+    assert process.stdout is not None
+    return json.loads(process.stdout.readline())
+
+
+def _finish(process: subprocess.Popen[str], directory: Path) -> int:
+    """Close stdin and return the exit code. Nothing may be left on disk or on the pipes."""
+    output, errors = process.communicate(timeout=30)
+    assert output == "" and errors == "" and list(directory.iterdir()) == []
+    return process.returncode
 
 
 def _play(
@@ -175,6 +311,23 @@ def _play(
         server.close()
 
 
+def test_a_partial_first_frame_ends_at_the_request_deadline(tmp_path: Path) -> None:
+    started = time.monotonic()
+    process = _start(tmp_path)
+    try:
+        assert process.stdin is not None
+        process.stdin.write("{")
+        process.stdin.flush()
+        assert process.wait(timeout=40) == 1
+        assert time.monotonic() - started >= 20
+        output, errors = process.communicate(timeout=5)
+        assert json.loads(output) == {"id": 0} | _error("REQUEST_UNCERTAIN") and errors == ""
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+
+
 def test_join_creates_private_binding_redacts_host_token_and_cleans_up_on_eof(tmp_path: Path) -> None:
     directory = tmp_path / "binding"
     directory.mkdir(mode=0o700)
@@ -182,9 +335,13 @@ def test_join_creates_private_binding_redacts_host_token_and_cleans_up_on_eof(tm
     process = _start(directory)
     try:
         joined = _ask(process, _join_frame(server.origin, directory))
-        assert joined["id"] == 0 and joined["result"]["host"] == "synthetic-host"
         assert HOST_TOKEN not in json.dumps(joined)
-        assert {"receipts-cancel", "claim-budget"} <= set(joined["result"]["capabilities"])
+        capabilities = joined["result"].pop("capabilities")
+        assert joined == {"id": 0, "result": WHO | {
+            "room_id": ROOM, "host": "synthetic-host", "harness": "claude",
+            "instance_file": str(directory / f"{BOOT}.json"),
+        }}
+        assert {"receipts-cancel", "claim-budget"} <= set(capabilities)
         claimed = _ask(process, {"id": 1, **CLAIM, "bodies": True})
         assert HOST_TOKEN not in json.dumps(claimed)
         assert claimed["result"]["messages"][0]["body"] == "h-[REDACTED]"
@@ -193,16 +350,11 @@ def test_join_creates_private_binding_redacts_host_token_and_cleans_up_on_eof(tm
         record = json.loads(record_path.read_text(encoding="utf-8"))
         assert record["token"] != HOST_TOKEN and len(record["token"]) == 64
         assert "connection_key_hash" not in json.dumps(record) and CONN_DIGEST not in json.dumps(record)
-        assert server.seen[0]["path"] == "/v1/sessions"
-        assert server.seen[0]["connection_key_digest"] == CONN_DIGEST
-        assert "connection_key_hash" not in server.seen[0]["body"]
-        assert len(server.seen[0]["body"]["instance_token_hash"]) == 64
         assert process.stdin is not None and process.stderr is not None
         process.stdin.close()
         assert process.wait(timeout=30) == 0 and process.stderr.read() == ""
-        assert [item["path"] for item in server.seen] == [
-            "/v1/sessions", "/v1/instance/deliveries/claim", "/v1/instance/end",
-        ]
+        assert record["token"] == server.bearer
+        assert server.seen == _requests(record["token"], CLAIM_SENT)
         assert list(directory.iterdir()) == []
     finally:
         if process.poll() is None:
@@ -311,103 +463,234 @@ def test_invalid_join_refuses_before_http_or_disk_write(
 
 
 @pytest.mark.parametrize(
-    ("name", "frames", "script", "expected_kind", "expected_code", "expected_paths"),
+    ("name", "frames", "script", "expected", "sent"),
     [
-        ("heartbeat_ok", [{"op": "heartbeat", "state": STATE}], [BEAT], "result", None, ["/v1/instance/heartbeat"]),
-        ("heartbeat_503_soft", [{"op": "heartbeat", "state": STATE}], [(503, {})], "refused", "REQUEST_UNCERTAIN",
-         ["/v1/instance/heartbeat"]),
-        ("heartbeat_201", [{"op": "heartbeat", "state": STATE}], [(201, WHO)], "error", "INVALID_RESPONSE",
-         ["/v1/instance/heartbeat"]),
-        ("heartbeat_extra", [{"op": "heartbeat", "state": STATE | {"x": 1}}], [], "error", "INVALID_REQUEST", []),
-        ("pending_backoff", [{"op": "pending"}, {"op": "pending"}], [(200, WHO | {"messages": []})], "result", None,
-         ["/v1/instance/deliveries/pending"]),
+        ("heartbeat_ok", [{"op": "heartbeat", "state": STATE}], [BEAT], {"result": BEAT[1]}, [BEAT_SENT]),
+        ("heartbeat_503_soft", [{"op": "heartbeat", "state": STATE}], [(503, {})], _refused("REQUEST_UNCERTAIN"),
+         [BEAT_SENT]),
+        ("heartbeat_201", [{"op": "heartbeat", "state": STATE}], [(201, WHO)], _error("INVALID_RESPONSE"),
+         [BEAT_SENT]),
+        ("heartbeat_other_state", [{"op": "heartbeat", "state": STATE}], [(200, BEAT[1] | {"stopped": True})],
+         _error("INVALID_RESPONSE"), [BEAT_SENT]),
+        ("heartbeat_extra", [{"op": "heartbeat", "state": STATE | {"x": 1}}], [], _error("INVALID_REQUEST"), []),
+        ("heartbeat_bad_title", [{"op": "heartbeat", "state": STATE | {"title": " x"}}], [],
+         _error("INVALID_REQUEST"), []),
+        ("pending_backoff", [{"op": "pending"}, {"op": "pending"}], [(200, WHO | {"messages": []})],
+         {"result": {"messages": []}}, [PENDING_SENT]),
         ("pending_sizes", [{"op": "pending", "bodies": True}],
-         [(200, WHO | {"messages": [FIRST], "sizes": {FIRST: 9}, "retry": True})], "result", None,
-         ["/v1/instance/deliveries/pending"]),
+         [(200, WHO | {"messages": [FIRST], "sizes": {FIRST: 9}, "retry": True})],
+         {"result": {"messages": [FIRST], "sizes": {FIRST: 9}, "retry": True}}, [PENDING_SENT]),
         ("pending_bad_sizes", [{"op": "pending", "bodies": True}],
-         [(200, WHO | {"messages": [FIRST], "sizes": {FIRST: True}, "retry": True})], "error", "INVALID_RESPONSE",
-         ["/v1/instance/deliveries/pending"]),
-        ("pending_dupes", [{"op": "pending"}], [(200, WHO | {"messages": [FIRST, FIRST]})], "error",
-         "INVALID_RESPONSE", ["/v1/instance/deliveries/pending"]),
+         [(200, WHO | {"messages": [FIRST], "sizes": {FIRST: True}, "retry": True})], _error("INVALID_RESPONSE"),
+         [PENDING_SENT]),
+        ("pending_dupes", [{"op": "pending"}], [(200, WHO | {"messages": [FIRST, FIRST]})],
+         _error("INVALID_RESPONSE"), [PENDING_SENT]),
         ("pending_wrong_binding", [{"op": "pending"}],
-         [(200, {"messages": [], "session_id": SESSION, "instance_id": KEY})], "error", "INVALID_RESPONSE",
-         ["/v1/instance/deliveries/pending"]),
-        ("pending_403_soft", [{"op": "pending"}], [(403, {"error": {"code": "DELIVERY_DISABLED"}})], "refused",
-         "DELIVERY_DISABLED", ["/v1/instance/deliveries/pending"]),
-        ("pending_400_fatal", [{"op": "pending"}], [(400, {"error": {"code": "DELIVERY_DISABLED"}})], "error",
-         "HTTP_REFUSED", ["/v1/instance/deliveries/pending"]),
-        ("claim_plain", [CLAIM], [_grant(*PAIR)], "result", None, ["/v1/instance/deliveries/claim"]),
-        ("claim_bodies", [CLAIM | {"bodies": True}], [_grant(*PAIR)], "result", None,
-         ["/v1/instance/deliveries/claim"]),
-        ("claim_short", [CLAIM], [_grant(PAIR[0])], "error", "REQUEST_UNCERTAIN", ["/v1/instance/deliveries/claim"]),
-        ("claim_too_long", [CLAIM], [_grant(*PAIR, expires="2026-01-02T03:04:35.000001Z")], "error",
-         "REQUEST_UNCERTAIN", ["/v1/instance/deliveries/claim"]),
-        ("claim_naive_ts", [CLAIM], [_grant(*PAIR, admitted="2026-01-02T03:04:05")], "error", "REQUEST_UNCERTAIN",
-         ["/v1/instance/deliveries/claim"]),
-        ("claim_replayed", [CLAIM], [_grant(dispatch=False)], "result", None, ["/v1/instance/deliveries/claim"]),
-        ("claim_retry_grant", [CLAIM | {"budget_ms": 8000}], [(502, {}), _grant(*PAIR)], "result", None,
-         ["/v1/instance/deliveries/claim"] * 2),
-        ("claim_retry_replayed", [CLAIM | {"budget_ms": 8000}],
-         [(502, {}), _grant(dispatch=False), (200, WHO | {"id": ATTEMPT, "outcome": "deferred", "reason": "unknown"})],
-         "refused", "DELIVERY_BACKOFF",
-         ["/v1/instance/deliveries/claim"] * 2 + [f"/v1/instance/deliveries/{ATTEMPT}/result"]),
-        ("claim_bad_budget", [CLAIM | {"budget_ms": 1.0}], [], "error", "INVALID_REQUEST", []),
-        ("claim_empty_ids", [CLAIM | {"messages": []}], [], "error", "INVALID_REQUEST", []),
-        ("settle_ok", [SETTLE], [(200, WHO | {"id": ATTEMPT, "outcome": "deferred", "reason": "busy"})], "result",
-         None, [f"/v1/instance/deliveries/{ATTEMPT}/result"]),
-        ("settle_retry", [SETTLE], [(503, {}), (200, WHO | {"id": ATTEMPT, "outcome": "deferred", "reason": "busy"})],
-         "result", None, [f"/v1/instance/deliveries/{ATTEMPT}/result"] * 2),
-        ("settle_bad_pair", [SETTLE | {"result": {"outcome": "handed", "reason": "busy"}}], [], "error",
-         "INVALID_REQUEST", []),
-        ("settle_closed_soft", [SETTLE], [(409, {"error": {"code": "DELIVERY_CLOSED"}})], "refused",
-         "DELIVERY_CLOSED", [f"/v1/instance/deliveries/{ATTEMPT}/result"]),
-        ("receipts_ok", [{"op": "receipts"}], [(200, WHO | {"receipts": [RECEIPT], "muted": True})], "result", None,
-         ["/v1/instance/receipts/feed"]),
+         [(200, {"messages": [], "session_id": SESSION, "instance_id": KEY})], _error("INVALID_RESPONSE"),
+         [PENDING_SENT]),
+        ("pending_refused_by_server", [{"op": "pending"}],
+         [(200, WHO | {"messages": [], "refused": "TRANSPORT_UNAVAILABLE"})], _error("INVALID_RESPONSE"),
+         [PENDING_SENT]),
+        ("pending_403_soft", [{"op": "pending"}], [(403, {"error": {"code": "DELIVERY_DISABLED"}})],
+         _refused("DELIVERY_DISABLED"), [PENDING_SENT]),
+        ("pending_400_fatal", [{"op": "pending"}], [(400, {"error": {"code": "DELIVERY_DISABLED"}})],
+         _error("HTTP_REFUSED"), [PENDING_SENT]),
+        ("claim_plain", [CLAIM], [_grant(*PAIR)], {"result": PLAIN_GRANT}, [CLAIM_SENT]),
+        ("claim_bodies", [CLAIM | {"bodies": True}], [_grant(*PAIR)], {"result": BODIES_GRANT}, [CLAIM_SENT]),
+        ("claim_short", [CLAIM], [_grant(PAIR[0])], _error("REQUEST_UNCERTAIN"), [CLAIM_SENT]),
+        ("claim_too_long", [CLAIM], [_grant(*PAIR, expires="2026-01-02T03:04:35.000001Z")],
+         _error("REQUEST_UNCERTAIN"), [CLAIM_SENT]),
+        ("claim_naive_ts", [CLAIM], [_grant(*PAIR, admitted="2026-01-02T03:04:05")], _error("REQUEST_UNCERTAIN"),
+         [CLAIM_SENT]),
+        ("claim_replayed", [CLAIM], [_grant(dispatch=False)],
+         {"result": GRANT | {"dispatch": False, "messages": []}}, [CLAIM_SENT]),
+        ("claim_retry_grant", [CLAIM | {"budget_ms": 8000}], [(502, {}), _grant(*PAIR)], {"result": PLAIN_GRANT},
+         [CLAIM_SENT] * 2),
+        ("claim_retry_replayed", [CLAIM | {"budget_ms": 8000}], [(502, {}), _grant(dispatch=False), DEFERRED],
+         _refused("DELIVERY_BACKOFF"), [CLAIM_SENT] * 2 + [DEFER_SENT]),
+        ("claim_bad_budget", [CLAIM | {"budget_ms": 1.0}], [], _error("INVALID_REQUEST"), []),
+        ("claim_empty_ids", [CLAIM | {"messages": []}], [], _error("INVALID_REQUEST"), []),
+        ("settle_ok", [SETTLE], [SETTLED], SETTLE_RESULT, [SETTLE_SENT]),
+        # A settlement that got no answer is sent again. After any answer it is not, so the next step stays unused.
+        ("settle_retry", [SETTLE], [(503, {}), SETTLED], SETTLE_RESULT, [SETTLE_SENT] * 2),
+        ("settle_retry_closed", [SETTLE], [b"", SETTLED], SETTLE_RESULT, [SETTLE_SENT] * 2),
+        ("settle_retry_cut_status", [SETTLE], [b"HTTP/1.1 20", SETTLED], SETTLE_RESULT, [SETTLE_SENT] * 2),
+        ("settle_redirect", [SETTLE], [(302, {}), SETTLED], _error("REQUEST_UNCERTAIN"), [SETTLE_SENT]),
+        ("settle_other_attempt", [SETTLE], [(200, SETTLED[1] | {"id": KEY}), SETTLED], _error("REQUEST_UNCERTAIN"),
+         [SETTLE_SENT]),
+        ("settle_cut_body", [SETTLE], [CUT_BODY, SETTLED], _error("REQUEST_UNCERTAIN"), [SETTLE_SENT]),
+        ("settle_bad_pair", [SETTLE | {"result": {"outcome": "handed", "reason": "busy"}}], [],
+         _error("INVALID_REQUEST"), []),
+        ("settle_closed_soft", [SETTLE], [(409, {"error": {"code": "DELIVERY_CLOSED"}}), SETTLED],
+         _refused("DELIVERY_CLOSED"), [SETTLE_SENT]),
+        ("receipts_ok", [{"op": "receipts"}], [(200, WHO | {"receipts": [RECEIPT], "muted": True})],
+         {"result": {"receipts": [{key: RECEIPT[key] for key in RECEIPT if key != "extra"}], "muted": True}},
+         [FEED_SENT]),
         ("receipts_bad_host", [{"op": "receipts"}],
          [(200, WHO | {"receipts": [RECEIPT | {"recipient_host": "A"}], "muted": True})],
-         "refused", "INVALID_RESPONSE", ["/v1/instance/receipts/feed"]),
+         _refused("INVALID_RESPONSE"), [FEED_SENT]),
         ("receipts_marked", [{"op": "receipts_delivered", "receipts": [SECOND, FIRST, FIRST]}],
-         [(200, WHO | {"delivered": [FIRST]})], "result", None, ["/v1/instance/receipts/feed/delivered"]),
+         [(200, WHO | {"delivered": [FIRST]})], {"result": {"delivered": [FIRST]}}, [MARK_SENT]),
         ("receipts_unasked", [{"op": "receipts_delivered", "receipts": [FIRST]}], [(200, WHO | {"delivered": [KEY]})],
-         "refused", "REQUEST_UNCERTAIN", ["/v1/instance/receipts/feed/delivered"]),
-        ("status_500", [{"op": "status"}], [(500, {})], "error", "SERVICE_UNAVAILABLE", ["/v1/instance/status"]),
-        ("status_redirect", [{"op": "status"}], [(302, {})], "error", "REDIRECT_REFUSED", ["/v1/instance/status"]),
-        ("status_reflects_bearer", [{"op": "status"}], ["reflect"], "result", None, ["/v1/instance/status"]),
-        ("end_ok", [{"op": "end"}], [(200, WHO)], "result", None, []),
-        ("end_stale", [{"op": "end"}], [(409, {"error": {"code": "STALE_INSTANCE"}})] * 2, "error", "STALE_INSTANCE",
-         ["/v1/instance/end"]),
-        ("unknown_op", [{"op": "nothing"}], [], "error", "INVALID_REQUEST", []),
-        ("wrong_id", [{"id": 9, "op": "status"}], [], "error", "INVALID_REQUEST", []),
-        ("not_object", ["[]"], [], "error", "INVALID_REQUEST", []),
-        ("invalid_json", ["{"], [], "error", "INVALID_REQUEST", []),
+         _refused("REQUEST_UNCERTAIN"), [("POST", DELIVERED, {"receipts": [FIRST]})]),
+        # A status that got no answer read nothing and changed nothing: refused, and the worker serves on (#597).
+        ("status_500", [{"op": "status"}], [(500, {})], _refused("SERVICE_UNAVAILABLE"), [STATUS_SENT]),
+        ("status_closed", [{"op": "status"}], [b""], _refused("TRANSPORT_UNAVAILABLE"), [STATUS_SENT]),
+        ("status_wrong_binding", [{"op": "status"}], [(200, {"session_id": SESSION, "instance_id": KEY})],
+         _error("INVALID_RESPONSE"), [STATUS_SENT]),
+        ("status_refused_by_server", [{"op": "status"}], [(200, WHO | {"refused": "TRANSPORT_UNAVAILABLE"})],
+         _error("INVALID_RESPONSE"), [STATUS_SENT]),
+        ("status_not_json", [{"op": "status"}], [NOT_JSON], _error("INVALID_RESPONSE"), [STATUS_SENT]),
+        ("status_redirect", [{"op": "status"}], [(302, {})], _error("REDIRECT_REFUSED"), [STATUS_SENT]),
+        ("status_reflects_bearer", [{"op": "status"}], ["reflect"], {"result": WHO | {"note": "[REDACTED]"}},
+         [STATUS_SENT]),
+        ("end_ok", [{"op": "end"}], [(200, WHO)], {"result": WHO}, []),
+        ("end_stale", [{"op": "end"}], [(409, {"error": {"code": "STALE_INSTANCE"}})] * 2, _error("STALE_INSTANCE"),
+         [END_SENT]),
+        ("unknown_op", [{"op": "nothing"}], [], _error("INVALID_REQUEST"), []),
+        ("wrong_id", [{"id": 9, "op": "status"}], [], _error("INVALID_REQUEST"), []),
+        ("not_object", ["[]"], [], _error("INVALID_REQUEST"), []),
+        ("invalid_json", ["{"], [], _error("INVALID_REQUEST"), []),
     ],
 )
 def test_worker_frame_conformance_cases(
-    tmp_path: Path, name: str, frames: list[dict[str, Any] | str], script: list[Any],
-    expected_kind: str, expected_code: str | None, expected_paths: list[str],
+    tmp_path: Path, name: str, frames: list[dict[str, Any] | str], script: list[Any], expected: dict[str, Any],
+    sent: list[Sent],
 ) -> None:
+    """Every frame of a row gets `expected`, and the server sees `sent` between the join and the end."""
     replies, seen, code, stderr, remaining, bearer = _play(tmp_path, frames, script)
     assert stderr == "" and remaining == []
-    last = replies[-1]
-    assert last["id"] == len(frames) or (expected_kind == "error" and last["id"] == len(replies) - 1)
-    assert [item["path"] for item in seen[1:-1]] == expected_paths, name
-    assert seen[0]["path"] == "/v1/sessions" and seen[-1]["path"] == "/v1/instance/end"
-    if expected_kind == "error":
-        assert code == 1 and last["error"] == {"code": expected_code}
-    elif expected_kind == "refused":
-        assert code == 0 and last["result"] == {"refused": expected_code}
-    else:
-        assert code == 0 and "result" in last and "refused" not in last["result"]
-    if name == "claim_plain":
-        assert all("body" not in row and "extra" not in row for row in last["result"]["messages"])
-    if name == "claim_bodies":
-        msgs = {row["id"]: row for row in last["result"]["messages"]}
-        assert msgs[FIRST]["body"] == BODY and msgs[FIRST]["body_truncated"] is False
-        assert msgs[SECOND]["body_truncated"] is True and msgs[SECOND]["sender_session_id"] is None
-    if name == "receipts_ok":
-        assert "extra" not in last["result"]["receipts"][0] and last["result"]["muted"] is True
-    if name == "status_reflects_bearer":
-        assert bearer and bearer not in json.dumps(last) and bearer.upper() not in json.dumps(last)
+    assert replies[1:] == [{"id": index} | expected for index in range(1, len(frames) + 1)], name
+    assert seen == _requests(bearer, *sent), name
+    assert code == (1 if "error" in expected else 0)
+
+
+@pytest.mark.parametrize("repeated", [False, True])
+def test_a_cancel_ends_a_held_receipts_read_and_reaches_no_later_request(tmp_path: Path, repeated: bool) -> None:
+    held = _Hold()
+    script = [held, (200, WHO | {"delivered": [FIRST]}), (200, WHO | {"messages": [FIRST]}), FED]
+    with _joined(tmp_path, script) as (process, server, directory):
+        assert process.stdout is not None
+        started = time.monotonic()
+        _send(process, {"id": 1, "op": "receipts"})
+        assert held.reached.wait(10)
+        process.send_signal(signal.SIGUSR1)
+        while repeated and not select.select([process.stdout], [], [], 0.005)[0]:
+            process.send_signal(signal.SIGUSR1)
+        assert _reply(process) == {"id": 1} | CANCELLED
+        # A read that nobody cancels has the same answer, but not before its 2 s deadline.
+        assert time.monotonic() - started < 2
+        for index, frame, result in (
+            (2, {"op": "receipts_delivered", "receipts": [SECOND, FIRST]}, {"delivered": [FIRST]}),
+            (3, {"op": "pending"}, {"messages": [FIRST]}),
+        ):
+            # Late: the receipts request before it has its answer, or (the second time) a pending comes next.
+            process.send_signal(signal.SIGUSR1)
+            time.sleep(SIGNAL_PAUSE)
+            assert _ask(process, {"id": index} | frame) == {"id": index, "result": result}
+        assert _ask(process, {"id": 4, "op": "receipts"}) == {"id": 4, "result": {"receipts": [], "muted": False}}
+        assert _finish(process, directory) == 0
+        assert server.seen == _requests(server.bearer, FEED_SENT, MARK_SENT, PENDING_SENT, FEED_SENT)
+
+
+def test_a_cancel_before_a_receipts_request_is_remembered_once_and_only_for_it(tmp_path: Path) -> None:
+    with _joined(tmp_path, [FED, (200, WHO), (200, WHO), FED]) as (process, server, directory):
+        for _ in range(3):
+            process.send_signal(signal.SIGUSR1)
+        time.sleep(SIGNAL_PAUSE)
+        fed = {"result": {"receipts": [], "muted": False}}
+        assert _ask(process, {"id": 1, "op": "receipts"}) == {"id": 1} | CANCELLED
+        assert _ask(process, {"id": 2, "op": "receipts"}) == {"id": 2} | fed
+        assert _ask(process, {"id": 3, "op": "status"}) == {"id": 3, "result": WHO}
+        # After an answer to any other request the signal is remembered too, and that kind of request forgets it.
+        process.send_signal(signal.SIGUSR1)
+        time.sleep(SIGNAL_PAUSE)
+        assert _ask(process, {"id": 4, "op": "status"}) == {"id": 4, "result": WHO}
+        assert _ask(process, {"id": 5, "op": "receipts"}) == {"id": 5} | fed
+        assert _finish(process, directory) == 0
+        assert server.seen == _requests(server.bearer, FEED_SENT, STATUS_SENT, STATUS_SENT, FEED_SENT)
+
+
+@pytest.mark.parametrize(("operation", "sent"), [("receipts", FEED_SENT), ("pending", PENDING_SENT)])
+def test_sigterm_during_a_held_read_ends_the_worker(tmp_path: Path, operation: str, sent: Sent) -> None:
+    """Both reads answer `refused` when their transport fails. A stop must not look like that."""
+    held = _Hold()
+    with _joined(tmp_path, [held]) as (process, server, directory):
+        _send(process, {"id": 1, "op": operation})
+        assert held.reached.wait(10)
+        process.send_signal(signal.SIGTERM)
+        reply = _reply(process)
+        assert reply in [{"id": 1} | _error(code) for code in ("TRANSPORT_UNAVAILABLE", "REQUEST_UNCERTAIN")]
+        assert process.wait(timeout=30) == 1  # stdin is still open
+        assert _finish(process, directory) == 1
+        assert server.seen == _requests(server.bearer, sent)
+
+
+@pytest.mark.parametrize(
+    ("frame", "sent"),
+    [({"op": "receipts"}, FEED_SENT), ({"op": "receipts_delivered", "receipts": [SECOND, FIRST]}, MARK_SENT)],
+)
+def test_a_stalled_receipts_request_is_refused_at_its_deadline(
+    tmp_path: Path, frame: dict[str, Any], sent: Sent
+) -> None:
+    with _joined(tmp_path, [_Hold(), (200, WHO)]) as (process, server, directory):
+        started = time.monotonic()
+        assert _ask(process, {"id": 1} | frame) == {"id": 1} | CANCELLED
+        assert 2 <= time.monotonic() - started < 10
+        assert _ask(process, {"id": 2, "op": "status"}) == {"id": 2, "result": WHO}
+        assert _finish(process, directory) == 0
+        assert server.seen == _requests(server.bearer, sent, STATUS_SENT)
+
+
+@pytest.mark.parametrize(
+    ("script", "expected", "sent"),
+    [
+        # The parent left during the first try: no repeat.
+        ([_Hold((502, {})), _grant(*PAIR)], _error("REQUEST_UNCERTAIN"), [CLAIM_SENT]),
+        # It left during the repeat: nobody can start the turn that the grant permits.
+        ([(502, {}), _Hold(_grant(*PAIR)), DEFERRED], _refused("DELIVERY_BACKOFF"), [CLAIM_SENT] * 2 + [DEFER_SENT]),
+    ],
+)
+def test_a_claim_whose_parent_closed_stdin_leaves_no_open_grant(
+    tmp_path: Path, script: list[Any], expected: dict[str, Any], sent: list[Sent]
+) -> None:
+    with _joined(tmp_path, script) as (process, server, directory):
+        _send(process, {"id": 1, **CLAIM, "budget_ms": 8000})
+        held = next(step for step in script if isinstance(step, _Hold))
+        assert held.reached.wait(10)
+        assert process.stdin is not None and process.stderr is not None
+        process.stdin.close()
+        held.release.set()
+        assert _reply(process) == {"id": 1} | expected
+        assert process.wait(timeout=30) == (1 if "error" in expected else 0)
+        assert process.stderr.read() == "" and list(directory.iterdir()) == []
+        assert server.seen == _requests(server.bearer, *sent)
+
+
+def test_a_parent_that_never_reads_stdout_cannot_hold_the_worker(tmp_path: Path) -> None:
+    # An empty pending answer inside the back-off needs no request, so the replies overfill the 64 KiB pipe at once.
+    script = [(200, WHO | {"messages": []})] * 20
+    with _joined(tmp_path, script) as (process, server, directory):
+        assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+        with contextlib.suppress(OSError, AttributeError):  # a refusal keeps the default, which is 64 KiB on Linux
+            fcntl.fcntl(process.stdout.fileno(), fcntl.F_SETPIPE_SZ, 64 * 1024)
+        frames = "".join(json.dumps({"id": index, "op": "pending"}) + "\n" for index in range(1, 4001)).encode()
+        stdin = process.stdin.fileno()
+
+        def feed() -> None:
+            view = memoryview(frames)
+            with contextlib.suppress(OSError):  # the worker's exit ends the write
+                while view:
+                    view = view[os.write(stdin, view) :]
+
+        started = time.monotonic()
+        writer = threading.Thread(target=feed, daemon=True)
+        writer.start()
+        assert process.wait(timeout=60) == 1  # stdin stays open
+        assert time.monotonic() - started >= 20
+        writer.join(timeout=5)
+        assert not writer.is_alive() and process.stderr.read() == "" and list(directory.iterdir()) == []
+        assert server.seen[-1] == _requests(server.bearer)[-1]
 
 
 @pytest.mark.parametrize("how", [signal.SIGTERM, signal.SIGINT, "closed stdout"])

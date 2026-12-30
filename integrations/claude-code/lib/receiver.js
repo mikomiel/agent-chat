@@ -23,7 +23,7 @@ import { CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
 import { IDLE_RELEASE_SECONDS } from "./config-core.js"
 import { assertPrivateDirectory, paths, serve, setupHash, sinceReader } from "./ipc.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "./channel.js"
-import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
+import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, joinNotice, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import { ownerAlive, processStartTime } from "./process.js"
 import * as receipts from "./receipts.js"
@@ -460,7 +460,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
           const state = await ask("status")
           if (!live) return false
           receiptState = receipts.muteSeen(receiptState, statusMute(state)) // the latest mute flag known, or unknown; it never throws
-          if (check(state, "status")) result = { outcome: "deferred", reason: "unknown" }
+          if (brief(state) || check(state, "status")) result = { outcome: "deferred", reason: "unknown" }
           else if (state.muted !== false) result = { outcome: "deferred", reason: state.muted === true ? "muted" : "unknown" }
           else if (left() <= MIN_RESERVATION_MS) result = gone() ? GONE : UNCERTAIN // the status call used the reservation
           else {
@@ -650,7 +650,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     if (failure) return link.send(disabledReply())
     // A start event always announces, whatever was confirmed meanwhile.
     const announce = announcement({ always: true, from })
-    const message = announce ? `Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.` : undefined
+    const message = announce ? joinNotice(joined) : undefined
     if (!announce) {
       const waiting = limitMessage(link)
       return link.send({ context: null, ...(waiting ? { message: waiting } : {}) })

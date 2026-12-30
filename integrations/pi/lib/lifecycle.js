@@ -17,7 +17,7 @@ import { loadConfig, PI_CHAT_CONFIG_ENV } from "./config.js"
 import { CHAT_PREFIX, MAX_CONTEXT_BYTES, NOTICE_BOUND } from "./channel.js"
 import { IDLE_RELEASE_SECONDS } from "./config-core.js"
 import { createLease } from "./lease.js"
-import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
+import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, joinNotice, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
@@ -671,8 +671,9 @@ export function createAgentChat(pi, config, {
       if (live !== record) return
       const stateRefusal = refused(state)
       if (stateRefusal) {
-        if (REJOIN_AFTER.has(stateRefusal)) throw Object.assign(new Error(stateRefusal), { code: stateRefusal, operation: "status" })
-        result = { outcome: "deferred", reason: stateRefusal }
+        const outage = BRIEF_OUTAGE.has(stateRefusal) // nothing was shown, so the batch can be offered again (#597)
+        if (REJOIN_AFTER.has(stateRefusal) && !outage) throw Object.assign(new Error(stateRefusal), { code: stateRefusal, operation: "status" })
+        result = { outcome: "deferred", reason: outage ? "unknown" : stateRefusal }
       } else if (state.muted !== false) result = { outcome: "deferred", reason: state.muted === true ? "muted" : "unknown" }
       else if (left() <= 500) {
         // The status round trip can consume the reservation; an expired
@@ -789,7 +790,7 @@ export function createAgentChat(pi, config, {
       lease.confirm({ ...stamp, at: firstJoin.at, wallAt: firstJoin.wallAt })
       policy.succeeded()
       fullSaid = false
-      notify(`Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.`)
+      notify(joinNotice(joined))
       if (key.notice) { notify(key.notice); key.notice = null }
       heartbeatTimer = setIntervalImpl(() => { if (idleTooLong()) releaseIdle(); else void drive({ heartbeat: true }) }, HEARTBEAT_MS)
       pollTimer = setIntervalImpl(() => { void drive({ poll: true }) }, POLL_MS)

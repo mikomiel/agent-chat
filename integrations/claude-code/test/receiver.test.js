@@ -54,7 +54,7 @@ function scheduler() {
 }
 
 // The product's worker, as a double. `handlers` override one operation each.
-function workerDouble({ events, handlers = {}, gate, joinErrors = [], capabilities } = {}) {
+function workerDouble({ events, handlers = {}, gate, joinErrors = [], capabilities, names = {} } = {}) {
   const log = []
   const bootIds = []
   const state = { stops: 0 }
@@ -74,6 +74,7 @@ function workerDouble({ events, handlers = {}, gate, joinErrors = [], capabiliti
       session_id: "11111111-1111-4111-8111-111111111111", instance_id: "22222222-2222-4222-8222-222222222222",
       room_id: ROOM, host: "synthetic-host", harness: "claude", instance_file: `/tmp/agent-chat-state/${identity.bootId}.json`,
       ...(capabilities ? { capabilities } : {}),
+      ...names,
     }
     const refusal = joinErrors[bootIds.length - 1]
     return {
@@ -121,10 +122,10 @@ function hookDouble({ events, receipt = "written", answer = true, sendOk = true 
 // `sessionId` is the native session id the binding names. `start` replaces the worker double's `startProcess`. `skew` returns
 // milliseconds added to the receiver's clock, so a test can let time pass inside a request. `idleClock` lets the manual clock drive
 // the receiver's monotonic clock too, which counts the idle time.
-async function rig({ handlers, gate, joinErrors, alive = () => true, startTime = () => null, config = {}, sessionId = "session-1", start, skew = () => 0, capabilities, idleClock = false } = {}) {
+async function rig({ handlers, gate, joinErrors, alive = () => true, startTime = () => null, config = {}, sessionId = "session-1", start, skew = () => 0, capabilities, idleClock = false, names } = {}) {
   const clock = scheduler()
   const events = []
-  const worker = workerDouble({ events, handlers, gate, joinErrors, capabilities })
+  const worker = workerDouble({ events, handlers, gate, joinErrors, capabilities, names })
   let exitCode
   const receiver = createReceiver({ ...baseConfig, ...config }, { sessionId, ownerPid: 4242 }, {
     startProcess: start ?? worker.startProcess,
@@ -180,6 +181,13 @@ test("a session start joins, reports unknown and stopped, and announces the bind
   assert.ok(bytes(reply.context) <= 4096)
   assert.doesNotMatch(JSON.stringify(reply), /synthetic-host-token/)
   assert.deepEqual(Object.keys(r.worker.log.find(entry => entry.op === "heartbeat").state).sort(), ["native_state", "plan_mode", "stopped"])
+})
+
+test("the join notice names the room and the session, and the model context does not", async () => {
+  const r = await rig({ names: { room_slug: "homelab", room_label: "Homelab", session_label: "synthetic label", session_title: null } })
+  const reply = (await r.op({ op: "start", wait_ms: 5000 })).sent[0]
+  assert.equal(reply.message, "Agent Chat: joined room homelab as synthetic label.")
+  assert.doesNotMatch(reply.context, /homelab|synthetic label/i)
 })
 
 test("the binding is announced once, then re-announced by every later start event", async () => {
@@ -1218,6 +1226,31 @@ test("brief heartbeat and pending refusals keep the worker and the binding and s
   await r.clock.advance(30_000)
   assert.equal(r.worker.ops("heartbeat").length, before + 1)
   assert.equal(r.worker.bootIds.length, 1)
+})
+
+// #597: the mute check after a granted claim meets a brief outage. Nothing was shown, so the attempt is deferred and the
+// batch is offered again. A settlement that fails too ends the worker as any failed request does.
+test("a brief outage of the status request after a grant settles deferred once, with no rejoin", async () => {
+  for (const code of ["SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE"]) {
+    let asked = 0
+    const r = await rig({ handlers: {
+      pending: () => ({ messages: ["m1"] }),
+      status: () => (++asked === 1 ? { refused: code } : { muted: false }),
+    } })
+    await r.begin()
+    const timers = r.clock.count()
+    assert.deepEqual((await r.op(turn())).sent, [{ context: null }], "nothing is written")
+    assert.deepEqual(r.worker.ops("settle").map(entry => entry.result), [{ outcome: "deferred", reason: "unknown" }])
+    assert.deepEqual([r.worker.bootIds.length, r.worker.state.stops, r.clock.count()], [1, 0, timers], "no rejoin")
+    assert.match((await r.op(turn())).sent[0].context, /"id":"m1"/, "the batch is offered again")
+    assert.equal(r.worker.ops("claim").length, 2)
+  }
+  const settleFails = () => { throw Object.assign(new Error("CHAT_WORKER_REFUSED"), { code: "CHAT_WORKER_REFUSED", workerCode: "SERVICE_UNAVAILABLE", operation: "settle" }) }
+  const r = await rig({ handlers: { pending: () => ({ messages: ["m1"] }), status: () => ({ refused: "SERVICE_UNAVAILABLE" }), settle: settleFails } })
+  await r.begin()
+  await r.op(turn())
+  assert.equal(r.worker.ops("settle").length, 1)
+  assert.equal(r.worker.state.stops, 1, "a failed settlement still rejoins")
 })
 
 test("a thrown worker error on a heartbeat still rejoins, even with a code that a refused reply would not rejoin on", async () => {

@@ -591,6 +591,41 @@ test("brief heartbeat and pending refusals keep the worker and the binding and s
   assert.equal(starts, 1)
 })
 
+test("a brief outage of the status request after a grant settles deferred once, with no rejoin", async () => {
+  for (const settleFails of [false, true]) {
+    const bus = fakeBus()
+    const delivery = fakeDelivery()
+    let asked = 0
+    let starts = 0
+    let stops = 0
+    const worker = fakeWorker({
+      answer: op => {
+        if (op === "status") return ++asked === 1 ? { refused: "SERVICE_UNAVAILABLE" } : { muted: false }
+        if (op === "settle" && settleFails) return Promise.reject(Object.assign(new Error("CHAT_WORKER_REFUSED"), { code: "CHAT_WORKER_REFUSED", workerCode: "SERVICE_UNAVAILABLE", operation: "settle" }))
+        return deliveryAnswer(op)
+      },
+    })
+    const stop = worker.stop
+    worker.stop = () => { stops += 1; return stop() }
+    const lifecycle = createLifecycle(bus, delivery, config, { ...timers, startProcess: () => { starts += 1; return worker }, now: () => 1000 })
+    bus.fire("session_start", { nativeSessionId: "native-1" })
+    await flush()
+    bus.fire("input", { source: "local" })
+    await lifecycle.poll()
+    const settles = () => worker.requests.filter(row => row.op === "settle").map(row => row.fields.result)
+    if (settleFails) {
+      assert.deepEqual([settles().length, stops], [1, 1], "a failed settlement still rejoins")
+      continue
+    }
+    // The connect-time poll may be the one that met the outage, so poll until the batch is delivered.
+    for (let turn = 0; turn < 3 && !delivery.calls.deliver.length; turn++) await lifecycle.poll()
+    assert.deepEqual(settles(), [{ outcome: "deferred", reason: "unknown" }, { outcome: "handed", reason: null }])
+    assert.equal(worker.requests.filter(row => row.op === "claim").length, 2, "the batch is offered again")
+    assert.deepEqual([starts, stops], [1, 0], "no rejoin")
+    assert.equal(delivery.calls.deliver.length, 1)
+  }
+})
+
 test("a thrown worker error on a heartbeat still rejoins, even with a code that a refused reply would not rejoin on", async () => {
   const bus = fakeBus()
   const delivery = fakeDelivery()

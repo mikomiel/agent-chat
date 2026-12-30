@@ -381,13 +381,13 @@ def test_response_binding_mismatch_does_not_hide_a_committed_heartbeat(peer):
     assert len(peer.state.calls) == 2
     assert instance_client.status(joined)["native_state"] == "busy"
     peer.state.mode = "different_id"
-    with pytest.raises(ChatError, match="TRANSPORT_UNAVAILABLE"):
+    with pytest.raises(ChatError, match="INVALID_RESPONSE"):
         instance_client.status(joined)
 
 
 @pytest.mark.parametrize("mode", ["null_body", "invalid_json", "list_body"])
-def test_a_malformed_200_is_invalid_for_pending_and_heartbeat_only(peer, mode):
-    # the worker tolerates outages on these two, so a protocol violation must not look like one.
+def test_a_malformed_200_is_invalid_for_pending_heartbeat_and_status(peer, mode):
+    # the worker tolerates outages on these three, so a protocol violation must not look like one.
     joined = peer.join()
     peer.state.mode = mode
     with pytest.raises(ChatError, match="INVALID_RESPONSE"):
@@ -396,15 +396,15 @@ def test_a_malformed_200_is_invalid_for_pending_and_heartbeat_only(peer, mode):
     with pytest.raises(ChatError, match="INVALID_RESPONSE"):
         instance_client.heartbeat(joined, Heartbeat(native_state="idle", stopped=False, plan_mode=False))
     peer.state.mode = mode
-    with pytest.raises(ChatError, match="TRANSPORT_UNAVAILABLE"):
+    with pytest.raises(ChatError, match="INVALID_RESPONSE"):
         instance_client.status(joined)
 
 
 @pytest.mark.parametrize(
     ("mode", "plain_get"), [("created_object", "HTTP_REFUSED"), ("no_content", "TRANSPORT_UNAVAILABLE")]
 )
-def test_another_complete_2xx_is_invalid_for_pending_and_heartbeat_only(peer, mode, plain_get):
-    # A GET (pending) and a POST (heartbeat) that name `invalid` fail at once; a call without it keeps its code.
+def test_another_complete_2xx_is_invalid_for_the_calls_that_name_it(peer, mode, plain_get):
+    # GETs (pending, status) and a POST (heartbeat) with `invalid` fail at once. A call without it keeps its code.
     joined = peer.join()
     peer.state.mode = mode
     with pytest.raises(ChatError, match="^INVALID_RESPONSE$"):
@@ -413,8 +413,11 @@ def test_another_complete_2xx_is_invalid_for_pending_and_heartbeat_only(peer, mo
     with pytest.raises(ChatError, match="^INVALID_RESPONSE$"):
         instance_client.heartbeat(joined, Heartbeat(native_state="idle", stopped=False, plan_mode=False))
     peer.state.mode = mode
-    with pytest.raises(ChatError, match=f"^{plain_get}$"):
+    with pytest.raises(ChatError, match="^INVALID_RESPONSE$"):
         instance_client.status(joined)
+    peer.state.mode = mode
+    with pytest.raises(ChatError, match=f"^{plain_get}$"):
+        instance_client._request(joined, "GET", "/v1/instance/status")
 
 
 def test_a_server_reply_carrying_refused_is_invalid_not_an_outage(monkeypatch):
@@ -429,7 +432,7 @@ def test_a_server_reply_carrying_refused_is_invalid_not_an_outage(monkeypatch):
         instance_client.heartbeat(instance, Heartbeat(native_state="idle", stopped=False, plan_mode=False))
     with pytest.raises(ChatError, match="^INVALID_RESPONSE$"):
         instance_client.pending(instance)
-    with pytest.raises(ChatError, match="^TRANSPORT_UNAVAILABLE$"):
+    with pytest.raises(ChatError, match="^INVALID_RESPONSE$"):
         instance_client.status(instance)
 
 
