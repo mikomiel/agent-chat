@@ -1019,6 +1019,10 @@ The instance worker MUST answer a `status` request that fails with `TRANSPORT_UN
 - **WHEN** a `status` request fails, a later claim is answered, and the next `status` request fails more than 90 seconds after the first failure
 - **THEN** the worker answers it as refused and serves on
 
+#### Scenario: An answer that breaks the protocol
+- **WHEN** the `status` request gets a complete 2xx answer that is not a JSON object, names another instance or session, or has a field `refused`
+- **THEN** the worker ends with `INVALID_RESPONSE`, as after such an answer to a heartbeat or a pending read
+
 #### Scenario: A lease that is gone
 - **WHEN** the `status` request fails with `STALE_INSTANCE`
 - **THEN** the worker ends and the package takes its rejoin path

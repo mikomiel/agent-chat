@@ -195,7 +195,7 @@ def _request(
             if _uuid(result.get("session_id")) != instance.session_id:
                 raise ValueError("different logical session in response")
     except (ValueError, TypeError):
-        # The worker tolerates a short outage on heartbeat and pending, so those two name a
+        # The worker tolerates a short outage on heartbeat, pending and status, so those three name a
         # foreign or malformed binding `invalid`: a protocol violation is never an outage.
         raise ChatError(invalid or ("REQUEST_UNCERTAIN" if method == "POST" else "TRANSPORT_UNAVAILABLE")) from None
     return result
@@ -234,7 +234,7 @@ def heartbeat(instance: JoinedInstance, state: Any, *, deadline: float | None = 
 
 def status(instance: JoinedInstance, *, deadline: float | None = None) -> dict[str, Any]:
     """Observe this binding without renewing its lease or acknowledging messages."""
-    return _request(instance, "GET", "/v1/instance/status", deadline=deadline)
+    return _request(instance, "GET", "/v1/instance/status", invalid="INVALID_RESPONSE", deadline=deadline)
 
 
 def end(instance: JoinedInstance, *, deadline: float | None = None) -> dict[str, Any]:
