@@ -5,7 +5,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"syscall"
 
 	"github.com/mikomiel/agent-chat/internal/local"
 	"github.com/mikomiel/agent-chat/internal/worker"
@@ -43,5 +42,5 @@ func silenceCrash() error {
 		return err
 	}
 	defer null.Close() // only its copy is used
-	return syscall.Dup3(int(null.Fd()), 2, 0)
+	return replace(int(null.Fd()), 2)
 }

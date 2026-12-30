@@ -289,6 +289,9 @@ jobs:
           targets: |
             linux/amd64
             linux/arm64
+      - name: Build the session program for macOS
+        # The waiter is for Linux only, so the cross-builds above cannot cover macOS.
+        run: GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./cmd/agent-chat-session
       - name: Save Go cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
