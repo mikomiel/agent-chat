@@ -39,8 +39,10 @@ On the control host:
 - ansible-core. The playbook uses only `ansible.builtin` modules and was run
   with 2.18.
 - A checkout of this repository that contains `deploy/ansible/`. Use the tag of
-  the release you install, so that the units and the product match. Releases
-  that predate the playbook are not covered: an older MCP service, for example,
+  the release you install, so that the units and the product match. Two cases
+  need a newer playbook than the release: a rollback uses the playbook of the
+  release that you leave, and a lockfile needs the playbook of 0.21.0 or newer.
+  Releases that predate the playbook are not covered: an older MCP service, for example,
   has no `/readyz`, so the readiness check fails.
 
 On the target host:
@@ -155,8 +157,10 @@ strings can use the plain `-e name=value` form.
 
 ### Create the requirements lockfile
 
-`agent_chat_requirements_file` needs a lockfile with hashes for one release.
-Create it with [uv](https://docs.astral.sh/uv/) on a machine with the operating
+`agent_chat_requirements_file` needs a lockfile with hashes for one release. Use
+a playbook of 0.21.0 or newer, also to install an older release: an older
+playbook ignores the variable without a message and installs without hashes.
+Create the file with [uv](https://docs.astral.sh/uv/) on a machine with the operating
 system and the processor architecture of the target:
 
 ```sh
@@ -376,7 +380,8 @@ readiness checks pass. The marker makes that rerun restart the services, also
 when the controller died before its handlers ran and every file already
 matches.
 
-To roll back, set the previous tag and run again. The previous release must be
+To roll back, keep the checkout of the newer release, set the previous tag and
+run again. The previous release must be
 one the playbook covers. Below 0.13.0, set `agent_chat_mcp_require_session` back
 to `false` first. Below 0.11.0, also remove
 `agent_chat_max_live_instances_per_principal`. When `agent_chat_mcp_enabled` has the value that the
@@ -405,8 +410,9 @@ after that backup is lost. Do these steps in this order:
    database until the recovery is complete.
 4. Change `dbname` in the DSN file to the fresh database. Edit the file in place:
    keep the path, the owner `root:root` and the mode 0600.
-5. Set `agent_chat_version` to the previous tag, and name its lockfile if you
-   use one. Then run the playbook. The play checks the restored schema, starts
+5. Keep the checkout of the newer release. Set `agent_chat_version` to the
+   previous tag, and name its lockfile if you use one. Then run the playbook. The
+   play checks the restored schema, starts
    the services and waits for `/readyz`.
 6. Complete the post-restore checklist in
    [Backup and restore](self-hosting.md#backup-and-restore). A principal that you
