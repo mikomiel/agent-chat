@@ -443,6 +443,7 @@ def expire_undelivered(db: Connection[dict[str, Any]], limit: int = 100, session
             JOIN agent_chat.messages m ON m.id = r.message_id
             WHERE m.kind IN ('question', 'consultation', 'reply')
               AND m.body IS NOT NULL AND m.expires_at > clock_timestamp()
+              AND m.sender_session_id IS DISTINCT FROM r.session_id
               AND r.handed_at IS NULL AND r.acknowledged_at IS NULL AND r.replying_message_id IS NULL
               AND r.uncertainty_reason IS NULL
               AND r.stored_at <= clock_timestamp() - make_interval(secs => %(max_age)s)
