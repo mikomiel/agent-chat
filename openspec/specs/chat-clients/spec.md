@@ -1057,7 +1057,7 @@ The `pi` package MUST show `Agent Chat: no live instance` once 90 seconds have p
 - **THEN** that reply renews no lease
 
 ### Requirement: The `pi` footer is never blank after chat stops
-After chat fails closed, after `/agent-chat-off` and in a replacing runtime whose off latch holds, the `pi` footer MUST read `Agent Chat: no live instance`. Only `session_shutdown` MAY clear the footer. A Pi process with no valid chat configuration MUST register nothing, except the one notice handler for a hard-linked config file, and MUST never touch the footer.
+After chat fails closed, after `/agent-chat-off` and in a replacing runtime whose off latch holds, the `pi` footer MUST read `Agent Chat: no live instance`. Only `session_shutdown` MAY clear the footer. A Pi process with no valid chat configuration MUST register nothing, except the notice and the tool block for a hard-linked config file, and MUST never touch the footer.
 
 #### Scenario: Chat fails closed
 - **WHEN** chat fails closed, for example with `REJOIN_BUDGET`, or the worker exits under a joined session
@@ -1075,7 +1075,7 @@ After chat fails closed, after `/agent-chat-off` and in a replacing runtime whos
 #### Scenario: No valid chat configuration
 - **WHEN** Pi starts with no configuration, or with one that the config loader refuses, such as a record with chat disabled
 - **THEN** the extension registers no handler and no command, and the footer is never touched
-- **AND** the one exception is a config file with a second hard link: the extension registers one `session_start` handler that only shows the `CONFIG_HARD_LINKED` notification
+- **AND** the one exception is a config file with a second hard link: the extension registers one `session_start` handler that only shows the `CONFIG_HARD_LINKED` notification, and one `tool_call` handler
 
 ### Requirement: `pi` sends a changed state at the next poll
 At every 2-second poll the `pi` package MUST compare the state that it would heartbeat with the last state that the worker confirmed, and send one heartbeat at once when they differ, not at the next 30-second tick. A changed state that the worker answered `refused` MUST stay unconfirmed and be sent again at the next poll. It MUST send nothing extra while the state holds, and no second heartbeat while one is in flight.
@@ -2038,7 +2038,8 @@ Each integration package MUST keep chat off when its private config file has a l
 
 #### Scenario: The message in Pi
 - **WHEN** Pi starts with such a file
-- **THEN** the extension registers one `session_start` handler that shows the message as a notification, and nothing else
+- **THEN** the extension registers one `session_start` handler that shows the message as a notification
+- **AND** one `tool_call` handler that blocks each tool of the MCP server `agent-chat` and removes its `session` argument, and nothing else
 
 #### Scenario: The message in DeepSeek Harness
 - **WHEN** the `deepseek` plugin loads with such a file
