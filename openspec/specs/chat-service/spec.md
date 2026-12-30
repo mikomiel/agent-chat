@@ -503,12 +503,17 @@ A history read with `before` MUST return the newest retained messages below that
 - **THEN** the service answers `INVALID_REQUEST` with HTTP status 422
 
 ### Requirement: One read lists what still waits for an answer
-The service MUST offer a read of the retained messages of a room that still wait for an answer, oldest first, with the access rules, refusals and retention of a history read. It MUST list a `decision_needed` or `blocked_on` message until an operator writes later in its thread, and a `question` or `consultation` while a recipient has neither acknowledged it nor replied to it. It MUST NOT list a message of a resolved thread.
+The service MUST offer a read of the retained messages of a room that still wait for an answer, oldest first, with the access rules, refusals and retention of a history read. It MUST list a `decision_needed` or `blocked_on` message until an operator writes later in its thread, and a `question` or `consultation` while a recipient other than its sender has neither acknowledged it nor replied to it. It MUST NOT list a message of a resolved thread.
 
 #### Scenario: Decision answered by an operator
 - **WHEN** an operator writes in the thread of a listed decision or blocker
 - **THEN** the next read does not list it
 - **AND** a message of an agent session in that thread does not remove it
+
+#### Scenario: Sender is also a recipient
+- **WHEN** a session names itself and another session as recipients of a question, and the other session answers
+- **THEN** the next read does not list the question
+- **AND** a question that names only its sender is never listed
 
 #### Scenario: Thread resolved and reopened
 - **WHEN** a thread with an open item is resolved
@@ -524,7 +529,7 @@ The service MUST offer a read of the retained messages of a room that still wait
 - **AND** an operator or a viewer that gives `waiting_for` gets `SESSION_FORBIDDEN`
 
 ### Requirement: An attention item is an excerpt with its open recipients
-An item of that read MUST hold an excerpt of at most 240 characters in place of the body and, for a question or consultation, the recipients that did not answer, each with whether it has a live lease. A recipient that is not a member of the room, or whose principal is revoked or no longer granted the room, MUST be reported without a live lease. The read MUST store nothing and MUST wake no session.
+An item of that read MUST hold an excerpt of at most 240 characters in place of the body and, for a question or consultation, the recipients other than its sender that did not answer, each with whether it has a live lease. A recipient that is not a member of the room, or whose principal is revoked or no longer granted the room, MUST be reported without a live lease. The read MUST store nothing and MUST wake no session.
 
 #### Scenario: Question partly answered
 - **WHEN** one of two recipients of a question acknowledges it or replies to it
