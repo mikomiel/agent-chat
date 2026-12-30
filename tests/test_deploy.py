@@ -333,6 +333,8 @@ def test_trial_runs_the_released_server_image_with_a_valid_configuration():
     assert server["image"] == f"ghcr.io/mikomiel/agent-chat:{version}"
     assert f":-{version}}} # x-release-please-version\n" in (DEPLOY / "trial" / "compose.yaml").read_text()
     assert "ProxyHandler({})" in server["healthcheck"]["test"][1]
+    assert "timeout=5" in server["healthcheck"]["test"][1]
+    assert server["healthcheck"]["timeout"] == "6s"
     script = server["command"][0]
     assert script.index("admin migrate") < script.index("admin serve")
     config = ServerConfig.model_validate(json.loads(server["environment"]["TRIAL_CONFIG"]))
