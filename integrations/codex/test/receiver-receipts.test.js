@@ -1825,7 +1825,7 @@ test("wire order: a wake poll that queues behind a read the worker has not yet e
 // other request answers after `delays[op]` ms.
 const RECEIPT_MS = 2_000
 function coreChild(clock) {
-  const child = new EventEmitter()
+  const child = Object.assign(new EventEmitter(), { pid: 4242 })
   child.stdin = new PassThrough()
   child.stdout = new PassThrough()
   const server = { rows: [], pending: [], mark: fields => ({ delivered: fields.receipts }) }

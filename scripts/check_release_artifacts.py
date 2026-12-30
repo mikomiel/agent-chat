@@ -19,9 +19,10 @@ it and a ``*.tgz`` or ``SHA256SUMS`` there that is not a regular file (checked
 with ``lstat`` before anything in it is read, so a fifo cannot block it). It
 creates the copied ``LICENSE`` exclusively and replaces ``SHA256SUMS`` instead
 of writing through it, so no write can reach a file outside the directories it
-names. Into the ``claude-code`` copy it also builds the native waiter for Linux
-amd64 and arm64 with ``go``, adds the licence of the Go distribution, and runs
-``probe`` on the program that fits the build host.
+names. It also builds the native programs for Linux amd64 and arm64 with ``go``,
+each once, and runs ``probe`` on those that fit the build host. Into every copy
+it puts the programs that ``NATIVE_PROGRAMS`` names for the package, and the
+licence of the Go distribution.
 
 The checks:
 
@@ -42,9 +43,8 @@ The checks:
   or a truncated stream is reported as unreadable;
 * each tarball carries ``package.json`` at the product version, every declared
   entry point, the repository ``LICENSE`` byte for byte, every tracked file of
-  its directory except ``test/``, and nothing else; only the ``claude-code``
-  tarball also carries the two native programs, with mode 0755, and
-  ``lib/native/LICENSE-Go``;
+  its directory except ``test/``, the native programs of the package with mode
+  0755, ``lib/native/LICENSE-Go``, and nothing else;
 * each tarball member is a regular file or a directory (not a link, device or
   fifo), has a canonical path under ``package/`` (no ``.``, ``..`` or empty
   segment, no backslash, no leading slash, no trailing slash on a file, at most
@@ -101,14 +101,35 @@ SUMS_LINE = re.compile(r"(?P<digest>[0-9a-f]{64})  (?P<name>[A-Za-z0-9._+-]+)")
 BLOCK = 512
 # Member types after which tarfile reads no data block: link, symlink, device, directory, fifo.
 HEADER_ONLY = (b"1", b"2", b"3", b"4", b"5", b"6")
-# The one package with a native program, and what the pack step adds to it: the waiter per `uname -s`-`uname -m`
-# target (the value is its GOARCH) and the licence of the Go standard library that the program contains.
-NATIVE_HARNESS = "claude-code"
+# What the pack step adds to a package: its native programs and the licence of the Go standard library in them.
+NATIVE_DIRECTORY = "lib/native"
+GO_LICENSE = f"{NATIVE_DIRECTORY}/LICENSE-Go"
+
+
+class Program(NamedTuple):
+    """One native program: its directory under ``cmd/``, its path in a package and its ``GOARCH``."""
+
+    command: str
+    path: str
+    arch: str
+
+
+def linux_programs(command: str) -> tuple[Program, ...]:
+    """A command for each supported Linux machine. The file name ends in `uname -s`-`uname -m`."""
+    machines = {"x86_64": "amd64", "aarch64": "arm64"}
+    return tuple(Program(command, f"{NATIVE_DIRECTORY}/{command}-Linux-{m}", arch) for m, arch in machines.items())
+
+
+SESSION = linux_programs("agent-chat-session")
+# The native programs of each package.
 NATIVE_PROGRAMS = {
-    "lib/native/agent-chat-wait-Linux-x86_64": "amd64",
-    "lib/native/agent-chat-wait-Linux-aarch64": "arm64",
+    "antigravity": SESSION,
+    "claude-code": (*SESSION, *linux_programs("agent-chat-wait")),
+    "codex": SESSION,
+    "deepseek": SESSION,
+    "opencode": SESSION,
+    "pi": SESSION,
 }
-GO_LICENSE = "lib/native/LICENSE-Go"
 
 
 def project_metadata(root: Path) -> tuple[str, str]:
@@ -213,35 +234,31 @@ def stage_package(directory: Path, scratch: Path, license_file: Path) -> Path:
     return staged
 
 
-def build_waiters(root: Path, staged: Path) -> None:
-    """Build the native waiter and copy the Go licence into the staged copy, never into the checkout."""
+def build_programs(root: Path, programs: set[Program], output: Path) -> None:
+    """Build each program once into ``output``, add the Go licence, and probe the programs of this host."""
     go = shutil.which("go")
     if go is None:
-        raise SystemExit("go is not on PATH; it is needed to build the native waiter")
-    native = Path(GO_LICENSE).parent
-    try:
-        (staged / native).mkdir(parents=True)
-    except FileExistsError:
-        source = root / INTEGRATIONS / staged.name / native
-        raise SystemExit(f"{source} exists; only the pack step fills that directory") from None
+        raise SystemExit("go is not on PATH; it is needed to build the native programs")
+    (output / NATIVE_DIRECTORY).mkdir(parents=True)
     fixed = {"CGO_ENABLED": "0", "GOTOOLCHAIN": "local", "GOFLAGS": "-mod=readonly", "GOOS": "linux"}
     environment = {**os.environ, **fixed}
     goroot = subprocess.run(
         [go, "env", "GOROOT"], cwd=root, env=environment, capture_output=True, text=True, check=True, timeout=60
     ).stdout.strip()
-    (staged / GO_LICENSE).write_bytes((Path(goroot) / LICENSE).read_bytes())
-    for name, arch in NATIVE_PROGRAMS.items():
+    (output / GO_LICENSE).write_bytes((Path(goroot) / LICENSE).read_bytes())
+    host = f"-{platform.system()}-{platform.machine()}"
+    for command, path, arch in sorted(programs):
+        program = output / path
         # -trimpath and -buildvcs=false keep the bytes independent of the checkout path and the git state.
-        build = [go, "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", str(staged / name)]
+        build = [go, "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", str(program)]
         subprocess.run(
-            [*build, "./cmd/agent-chat-wait"], cwd=root, env={**environment, "GOARCH": arch}, check=True, timeout=600
+            [*build, f"./cmd/{command}"], cwd=root, env={**environment, "GOARCH": arch}, check=True, timeout=600
         )
-        (staged / name).chmod(0o755)
-    host = f"lib/native/agent-chat-wait-{platform.system()}-{platform.machine()}"
-    if host in NATIVE_PROGRAMS:
-        probe = subprocess.run([str(staged / host), "probe"], capture_output=True, text=True, check=False, timeout=60)
-        if probe.returncode != 0 or probe.stdout != "agent-chat-wait\n":
-            raise SystemExit(f"{host} probe returned {probe.returncode} and {probe.stdout!r}, not 'agent-chat-wait'")
+        program.chmod(0o755)
+        if path.endswith(host):
+            probe = subprocess.run([str(program), "probe"], capture_output=True, text=True, check=False, timeout=60)
+            if probe.returncode != 0 or probe.stdout != f"{command}\n":
+                raise SystemExit(f"{path} probe returned {probe.returncode} and {probe.stdout!r}, not {command!r}")
 
 
 def require_regular(path: Path) -> None:
@@ -298,11 +315,23 @@ def pack(root: Path, dist: Path) -> None:
         raise SystemExit(f"{dist} is a link; npm pack and the sums file would write through it")
     dist.mkdir(parents=True, exist_ok=True)
     refuse_unsafe_artifacts(dist)
-    with tempfile.TemporaryDirectory(prefix="agent-chat-pack-") as scratch:
-        for directory in package_directories(root):
+    directories = package_directories(root)
+    native = {directory.name: NATIVE_PROGRAMS.get(directory.name, ()) for directory in directories}
+    for directory in directories:
+        if os.path.lexists(directory / NATIVE_DIRECTORY):
+            raise SystemExit(f"{directory / NATIVE_DIRECTORY} exists; only the pack step fills that directory")
+    with (
+        tempfile.TemporaryDirectory(prefix="agent-chat-pack-") as scratch,
+        tempfile.TemporaryDirectory(prefix="agent-chat-native-") as built,
+    ):
+        if programs := {program for own in native.values() for program in own}:
+            build_programs(root, programs, Path(built))
+        for directory in directories:
             staged = stage_package(directory, Path(scratch), license_file)
-            if directory.name == NATIVE_HARNESS:
-                build_waiters(root, staged)
+            if own := native[directory.name]:
+                (staged / NATIVE_DIRECTORY).mkdir(parents=True)
+                for path in (GO_LICENSE, *(program.path for program in own)):
+                    shutil.copy(Path(built, path), staged / path)  # with its mode
             subprocess.run(
                 [npm, "pack", "--ignore-scripts", str(staged), "--pack-destination", str(dist), "--silent"],
                 check=True,
@@ -641,7 +670,7 @@ def read_tarball(path: Path, errors: list[str]) -> Contents:
         payloads = {
             name: data
             for name in wanted
-            if name not in NATIVE_PROGRAMS and name != LICENSE and (data := read(name)) is not None
+            if not name.startswith(f"{NATIVE_DIRECTORY}/") and name != LICENSE and (data := read(name)) is not None
         }
     if manifest is None:
         errors.append(f"{path.name}: no package.json at the package root")
@@ -679,12 +708,12 @@ def check_tarball(
     if not expected:
         errors.append(f"{path.name}: git tracks no file under {prefix}")
     expected.add(LICENSE)
-    programs = NATIVE_PROGRAMS if harness == NATIVE_HARNESS else {}
+    programs = {program.path for program in NATIVE_PROGRAMS.get(harness, ())}
     if programs:
-        expected.update(programs, [GO_LICENSE])
+        expected |= {*programs, GO_LICENSE}
     errors.extend(
         f"{path.name}: {name} has mode {modes[name]:04o}, not 0755"
-        for name in programs
+        for name in sorted(programs)
         if name in modes and modes[name] != 0o755
     )
     errors.extend(f"{path.name}: missing {name}" for name in sorted(expected - files))
@@ -695,7 +724,7 @@ def check_tarball(
     if shipped_license is not None and shipped_license != license_text:
         errors.append(f"{path.name}: {LICENSE} differs from the repository {LICENSE}")
     if source_dir is not None:
-        for rel in sorted((expected - {LICENSE, GO_LICENSE} - set(programs)) & files):
+        for rel in sorted((expected - {LICENSE, GO_LICENSE} - programs) & files):
             expected_file = source_dir / rel
             if not regular_file(expected_file):
                 errors.append(f"{path.name}: source {rel} is missing or not a regular file")

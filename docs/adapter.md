@@ -37,7 +37,7 @@ A batch that the harness cannot settle as handed should return `uncertain`
 rather than replay it.
 
 Harness packages live in `integrations/`. The Pi package runs
-`agent_chat.instance_worker` as a child process and supplies the native state,
+`agent-chat-session worker` or `agent_chat.instance_worker` as a child process and supplies the native state,
 delivery, binding context and rejoin schedule; its test pins the policy
 constants to `agent_chat/contract.py`. See [`integrations/pi/`](../integrations/pi/).
 

@@ -100,7 +100,7 @@ test("a session joins, receives in a turn and by wake, ignores a delegate and en
     chatEnabled: true, directory: state, serverOrigin: "https://chat.example", hostToken: "synthetic-host-token", python,
   }))
   chmodSync(file, 0o600)
-  const env = { AGENT_CHAT_CLAUDE_CONFIG: file }
+  const env = { AGENT_CHAT_CLAUDE_CONFIG: file, AGENT_CHAT_NATIVE_WORKER: "0" }
   const logFile = join(state, "worker.log")
   const entries = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [])
   const ops = name => entries().filter(entry => entry.op === name)
@@ -131,7 +131,7 @@ test("a session joins, receives in a turn and by wake, ignores a delegate and en
     assert.ok(existsSync(socket), "the receiver serves a socket in the state directory")
     if (existsSync(`/proc/${joined.ppid}/environ`)) {
       const received = readFileSync(`/proc/${joined.ppid}/environ`, "utf8").split("\0").filter(Boolean)
-      assert.deepEqual(received, [`AGENT_CHAT_CLAUDE_CONFIG=${file}`], "the receiver carries only the config path")
+      assert.deepEqual(received, [`AGENT_CHAT_CLAUDE_CONFIG=${file}`, "AGENT_CHAT_NATIVE_WORKER=0"], "the receiver carries only the config path and the choice of the worker")
     }
 
     // A prompt: the claimed batch is delivered as additionalContext and then settled handed.
@@ -203,7 +203,7 @@ function fixture(extra = {}) {
   const entries = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [])
   return {
     root,
-    env: { AGENT_CHAT_CLAUDE_CONFIG: file },
+    env: { AGENT_CHAT_CLAUDE_CONFIG: file, AGENT_CHAT_NATIVE_WORKER: "0" },
     ops: name => entries().filter(entry => entry.op === name),
     queue: (...ids) => writeFileSync(join(state, "queue.json"), JSON.stringify(ids.map(row))),
     async until(done, what) {
@@ -430,7 +430,7 @@ test("a start with another connection key replaces the receiver, and only digest
     const [first] = f.ops("join")
     if (existsSync(`/proc/${first.ppid}/environ`)) {
       const received = readFileSync(`/proc/${first.ppid}/environ`, "utf8").split("\0").filter(Boolean)
-      assert.deepEqual(received, [`AGENT_CHAT_CLAUDE_CONFIG=${f.env.AGENT_CHAT_CLAUDE_CONFIG}`, `AGENT_CHAT_CONNECTION_KEY_DIGEST=${hashes[0]}`])
+      assert.deepEqual(received, [`AGENT_CHAT_CLAUDE_CONFIG=${f.env.AGENT_CHAT_CLAUDE_CONFIG}`, `AGENT_CHAT_CONNECTION_KEY_DIGEST=${hashes[0]}`, "AGENT_CHAT_NATIVE_WORKER=0"])
     }
     await start(keys[0])
     assert.equal(f.ops("join").length, 1, "the same key keeps the receiver")

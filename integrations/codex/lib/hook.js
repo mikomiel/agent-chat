@@ -18,6 +18,7 @@ import { linkRefusal } from "./config-core.js"
 import { CODEX_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
 import { assertPrivateDirectory, connect, connectOrStart, paths, setupHash } from "./ipc.js"
 import { connectionKey } from "./worker.js"
+import { NATIVE_WORKER_ENV } from "./worker-core.js"
 
 // hooks/hooks.json sets the matching `timeout` values in seconds (SessionEnd and
 // Interrupt are limited to 3); test/plugin.test.js pins every relation.
@@ -174,8 +175,16 @@ export function ownerOf(pid, read = path => readFileSync(path, "utf8"), { proven
   return fallback(current)
 }
 
+// The whole environment of a receiver: the config path, the digest of the connection key, when there is one, and the
+// variable that selects the worker, when it is set.
+export function receiverEnv(env, keyHash) {
+  const out = { [CODEX_CHAT_CONFIG_ENV]: env[CODEX_CHAT_CONFIG_ENV] }
+  if (keyHash !== null) out[CONNECTION_KEY_DIGEST_ENV] = keyHash
+  if (env[NATIVE_WORKER_ENV] !== undefined) out[NATIVE_WORKER_ENV] = env[NATIVE_WORKER_ENV]
+  return out
+}
+
 export function nodeIo() {
-  const raw = process.env[CODEX_CHAT_CONFIG_ENV]
   // A reader that closed the pipe gets EPIPE twice: through the write callback, which
   // reports the write as failed, and then as an 'error' event. Left unhandled, that
   // event ends the hook with a trace before it can send its receipt.
@@ -192,13 +201,12 @@ export function nodeIo() {
       try { process.stdout.write(text, error => resolve(!error)) } catch { resolve(false) }
     }),
     // The receiver must outlive this hook and carry no session credential: it is
-    // detached, its stdio is ignored and its whole environment is the config path and
-    // the digest of the connection key, when there is one.
+    // detached, its stdio is ignored and receiverEnv is its whole environment.
     // The directory this hook resolved goes in its arguments (a path is not a credential):
     // the receiver resolves the config path itself and refuses to run unless it finds this one.
     startReceiver(config, sessionId, keyHash) {
       const child = spawn(process.execPath, [RECEIVER, sessionId, String(ownerOf(process.ppid)), config.directory], {
-        detached: true, stdio: "ignore", cwd: config.directory, env: { [CODEX_CHAT_CONFIG_ENV]: raw, ...(keyHash === null ? {} : { [CONNECTION_KEY_DIGEST_ENV]: keyHash }) },
+        detached: true, stdio: "ignore", cwd: config.directory, env: receiverEnv(process.env, keyHash),
       })
       child.on("error", () => {})
       child.unref()

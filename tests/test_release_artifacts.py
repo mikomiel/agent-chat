@@ -561,8 +561,11 @@ def test_a_tarball_that_drops_a_tracked_file_fails(release: tuple[Path, Path, li
 
 
 Entry = tuple[tarfile.TarInfo, bytes]
-X86, ARM = "lib/native/agent-chat-wait-Linux-x86_64", "lib/native/agent-chat-wait-Linux-aarch64"
-NATIVE = {X86: 0o755, ARM: 0o755, "lib/native/LICENSE-Go": 0o644}
+X86, ARM = "lib/native/agent-chat-session-Linux-x86_64", "lib/native/agent-chat-session-Linux-aarch64"
+WAIT_X86, WAIT_ARM = "lib/native/agent-chat-wait-Linux-x86_64", "lib/native/agent-chat-wait-Linux-aarch64"
+GO_LICENSE = "lib/native/LICENSE-Go"
+NATIVE = {X86: 0o755, ARM: 0o755, GO_LICENSE: 0o644}
+CLAUDE_NATIVE = {**NATIVE, WAIT_X86: 0o755, WAIT_ARM: 0o755}
 
 
 def regular(name: str, text: str) -> Entry:
@@ -588,22 +591,38 @@ def write_alpha(
     write_sums(dist)
 
 
+def without(native: dict[str, int], name: str) -> dict[str, int]:
+    return {path: mode for path, mode in native.items() if path != name}
+
+
+def test_every_package_has_native_programs() -> None:
+    """The pack step and the check read this mapping, so both would miss a package that it does not name."""
+    assert set(script.NATIVE_PROGRAMS) == {package.name for package in PACKAGES}
+
+
 @pytest.mark.parametrize(
     ("harness", "native", "expected"),
     [
-        pytest.param("claude-code", NATIVE, None, id="complete"),
-        pytest.param("claude-code", {X86: 0o755, "lib/native/LICENSE-Go": 0o644}, f"missing {ARM}", id="no-program"),
-        pytest.param("claude-code", {X86: 0o755, ARM: 0o755}, "missing lib/native/LICENSE-Go", id="no-go-licence"),
-        pytest.param("claude-code", {**NATIVE, X86: 0o644}, f"{X86} has mode 0644, not 0755", id="wrong-mode"),
-        pytest.param("claude-code", {**NATIVE, "lib/native/x": 0o755}, "unexpected lib/native/x", id="extra-file"),
-        pytest.param("alpha", {X86: 0o755}, f"unexpected {X86}", id="other-harness"),
+        pytest.param("claude-code", CLAUDE_NATIVE, None, id="claude-complete"),
+        pytest.param("claude-code", without(CLAUDE_NATIVE, ARM), f"missing {ARM}", id="claude-no-session"),
+        pytest.param("claude-code", without(CLAUDE_NATIVE, WAIT_ARM), f"missing {WAIT_ARM}", id="claude-no-waiter"),
+        pytest.param(
+            "claude-code", {**CLAUDE_NATIVE, WAIT_X86: 0o644}, f"{WAIT_X86} has mode 0644, not 0755", id="claude-mode"
+        ),
+        pytest.param("codex", NATIVE, None, id="complete"),
+        pytest.param("codex", without(NATIVE, X86), f"missing {X86}", id="no-program"),
+        pytest.param("codex", without(NATIVE, GO_LICENSE), f"missing {GO_LICENSE}", id="no-go-licence"),
+        pytest.param("codex", {**NATIVE, X86: 0o644}, f"{X86} has mode 0644, not 0755", id="wrong-mode"),
+        pytest.param("codex", {**NATIVE, "lib/native/x": 0o755}, "unexpected lib/native/x", id="extra-file"),
+        pytest.param("codex", {**NATIVE, WAIT_X86: 0o755}, f"unexpected {WAIT_X86}", id="waiter-of-claude-code"),
+        pytest.param("alpha", {X86: 0o755}, f"unexpected {X86}", id="package-without-programs"),
     ],
 )
-def test_only_the_claude_code_tarball_holds_the_native_waiter(
+def test_each_tarball_holds_exactly_the_native_programs_of_its_package(
     release: tuple[Path, Path, list[str]], harness: str, native: dict[str, int], expected: str | None
 ) -> None:
     root, _, tracked = release
-    if harness == "claude-code":
+    if harness not in HARNESSES:
         write_source_package(root, harness)
         tracked.extend(tracked_files(harness))
     entries = [regular(name, text) for name, text in tarball_members(harness).items()]
@@ -613,7 +632,7 @@ def test_only_the_claude_code_tarball_holds_the_native_waiter(
         entries.append((info, data))
     write_alpha(release, entries, harness=harness)
     errors = problems(release)
-    assert errors == [] if expected is None else any(expected in error for error in errors), errors
+    assert errors == [] if expected is None else [error.partition(": ")[2] for error in errors] == [expected], errors
 
 
 def alpha_entries() -> list[Entry]:
@@ -1146,7 +1165,9 @@ if sys.argv[1] == "env":
     print(os.environ["FAKE_GOROOT"])
     raise SystemExit
 program = pathlib.Path(sys.argv[sys.argv.index("-o") + 1])
-program.write_text("#!/bin/sh\\necho " + os.environ["FAKE_PROBE"] + "\\n")
+command = pathlib.Path(sys.argv[-1]).name
+answer = "something-else" if command == os.environ["FAKE_BAD_PROBE"] else command
+program.write_text("#!/bin/sh\\necho " + answer + "\\n")
 names = ("GOOS", "GOARCH", "CGO_ENABLED", "GOTOOLCHAIN", "GOFLAGS")
 with open(os.environ["FAKE_GO_LOG"], "a") as log:
     log.write(" ".join([os.environ[name] for name in names] + sys.argv[1:4] + sys.argv[-1:]) + "\\n")
@@ -1155,10 +1176,11 @@ with open(os.environ["FAKE_GO_LOG"], "a") as log:
 
 @pytest.fixture
 def fake_go(repository: Path, fake_npm: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A ``go`` beside the fake ``npm``, a ``claude-code`` package, and a build host that is Linux x86_64."""
-    package = repository / "integrations" / "claude-code"
-    (package / "lib").mkdir(parents=True)
-    (package / "package.json").write_text("{}", encoding="utf-8")
+    """A ``go`` beside the fake ``npm``, two packages with programs, and a build host that is Linux x86_64."""
+    for harness in ("claude-code", "codex"):
+        package = repository / "integrations" / harness
+        (package / "lib").mkdir(parents=True)
+        (package / "package.json").write_text("{}", encoding="utf-8")
     go = tmp_path / "bin" / "go"
     go.write_text(FAKE_GO.format(python=sys.executable), encoding="utf-8")
     go.chmod(0o755)
@@ -1166,43 +1188,60 @@ def fake_go(repository: Path, fake_npm: Path, tmp_path: Path, monkeypatch: pytes
     (tmp_path / "goroot" / "LICENSE").write_text("go licence", encoding="utf-8")
     monkeypatch.setenv("FAKE_GOROOT", str(tmp_path / "goroot"))
     monkeypatch.setenv("FAKE_GO_LOG", str(tmp_path / "go.log"))
-    monkeypatch.setenv("FAKE_PROBE", "agent-chat-wait")
+    monkeypatch.setenv("FAKE_BAD_PROBE", "")
     monkeypatch.setattr(script.platform, "system", lambda: "Linux")
     monkeypatch.setattr(script.platform, "machine", lambda: "x86_64")
-    return package
+    return tmp_path / "go.log"
 
 
-def test_pack_builds_the_waiter_into_the_staged_copy_only(
+def test_pack_builds_each_program_once_and_copies_it_into_the_staged_copies_only(
     repository: Path, fake_go: Path, fake_npm: Path, tmp_path: Path
 ) -> None:
     script.pack(repository, tmp_path / "dist")
-    listing = (fake_npm / "claude-code.log").read_text(encoding="utf-8").partition("=== LICENSE\n")[0].split()
-    assert listing == ["LICENSE", "lib", "lib/native", "lib/native/LICENSE-Go", ARM, X86, "package.json"]
+    for harness, native in (("claude-code", CLAUDE_NATIVE), ("codex", NATIVE)):
+        listing = (fake_npm / f"{harness}.log").read_text(encoding="utf-8").partition("=== LICENSE\n")[0].split()
+        assert listing == sorted(["LICENSE", "lib", "lib/native", *native, "package.json"])
+        assert not (repository / "integrations" / harness / "lib" / "native").exists(), "the source is never written"
     assert "native" not in (fake_npm / "alpha.log").read_text(encoding="utf-8")
-    assert not (fake_go / "lib" / "native").exists(), "the source tree is never written"
-    assert (tmp_path / "go.log").read_text(encoding="utf-8").splitlines() == [
-        f"linux {arch} 0 local -mod=readonly build -trimpath -buildvcs=false ./cmd/agent-chat-wait"
+    assert sorted(fake_go.read_text(encoding="utf-8").splitlines()) == [
+        f"linux {arch} 0 local -mod=readonly build -trimpath -buildvcs=false ./cmd/{command}"
         for arch in ("amd64", "arm64")
+        for command in ("agent-chat-session", "agent-chat-wait")
     ]
 
 
+@pytest.mark.parametrize("command", ["agent-chat-session", "agent-chat-wait"])
 @pytest.mark.parametrize(("system", "refused"), [("Linux", True), ("Darwin", False)])
-def test_pack_probes_the_program_that_fits_the_host(
-    repository: Path, fake_go: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, system: str, refused: bool
+def test_pack_probes_each_program_that_fits_the_host(
+    repository: Path,
+    fake_go: Path,
+    fake_npm: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    system: str,
+    refused: bool,
+    command: str,
 ) -> None:
-    monkeypatch.setenv("FAKE_PROBE", "something-else")
+    monkeypatch.setenv("FAKE_BAD_PROBE", command)
     monkeypatch.setattr(script.platform, "system", lambda: system)
     if refused:
-        with pytest.raises(SystemExit, match="x86_64 probe returned 0 and 'something-else"):
+        with pytest.raises(SystemExit, match=f"{command}-Linux-x86_64 probe returned 0 and 'something-else"):
             script.pack(repository, tmp_path / "dist")
+        assert list(fake_npm.iterdir()) == [], "npm never ran"
     else:
         script.pack(repository, tmp_path / "dist")
 
 
-def test_pack_refuses_a_native_directory_in_the_checkout(repository: Path, fake_go: Path, tmp_path: Path) -> None:
-    (fake_go / "lib" / "native").mkdir()
-    with pytest.raises(SystemExit, match="only the pack step fills that directory"):
+@pytest.mark.parametrize("harness", ["claude-code", "codex"])
+def test_pack_refuses_a_native_directory_in_the_checkout(
+    repository: Path, fake_go: Path, fake_npm: Path, tmp_path: Path, harness: str
+) -> None:
+    native = repository / "integrations" / harness / "lib" / "native"
+    native.mkdir()
+    with pytest.raises(SystemExit, match=f"{native} exists; only the pack step fills that directory"):
         script.pack(repository, tmp_path / "dist")
+    assert not fake_go.exists(), "refused before a program was built"
+    assert list(fake_npm.iterdir()) == [], "npm never ran"
 
 
 def make_fifo(path: Path) -> None:

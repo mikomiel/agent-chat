@@ -13,6 +13,7 @@ import { assertPrivateDirectory, connect, connectOrStart, paths, setupHash, sinc
 import { refusal } from "./ipc-core.js"
 import { configIdentity, isLatched } from "./latch.js"
 import { connectionKey } from "./worker.js"
+import { NATIVE_WORKER_ENV } from "./worker-core.js"
 
 // hooks.json sets the matching `timeout` values in seconds; test/plugin.test.js pins the relation.
 export const LIMITS_MS = { turn: 9_000, stop: 4_000 }
@@ -128,6 +129,7 @@ export async function runHook(name, io) {
 export function receiverEnv(env, keyHash) {
   const out = { [ANTIGRAVITY_CHAT_CONFIG_ENV]: env[ANTIGRAVITY_CHAT_CONFIG_ENV] }
   if (keyHash !== null) out[CONNECTION_KEY_DIGEST_ENV] = keyHash
+  if (env[NATIVE_WORKER_ENV] !== undefined) out[NATIVE_WORKER_ENV] = env[NATIVE_WORKER_ENV]
   if (typeof env.TMPDIR === "string" && isAbsolute(env.TMPDIR)) out.TMPDIR = env.TMPDIR
   return out
 }
@@ -147,7 +149,7 @@ export function nodeIo() {
     }),
     // The receiver must outlive this hook, whose process group Antigravity kills at the timeout, and carry no session
     // credential: it is detached, its stdio is ignored and its whole environment is the config path, the digest of the
-    // connection key when present, and an absolute TMPDIR when set. The parent of this hook is the harness process:
+    // connection key when present, the variable that selects the worker and an absolute TMPDIR when set. The parent of this hook is the harness process:
     // hooks.json starts it with `exec`.
     startReceiver(config, conversationId, keyHash) {
       const child = spawn(process.execPath, [RECEIVER, conversationId, String(process.ppid)], {

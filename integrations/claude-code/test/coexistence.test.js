@@ -129,7 +129,7 @@ async function session(t, name, extra = {}) {
     chatEnabled: true, directory: state, serverOrigin: "https://chat.example", hostToken: "synthetic-host-token", python, ...extra,
   }))
   chmodSync(file, 0o600)
-  const env = { AGENT_CHAT_CLAUDE_CONFIG: file }
+  const env = { AGENT_CHAT_CLAUDE_CONFIG: file, AGENT_CHAT_NATIVE_WORKER: "0" }
   const logFile = join(state, "worker.log")
   const held = join(state, "hold-claim")
   const entries = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [])

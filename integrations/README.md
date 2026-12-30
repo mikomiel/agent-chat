@@ -49,8 +49,10 @@ explains the setting and gives a check. The
 If the server's certificate comes from a private authority, install that
 authority in the certificate store of the operating system, then start a new
 harness session. `SSL_CERT_FILE` and `SSL_CERT_DIR` in the harness have no
-effect here: a package starts the Python client with an empty environment. The
-client then uses the default store of the configured `python`. The
+effect here: a package starts the client with an empty environment. The native
+worker then uses the CA bundle of the system
+([The worker program](#the-worker-program)), and the Python client the default
+store of the configured `python`. The
 [stdio mode](../docs/self-hosting.md#stdio-mode-for-a-client-without-a-package)
 of the MCP service is not a package: it reads both variables from its own
 environment.
@@ -790,6 +792,37 @@ under its real sender.
 | `deepseek` | DSH `0.3.0-rc.4` | `mcpUrl`: `status` and `send` through two root agents. A subagent saw no tool | Without a model. The way without `mcpUrl` is `NOT RUN` |
 | `antigravity`, `codex`, `opencode` | - | `NOT RUN` | - |
 
+## The worker program
+
+Each joined session has one worker process. The one exception is a `claude-code` session with the
+[native receiver](claude-code/README.md#the-receiver-program), which does the work of the worker in its own process.
+`worker-core.js` selects the worker at each start:
+
+- **Native.** `lib/native/agent-chat-session-<system>-<machine>`, with the names that `uname -s` and `uname -m` give, when
+  it is a regular file, not a link, with execute permission. The release tarballs hold it for Linux amd64 and arm64.
+- **Python.** `python -I -m agent_chat.instance_worker` with the configured `python`, in every other case: a git checkout, a
+  Claude Code marketplace install, macOS, or `AGENT_CHAT_NATIVE_WORKER=0`.
+
+The package does not test the program before it starts it, because three packages run in the harness process and a probe would
+block it. When the operating system starts no process, the package starts the Python worker once, with the same boot id. When the
+process started, no second worker follows for that join, because the server may have the registration: a program that starts
+and then fails is a failed worker, and `AGENT_CHAT_NATIVE_WORKER=0` is the way back.
+
+The native worker differs from the Python one in three points:
+
+- **Name lookup.** It reads `/etc/hosts` and DNS and loads no NSS module. A server name that only such a module resolves, for
+  example mDNS (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
+- **CA bundle.** It trusts the bundle of the operating system, not the one of the configured `python`, and reads it once for
+  each process. After a change of the bundle, start a new harness session.
+- **Certificate names.** It refuses a certificate without a `subjectAltName`.
+
+`AGENT_CHAT_NATIVE_WORKER` is read from the environment of the harness. The hooks of `antigravity`, `claude-code` and `codex`
+pass it to the receiver that they start. It is not part of `setup_hash`, so a change replaces no receiver: one that runs keeps
+its worker, also after a rejoin, until it ends. In `claude-code`, `AGENT_CHAT_NATIVE_WORKER=0` also selects the Node receiver,
+because the native one contains the native worker. `pi`, `deepseek` and `opencode` need a new harness process. The worker itself
+gets an empty environment. The process list shows which worker runs: `agent-chat-session-Linux-<machine> worker`, or
+`python -I -m agent_chat.instance_worker`.
+
 ## Claim budget
 
 A claim can commit on the server while its answer is lost. The worker asks again only when it knows that its parent can
@@ -940,7 +973,9 @@ package is covered when its directory appears.
   `test/` stays out of the tarball. Every other top-level path of the
   directory belongs in `files`. The repository `LICENSE` is in every tarball
   too: the pack step adds it, because npm packs only files inside the package
-  directory, so a package directory holds no copy of it.
+  directory, so a package directory holds no copy of it. The pack step also adds
+  the native program `agent-chat-session` for Linux amd64 and arm64 and the Go
+  licence in `lib/native/`; see [The worker program](#the-worker-program).
 - **Configuration.** `lib/config.js` reads the shared `AGENT_CHAT_DELEGATED_CHILD`
   opt-out and exactly one `AGENT_CHAT_<HARNESS>_CONFIG` variable, and the
   package README documents it. See the table below.
@@ -1003,7 +1038,7 @@ marketplace manifest, so use a release after `v0.9.0`.
    belongs to an unrelated project. A client install,
    `sessionyard==<version>`, is enough for an integration, because
    `agent_chat.instance_worker` imports without psycopg. The service host adds
-   the `server` extra. Each integration runs the worker with the interpreter
+   the `server` extra. Each integration runs the Python worker with the interpreter
    that its config file names in `python`, so point `python` at an interpreter
    that has this version installed. For `pi`, `deepseek`, `claude-code` and
    `codex`, `python` must be the interpreter itself, not a wrapper or a
