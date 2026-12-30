@@ -87,6 +87,7 @@ def test_get_with_a_body_is_refused_before_the_application():
     [
         "cookie", "authorization", "last-event-id",
         "agent-chat-native-session", "agent-chat-connection-key-digest",
+        "agent-chat-join-names",
     ],
 )
 def test_a_duplicated_credential_or_cursor_header_is_refused(name):

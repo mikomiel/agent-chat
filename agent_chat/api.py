@@ -64,7 +64,13 @@ from .models import (
     TitleDeclaration,
     WorkDeclaration,
 )
-from .protocol import CONNECTION_KEY_DIGEST_HEADER, NATIVE_SESSION_HEADER, cursor, validate_origin
+from .protocol import (
+    CONNECTION_KEY_DIGEST_HEADER,
+    JOIN_NAMES_HEADER,
+    NATIVE_SESSION_HEADER,
+    cursor,
+    validate_origin,
+)
 from .publication import publish
 from .storage import (
     CONNECT_TIMEOUT_SECONDS,
@@ -374,12 +380,20 @@ def create_app(
                 "Never send the key itself.",
             ),
         ] = None,
+        join_names: Annotated[
+            Literal["1"] | None,
+            Header(
+                alias=JOIN_NAMES_HEADER,
+                description="Set to 1 to add the room and session names to the answer.",
+            ),
+        ] = None,
     ):
         return sessions.register(
             db,
             authenticate(db, token, registration=True),
             payload,
             connection_key_hash=connection_key_hash,
+            names=join_names is not None,
             live_limit=max_live_instances_per_principal,
         )
 
