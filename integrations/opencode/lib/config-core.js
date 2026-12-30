@@ -4,7 +4,7 @@
 //
 // There is no default path and no credential on a command line. Every failure returns null: chat stays off and nothing
 // is logged, so the host token never reaches a log line.
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs"
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs"
 import { isAbsolute } from "node:path"
 import { TOOL_ROUTES } from "./notice.js"
 
@@ -20,6 +20,20 @@ const SHARED = new Map([
   ["noticeBodies", value => typeof value === "boolean"],
   ["toolRoute", value => TOOL_ROUTES.includes(value)],
 ])
+
+const HARD_LINKED = "Agent Chat is off (CONFIG_HARD_LINKED): the config file has more than one hard link. Use a separate copy of the file."
+
+// The text for the user when the record that `env[name]` names is private and is refused for its hard links, else null.
+// It judges the file's metadata only and never opens it, so it does not know whether the record enables chat.
+export function linkRefusal(env, name) {
+  const path = env[name]
+  if (env.AGENT_CHAT_DELEGATED_CHILD === "1" || typeof path !== "string" || !isAbsolute(path)) return null
+  try {
+    const info = lstatSync(path, { bigint: true })
+    return info.isFile() && info.uid === BigInt(process.geteuid()) && (Number(info.mode) & 0o077) === 0 &&
+      info.size <= BigInt(MAX_BYTES) && info.nlink > 1n ? HARD_LINKED : null
+  } catch { return null }
+}
 
 // A reader for a package's record: `shared` names the shared optional keys it takes, and `own` maps each key that only
 // this package takes to the test of its value. Neither may replace a required or a shared key. The reader takes the
@@ -64,6 +78,7 @@ function read(path, optional, locate) {
     if (located && (!sameId(located.dev, info.dev) || !sameId(located.ino, info.ino))) return null
     if (
       !info.isFile() ||
+      info.nlink !== 1n ||
       info.uid !== BigInt(process.geteuid()) ||
       (Number(info.mode) & 0o077) !== 0 ||
       info.size > BigInt(MAX_BYTES)

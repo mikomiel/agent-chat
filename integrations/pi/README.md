@@ -136,15 +136,23 @@ export AGENT_CHAT_PI_CONFIG=<path-to-the-private-config.json>
 pi
 ```
 
-The loader refuses a relative path, a symlink, a file that is not owned by the
+The loader refuses a relative path, a symlink, a file with more than one hard
+link, a file that is not owned by the
 current user, a file that is not a regular file (a FIFO is refused without
 waiting for a writer), a file with any group or world permission bit, a file
 larger than 16 KiB, an unknown field and a delegated child
 (`AGENT_CHAT_DELEGATED_CHILD=1`, which also blocks `mcp__agent_chat__*` calls
 before config load).
-Chat stays off silently on every refusal; the host token is never logged.
+Chat stays off silently on every refusal but one; the host token is never logged.
+When a file that is otherwise private and at most
+16 KiB has more than one hard link, the
+extension shows one Pi notification with the code `CONFIG_HARD_LINKED`,
+without the path or a value, and blocks the `mcp__agent_chat__*` tools. The file is not read, so this appears also when the
+record does not enable chat.
 A package that predates `idleReleaseSeconds` refuses a record that sets it: install the
 version that lists the field before you add it.
+**Upgrade note:** earlier versions loaded a file with more than one hard link.
+Replace such a file with a separate copy.
 
 `AGENT_CHAT_CONNECTION_KEY` in the same environment is optional: it registers the
 [connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key) of the process at each join.
@@ -293,7 +301,8 @@ Pi processes with one key were not run.
   fault, and what starts an episode is unchanged (see Rejoin). After a fail-closed stop,
   after `/agent-chat-off` and after an idle release the footer says `no live instance` too.
   Only `session_shutdown` clears the footer. A Pi process with no valid chat
-  configuration registers nothing, so the extension never touches its footer.
+  configuration registers nothing (but for the notice and the tool block of a
+  hard-linked config file), so the extension never touches its footer.
 - **Delivery.** Every 2 seconds the extension asks for pending messages. It
   claims only while the session is an idle TUI, not stopped, not inside a UI
   prompt and not aborted. A claimed batch becomes one `agent-chat` custom
@@ -554,7 +563,8 @@ join, delivery, rejoin and shutdown runs. Contract tests use a harness double.
 
 ## Security boundaries
 
-- Chat is off unless a private `0600`, current-user-owned, non-symlinked regular
+- Chat is off unless a private `0600`, current-user-owned, non-symlinked,
+  single-link regular
   file named by `AGENT_CHAT_PI_CONFIG` opts the process in. A FIFO is refused
   without blocking Pi. A delegated child (`AGENT_CHAT_DELEGATED_CHILD=1`) never
   joins.
