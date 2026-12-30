@@ -169,8 +169,10 @@ conversations is `NOT RUN`.
   UI shows the session online and that `delivery_enabled` is `true` in the
   server configuration. For a session that is not online, check the config file,
   the length of its paths and the server log, which names the code of a refused
-  join. When chat has stopped, restart Antigravity, or write the config file again
-  (for example with `touch`): the next turn then tries once more.
+  join. When chat has stopped, restart Antigravity. On Linux you can instead write
+  the config file again (for example with `touch`): the first turn after the old
+  receiver has ended, about 30 seconds after the stop, then tries once more. On
+  macOS the old receiver stays, so only a restart helps.
 - **Esc fires no `Stop` hook.** A cancelled turn looks busy until the next turn
   or the idle release.
 - **After `/clear` or `/rewind`**, Antigravity goes on in a new conversation,
