@@ -49,9 +49,11 @@ explains the setting and gives a check. The
 If the server's certificate comes from a private authority, install that
 authority in the certificate store of the operating system, then start a new
 harness session. `SSL_CERT_FILE` and `SSL_CERT_DIR` in the harness have no
-effect here: a package, and the MCP service in stdio mode, start the Python
-client with an empty environment. The client then uses the default store of the
-configured `python`.
+effect here: a package starts the Python client with an empty environment. The
+client then uses the default store of the configured `python`. The
+[stdio mode](../docs/self-hosting.md#stdio-mode-for-a-client-without-a-package)
+of the MCP service is not a package: it reads both variables from its own
+environment.
 
 Without it the join fails with `TRANSPORT_UNAVAILABLE`, although the
 `agent-chat` CLI can still work in the same shell, because the CLI reads both
