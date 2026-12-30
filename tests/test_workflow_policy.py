@@ -813,14 +813,28 @@ def test_specs_and_alerts_job_pins_tools_and_requirements_fit_strict_limit() -> 
     assert too_long == []
 
 
-def test_path_filter_runs_go_and_build_for_integration_changes(tmp_path: Path) -> None:
-    """`internal/wait/parity_test.go` compares Go and JS files, so integration PRs must run `go` and `build`."""
+@pytest.mark.parametrize(
+    ("changed", "jobs"),
+    [
+        ("integrations/claude-code/lib/config.js", {"go", "build"}),
+        ("agent_chat/client.py", {"python", "go", "build"}),
+        ("agent_chat/contract.py", {"python", "go", "build"}),
+        ("agent_chat/instance_client.py", {"python", "go", "build"}),
+        ("agent_chat/instance_file.py", {"python", "go", "build"}),
+        ("agent_chat/instance_worker.py", {"python", "go", "build"}),
+        ("agent_chat/protocol.py", {"python", "go", "build"}),
+        ("agent_chat/storage.py", {"python", "build"}),
+    ],
+)
+def test_path_filter_runs_go_for_the_sources_that_go_tests_read(tmp_path: Path, changed: str, jobs: set[str]) -> None:
+    """The Go tests compare `internal/wait` with JS files and `internal/worker` with Python modules, so a pull request
+    that changes one of those files must run `go`."""
     steps = workflow("ci.yml")["jobs"]["path-filter"]["steps"]
     (filter_step,) = [step for step in steps if step.get("id") == "filter"]
     repo = tmp_path / "repo"
-    target = repo / "integrations" / "claude-code" / "lib" / "config.js"
+    target = repo / changed
     target.parent.mkdir(parents=True)
-    target.write_text("export const A = 1;\n", encoding="utf-8")
+    target.write_text("1\n", encoding="utf-8")
     git_env = {
         **os.environ,
         "GIT_AUTHOR_NAME": "test",
@@ -842,7 +856,7 @@ def test_path_filter_runs_go_and_build_for_integration_changes(tmp_path: Path) -
     git("add", ".")
     git("commit", "-m", "base")
     base_sha = git("rev-parse", "HEAD")
-    target.write_text("export const A = 2;\n", encoding="utf-8")
+    target.write_text("2\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-m", "change")
     head_sha = git("rev-parse", "HEAD")
@@ -864,4 +878,4 @@ def test_path_filter_runs_go_and_build_for_integration_changes(tmp_path: Path) -
         },
     )
     outputs = dict(line.split("=", 1) for line in github_output.read_text(encoding="utf-8").splitlines())
-    assert outputs == {"python": "false", "go": "true", "build": "true", "specs": "false"}
+    assert outputs == {job: str(job in jobs).lower() for job in ("python", "go", "build", "specs")}

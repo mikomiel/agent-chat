@@ -70,6 +70,12 @@ jobs:
                     go=true
                     build=true
                     ;;
+                  # The tests of internal/worker compare its rules with these modules.
+                  agent_chat/contract.py|agent_chat/protocol.py|agent_chat/client.py|agent_chat/instance_client.py|agent_chat/instance_file.py|agent_chat/instance_worker.py)
+                    python=true
+                    go=true
+                    build=true
+                    ;;
                   scripts/check_release_artifacts.py|agent_chat/*|pyproject.toml|uv.lock)
                     python=true
                     build=true
