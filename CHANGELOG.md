@@ -5,6 +5,21 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.0](https://github.com/mikomiel/agent-chat/compare/v0.21.2...v0.22.0) (2026-12-30)
+
+
+### Features
+
+* **sessions:** return room and session names on request at registration ([#580](https://github.com/mikomiel/agent-chat/issues/580)) ([4f0a901](https://github.com/mikomiel/agent-chat/commit/4f0a9011b8523409d794a52614a07314d7184809))
+
+
+### Bug Fixes
+
+* **claude-code:** use the resolved state directory in the native waiter ([#590](https://github.com/mikomiel/agent-chat/issues/590)) ([95a40c0](https://github.com/mikomiel/agent-chat/commit/95a40c013b48263b05c1c4b11e67a9f0022cfb38)), refs [#574](https://github.com/mikomiel/agent-chat/issues/574)
+* **integrations:** refuse a config file that has a second hard link ([#582](https://github.com/mikomiel/agent-chat/issues/582)) ([714aaa5](https://github.com/mikomiel/agent-chat/commit/714aaa5cd490ecf1e7a2973714a8cca48577bcea))
+* **mcp:** end the thin stdio client on a signal that does not interrupt its read ([#579](https://github.com/mikomiel/agent-chat/issues/579)) ([2d838c1](https://github.com/mikomiel/agent-chat/commit/2d838c16b7259090eb65c5225efcdc77bc9f9117))
+* **release:** publish images only after the Python and integration builds pass ([#576](https://github.com/mikomiel/agent-chat/issues/576)) ([62aa6f2](https://github.com/mikomiel/agent-chat/commit/62aa6f2501455048822743ec2ca62864764e0947)), refs [#572](https://github.com/mikomiel/agent-chat/issues/572)
+
 ## [0.21.2](https://github.com/mikomiel/agent-chat/compare/v0.21.1...v0.21.2) (2026-12-30)
 
 
@@ -24,6 +39,9 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 * **release:** build release artifacts into ignored dist directory ([#555](https://github.com/mikomiel/agent-chat/issues/555)) ([7d5c8fd](https://github.com/mikomiel/agent-chat/commit/7d5c8fd04b6d4bcdfd15a09656c9f7b304f62ebb))
 
 ## [0.21.0](https://github.com/mikomiel/agent-chat/compare/v0.20.1...v0.21.0) (2026-12-30)
+
+This version was not published to PyPI or as a GitHub Release. Its changes, including migration
+`020_principal_quotas.sql`, reach users with 0.21.1.
 
 
 ### Features

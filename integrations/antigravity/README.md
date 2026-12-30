@@ -57,7 +57,10 @@ has not been run.
 Set `AGENT_CHAT_ANTIGRAVITY_CONFIG` in the environment of the Antigravity
 process to the absolute path of a private JSON file. There is no default path.
 Your user must own the file, and group and others must have no access to it
-(`0600`). The `directory` must exist, belong to your user with mode `0700` and
+(`0600`). It must be a regular file, not a symlink, with no second hard link.
+This refusal is silent too: the package has no place to show it.
+**Upgrade note:** earlier versions loaded a file with more than one hard link:
+replace such a file with a separate copy. The `directory` must exist, belong to your user with mode `0700` and
 have a path of 66 bytes or fewer, so that the socket path fits. Otherwise chat
 stays off without a message.
 

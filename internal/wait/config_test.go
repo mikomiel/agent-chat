@@ -149,9 +149,12 @@ func TestSetupHash(t *testing.T) {
 		{with(`"idleReleaseSeconds":-0`), "", "4f3f6a7926bd8204fc9d21d18280cd16aae12d4ceec7c7e2f4962a04fbed7794"},
 	} {
 		configFile(t, c.text)
-		t.Setenv("AGENT_CHAT_CONNECTION_KEY", c.key)
-		if got := loadConfig(); got == nil || got.setupHash != c.want {
-			t.Errorf("%.80q with key %q: got %+v, want hash %s", c.text, c.key, got, c.want)
+		loaded := loadConfig()
+		if loaded == nil {
+			t.Fatalf("%.80q: refused", c.text)
+		}
+		if got, err := loaded.setupHash(loaded.directory, c.key); err != nil || got != c.want {
+			t.Errorf("%.80q with key %q: got %s, %v, want hash %s", c.text, c.key, got, err, c.want)
 		}
 	}
 }
@@ -167,20 +170,23 @@ func shortDirectory(t *testing.T) string {
 	return directory
 }
 
-func TestSocketPath(t *testing.T) {
-	directory := shortDirectory(t)
-	got, err := socketPath(directory, "zażółć")
-	if want := directory + "/claude-7eefe5e3046c86ce.sock"; err != nil || got != want {
-		t.Errorf("got %q, %v, want %q", got, err, want)
+func TestStateDirectory(t *testing.T) {
+	directory, err := filepath.EvalSymlinks(shortDirectory(t))
+	if err != nil {
+		t.Fatal(err)
 	}
-
 	link := filepath.Join(directory, "link")
 	if err := os.Symlink(directory, link); err != nil {
 		t.Fatal(err)
 	}
-	long := filepath.Join(directory, strings.Repeat("d", 60))
-	if err := os.Mkdir(long, 0o700); err != nil {
+	state := filepath.Join(directory, "s")
+	if err := os.Mkdir(state, 0o700); err != nil {
 		t.Fatal(err)
+	}
+	for _, spelled := range []string{state, state + "/", directory + "//s/.", link + "/s", link + "/link/s/"} {
+		if got, err := stateDirectory(spelled); err != nil || got != state {
+			t.Errorf("%s: got %q, %v, want %q", spelled, got, err, state)
+		}
 	}
 	open := filepath.Join(directory, "open")
 	if err := os.Mkdir(open, 0o700); err != nil {
@@ -191,11 +197,21 @@ func TestSocketPath(t *testing.T) {
 	}
 	for _, refused := range []string{
 		link, link + "/", link + "/.", link + "///", link + "/./.",
-		long, open, filepath.Join(directory, "missing"),
+		open, link + "/open", filepath.Join(directory, "missing"),
 	} {
-		if got, err := socketPath(refused, "m"); err == nil {
+		if got, err := stateDirectory(refused); err == nil {
 			t.Errorf("%s: got %q", refused, got)
 		}
+	}
+}
+
+func TestSocketPath(t *testing.T) {
+	got, err := socketPath("/tmp/s", "zażółć")
+	if want := "/tmp/s/claude-7eefe5e3046c86ce.sock"; err != nil || got != want {
+		t.Errorf("got %q, %v, want %q", got, err, want)
+	}
+	if got, err := socketPath("/tmp/"+strings.Repeat("d", maxSocketPath), "m"); err == nil {
+		t.Errorf("got %q", got)
 	}
 }
 
