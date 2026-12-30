@@ -36,7 +36,8 @@
  * (the same event DSH's own tool-jobs plugin matches by id). See integrations/README.md, "Sender receipts".
  */
 import { randomUUID } from "node:crypto"
-import { loadConfig } from "../lib/config.js"
+import { DEEPSEEK_CHAT_CONFIG_ENV, loadConfig } from "../lib/config.js"
+import { linkRefusal } from "../lib/config-core.js"
 
 const HARNESS = "deepseek"
 
@@ -144,7 +145,11 @@ export function createAgentChat({ env = process.env, loadParts = defaultLoadPart
     }
     // Off by default, and off for a delegated child. Nothing is registered.
     const config = loadConfig(env)
-    if (config === null) return
+    if (config === null) {
+      const refusal = linkRefusal(env, DEEPSEEK_CHAT_CONFIG_ENV)
+      if (refusal) log("warn", refusal)
+      return
+    }
 
     function register(webCtx) {
       const states = new Map() // agent -> { delivery, lifecycle, bootstrap, offered, closing, fire }

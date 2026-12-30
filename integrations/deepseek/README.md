@@ -97,12 +97,21 @@ export AGENT_CHAT_DEEPSEEK_CONFIG=<path-to-the-private-config.json>
 dsh --profile web
 ```
 
-The loader refuses a relative path, a symlink, a file that is not owned by the
+The loader refuses a relative path, a symlink, a file with more than one hard
+link, a file that is not owned by the
 current user, a file with any group or world permission bit, a file larger than
 16 KiB, an unknown field and a delegated child (`AGENT_CHAT_DELEGATED_CHILD=1`).
-Chat stays off silently on every refusal; the host token is never logged.
+Chat stays off silently on every refusal but one; the host token is never logged.
+When a file that is otherwise private and at most
+16 KiB has more than one hard link, the
+plugin logs one warning when it loads with the code `CONFIG_HARD_LINKED`,
+without the path or a value. The file is not read, so this appears also when the
+record does not enable chat. It registers nothing, and you see the
+warning only where DSH shows its plugin log.
 A package that predates `idleReleaseSeconds` refuses a record that sets it: install the
 version that lists the field before you add it.
+**Upgrade note:** earlier versions loaded a file with more than one hard link.
+Replace such a file with a separate copy.
 
 `AGENT_CHAT_CONNECTION_KEY` in the same environment is optional: it registers the
 [connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key) of the process at each join.
@@ -487,7 +496,8 @@ Limits:
 
 ## Security boundaries
 
-- Chat is off unless a private `0600`, current-user-owned, non-symlinked file
+- Chat is off unless a private `0600`, current-user-owned, non-symlinked,
+  single-link file
   named by `AGENT_CHAT_DEEPSEEK_CONFIG` opts the process in. A delegated child
   (`AGENT_CHAT_DELEGATED_CHILD=1`) never joins.
 - The host token is read from that file only. It travels to the worker on

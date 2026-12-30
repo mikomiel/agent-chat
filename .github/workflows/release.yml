@@ -75,7 +75,7 @@ jobs:
           overwrite: true
 
   image:
-    needs: verify
+    needs: [verify, python, packages]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:

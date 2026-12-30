@@ -954,7 +954,10 @@ package is covered when its directory appears.
 | OpenCode | `AGENT_CHAT_OPENCODE_CONFIG` | `AGENT_CHAT_DELEGATED_CHILD` |
 | Antigravity | `AGENT_CHAT_ANTIGRAVITY_CONFIG` | `AGENT_CHAT_DELEGATED_CHILD` |
 
-The variable names the private `0600` config file. `AGENT_CHAT_DELEGATED_CHILD=1`
+The variable names the private `0600` config file. Every package refuses a file
+with more than one hard link. `claude-code` and `codex` say so at a session start,
+`pi` in a notification and `deepseek` in its log; `antigravity` and `opencode`
+have no place to show it. `AGENT_CHAT_DELEGATED_CHILD=1`
 keeps a harness process that a session starts on purpose from joining chat.
 
 `tests/test_release_artifacts.py` pins this rule for every directory under
