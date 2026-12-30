@@ -487,7 +487,7 @@ def redact_value(value: Any, secrets: Sequence[str]) -> Any:
         hit(literal, text, spans)
         if compact_re is not None and _WHITESPACE.search(text):
             compact = "".join(c for c in text if not c.isspace())
-            hit(compact_re, compact, [p for c, p in zip(text, spans) if not c.isspace()])
+            hit(compact_re, compact, [p for c, p in zip(text, spans, strict=True) if not c.isspace()])
         def url_dec(raw: str) -> str:
             return " " if raw == "+" else bytes.fromhex(raw.replace("%", "")).decode("utf-8", "replace")
 
