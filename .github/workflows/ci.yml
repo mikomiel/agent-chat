@@ -14,6 +14,86 @@ permissions:
   contents: read
 
 jobs:
+  path-filter:
+    name: path-filter
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      python: ${{ steps.filter.outputs.python }}
+      go: ${{ steps.filter.outputs.go }}
+      build: ${{ steps.filter.outputs.build }}
+      specs: ${{ steps.filter.outputs.specs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - id: filter
+        name: Decide which non-required jobs need to run
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python=true
+          go=true
+          build=true
+          specs=true
+          if [ "$EVENT_NAME" = "pull_request" ] &&
+            [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+            [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+            git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null &&
+            git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+            diff_file=$(mktemp "$RUNNER_TEMP/changed-files.XXXXXX")
+            trap 'rm -f "$diff_file"' EXIT
+            if git -c core.quotepath=false diff --name-only --no-renames -z "${BASE_SHA}...${HEAD_SHA}" > "$diff_file" &&
+              [ -s "$diff_file" ]; then
+              python=false
+              go=false
+              build=false
+              specs=false
+              while IFS= read -r -d '' file; do
+                case "$file" in
+                  CHANGELOG.md|CONTRIBUTING.md|SECURITY.md|CODE_OF_CONDUCT.md|AGENTS.md|CLAUDE.md|docs/*.md|docs/*.svg|docs/*.png|deploy/traefik/*)
+                    ;;
+                  README.md|LICENSE|integrations/*)
+                    build=true
+                    ;;
+                  openspec/*|deploy/observability/*)
+                    specs=true
+                    ;;
+                  go.mod|go.sum|cmd/*|internal/*)
+                    go=true
+                    build=true
+                    ;;
+                  scripts/check_release_artifacts.py|agent_chat/*|pyproject.toml|uv.lock)
+                    python=true
+                    build=true
+                    ;;
+                  tests/*|scripts/*|deploy/*|ruff.toml|Dockerfile|.dockerignore|docs/openapi.json)
+                    python=true
+                    ;;
+                  *)
+                    python=true
+                    go=true
+                    build=true
+                    specs=true
+                    break
+                    ;;
+                esac
+              done < "$diff_file"
+            fi
+          fi
+          {
+            echo "python=$python"
+            echo "go=$go"
+            echo "build=$build"
+            echo "specs=$specs"
+          } >> "$GITHUB_OUTPUT"
+
   checks:
     name: checks
     runs-on: ubuntu-24.04
@@ -59,6 +139,8 @@ jobs:
 
   checks-python-3-11:
     name: checks-python-3.11
+    needs: path-filter
+    if: needs.path-filter.outputs.python == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -95,6 +177,8 @@ jobs:
 
   checks-postgres:
     name: checks-postgres-${{ matrix.pg }}
+    needs: path-filter
+    if: needs.path-filter.outputs.python == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -158,6 +242,8 @@ jobs:
 
   go:
     name: go
+    needs: path-filter
+    if: needs.path-filter.outputs.go == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -169,15 +255,37 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Restore Go cache
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        continue-on-error: true
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-${{ hashFiles('go.mod', '**/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-
       # tidy, verify, gofmt, vet, race tests and one cross-build for each target.
       - uses: mikomiel/merge-guard/actions/go-check@9d474725e7ae5af4f90868de7e9c33be24eaaae9  # v0.22.0
         with:
           targets: |
             linux/amd64
             linux/arm64
+      - name: Save Go cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        continue-on-error: true
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-${{ hashFiles('go.mod', '**/go.sum') }}
 
   build:
     name: build
+    needs: path-filter
+    if: needs.path-filter.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -194,6 +302,17 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Restore Go cache
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        continue-on-error: true
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-${{ hashFiles('go.mod', '**/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-
       - name: Build the distribution
         run: uv build
       - name: Pack and check the release artifacts
@@ -218,6 +337,15 @@ jobs:
           uv venv --python 3.12 /tmp/agent-chat-client
           uv pip install --python /tmp/agent-chat-client/bin/python "${wheel}"
           (cd /tmp && /tmp/agent-chat-client/bin/python -I -c "import importlib.util, agent_chat; assert '/tmp/agent-chat-client/' in agent_chat.__file__, agent_chat.__file__; assert importlib.util.find_spec('psycopg') is None; import agent_chat.cli, agent_chat.client, agent_chat.protocol, agent_chat.instance_file")
+      - name: Save Go cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        continue-on-error: true
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-${{ hashFiles('go.mod', '**/go.sum') }}
 
   # The scan of the tree, the whole history and the commit messages. On a pull request it reads
   # .gitleaks.toml from the base commit, so the pull request cannot change the rules of its own scan.
@@ -257,6 +385,8 @@ jobs:
 
   specs-and-alerts:
     name: specs-and-alerts
+    needs: path-filter
+    if: needs.path-filter.outputs.specs == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
