@@ -2049,6 +2049,13 @@ Each integration package MUST keep chat off when its private config file has a l
 - **WHEN** `antigravity` or `opencode` finds such a file
 - **THEN** it stays off and shows nothing
 
+### Requirement: Both `claude-code` waiters use the resolved state directory
+The Node waiter and the native waiter of `claude-code` MUST resolve the symlinks in the path of the state directory, and MUST use only the resolved path for the socket, for the limit of its length and in the setup hash. Both MUST refuse a state directory that is a symlink itself.
+
+#### Scenario: State directory behind a symlinked parent
+- **WHEN** the config names the state directory through a symlinked parent, also with a spelling over the length limit whose resolved path is within it
+- **THEN** both waiters connect to the socket in the resolved directory and send the setup hash that the receiver has
+
 ### Requirement: A package reports once that the server has delivery switched off
 When the worker answers a pending read `refused` with `DELIVERY_DISABLED`, `claude-code`, `codex`, `pi` and `deepseek` MUST give one fixed notice that holds that code and names the server setting `delivery_enabled`. They MUST give it once in the life of the session runtime, not at each poll and not again after a rejoin. The notice MUST hold no peer or server text and MUST NOT enter the model context. Every package MUST stay joined and ask again at its present cadence.
 

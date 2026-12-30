@@ -39,9 +39,10 @@ const (
 var likeNode = json.JoinOptions(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 
 type config struct {
-	directory string
+	directory string // as the file spells it
 	hold      time.Duration
-	setupHash string
+	data      map[string]any
+	rawData   map[string]jsontext.Value
 }
 
 type field struct {
@@ -116,16 +117,12 @@ func loadConfig() *config {
 			return nil
 		}
 	}
-	hash, err := setupHash(data, rawData, os.Getenv("AGENT_CHAT_CONNECTION_KEY"))
-	if err != nil {
-		return nil
-	}
 	hold := defaultHold
 	if seconds, ok := data["idleWakeHoldSeconds"].(float64); ok {
 		// Clamped as a float: a large count of seconds overflows a Duration.
 		hold = time.Duration(min(max(seconds, minHold.Seconds()), maxHold.Seconds())) * time.Second
 	}
-	return &config{directory: data["directory"].(string), hold: hold, setupHash: hash}
+	return &config{directory: data["directory"].(string), hold: hold, data: data, rawData: rawData}
 }
 
 func readPrivate(path string) ([]byte, error) {
@@ -175,19 +172,34 @@ func trimDirSuffix(dir string) string {
 	return dir
 }
 
-// socketPath names the receiver's socket. The mode of its directory is the only access control that the socket has.
-func socketPath(directory, session string) (string, error) {
+// stateDirectory resolves the directory, which must not be a symlink itself. Node uses only the resolved path: for the
+// socket, for the limit of its length and in the setup hash. The mode is the only access control that the socket has.
+func stateDirectory(directory string) (string, error) {
 	dir := trimDirSuffix(directory)
-	path := filepath.Join(dir, "claude-"+digest([]byte(session))[:16]+".sock")
-	if len(path) > maxSocketPath {
-		return "", errors.New("the socket path is too long")
+	if info, err := os.Lstat(dir); err != nil {
+		return "", err
+	} else if !info.IsDir() {
+		return "", errors.New("not a directory")
 	}
-	info, err := os.Lstat(dir)
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(real)
 	if err != nil {
 		return "", err
 	}
 	if !info.IsDir() || !owned(info) || info.Mode().Perm() != 0o700 {
 		return "", errors.New("not a private directory")
+	}
+	return real, nil
+}
+
+// socketPath names the receiver's socket in a resolved state directory.
+func socketPath(directory, session string) (string, error) {
+	path := filepath.Join(directory, "claude-"+digest([]byte(session))[:16]+".sock")
+	if len(path) > maxSocketPath {
+		return "", errors.New("the socket path is too long")
 	}
 	return path, nil
 }
@@ -253,11 +265,11 @@ func marshalJSString(raw jsontext.Value) ([]byte, error) {
 
 // setupHash must equal setupHash in lib/ipc-core.js: the receiver compares the two. That needs encoding/json/v2
 // (which writes numbers as JSON.stringify does), normalizing -0 to 0 and writing lone UTF-16 surrogates directly
-// so json.Marshal cannot rewrite them to U+FFFD.
-func setupHash(data map[string]any, rawData map[string]jsontext.Value, key string) (string, error) {
+// so json.Marshal cannot rewrite them to U+FFFD. The hash covers the resolved directory, not its spelling in the file.
+func (c *config) setupHash(directory, key string) (string, error) {
 	var out bytes.Buffer
 	out.WriteString("[[")
-	for i, name := range slices.Sorted(maps.Keys(data)) {
+	for i, name := range slices.Sorted(maps.Keys(c.data)) {
 		if i > 0 {
 			out.WriteByte(',')
 		}
@@ -266,12 +278,14 @@ func setupHash(data map[string]any, rawData map[string]jsontext.Value, key strin
 			return "", err
 		}
 		var valJSON []byte
-		if n, ok := data[name].(float64); ok && n == 0 {
+		if name == "directory" {
+			valJSON, err = json.Marshal(directory)
+		} else if n, ok := c.data[name].(float64); ok && n == 0 {
 			valJSON = []byte("0")
-		} else if token := rawData[name]; len(token) > 0 && token[0] == '"' && bytes.Contains(token, []byte(`\u`)) {
+		} else if token := c.rawData[name]; len(token) > 0 && token[0] == '"' && bytes.Contains(token, []byte(`\u`)) {
 			valJSON, err = marshalJSString(token)
 		} else {
-			valJSON, err = json.Marshal(data[name])
+			valJSON, err = json.Marshal(c.data[name])
 		}
 		if err != nil {
 			return "", err
