@@ -567,7 +567,7 @@ The stdio mode MUST send its lifecycle requests without a worker process. A hear
 
 #### Scenario: Process killed
 - **WHEN** the process gets SIGKILL
-- **THEN** no process of the mode is left, and the 90-second lease ends the instance
+- **THEN** no process of the mode is left on Linux, and the 90-second lease ends the instance
 
 ### Requirement: Fallback tool calls use the binding record of the instance
 When it serves the tools itself, the stdio mode MUST use for a tool call the instance token of the live binding record. In both forms its join and lifecycle requests MUST apply the client's origin rules without the internal-service HTTP allowance.
