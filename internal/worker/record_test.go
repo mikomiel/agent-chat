@@ -379,6 +379,25 @@ func TestSweepPages(t *testing.T) {
 	}
 }
 
+// A file name need not be UTF-8, and one that ends a page must not send the next sweep back to the start.
+func TestSweepGoesOnAfterANameThatIsNotUTF8(t *testing.T) {
+	directory := privateDirectory(t)
+	for n := range sweepNames - 1 {
+		put(t, filepath.Join(directory, fmt.Sprintf("%08x%s.json", n, boot[8:])), "{}", 0o600, 0)
+	}
+	put(t, filepath.Join(directory, "1\xff"), "", 0o600, 0)
+	stale := filepath.Join(directory, "ffffffff"+boot[8:]+".json")
+	put(t, stale, "{}", 0o600, 10*sweepStale)
+	sweepRecords(directory, boot)
+	if !exists(stale) {
+		t.Fatal("the first page reached past its limit")
+	}
+	sweepRecords(directory, boot)
+	if exists(stale) {
+		t.Error("the second sweep did not go on after the cursor")
+	}
+}
+
 func TestSweepCursorIsChecked(t *testing.T) {
 	name := boot + ".json"
 	for _, c := range []struct {
@@ -394,7 +413,7 @@ func TestSweepCursorIsChecked(t *testing.T) {
 		{"readable by others", name, 0o644, ""},
 		{"path", "a/b\n", 0o600, ""},
 		{"two lines", "a\nb\n", 0o600, ""},
-		{"not UTF-8", "\xff\xfe\n", 0o600, ""},
+		{"not UTF-8, as a file name can be", "\xff\xfe\n", 0o600, "\xff\xfe"},
 		{"empty", "", 0o600, ""},
 	} {
 		directory := privateDirectory(t)

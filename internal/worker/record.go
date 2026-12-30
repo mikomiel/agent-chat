@@ -13,7 +13,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf8"
 )
 
 const (
@@ -338,7 +337,7 @@ func readSweepCursor(root *os.Root) string {
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, 129))
 	cursor := strings.TrimSuffix(string(raw), "\n")
-	if err != nil || len(cursor) > 80 || strings.ContainsAny(cursor, "/\x00\n") || !utf8.ValidString(cursor) {
+	if err != nil || len(cursor) > 80 || strings.ContainsAny(cursor, "/\x00\n") {
 		return ""
 	}
 	return cursor
