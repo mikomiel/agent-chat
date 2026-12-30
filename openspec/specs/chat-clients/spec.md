@@ -2267,8 +2267,12 @@ A turn hook of `antigravity` MUST NOT start a receiver while a latch record of i
 - **THEN** the hook removes the record and starts a receiver, which joins
 
 #### Scenario: Config file written again
-- **WHEN** the config file is written after the latch, also with the same content
+- **WHEN** the config file is written after the latch, also with the same content, and the latched receiver has ended
 - **THEN** the next turn removes the record and starts a receiver, which tries to join
+
+#### Scenario: Turn before the latched receiver has ended
+- **WHEN** a turn comes after the latch and before the latched receiver ends, also when the config file was written again with the same content
+- **THEN** the latched receiver answers it, the turn gets no text, and no receiver starts
 
 #### Scenario: Another process while the owner runs
 - **WHEN** a conversation has a record whose owner process runs, and its next turn comes from another process

@@ -226,3 +226,23 @@ test("a refused conversation ends its receiver and stays off, until the config f
     assert.deepEqual([ops("join").length, markers()], [2, []])
   } finally { cleanup() }
 })
+
+test("a config file that is written while the latched receiver still runs counts once that receiver has ended", {
+  timeout: 120_000, skip: SKIP || (!existsSync("/proc/self/stat") && "a latch is recorded only with /proc"),
+}, async () => {
+  const { state, file, config, socket, ops, until, turn, text, cleanup } = world()
+  try {
+    writeFileSync(join(state, "refuse"), "")
+    assert.deepEqual(await turn(), {})
+    const [{ ppid }] = ops("join")
+    rmSync(join(state, "refuse"))
+    writeFileSync(file, JSON.stringify(config))
+    assert.deepEqual(await turn({ invocationNum: 1 }), {}, "the latched receiver answers")
+    assert.deepEqual([ops("join").length, alive(ppid)], [1, true])
+
+    await until(() => !existsSync(socket) && !alive(ppid), "the latched receiver to exit", 45_000)
+    assert.match(text(await turn({ invocationNum: 2 })), /Agent Chat is available to this session/)
+    assert.equal(ops("join").length, 2)
+    assert.deepEqual(readdirSync(state).filter(name => name.endsWith(".off")), [])
+  } finally { cleanup() }
+})
