@@ -61,15 +61,15 @@ jobs:
         run: python -m pip install --disable-pip-version-check uv==0.14.0
       - name: Build, pack and check the release artifacts
         run: |
-          uv build --out-dir assets
-          python -I scripts/check_release_artifacts.py --pack assets
+          uv build --out-dir dist
+          python -I scripts/check_release_artifacts.py --pack dist
       - name: Leave only the integrations and let release-finalize write checksums
-        run: rm assets/SHA256SUMS assets/*.whl assets/*.tar.gz assets/.gitignore
+        run: rm dist/SHA256SUMS dist/*.whl dist/*.tar.gz dist/.gitignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           # `finalize` attaches every artifact whose name starts with `release-`.
           name: release-integrations
-          path: assets/
+          path: dist/
           if-no-files-found: error
           # A failed attempt can leave its artifact behind, and a name is taken for the whole run.
           overwrite: true

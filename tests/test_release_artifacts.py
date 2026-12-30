@@ -409,16 +409,18 @@ def test_the_release_packs_every_directory_through_the_checked_command() -> None
     # One command packs and verifies. Release-finalize owns SHA256SUMS and release-python uploads the distributions.
     assert runs == [
         "python -m pip install --disable-pip-version-check uv==0.14.0",
-        "uv build --out-dir assets\npython -I scripts/check_release_artifacts.py --pack assets\n",
-        "rm assets/SHA256SUMS assets/*.whl assets/*.tar.gz assets/.gitignore",
+        "uv build --out-dir dist\npython -I scripts/check_release_artifacts.py --pack dist\n",
+        "rm dist/SHA256SUMS dist/*.whl dist/*.tar.gz dist/.gitignore",
     ]
     checkout, upload = steps[0], steps[-1]
     assert checkout["with"] == {"ref": "${{ github.sha }}", "persist-credentials": False}
     assert upload["uses"].startswith("actions/upload-artifact@")
     # release-finalize attaches only the artifacts whose name starts with `release-`.
     assert upload["with"]["name"].startswith("release-")
-    assert upload["with"]["path"] == "assets/"
+    assert upload["with"]["path"] == "dist/"
     assert upload["with"]["if-no-files-found"] == "error"
+    # uv build writes a .gitignore into its output directory; an un-ignored path would leak into the sdist.
+    assert subprocess.run(["git", "check-ignore", "-q", "dist/.gitignore"], cwd=ROOT, check=False).returncode == 0
 
 
 # The artifact checker, against archives built here. A check that cannot fail proves nothing.
