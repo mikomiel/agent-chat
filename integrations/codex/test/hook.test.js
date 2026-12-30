@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { Readable } from "node:stream"
@@ -296,6 +296,27 @@ test("the delegated-child environment variable keeps every hook silent", async (
     for (const name of everyHook) {
       silent(await run(name, base, { env: { ...w.env, AGENT_CHAT_DELEGATED_CHILD: "1" }, reply: { context: "notice" } }))
     }
+  } finally { rmSync(w.root, { recursive: true, force: true }) }
+})
+
+test("only a main session start says that a config file with a second hard link keeps chat off", async () => {
+  const w = world()
+  try {
+    linkSync(w.file, join(w.root, "second.json"))
+    const result = await run("session-start", { ...base, source: "startup" }, { env: w.env })
+    assert.equal(result.code, 0)
+    assert.equal(result.connects, 0)
+    assert.deepEqual(result.started, [])
+    assert.equal(result.stdout.length, 1)
+    assert.deepEqual(json(result.stdout), {
+      systemMessage: "Agent Chat is off (CONFIG_HARD_LINKED): the config file has more than one hard link. Use a separate copy of the file.",
+    })
+    for (const value of [w.root, "synthetic-host-token"]) assert.equal(result.stdout[0].includes(value), false, value)
+    for (const name of everyHook.filter(hook => hook !== "session-start")) silent(await run(name, base, { env: w.env }))
+    silent(await run("session-start", { ...base, agent_id: "agent-7" }, { env: w.env }))
+    silent(await run("session-start", base, { env: { ...w.env, AGENT_CHAT_DELEGATED_CHILD: "1" } }))
+    chmodSync(w.file, 0o640)
+    silent(await run("session-start", base, { env: w.env }))
   } finally { rmSync(w.root, { recursive: true, force: true }) }
 })
 
