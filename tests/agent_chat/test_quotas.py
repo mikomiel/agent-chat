@@ -651,3 +651,150 @@ def test_two_worker_auto_reply_loop_terminates_at_reply_caps():
                     with pytest.raises(ChatError, match="^CONSULTATION_LIMIT$"):
                         publication._count_reply(db_fake, thread_id, sender, False, (peer.session_id,))
         assert st["replies"] == expected
+
+
+def test_principal_publication_ceiling_spans_sessions_and_rooms_and_rolls_over(db, actors):
+    from agent_chat.models import MAX_MESSAGES_PER_PRINCIPAL_HOUR
+
+    room1, _, _, _ = actors
+    room2 = uuid4()
+    db.execute("INSERT INTO agent_chat.rooms VALUES (%s, 'second', 'Second')", (room2,))
+    principal = agent_principal(db)
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (principal.principal_id, room2))
+    reg1, reg2 = register(db, principal), register(db, principal)
+    s1 = Actor(principal.principal_id, reg1["session_id"], reg1["instance_id"])
+    s2 = Actor(principal.principal_id, reg2["session_id"], reg2["instance_id"])
+    for session in (s1.session_id, s2.session_id):
+        db.execute(
+            "INSERT INTO agent_chat.memberships VALUES (%s, %s) ON CONFLICT DO NOTHING", (room2, session)
+        )
+
+    bulk_per_session = MAX_MESSAGES_PER_SESSION_HOUR - 1
+    bulk_sessions = (MAX_MESSAGES_PER_PRINCIPAL_HOUR - 5) // bulk_per_session
+    seeded = 0
+    aged_message = None
+    with db.transaction():
+        for idx in range(bulk_sessions):
+            sid = uuid4()
+            room = room1 if idx % 2 == 0 else room2
+            db.execute(
+                "INSERT INTO agent_chat.sessions(id, principal_id, native_session_id, label) VALUES (%s, %s, %s, %s)",
+                (sid, principal.principal_id, f"bulk-{idx}", f"bulk-{idx}"),
+            )
+            for _ in range(bulk_per_session):
+                tid, mid = uuid4(), uuid4()
+                db.execute(
+                    "INSERT INTO agent_chat.threads(id, room_id, root_message_id) VALUES (%s, %s, %s)",
+                    (tid, room, mid),
+                )
+                db.execute(
+                    "INSERT INTO agent_chat.messages "
+                    "(id, room_id, thread_id, sender_principal_id, sender_session_id, kind, body) "
+                    "VALUES (%s, %s, %s, %s, %s, 'message', 'synthetic')",
+                    (mid, room, tid, principal.principal_id, sid),
+                )
+                if aged_message is None:
+                    aged_message = mid
+                seeded += 1
+    assert seeded == MAX_MESSAGES_PER_PRINCIPAL_HOUR - 5
+
+    # Spread the remaining 5 messages across two active sessions and two rooms so neither hits the per-session cap.
+    for actor, room in ((s1, room1), (s1, room1), (s2, room2), (s2, room2), (s1, room1)):
+        post(db, actor, room)
+    assert messages_of(db, s2.session_id) == 2
+
+    before = totals(db)
+    with pytest.raises(ChatError, match="^PUBLICATION_LIMIT$"):
+        post(db, s2, room2)
+    assert totals(db) == before
+
+    # Another principal stays unaffected while this principal is at its ceiling.
+    other = agent_principal(db)
+    other_reg = register(db, other)
+    other_actor = Actor(other.principal_id, other_reg["session_id"], other_reg["instance_id"])
+    post(db, other_actor, room1)
+
+    db.execute(
+        "UPDATE agent_chat.messages SET created_at = clock_timestamp() - interval '3601 seconds' WHERE id = %s",
+        (aged_message,),
+    )
+    post(db, s2, room2)
+    with pytest.raises(ChatError, match="^PUBLICATION_LIMIT$"):
+        post(db, s2, room2)
+
+
+def test_principal_toggle_ledger_enforces_limit_across_mute_and_resolve_on_postgres(db, actors):
+    from agent_chat import threads
+    from agent_chat.models import MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR
+
+    room1, _, _, _ = actors
+    room2 = uuid4()
+    db.execute("INSERT INTO agent_chat.rooms VALUES (%s, 'toggle-room', 'Toggle Room')", (room2,))
+    principal = agent_principal(db)
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (principal.principal_id, room2))
+    reg = register(db, principal)
+    actor = Actor(principal.principal_id, reg["session_id"], reg["instance_id"])
+    db.execute(
+        "INSERT INTO agent_chat.memberships VALUES (%s, %s) ON CONFLICT DO NOTHING", (room2, actor.session_id)
+    )
+    thread_id = post(db, actor, room2)["thread_id"]
+
+    for _ in range(MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR - 2):
+        db.execute(
+            "INSERT INTO agent_chat.principal_toggle_ledger (principal_id, occurred_at) "
+            "VALUES (%s, clock_timestamp())",
+            (actor.principal_id,),
+        )
+    for _ in range(2):
+        db.execute(
+            "INSERT INTO agent_chat.principal_toggle_ledger (principal_id, occurred_at) "
+            "VALUES (%s, clock_timestamp() - interval '3601 seconds')",
+            (actor.principal_id,),
+        )
+
+    def ledger_count() -> int:
+        row = db.execute(
+            "SELECT count(*) AS n FROM agent_chat.principal_toggle_ledger WHERE principal_id = %s",
+            (actor.principal_id,),
+        ).fetchone()
+        return row["n"]
+
+    # First mute prunes the 2 expired rows and records 1; repeating the same state records nothing.
+    sessions.mute(db, actor, actor.session_id, True)
+    assert ledger_count() == MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR - 1
+    sessions.mute(db, actor, actor.session_id, True)
+    assert ledger_count() == MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR - 1
+
+    # Resolve shares the same ledger and consumes the last available slot.
+    threads.resolve(db, actor, thread_id, True)
+    assert ledger_count() == MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR
+
+    before = totals(db)
+    with pytest.raises(ChatError, match="^PUBLICATION_LIMIT$"):
+        sessions.mute(db, actor, actor.session_id, False)
+    with pytest.raises(ChatError, match="^PUBLICATION_LIMIT$"):
+        threads.resolve(db, actor, thread_id, False)
+    assert ledger_count() == MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR
+    assert totals(db) == before
+    assert db.execute("SELECT muted FROM agent_chat.sessions WHERE id = %s", (actor.session_id,)).fetchone() == {
+        "muted": True
+    }
+    assert (
+        db.execute(
+            "SELECT resolved_at IS NOT NULL AS r FROM agent_chat.threads WHERE id = %s", (thread_id,)
+        ).fetchone()
+        == {"r": True}
+    )
+
+    # Aging one ledger entry out of the rolling hour allows one toggle again.
+    db.execute(
+        "UPDATE agent_chat.principal_toggle_ledger SET occurred_at = clock_timestamp() - interval '3601 seconds' "
+        "WHERE id IN (SELECT id FROM agent_chat.principal_toggle_ledger WHERE principal_id = %s ORDER BY id LIMIT 1)",
+        (actor.principal_id,),
+    )
+    sessions.mute(db, actor, actor.session_id, False)
+    assert ledger_count() == MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR
+    assert db.execute("SELECT muted FROM agent_chat.sessions WHERE id = %s", (actor.session_id,)).fetchone() == {
+        "muted": False
+    }
+    assert room1 != room2
