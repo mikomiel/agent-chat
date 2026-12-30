@@ -165,7 +165,8 @@ func (p *Instance) ask(ctx context.Context, frame object) (jsontext.Value, error
 		if p.stopped() {
 			return nil, ErrStopped
 		}
-		if operation, _ := frame["op"].(string); o.err == nil { // after an error serve has done this
+		p.running = false // only now, so that no other request comes before delivered
+		if operation, _ := frame["op"].(string); o.err == nil {
 			p.worker.delivered(operation)
 		}
 		return o.result, o.err
@@ -212,10 +213,7 @@ func (p *Instance) serve(request, all context.Context, s Settings) {
 		var o taskResult
 		s.Watch(func() { o.result, o.err = p.run(request, s, t) })
 		p.mu.Lock()
-		p.running, p.over = false, p.over || o.err != nil
-		if o.err != nil && !p.stopped() {
-			w.unshown = "" // the parent learns of the failure
-		}
+		p.over = p.over || o.err != nil
 		p.mu.Unlock()
 		t.done <- o
 		if o.err != nil {

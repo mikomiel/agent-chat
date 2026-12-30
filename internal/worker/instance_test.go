@@ -284,6 +284,7 @@ func TestFailedStatusWithGrant(t *testing.T) {
 		}
 		_, err := p.Request("status", struct{}{})
 		wantError(t, "the status", err, Refusal("STALE_INSTANCE"))
+		synctest.Wait() // the worker ends by itself; a parent that stops it before that has left
 		p.Stop()
 		<-p.Closed()
 		equal(t, "requests in the process", *sent, want)
@@ -294,6 +295,14 @@ func TestFailedStatusWithGrant(t *testing.T) {
 		wantError(t, "the status through the pipe", err, codeError("STALE_INSTANCE"))
 		w.leave(t.Context(), requestTime)
 		equal(t, "requests through the pipe", *sent, want)
+
+		// The parent leaves while the worker still reports the failure.
+		w, sent = joinedWorker(t, steps[0], steps[1], step{reply: settled}, steps[2])
+		input = strings.NewReader(strings.Replace(claimFrame, `"id":1`, `"id":0`, 1) + "\n" + statusFrame + "\n")
+		_, _ = w.serve(t.Context(), bufio.NewReaderSize(input, maxFrame), io.Discard)
+		w.parentLeft = func() bool { return true }
+		w.leave(t.Context(), requestTime)
+		equal(t, "requests of a parent that left after it", *sent, []string{"claim 0s", "status 0s", "result 0s", "end 0s"})
 	})
 }
 
