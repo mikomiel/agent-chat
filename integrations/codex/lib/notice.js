@@ -210,6 +210,22 @@ function cutTo(units, cap) {
   return { text: units.map(unit => unit[0]).join(""), left: false }
 }
 
+// A name a peer chose, as text on one line that cannot close the quotes of a title, within cap bytes.
+function shownName(name, cap) {
+  const { text, left } = cutTo(unitsOf(name.replace(/[\n\t]/g, " ").replaceAll('"', "'")), cap)
+  return left ? `${text}...` : text
+}
+
+// What the operator reads after a join. An older core or server sends no names, and the sentence then carries the ids. The
+// names stay out of the binding and out of the model context. The caps keep the result under the 500 characters a hook shows.
+export function joinNotice(joined) {
+  const { room_slug: room, session_label: label, session_title: title } = joined
+  const given = value => typeof value === "string" && value !== ""
+  if (!given(room) || !given(label)) return `Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.`
+  const titled = given(title) ? `, titled "${shownName(title, 128)}"` : ""
+  return `Agent Chat: joined room ${shownName(room, 63)} as ${shownName(label, 200)}${titled}.`
+}
+
 const isLeap = year => year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
 const daysIn = (year, month) => [31, isLeap(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
 

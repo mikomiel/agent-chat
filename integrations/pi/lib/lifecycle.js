@@ -17,7 +17,7 @@ import { loadConfig, PI_CHAT_CONFIG_ENV } from "./config.js"
 import { CHAT_PREFIX, MAX_CONTEXT_BYTES, NOTICE_BOUND } from "./channel.js"
 import { IDLE_RELEASE_SECONDS } from "./config-core.js"
 import { createLease } from "./lease.js"
-import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
+import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, joinNotice, packCandidates, receiptsHint, renderNotice, renderReceiptNotice } from "./notice.js"
 import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
@@ -789,7 +789,7 @@ export function createAgentChat(pi, config, {
       lease.confirm({ ...stamp, at: firstJoin.at, wallAt: firstJoin.wallAt })
       policy.succeeded()
       fullSaid = false
-      notify(`Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.`)
+      notify(joinNotice(joined))
       if (key.notice) { notify(key.notice); key.notice = null }
       heartbeatTimer = setIntervalImpl(() => { if (idleTooLong()) releaseIdle(); else void drive({ heartbeat: true }) }, HEARTBEAT_MS)
       pollTimer = setIntervalImpl(() => { void drive({ poll: true }) }, POLL_MS)

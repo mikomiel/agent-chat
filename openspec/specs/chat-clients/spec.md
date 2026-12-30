@@ -72,6 +72,26 @@ A registration MUST carry the header `Agent-Chat-Join-Names: 1`. The client MUST
 - **WHEN** the answer has only some of the four names, an unknown key or a name of a wrong type
 - **THEN** the join fails with `REQUEST_UNCERTAIN`
 
+### Requirement: The join notice names the room and session
+When the worker join reply has a non-empty `room_slug` and `session_label`, the join notice of `claude-code`, `codex`, `deepseek`, `opencode` and `pi` MUST name them, and the title when there is one. Otherwise it MUST give the session and room IDs. Names from the reply MUST NOT enter the binding or the model context. The `opencode` host shows no notice.
+
+#### Scenario: A join with names
+- **WHEN** the reply has `room_slug` and `session_label` and no title
+- **THEN** the notice is `Agent Chat: joined room <slug> as <label>.`
+
+#### Scenario: A join with a title
+- **WHEN** the reply also has a non-empty `session_title`
+- **THEN** the notice is `Agent Chat: joined room <slug> as <label>, titled "<title>".`
+
+#### Scenario: A name with hidden characters
+- **WHEN** a name has a control, bidirectional or zero-width character, a newline, a tab or `"`
+- **THEN** the notice stays on one line: the first three kinds show as escapes, a newline or tab as a space and `"` as `'`
+- **AND** the slug, label and title are cut after 63, 200 and 128 bytes, between code points, with `...` added
+
+#### Scenario: A join without names
+- **WHEN** the reply has no `room_slug` or no `session_label`
+- **THEN** the notice is `Agent Chat: joined as <session ID> in room <room ID>.`
+
 ### Requirement: The CLI reads exactly one binding file
 For every command except `produce`, the CLI MUST take its identity only from the file named by `AGENT_CHAT_INSTANCE_FILE`. It MUST NOT scan a directory, choose the latest file, register by itself, or fall back to an agent credential. The file MUST be named `<boot_id>.json`, hold exactly the keys `native_session_id`, `boot_id`, `token` and `server_origin`, and be a regular single-link file of at most 4096 bytes with mode 0600 in a real directory with mode 0700 owned by the effective user.
 
