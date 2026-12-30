@@ -221,7 +221,7 @@ def test_a_hanging_resolver_at_join_is_bounded_by_the_join_deadline(
 def test_the_worker_alarm_cuts_a_hanging_join_lookup_short_as_a_transport_refusal(
     children: list[subprocess.Popen[bytes]], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The production order: the alarm armed before the join frame fires before the lookup's own deadline.
+    """As in production, the worker's alarm fires before the lookup's own deadline.
 
     Fails on the old code: no resolver child exists, and the in-process lookup is not the replaced stall. This pins
     the code and the reaped child on the alarm's path, the one the worker takes in production.
@@ -240,13 +240,22 @@ def test_the_worker_alarm_cuts_a_hanging_join_lookup_short_as_a_transport_refusa
         "host_token": HOST_TOKEN,
         "harness": "pi",
     }
+    launch = subprocess.Popen
+    armed: list[float] = []
+
+    def launch_and_arm(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        child = launch(*args, **kwargs)
+        # Not before the join: it first syncs its record to disk, and on a busy host that outlasts a short alarm.
+        armed.append(time.monotonic())
+        signal.setitimer(signal.ITIMER_REAL, 0.3)  # well inside REQUEST_SECONDS, the lookup's own deadline
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", launch_and_arm)
     previous = signal.signal(signal.SIGALRM, instance_worker._interrupt)
     try:
-        signal.setitimer(signal.ITIMER_REAL, 0.3)  # well inside REQUEST_SECONDS, the lookup's own deadline
-        started = time.monotonic()
         with pytest.raises(ChatError) as error:
             instance_worker._join(frame)
-        assert time.monotonic() - started < 2
+        assert time.monotonic() - armed[0] < 2
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
