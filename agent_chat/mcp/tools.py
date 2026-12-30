@@ -167,7 +167,7 @@ def _matches(pattern: str, text: str) -> _Rule:
 
 _FILTER_TEXT = _matches(r"[^\x00-\x1f\x7f]{1,128}", "must be 1 to 128 characters without control characters")
 _CURSOR = _Rule(_is_cursor, "must be a cursor from an earlier page, a decimal number", "INVALID_CURSOR")
-_REPOSITORIES = "must be a list of at most 16 OWNER/REPO names"
+_REPOSITORIES = "must be a list of at most 16 OWNER/REPO or GROUP/SUBGROUP/REPO names"
 _RULES = {
     "limit": _Rule(lambda value: 1 <= value <= 100, "must be 1 to 100"),
     "sort": _one_of(SORT_CHOICES),
@@ -178,7 +178,7 @@ _RULES = {
     "harness": _FILTER_TEXT,
     "host": _FILTER_TEXT,
     "q": _FILTER_TEXT,
-    "repository": _matches(REPOSITORY_PATTERN, "must be OWNER/REPO"),
+    "repository": _matches(REPOSITORY_PATTERN, "must be OWNER/REPO or GROUP/SUBGROUP/REPO"),
     "ref": _matches(REF_KEY_PATTERN, REF_KEY_RULE),
     "ref_key": _matches(REF_KEY_PATTERN, REF_KEY_RULE),
     "after": _CURSOR,
@@ -357,7 +357,9 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
         ] = None,
         harness: Annotated[str | None, Field(description="Exact harness name")] = None,
         host: Annotated[str | None, Field(description="Exact host name")] = None,
-        repository: Annotated[str | None, Field(description="OWNER/REPO that a live session declared")] = None,
+        repository: Annotated[
+            str | None, Field(description="OWNER/REPO or GROUP/SUBGROUP/REPO that a live session declared")
+        ] = None,
         ref: Annotated[str | None, Field(description="Thread key that the session published into")] = None,
         q: Annotated[str | None, Field(description="Substring of label or title, any case")] = None,
         fields: Annotated[
