@@ -212,6 +212,7 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one() -> None:
                 "carry_unchanged_diff": False,
                 "require_reviewed_head": True,
                 "allow_clean_refresh": True,
+                "human_approval_below": "write",
             },
             "paths": {
                 "ordinary": [
