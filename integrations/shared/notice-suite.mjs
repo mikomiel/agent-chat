@@ -176,7 +176,7 @@ function textBody(rng, size) {
 export function runNoticeSuite(label, notice, copy, { noticeBound } = {}) {
   const {
     renderNotice, packCandidates, batchFits, ESCAPED_RANGES, WORST_FRAME_BYTES, TOOL_ROUTES, bindingRouteLines, wakeInstructions,
-    renderReceiptNotice, receiptsHint, MAX_RECEIPT_ROWS,
+    renderReceiptNotice, receiptsHint, MAX_RECEIPT_ROWS, joinNotice,
   } = notice
   const render = (rows, options = {}) => renderNotice(JOINED, PYTHON, rows, { bodies: true, admittedAt: ADMITTED, nonce: NONCE, ...options })
 
@@ -195,6 +195,42 @@ export function runNoticeSuite(label, notice, copy, { noticeBound } = {}) {
       assert.doesNotMatch(text, /^\s*import\b/m, `${file.pathname} imports`)
       assert.doesNotMatch(text, /\brequire\s*\(|\bprocess\b/, `${file.pathname} uses require or process`)
     }
+  })
+
+  const byId = `Agent Chat: joined as ${JOINED.session_id} in room ${JOINED.room_id}.`
+  const named = (extra = {}) => joinNotice({ ...JOINED, room_slug: "homelab", session_label: "synthetic label", ...extra })
+
+  test(`${label}: a join without both names gives the sentence with the ids`, () => {
+    assert.equal(joinNotice(JOINED), byId)
+    for (const value of [undefined, null, "", 7]) {
+      assert.equal(named({ room_slug: value }), byId, `room_slug ${String(value)}`)
+      assert.equal(named({ session_label: value, session_title: "synthetic title" }), byId, `session_label ${String(value)}`)
+    }
+  })
+
+  test(`${label}: a join with names gives the room, the session and the title`, () => {
+    for (const session_title of [undefined, null, ""]) {
+      assert.equal(named({ session_title }), "Agent Chat: joined room homelab as synthetic label.")
+    }
+    assert.equal(named({ session_title: "synthetic title" }), 'Agent Chat: joined room homelab as synthetic label, titled "synthetic title".')
+  })
+
+  test(`${label}: a name from a peer stays text on one line and cannot close the quotes of the title`, () => {
+    const hostile = 'a\u202eb\u200bc\u0085d\ne\tf"g\rh\u2028i'
+    const shown = "a\\u202eb\\u200bc\\u0085d e f'g\\u000dh\\u2028i"
+    assert.equal(named({ session_label: hostile, session_title: hostile }), `Agent Chat: joined room homelab as ${shown}, titled "${shown}".`)
+    assert.equal(named({ room_slug: "a\nb" }), "Agent Chat: joined room a b as synthetic label.")
+  })
+
+  test(`${label}: long names are cut between code points and the widest notice stays under 500 characters`, () => {
+    const widest = named({ room_slug: "r".repeat(100), session_label: "l".repeat(400), session_title: "t".repeat(400) })
+    assert.equal(widest, `Agent Chat: joined room ${"r".repeat(63)}... as ${"l".repeat(200)}..., titled "${"t".repeat(128)}...".`)
+    assert.ok(widest.length < 500, `${widest.length} characters`)
+    const whole = named({ room_slug: "r".repeat(63), session_label: "l".repeat(200), session_title: "t".repeat(128) })
+    assert.doesNotMatch(whole, /\.\.\./)
+    const astral = named({ session_label: `l${"\u{1f600}".repeat(100)}` })
+    assert.equal(astral, `Agent Chat: joined room homelab as l${"\u{1f600}".repeat(49)}....`)
+    assert.doesNotMatch(astral, /\p{Surrogate}/u)
   })
 
   test(`${label}: the vectors have unique names`, () => {
