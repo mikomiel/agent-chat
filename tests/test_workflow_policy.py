@@ -504,15 +504,20 @@ def test_validation_ci_is_read_only_and_runs_the_declared_checks() -> None:
     assert commands.index(guard_cmd) < commands.index(lint_cmd) < commands.index(ty_cmd) < commands.index(test_cmd)
     guard_step = next(step for step in jobs["checks"]["steps"] if step.get("run") == guard_cmd)
     assert "if" not in guard_step and "continue-on-error" not in guard_step
+    # `uv sync` follows UV_PYTHON, so a job without it would test another version than its name says.
+    versions = jobs["checks-python"]
+    assert versions["name"] == "checks-python-${{ matrix.python }}"
+    assert versions["env"]["UV_PYTHON"] == "${{ matrix.python }}"
+    assert versions["strategy"]["matrix"]["python"] == ["3.11", "3.13", "3.14"]
     # Only the additional job may leave tests out; the required `checks` runs the whole suite.
-    second = [step["run"] for step in jobs["checks-python-3-11"]["steps"] if "run" in step]
+    second = [step["run"] for step in jobs["checks-python"]["steps"] if "run" in step]
     second_test = 'uv run python -m pytest -q -n 4 --durations=15 -m "not browser"'
     assert guard_cmd in second
     assert lint_cmd in second
     assert ty_cmd in second
     assert second_test in second
     assert second.index(guard_cmd) < second.index(lint_cmd) < second.index(ty_cmd) < second.index(second_test)
-    second_guard = next(step for step in jobs["checks-python-3-11"]["steps"] if step.get("run") == guard_cmd)
+    second_guard = next(step for step in jobs["checks-python"]["steps"] if step.get("run") == guard_cmd)
     assert "if" not in second_guard and "continue-on-error" not in second_guard
     checkout = next(step for step in jobs["checks"]["steps"] if step.get("uses", "").startswith("actions/checkout@"))
     assert checkout["with"]["persist-credentials"] is False

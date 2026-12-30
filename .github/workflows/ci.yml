@@ -138,16 +138,21 @@ jobs:
       - name: Test
         run: uv run python -m pytest -q -n 4 --durations=15
 
-  checks-python-3-11:
-    name: checks-python-3.11
+  checks-python:
+    # `checks` runs the primary version. These are the oldest supported one, the one of Debian 13 and the one of Ubuntu 26.04.
+    name: checks-python-${{ matrix.python }}
     needs: path-filter
     if: needs.path-filter.outputs.python == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.13', '3.14']
     env:
       PG_TEST_BIN_DIR: /usr/lib/postgresql/16/bin
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.cache/ms-playwright
-      UV_PYTHON: '3.11'
+      UV_PYTHON: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -155,7 +160,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.11'
+          python-version: ${{ matrix.python }}
       - name: Install PostgreSQL server binaries
         run: |
           sudo apt-get update
