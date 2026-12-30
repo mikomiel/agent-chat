@@ -716,11 +716,15 @@ func (w *worker) delivered(operation string) {
 	w.unshown = ""
 }
 
+// abandoned says that the parent has left a grant that it cannot have shown. A parent that is still there learns of the failure
+// that ends the worker, and settles nothing twice.
+func (w *worker) abandoned() bool { return w.unshown != "" && w.parentLeft() }
+
 // leave ends the instance of a parent that has this much time left before it kills the worker. A grant that is unshown is first
 // settled as deferred, so that the server offers its messages again: the end alone would make it uncertain. That is one try in a
 // part of the time, and its failure changes nothing.
 func (w *worker) leave(ctx context.Context, left time.Duration) error {
-	if w.unshown != "" {
+	if w.abandoned() {
 		discardRecord(w.directory, w.bootID) // first, as in end
 		_, _ = w.send(ctx, w.settlement(w.unshown, "deferred", "unknown", time.Now().Add(min(leftSettle, left/2))))
 		w.unshown = ""
