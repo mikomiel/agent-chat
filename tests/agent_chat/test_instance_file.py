@@ -105,6 +105,25 @@ def test_write_failure_is_not_returned_as_persisted(monkeypatch, tmp_path):
     assert prepare_instance(tmp_path, "native", boot, server_origin="https://chat.test").token == written["token"]
 
 
+def test_a_new_record_whose_directory_cannot_be_synced_is_removed_and_an_older_one_stays(monkeypatch, tmp_path):
+    sync = os.fsync
+
+    def fail_directory(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("synthetic directory failure")
+        sync(fd)
+
+    older, new = uuid4(), uuid4()
+    kept = prepare_instance(tmp_path, "native", older, server_origin="https://chat.test")
+    with monkeypatch.context() as patch:
+        patch.setattr(instance_file.os, "fsync", fail_directory)
+        for boot in (older, new):
+            with pytest.raises(OSError, match="synthetic directory failure"):
+                prepare_instance(tmp_path, "native", boot, server_origin="https://chat.test")
+    assert [path.name for path in tmp_path.iterdir()] == [f"{older}.json"]
+    assert prepare_instance(tmp_path, "native", older, server_origin="https://chat.test") == kept
+
+
 def _age(path, seconds):
     then = time.time() - seconds
     os.utime(path, (then, then), follow_symlinks=False)
