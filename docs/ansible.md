@@ -396,7 +396,9 @@ database records more migrations than the older release ships,
 old release then needs the database backup from before the upgrade. Data written
 after that backup is lost. Do these steps in this order:
 
-1. Close the routes to this host on the reverse proxy.
+1. Close the routes to this host on the reverse proxy, and stop every client that
+   runs on this host. The play in step 5 starts the services, and until step 6 is
+   complete a token that you revoked after the backup works again.
 2. Stop the services and the retention timer. Leave out the MCP service if it is
    not installed:
 
@@ -420,7 +422,7 @@ after that backup is lost. Do these steps in this order:
    the `systemd-run` pattern of
    [Provision the first principal](#provision-the-first-principal). For its
    retention step, `systemctl start agent-chat-prune.service` is enough.
-7. Open the routes on the reverse proxy.
+7. Open the routes on the reverse proxy, and start the clients on this host.
 
 The playbook never deletes an old virtual environment: remove
 `/usr/local/lib/agent-chat/venvs/<old tag>-<extras>` (or `-req-<digest>` for a
