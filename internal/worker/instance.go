@@ -66,6 +66,7 @@ type task struct {
 	ctx   context.Context // ends this request alone
 	frame object
 	done  chan taskResult // with room for the result, because the caller can leave first
+	taken chan struct{}   // closed when the caller has the result, or has left without it
 }
 
 type taskResult struct {
@@ -144,7 +145,7 @@ func (p *Instance) Closed() <-chan struct{} { return p.closed }
 
 func (p *Instance) ask(ctx context.Context, frame object) (jsontext.Value, error) {
 	frame["id"] = 0 // each request has its own answer here
-	t := task{ctx, frame, make(chan taskResult, 1)}
+	t := task{ctx, frame, make(chan taskResult, 1), make(chan struct{})}
 	p.mu.Lock()
 	switch {
 	case p.over:
@@ -157,6 +158,7 @@ func (p *Instance) ask(ctx context.Context, frame object) (jsontext.Value, error
 	p.running = true
 	p.tasks <- t
 	p.mu.Unlock()
+	defer close(t.taken)
 	select {
 	case o := <-t.done:
 		// With the lock, so that serve knows whether the caller has the answer or Stop came before.
@@ -217,6 +219,7 @@ func (p *Instance) serve(request, all context.Context, s Settings) {
 		p.mu.Unlock()
 		t.done <- o
 		if o.err != nil {
+			<-t.taken // so that leave knows whether the caller has learned of the failure or has left before
 			break
 		}
 		if join {

@@ -289,6 +289,24 @@ func TestFailedStatusWithGrant(t *testing.T) {
 		<-p.Closed()
 		equal(t, "requests in the process", *sent, want)
 
+		// The caller leaves when the failure is ready and before it takes it.
+		w, sent = joinedWorker(t, steps[0], steps[1], step{reply: settled}, steps[2])
+		p = startWorker(w, plain())
+		if _, err := p.Request("claim", map[string]any{"key": boot, "messages": []string{messageID}}); err != nil {
+			t.Fatal(err)
+		}
+		send := w.send
+		w.send = func(ctx context.Context, q call) (map[string]any, error) {
+			if strings.HasSuffix(q.path, "/status") {
+				p.Stop()
+			}
+			return send(ctx, q)
+		}
+		_, err = p.Request("status", struct{}{})
+		wantError(t, "the status of a caller that left", err, ErrStopped)
+		<-p.Closed()
+		equal(t, "requests of a caller that left", *sent, []string{"claim 0s", "status 0s", "result 0s", "end 0s"})
+
 		w, sent = joinedWorker(t, steps...)
 		input := strings.NewReader(strings.Replace(claimFrame, `"id":1`, `"id":0`, 1) + "\n" + statusFrame + "\n")
 		_, err = w.serve(t.Context(), bufio.NewReaderSize(input, maxFrame), io.Discard)
