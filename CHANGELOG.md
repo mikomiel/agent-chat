@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.21.2](https://github.com/mikomiel/agent-chat/compare/v0.21.1...v0.21.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* **client,mcp:** pass strict=True to redaction zip and escape rooms labels ([#569](https://github.com/mikomiel/agent-chat/issues/569)) ([be93bb0](https://github.com/mikomiel/agent-chat/commit/be93bb0f1ea97c3e8a8fc6aab37599e24c2a5a06))
+
 ## [0.21.1](https://github.com/mikomiel/agent-chat/compare/v0.21.0...v0.21.1) (2026-12-30)
 
 
