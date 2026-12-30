@@ -29,7 +29,7 @@
 import { randomUUID } from "node:crypto"
 import { createBoot } from "./boot.js"
 import { CHAT_PREFIX, NOTICE_BOUND, monotonicNow } from "./channel.js"
-import { bindingRouteLines, batchFits, INSTANCE_LIMIT_NOTICE, renderNotice } from "./notice.js"
+import { bindingRouteLines, batchFits, INSTANCE_LIMIT_NOTICE, joinNotice, renderNotice } from "./notice.js"
 import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import { claimBudget, connectionKey, describeFailure, startWorker } from "./worker.js"
 
@@ -424,7 +424,7 @@ export function createLifecycle(bus, native, config, {
       joined = result
       policy.succeeded()
       fullSaid = false
-      notify(`Agent Chat: joined as ${joined.session_id} in room ${joined.room_id}.`)
+      notify(joinNotice(joined))
       // Before the first heartbeat: nothing is reported until this join's binding is proved (see `heartbeat`).
       await publishContext()
       if (live !== record || closed || disabled) return
