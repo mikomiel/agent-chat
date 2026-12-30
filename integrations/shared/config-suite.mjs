@@ -6,7 +6,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
-import { chmodSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, linkSync, mkdtempSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
 
@@ -155,6 +155,17 @@ export function runConfigSuite(label, { loadConfig, env, url, optional } = {}) {
       const link = join(dir, "link.json")
       symlinkSync(file, link)
       assert.equal(load(link), null)
+    })
+  })
+
+  it("a record with a second hard link is refused", () => {
+    withFile(base, 0o600, (file, dir) => {
+      const second = join(dir, "second.json")
+      linkSync(file, second)
+      assert.equal(load(file), null)
+      assert.equal(load(second), null)
+      unlinkSync(second)
+      assert.deepEqual(load(file), base)
     })
   })
 

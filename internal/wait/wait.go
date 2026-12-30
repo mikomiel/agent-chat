@@ -107,7 +107,15 @@ func connect(stdin io.Reader, owner int, parent func() int) (net.Conn, request, 
 	if config == nil {
 		return nil, request{}, errRefused
 	}
-	path, err := socketPath(config.directory, payload.SessionID)
+	directory, err := stateDirectory(config.directory)
+	if err != nil {
+		return nil, request{}, err
+	}
+	path, err := socketPath(directory, payload.SessionID)
+	if err != nil {
+		return nil, request{}, err
+	}
+	setup, err := config.setupHash(directory, os.Getenv("AGENT_CHAT_CONNECTION_KEY"))
 	if err != nil {
 		return nil, request{}, err
 	}
@@ -115,7 +123,7 @@ func connect(stdin io.Reader, owner int, parent func() int) (net.Conn, request, 
 		return nil, request{}, errRefused
 	}
 	conn, err := net.DialTimeout("unix", path, connectTimeout)
-	return conn, request{Op: "wait", HoldMS: config.hold.Milliseconds(), OwnerPID: owner, SetupHash: config.setupHash}, err
+	return conn, request{Op: "wait", HoldMS: config.hold.Milliseconds(), OwnerPID: owner, SetupHash: setup}, err
 }
 
 func converse(conn net.Conn, first request, notice io.Writer, parent func() int) int {
