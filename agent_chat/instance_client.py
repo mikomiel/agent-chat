@@ -28,7 +28,10 @@ from .contract import (
     check_heartbeat,
 )
 from .instance_file import InstanceSecret, prepare_instance
-from .protocol import CONNECTION_KEY_DIGEST_HEADER, cursor, token_digest
+from .protocol import CONNECTION_KEY_DIGEST_HEADER, JOIN_NAMES_HEADER, cursor, token_digest
+
+#: The names the service adds to the registration answer for a client that asks: all of them, or none.
+_JOIN_NAMES = ("room_slug", "room_label", "session_label", "session_title")
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,8 @@ class JoinedInstance:
     # The server's addresses when the join resolved them (`resolve_by`), else empty. A binding with addresses
     # connects only to them for its whole lifetime and never resolves the host again; only a new join does.
     addresses: tuple[Address, ...] = field(default=(), repr=False)
+    # `_JOIN_NAMES` as the service sent them, else empty: an older service sends none. Not part of equality or hash.
+    names: dict[str, str | None] = field(default_factory=dict, compare=False)
 
 
 def _client(instance: JoinedInstance, deadline: float | None, submit_seconds: float = 0.0) -> Client:
@@ -138,17 +143,28 @@ def join_instance(
             "boot_id": str(secret.boot_id),
             "instance_token_hash": token_digest(secret.token),
         },
-        headers=None if connection_key_hash is None else {CONNECTION_KEY_DIGEST_HEADER: connection_key_hash},
+        headers={JOIN_NAMES_HEADER: "1"}
+        | ({} if connection_key_hash is None else {CONNECTION_KEY_DIGEST_HEADER: connection_key_hash}),
     )
     try:
+        base = {"session_id", "instance_id", "room_id", "host", "harness"}
         if (
             not isinstance(result, dict)
-            or set(result) != {"session_id", "instance_id", "room_id", "host", "harness"}
+            or set(result) not in (base, base.union(_JOIN_NAMES))
             or result["harness"] != harness
             or not isinstance(result["host"], str)
             or _PRINCIPAL_FIELD.fullmatch(result["host"]) is None
         ):
             raise ValueError("invalid registration response")
+        names = {key: result[key] for key in _JOIN_NAMES if key in result}
+        # Characters are not restricted: whoever displays a name must escape it.
+        if names and not (
+            isinstance(names["room_slug"], str)
+            and _PRINCIPAL_FIELD.fullmatch(names["room_slug"])  # the room slug has the same grammar
+            and all(isinstance(names[key], str) and names[key] for key in ("room_label", "session_label"))
+            and isinstance(names["session_title"], str | None)
+        ):
+            raise ValueError("invalid registration names")
         return JoinedInstance(
             secret,
             _uuid(result["session_id"]),
@@ -157,6 +173,7 @@ def join_instance(
             result["host"],
             result["harness"],
             addresses,
+            names,
         )
     except (ValueError, TypeError, KeyError):
         raise ChatError("REQUEST_UNCERTAIN") from None
