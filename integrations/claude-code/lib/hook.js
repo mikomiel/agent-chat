@@ -2,8 +2,9 @@
 // asks the session's receiver (lib/receiver.js) over its private socket and
 // prints at most one documented output. Only `mcp-call` needs no receiver.
 //
-// Every refusal is silent and exits 0: a hook must never block a prompt, a tool
-// result or a stop. Only the idle-wake waiter exits 2, and only after the
+// Every refusal exits 0, and is silent except with a hard-linked config file:
+// a session start then says so, and a call to the agent-chat MCP server is
+// denied. A hook must never block a prompt, a tool result or a stop. Only the idle-wake waiter exits 2, and only after the
 // notice is written, because that is the documented way for an asyncRewake hook
 // to wake the model. A delegated agent never joins and never receives a
 // delivery: a payload that carries `agent_id` is ignored, and so is a process
@@ -16,6 +17,7 @@
 import { spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { CLAUDE_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
+import { linkRefusal } from "./config-core.js"
 import { assertPrivateDirectory, connect, connectOrStart, paths, setupHash, sinceReader } from "./ipc.js"
 import { MAX_OUTPUT_BYTES } from "./channel.js"
 import { connectionKey } from "./worker.js"
@@ -254,7 +256,18 @@ export async function runHook(name, io) {
     } catch { return 0 }
   }
   const config = loadConfig(io.env)
-  if (!config) return 0
+  if (!config) {
+    const refusal = linkRefusal(io.env, CLAUDE_CHAT_CONFIG_ENV)
+    if (!refusal) return 0
+    // The refused record may ask for `mcpSessionArgument`: without that check, a call could name another session.
+    if (name === "mcp-call") {
+      return typeof payload.tool_name === "string" && payload.tool_name.startsWith(MCP_TOOLS) ? denyToolCall(io, refusal) : 0
+    }
+    if (name === "session-start" && !("agent_id" in payload)) {
+      await io.write("stdout", `${JSON.stringify({ systemMessage: refusal })}\n`)
+    }
+    return 0
+  }
   if (name === "mcp-call") {
     try { return await Promise.race([nameSession(payload, config, io), io.sleep(limit).then(() => 0)]) }
     catch { return 0 }

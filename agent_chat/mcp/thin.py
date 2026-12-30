@@ -13,10 +13,13 @@ import http.client
 import json
 import os
 import re
+import select
+import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import suppress
 from threading import Lock, Thread
 from typing import Any, TypeGuard
 from urllib.parse import quote, urlsplit
@@ -320,6 +323,27 @@ def _answer(session: Session, request: dict[str, Any]) -> dict[str, Any]:
     return {"error": {"code": -32601, "message": "Method not found"}}
 
 
+def _lines(stdin_fd: int, wake_fd: int) -> Iterator[bytearray]:
+    """The lines of stdin until it closes, also an unterminated last one.
+
+    A signal for another thread does not interrupt a read, so this waits for `wake_fd` too: its Python handler runs
+    only when the main thread leaves the wait."""
+    buffer = bytearray()
+    while True:
+        if wake_fd in select.select([stdin_fd, wake_fd], [], [])[0]:
+            with suppress(BlockingIOError):
+                os.read(wake_fd, 64)
+            continue
+        if not (chunk := os.read(stdin_fd, 65536)):
+            break
+        buffer += chunk
+        if b"\n" in chunk:  # a long line is split once, not at every chunk
+            *lines, buffer = buffer.split(b"\n")
+            yield from lines
+    if buffer:
+        yield buffer
+
+
 def serve(session: Session, stop: Callable[[], None]) -> None:
     """Answer each request in its own thread until stdin closes; `stop` ends the process when stdout has no reader."""
     writing = Lock()
@@ -341,11 +365,20 @@ def serve(session: Session, stop: Callable[[], None]) -> None:
         except OSError:
             stop()
 
-    for line in iter(sys.stdin.buffer.readline, b""):
-        try:
-            request = json.loads(line)
-        except ValueError:
-            continue
-        # A notification has no `id`, and the service keeps no state that one could change.
-        if isinstance(request, dict) and "id" in request and "method" in request:
-            Thread(target=answer, args=(request,), name="agent-chat-call", daemon=True).start()
+    wake_read, wake_write = os.pipe()
+    os.set_blocking(wake_read, False)
+    os.set_blocking(wake_write, False)
+    previous = signal.set_wakeup_fd(wake_write, warn_on_full_buffer=False)
+    try:
+        for line in _lines(sys.stdin.buffer.fileno(), wake_read):
+            try:
+                request = json.loads(line)
+            except ValueError:
+                continue
+            # A notification has no `id`, and the service keeps no state that one could change.
+            if isinstance(request, dict) and "id" in request and "method" in request:
+                Thread(target=answer, args=(request,), name="agent-chat-call", daemon=True).start()
+    finally:
+        signal.set_wakeup_fd(previous)
+        os.close(wake_read)
+        os.close(wake_write)

@@ -6,6 +6,7 @@ With `mcpUrl` in its record the process is a thin client of a shared MCP service
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import json
 import os
 import secrets
@@ -510,6 +511,51 @@ def test_a_forward_process_without_a_usable_key_lists_its_tools_and_sends_nothin
             assert server.call("status")["error"]["code"] == "INTEGRATION_DISABLED"
         with pytest.raises(BlockingIOError):
             service.accept()
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize("mode", ["mcpUrl", "forward"])
+def test_a_signal_that_does_not_interrupt_the_read_ends_the_thin_client(record, tmp_path, mode, signum):
+    url = "http://127.0.0.1:1/mcp"
+    if mode == "forward":
+        client = forward(url, tmp_path, None)
+    else:
+        client = serve(write(tmp_path, {**record, "chatEnabled": False, "mcpUrl": url}), tmp_path)
+    with client as server:
+        server.ask("ping")
+        pid = server.process.pid
+
+        def others():
+            return [int(task) for task in os.listdir(f"/proc/{pid}/task") if int(task) != pid]
+
+        # Only the hang-up thread stays; the threads that answer exit, and tgkill of one of them would fail.
+        (thread,) = until(lambda: len(tasks := others()) == 1 and tasks)
+        time.sleep(0.2)  # the main thread waits for input again
+        # A signal for another thread sets the handler's flag and leaves the main thread's system call as it is.
+        assert ctypes.CDLL(None).tgkill(pid, thread, signum) == 0
+        assert server.process.wait(timeout=10) == 0
+
+
+def test_the_thin_client_reads_whole_lines_from_its_descriptor():
+    stdin, client = os.pipe()
+    wake, signals = os.pipe()
+    later = Timer(0.2, os.write, (client, b"st\n"))
+    try:
+        lines = thin._lines(stdin, wake)
+        os.write(signals, b"\0")  # a wake-up byte is no input
+        os.write(client, b"fir")
+        later.start()
+        assert next(lines) == b"first"
+        later.join()
+        os.write(client, b"second\n\nthird\nlast")
+        os.close(client)
+        client = None
+        assert list(lines) == [b"second", b"", b"third", b"last"]
+    finally:
+        later.cancel()
+        for descriptor in (stdin, client, wake, signals):
+            if descriptor is not None:
+                os.close(descriptor)
 
 
 @pytest.mark.parametrize("url", ["http://mcp.example.invalid/mcp", "https://mcp.example.invalid/mcp?key=1"])
