@@ -304,7 +304,8 @@ upgrade.
 Schedule a short maintenance window for every upgrade with pending migrations.
 `/readyz` fails on both origins from the apply until the services are recreated,
 because the old server refuses the new schema with `SCHEMA_MISMATCH`. The MCP
-origin returns last: Compose starts its container after the server is healthy.
+origin returns last: with both services in one `up` command, Compose started the
+MCP container only after the server was healthy, also with `--no-deps`.
 In an upgrade from 0.20.1 to 0.22.0 on 2026-12-30 with Docker 29.10.2, with the
 images already pulled and no pause between the commands, readiness was missing
 for about 7 seconds on the web origin and 14 seconds on the MCP origin. Only

@@ -129,7 +129,7 @@ sudo chcon -t container_file_t /etc/agent-chat/server.json /etc/agent-chat/mcp.j
 The units mount these files read-only without `:z`, so a rootless deployment user
 does not need to relabel a root-owned file. The label matters for a file that
 carries another label, for example after `mv` from a home directory. A forced
-relabel (`restorecon -F` or `fixfiles -F`) removes it.
+relabel of the host removes the label, so run the `chcon` command again after one.
 
 These files contain no credential. The DSN is handled separately below.
 
