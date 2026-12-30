@@ -724,8 +724,12 @@ the client:
   client that keeps one server for several conversations has one session for all
   of them. Subagents that can reach the server act as that session too. Exclude
   them in the client.
-- **Outage.** The server keeps running and joins again with growing waits.
-  Meanwhile the tools return the code of the failure.
+- **End.** At a normal stop the process waits at most 3 seconds for the end of
+  its session. After a hard kill, or when Agent Chat does not answer in that
+  time, the session ends up to 90 seconds after its last heartbeat.
+- **Outage.** The session stays through an outage that is shorter than its
+  90-second lease. After a longer one the server joins again with growing waits,
+  and meanwhile the tools return the code of the failure.
 
 ##### Use the shared MCP service
 

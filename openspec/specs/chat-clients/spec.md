@@ -517,13 +517,13 @@ The result of the MCP `state` tool MUST carry the key `observation_notice` with 
 - **THEN** the result holds the page of the service and `observation_notice`
 
 ### Requirement: Fallback stdio MCP mode manages one pull-only instance
-An opt-in stdio mode in `agent_chat.mcp` MUST run one instance through `agent_chat.adapter.Adapter` with its delivery poll off, sending each request to an `agent_chat.instance_worker` child. It MUST NOT send a `pending`, `claim` or `settle` request, MUST work whether or not the service enables delivery, and MUST end the instance when stdin closes.
+An opt-in stdio mode in `agent_chat.mcp` MUST run one instance through `agent_chat.adapter.Adapter` with its delivery poll off, and MUST start no worker process. It MUST NOT send a `pending`, `claim` or `settle` request, MUST work whether or not the service enables delivery, and MUST end the instance when stdin closes.
 
 #### Scenario: Enabled fallback joins, serves tools, and ends cleanly
 - **WHEN** the stdio MCP server runs with a valid enabled configuration and an admitted harness
-- **THEN** the adapter joins through the worker, registering with the token digest only, and heartbeats every 30 seconds with `native_state` `unknown`
+- **THEN** the adapter joins from the process itself, registering with the token digest only, and heartbeats every 30 seconds with `native_state` `unknown`
 - **AND** tool results and error envelopes contain no token, boot identifier or file path
-- **AND** closing stdin discards the binding file and sends the worker's `end`
+- **AND** closing stdin discards the binding file and sends `end`
 
 #### Scenario: The model pulls addressed messages
 - **WHEN** addressed messages wait for the fallback session on a service with delivery disabled
@@ -537,7 +537,7 @@ An opt-in stdio mode in `agent_chat.mcp` MUST run one instance through `agent_ch
 #### Scenario: Outage and refusal
 - **WHEN** a join or request fails with `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, or a join with `BINDING_CONFLICT` or `INSTANCE_LIMIT`
 - **THEN** the adapter rejoins after its jittered back-off, and until a join succeeds a tool call that needs an instance fails with the code of that failure
-- **AND** while the failed worker still ends and its binding file is already gone, that code can be `STALE_INSTANCE`
+- **AND** while the mode still ends the failed instance and its binding file is already gone, that code can be `STALE_INSTANCE`
 - **AND** after `UNAUTHENTICATED` the adapter does not rejoin, and every such tool call fails with `UNAUTHENTICATED` for the life of the process
 - **AND** in both cases the stdio server keeps serving and returns no credential
 
@@ -545,20 +545,32 @@ An opt-in stdio mode in `agent_chat.mcp` MUST run one instance through `agent_ch
 - **WHEN** a caller builds an `Adapter` without the new option
 - **THEN** the adapter polls and claims as before
 
-### Requirement: Fallback stdio MCP mode runs one worker process at a time
-The stdio mode MUST wait, with a time limit, until a worker process has exited before it starts the next one. A heartbeat that the worker answers as refused MUST NOT count as a confirmed one, and MUST become a failure once the 90-second lease of the last confirmed heartbeat can have ended.
+### Requirement: The stdio mode sends its requests in its own process
+The stdio mode MUST send its lifecycle requests without a worker process. A heartbeat outage MUST become a failure only once the 90-second lease of the last confirmed heartbeat can have ended. After any other failure of a joined instance the mode MUST remove the binding record and send one `end` before it plans a rejoin. After a join it MUST connect only to the addresses that this join resolved.
 
-#### Scenario: The worker answers a heartbeat as refused
-- **WHEN** the worker answers a heartbeat `{"refused": code}` and less than 90 seconds have passed since the last confirmed heartbeat
-- **THEN** the instance stays and the next heartbeat runs on schedule
-- **AND** a refused heartbeat after those 90 seconds counts as a failure with that code, and the adapter rejoins
+#### Scenario: Short server outage
+- **WHEN** the server is down for 10 seconds during a heartbeat and then answers again
+- **THEN** the same instance stays and the next heartbeat runs on schedule
 
-#### Scenario: A rejoin replaces the worker
-- **WHEN** a request fails and the adapter rejoins
-- **THEN** the old worker process has exited, or was killed after the time limit, before the next one starts
+#### Scenario: Outage longer than the lease
+- **WHEN** no heartbeat was confirmed for 90 seconds and the next one fails
+- **THEN** the mode removes the binding record, sends one `end`, and rejoins after its back-off
 
-### Requirement: Fallback tool calls use the binding that the worker wrote
-When it serves the tools itself, the stdio mode MUST read the instance token of a tool call from the binding file that the worker wrote, never from the worker protocol. In both forms its join and lifecycle requests MUST apply the client's origin rules without the internal-service HTTP allowance.
+#### Scenario: Lost answer to a join
+- **WHEN** the server registers the instance and its answer is lost
+- **THEN** the mode keeps the binding record, and the next join repeats the same boot and gets the same instance
+
+#### Scenario: Client closes stdin during a stalled request
+- **WHEN** the client closes stdin while the server holds a heartbeat without an answer
+- **THEN** the mode sends `end` without waiting for that heartbeat, and the process exits within 5 seconds
+- **AND** an instance that it could not end in that time, a join in flight included, waits for its lease
+
+#### Scenario: Process killed
+- **WHEN** the process gets SIGKILL
+- **THEN** no process of the mode is left, and the 90-second lease ends the instance
+
+### Requirement: Fallback tool calls use the binding record of the instance
+When it serves the tools itself, the stdio mode MUST use for a tool call the instance token of the live binding record. In both forms its join and lifecycle requests MUST apply the client's origin rules without the internal-service HTTP allowance.
 
 #### Scenario: Internal service origin over HTTP
 - **WHEN** `serverOrigin` is an HTTP origin that is not on a loopback address
@@ -960,7 +972,7 @@ The instance client MUST treat a heartbeat reply as `INVALID_RESPONSE`, never as
 - **THEN** the call fails with `INVALID_RESPONSE`, so the sender does not treat the reply as a lease renewal or as publication of the state
 
 ### Requirement: The instance worker loads the standard library only
-Every joined session runs one instance worker for its whole life, so the process `python -I -m agent_chat.instance_worker` MUST load no third-party module. It MUST apply the same rules to a value in a request frame as the server's request models do, except that it accepts a message or receipt ID only as a UUID with or without its hyphens. The server stays the authority for validation.
+Every joined session of an integration package runs one instance worker for its whole life, so the process `python -I -m agent_chat.instance_worker` MUST load no third-party module. It MUST apply the same rules to a value in a request frame as the server's request models do, except that it accepts a message or receipt ID only as a UUID with or without its hyphens. The server stays the authority for validation.
 
 #### Scenario: Import of the worker
 - **WHEN** a client install imports `agent_chat.instance_worker`
@@ -1002,6 +1014,34 @@ A `settle` try of the instance worker that the request deadline cuts MUST report
 - **WHEN** the request deadline cuts a try short
 - **THEN** the worker answers its parent with `REQUEST_UNCERTAIN` and ends
 - **AND** a pause between tries that ends after the deadline starts no try, and the worker answers with the code of the last failure
+
+### Requirement: A brief outage of the status request after a grant defers the attempt
+The instance worker MUST answer a `status` request that fails with `TRANSPORT_UNAVAILABLE` or `SERVICE_UNAVAILABLE` as refused and serve on, until such failures last 90 seconds with no answered `status` or `claim`. A package that gets that answer between a granted claim and the hand-over MUST send nothing to the harness, settle the attempt `deferred` with reason `unknown` and keep the worker.
+
+#### Scenario: The status request meets a brief outage
+- **WHEN** a claim is granted and the `status` request after it is refused with a brief-outage code
+- **THEN** the package settles the attempt once, `deferred` with reason `unknown`, and starts no rejoin
+- **AND** the server offers the batch again while it has an attempt left
+
+#### Scenario: A long outage
+- **WHEN** `status` requests fail for 90 seconds with no answered `status` or `claim` between them
+- **THEN** the worker ends with the code of the last failure
+
+#### Scenario: Outages that lie far apart
+- **WHEN** a `status` request fails, a later claim is answered, and the next `status` request fails more than 90 seconds after the first failure
+- **THEN** the worker answers it as refused and serves on
+
+#### Scenario: An answer that breaks the protocol
+- **WHEN** the `status` request gets a complete 2xx answer that is not a JSON object, names another instance or session, or has a field `refused`
+- **THEN** the worker ends with `INVALID_RESPONSE`, as after such an answer to a heartbeat or a pending read
+
+#### Scenario: A lease that is gone
+- **WHEN** the `status` request fails with `STALE_INSTANCE`
+- **THEN** the worker ends and the package takes its rejoin path
+
+#### Scenario: The settlement fails too
+- **WHEN** the settlement of that attempt ends the worker
+- **THEN** the package handles it as any other worker error
 
 ### Requirement: A claim frame can carry the budget of the parent
 A `claim` frame MAY carry `budget_ms`, a whole number from 0 of milliseconds, counted from the receipt of the frame, in which the parent can still use an answer. Any other value MUST be `INVALID_REQUEST`. A claim without the field MUST be sent once, and one that gets no answer MUST end the worker.

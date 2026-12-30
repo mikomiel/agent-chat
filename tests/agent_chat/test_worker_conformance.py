@@ -102,6 +102,7 @@ SETTLED = (200, WHO | {"id": ATTEMPT, "outcome": "deferred", "reason": "busy"})
 DEFERRED = (200, WHO | {"id": ATTEMPT, "outcome": "deferred", "reason": "unknown"})
 FED = (200, WHO | {"receipts": [], "muted": False})
 SETTLE_RESULT = {"result": {"attempt_id": ATTEMPT, "outcome": "deferred", "reason": "busy"}}
+NOT_JSON = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1\r\n\r\n{"
 CUT_BODY = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 99\r\n\r\n{"
 CANCELLED = _refused("CLI_INTERRUPTED")
 # A worker that takes signals on another thread needs a moment before the next frame, or the two race.
@@ -532,7 +533,14 @@ def test_invalid_join_refuses_before_http_or_disk_write(
          [(200, WHO | {"delivered": [FIRST]})], {"result": {"delivered": [FIRST]}}, [MARK_SENT]),
         ("receipts_unasked", [{"op": "receipts_delivered", "receipts": [FIRST]}], [(200, WHO | {"delivered": [KEY]})],
          _refused("REQUEST_UNCERTAIN"), [("POST", DELIVERED, {"receipts": [FIRST]})]),
-        ("status_500", [{"op": "status"}], [(500, {})], _error("SERVICE_UNAVAILABLE"), [STATUS_SENT]),
+        # A status that got no answer read nothing and changed nothing: refused, and the worker serves on (#597).
+        ("status_500", [{"op": "status"}], [(500, {})], _refused("SERVICE_UNAVAILABLE"), [STATUS_SENT]),
+        ("status_closed", [{"op": "status"}], [b""], _refused("TRANSPORT_UNAVAILABLE"), [STATUS_SENT]),
+        ("status_wrong_binding", [{"op": "status"}], [(200, {"session_id": SESSION, "instance_id": KEY})],
+         _error("INVALID_RESPONSE"), [STATUS_SENT]),
+        ("status_refused_by_server", [{"op": "status"}], [(200, WHO | {"refused": "TRANSPORT_UNAVAILABLE"})],
+         _error("INVALID_RESPONSE"), [STATUS_SENT]),
+        ("status_not_json", [{"op": "status"}], [NOT_JSON], _error("INVALID_RESPONSE"), [STATUS_SENT]),
         ("status_redirect", [{"op": "status"}], [(302, {})], _error("REDIRECT_REFUSED"), [STATUS_SENT]),
         ("status_reflects_bearer", [{"op": "status"}], ["reflect"], {"result": WHO | {"note": "[REDACTED]"}},
          [STATUS_SENT]),
