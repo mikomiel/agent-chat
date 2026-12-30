@@ -41,7 +41,7 @@ from agent_chat.mcp import __main__ as mcp_main
 from agent_chat.mcp.app import SafeToolErrors, create_app, create_mcp
 from agent_chat.mcp.auth import AgentChatTokenVerifier, SingleHeaders, UpstreamUnavailable, _upstream_unavailable
 from agent_chat.mcp.config import Config
-from agent_chat.mcp.tools import ROSTER_FIELDS
+from agent_chat.mcp.tools import ROSTER_FIELDS, HintedError, _check
 from agent_chat.metrics import Metrics
 from agent_chat.models import ROLE_FILTER_STAMPS, WAITING_FOR, ChatError
 from agent_chat.protocol import CONNECTION_KEY_DIGEST_HEADER, NATIVE_SESSION_HEADER
@@ -1180,7 +1180,7 @@ def test_a_refused_argument_is_named_with_its_rule_and_never_echoed(
         ("who", {"sort": "activity", "after_session": MESSAGE_ID},
          "after_session cannot be combined with sort activity, which returns one page"),
         ("who", {"after_session": marker}, "after_session must be a UUID"),
-        ("who", {"repository": marker}, "repository must be OWNER/REPO"),
+        ("who", {"repository": marker}, "repository must be OWNER/REPO or GROUP/SUBGROUP/REPO"),
         ("who", {"ref": marker}, f"ref {thread_key}"),
         ("who", {"q": marker + "\x00"}, "q must be 1 to 128 characters without control characters"),
         ("who", {"limit": 101}, "limit must be 1 to 100"),
@@ -1208,8 +1208,8 @@ def test_a_refused_argument_is_named_with_its_rule_and_never_echoed(
          "text must be one line of 1 to 128 characters and at most 512 UTF-8 bytes, without outer spaces, control or "
          "bidirectional characters"),
         ("title", {}, "pass exactly one of text and clear"),
-        ("work", {"github": [marker]}, "github must be a list of at most 16 OWNER/REPO names"),
-        ("work", {"gitlab": [marker]}, "gitlab must be a list of at most 16 OWNER/REPO names"),
+        ("work", {"github": [marker]}, "github must be a list of at most 16 OWNER/REPO or GROUP/SUBGROUP/REPO names"),
+        ("work", {"gitlab": [marker]}, "gitlab must be a list of at most 16 OWNER/REPO or GROUP/SUBGROUP/REPO names"),
         ("work", {}, "pass clear, or at least one of forgejo, github and gitlab, but not both"),
     ]
     with serve_mcp(process_api, enable_writes=True) as origin:
@@ -1240,6 +1240,22 @@ def test_a_refused_argument_is_named_with_its_rule_and_never_echoed(
         # Only the token check asked the service: every refusal came before a request of the tool's own.
         assert set(seen) == {"/v1/instance/status"}
     assert marker not in caplog.text
+
+
+def test_repository_hints_and_validation_allow_nested_groups():
+    _check(repository="group/sub/repo")
+    _check(gitlab=["a/b/c/d/e"])
+    for invalid in ("not-a-repo", "a/b/c/d/e/f"):
+        with pytest.raises(HintedError) as repo_error:
+            _check(repository=invalid)
+        assert repo_error.value.hint == "repository must be OWNER/REPO or GROUP/SUBGROUP/REPO"
+        with pytest.raises(HintedError) as gitlab_error:
+            _check(gitlab=[invalid])
+        assert gitlab_error.value.hint == "gitlab must be a list of at most 16 OWNER/REPO or GROUP/SUBGROUP/REPO names"
+    who = next(
+        tool for tool in asyncio.run(create_mcp(lambda: None, True, Metrics()).list_tools()) if tool.name == "who"
+    )
+    assert "GROUP/SUBGROUP/REPO" in who.parameters["properties"]["repository"]["description"]
 
 
 def test_the_schema_describes_each_argument_and_lists_the_values_of_a_closed_set():
