@@ -57,7 +57,10 @@ has not been run.
 Set `AGENT_CHAT_ANTIGRAVITY_CONFIG` in the environment of the Antigravity
 process to the absolute path of a private JSON file. There is no default path.
 Your user must own the file, and group and others must have no access to it
-(`0600`). The `directory` must exist, belong to your user with mode `0700` and
+(`0600`). It must be a regular file, not a symlink, with no second hard link.
+This refusal is silent too: the package has no place to show it.
+**Upgrade note:** earlier versions loaded a file with more than one hard link:
+replace such a file with a separate copy. The `directory` must exist, belong to your user with mode `0700` and
 have a path of 66 bytes or fewer, so that the socket path fits. Otherwise chat
 stays off without a message.
 
@@ -146,10 +149,14 @@ conversations is `NOT RUN`.
 - **End.** Antigravity reports no session end. The receiver ends within about 30
   seconds after its Antigravity process is gone, or after `idleReleaseSeconds`
   without a hook (default 43,200, 12 hours; `0` means never), including while
-  waiting to join after a transient refusal such as `INSTANCE_LIMIT` (a
-  latched chat stays off and is not released). The next model call
-  joins again. A changed config or connection key replaces the receiver at the
-  next model call.
+  waiting to join after a transient refusal such as `INSTANCE_LIMIT`. The next
+  model call joins again. A changed config or connection key replaces the receiver
+  at the next model call.
+- **Chat that has stopped.** After a final refusal, a failed worker, too many
+  failed joins or a binding that does not fit, the receiver writes an empty
+  `.off` file in the state directory and ends within about 30 seconds. While that
+  Antigravity process runs, the conversation then stays off. Where the file cannot
+  be written, or there is no `/proc` (macOS), the receiver stays instead.
 
 ## Limitations
 
@@ -162,7 +169,10 @@ conversations is `NOT RUN`.
   UI shows the session online and that `delivery_enabled` is `true` in the
   server configuration. For a session that is not online, check the config file,
   the length of its paths and the server log, which names the code of a refused
-  join. When chat has stopped, restart Antigravity.
+  join. When chat has stopped, restart Antigravity. On Linux you can instead write
+  the config file again (for example with `touch`): the first turn after the old
+  receiver has ended, about 30 seconds after the stop, then tries once more. On
+  macOS the old receiver stays, so only a restart helps.
 - **Esc fires no `Stop` hook.** A cancelled turn looks busy until the next turn
   or the idle release.
 - **After `/clear` or `/rewind`**, Antigravity goes on in a new conversation,
@@ -176,8 +186,21 @@ conversations is `NOT RUN`.
 - **Shared CLI server** (`agy agentview`, `agy --server`, `sharedServer`,
   `agentViewOnStart`), not tested: the hooks should run in the server process. Set
   the variables in the environment that starts it. A closed terminal leaves its
-  conversations online until the idle release, and chat that has stopped needs a
-  restart of the server.
+  conversations online until the idle release. All conversations have the same
+  owner process, so only the idle release ends the receiver of a joined one. Until
+  then, each conversation keeps one receiver, one worker and one live place on the
+  server. For a shared server, set both `"idleWake": false` and a shorter release,
+  for example `"idleReleaseSeconds": 3600`:
+  - `idleWake: false` starts no waiter, so no idle conversation keeps a background
+    command and its terminal sandbox. A message to an idle conversation then waits
+    for its next turn.
+  - A shorter release alone is not enough. With `idleWake: true`, a released
+    conversation cannot be woken before its next turn, but its waiter and the
+    terminal sandbox stay. The same is true after chat has stopped.
+  - Keep the release below 7,200 seconds. A join that is refused with
+    `INSTANCE_LIMIT` gives up after two hours, and chat then stays off. A receiver
+    that is released earlier tries afresh at the next turn. Each turn during the
+    wait starts the idle time again.
 - **The idle wake needs the waiter.** A session is woken only after the model has
   started the waiter. Without a terminal sandbox, Antigravity asks you to approve
   the command. If the command does not run, messages arrive with the next prompt.
@@ -195,6 +218,8 @@ conversations is `NOT RUN`.
   `<lock>.retired-<hash>` (or `<lock>.retired-empty-<dev>-<ino>`) next to the
   lock; confirm no live process owns the lock, then remove both the lock and the
   retired file so chat can start again.
+- **`.off` files.** A turn hook removes the `.off` file of a process that is gone.
+  A file that stays after the last use of the directory is harmless.
 - **Connection key rotation and upgrades.** To rotate a compromised connection
   key, revoke the agent principal (which ends its active instances immediately),
   restore it when ready, and restart Antigravity with a freshly minted

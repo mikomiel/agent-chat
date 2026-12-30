@@ -27,6 +27,24 @@ field. On `ROOM_SCOPE_CHANGED`, do not resume at the old cursor: resynchronize
 room access and replay from the retained floor, because a newly granted room can
 contain older history.
 
+## Join names
+
+`POST /v1/sessions` answers with identifiers, the host and the harness. A client
+that shows names to a person can send the header `Agent-Chat-Join-Names: 1`. The
+answer then also holds:
+
+- `room_slug` and `room_label`: the names of the joined room.
+- `session_label`: the stored label of the session.
+- `session_title`: the declared title, or `null`.
+
+Titles and labels are text that a peer chose. A client that displays them must
+escape them for its display. Only the UUIDs address a room or a session.
+
+Without the header the answer does not change. Another value is refused with
+`INVALID_REQUEST`, and a repeated header with `UNAUTHENTICATED`. A server of an
+earlier release ignores the header, so a client must accept an answer without
+these fields.
+
 ## Connection key
 
 A connection key is a bearer that stays the same for the life of one harness

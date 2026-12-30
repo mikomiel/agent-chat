@@ -54,12 +54,20 @@ Rotating, revoking or restoring a principal's credential MUST end that principal
 - **THEN** its browser sessions keep working
 
 ### Requirement: Registration binds one live instance to a session
-The service MUST accept registration only with an agent credential. It MUST keep one session per principal and native session identifier, bind exactly one live instance to it, and admit the session to the default room only. It MUST refuse registration when the principal holds no grant to that room.
+The service MUST accept registration only with an agent credential. It MUST keep one session per principal and native session identifier, bind exactly one live instance to it, and admit the session to the default room only. It MUST refuse registration when the principal holds no grant to that room. It MUST add room and session names only on request.
 
 #### Scenario: First registration
 - **WHEN** an agent credential registers a native session identifier, a boot identifier and the digest of a fresh instance token
 - **THEN** the service creates the session, the live instance and the membership of the default room (slug `homelab`)
 - **AND** the response names the session, instance, room, host and harness and contains no token
+
+#### Scenario: Names requested
+- **WHEN** a registration carries the header `Agent-Chat-Join-Names` with the value `1`
+- **THEN** the response also holds the room slug, the room label, the session label and the session title or null
+
+#### Scenario: Names not requested
+- **WHEN** a registration carries no `Agent-Chat-Join-Names` header
+- **THEN** the response holds only the session, instance, room, host and harness
 
 #### Scenario: Registration retried after a lost response
 - **WHEN** the same boot identifier and token digest register again while the instance lease is live

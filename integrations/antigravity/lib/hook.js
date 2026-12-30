@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url"
 import { MAX_OUTPUT_BYTES } from "./channel.js"
 import { ANTIGRAVITY_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
 import { assertPrivateDirectory, connect, connectOrStart, paths, setupHash, sinceReader } from "./ipc.js"
+import { refusal } from "./ipc-core.js"
+import { configIdentity, isLatched } from "./latch.js"
 import { connectionKey } from "./worker.js"
 
 // hooks.json sets the matching `timeout` values in seconds; test/plugin.test.js pins the relation.
@@ -79,9 +81,13 @@ async function dispatch(name, { payload, config, where, io, print, mono, began }
   // started it waits for its join (`wait_ms`), so that this model call already has the binding.
   const turn = async () => {
     let started = false
-    const link = await connectOrStart(where, {
-      start: () => { started = true; io.startReceiver(config, payload.conversationId, key.hash) }, connectImpl: io.connect, startMs: START_MS,
-    })
+    // `connectOrStart` calls this under the start lock, after no receiver answered.
+    const start = () => {
+      if (isLatched(where.socket, hook.owner_pid, configIdentity(io.env[ANTIGRAVITY_CHAT_CONFIG_ENV]))) throw refusal("CHAT_LATCHED")
+      started = true
+      io.startReceiver(config, payload.conversationId, key.hash)
+    }
+    const link = await connectOrStart(where, { start, connectImpl: io.connect, startMs: START_MS })
     const waitMs = Math.min(REPLY_MS, LIMITS_MS.turn - EXIT_MS - Math.ceil(mono() - began))
     const patience = Math.min(PATIENCE_MS, waitMs - REPLY_MARGIN_MS)
     const request = { op: "turn", plan, patience_ms: patience, ...hook, ...(started ? { wait_ms: patience } : {}) }

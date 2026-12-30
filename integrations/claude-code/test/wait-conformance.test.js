@@ -2,7 +2,7 @@ import { describe, test } from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import net from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -52,6 +52,8 @@ const WAKES = {
   "a payload of 5 MiB": stdin(`{"session_id":"m","p":"${"x".repeat(5 << 20)}"}`),
   "a non-ASCII session_id": { session: "za\u017c\u00f3\u0142\u0107" },
   "a config of mode 0400": { mode: 0o400 },
+  "a state directory behind a short symlink": { parent: "p" },
+  "a state directory behind a symlink that is over the path limit": { parent: "p".repeat(120) },
   "a config with a BOM": rawConfig("", "\ufeff"),
   "a config with a repeated key": rawConfig(',"hostToken":"u"'),
   "every optional key": config({ idleReleaseSeconds: 0, noticeBodies: true, mcpSessionArgument: false, toolRoute: "mcp" }),
@@ -86,6 +88,7 @@ const NEVER_ASKS = {
   "no config variable": env({ AGENT_CHAT_CLAUDE_CONFIG: undefined }),
   "a relative config path": env({ AGENT_CHAT_CLAUDE_CONFIG: "c.json" }),
   "a symlink to the config": { link: true },
+  "a config with a second hard link": { hardLink: true },
   "a config of mode 0640": { mode: 0o640 },
   "a config over 16 KiB": rawConfig("", "", " ".repeat(17_000)),
   "a config with invalid UTF-8": rawConfig(',"hostToken":"\xff"'),
@@ -143,10 +146,13 @@ async function run(t, options) {
   mkdirSync(state)
   chmodSync(state, options.dirMode ?? 0o700)
   const file = join(root, "c.json")
-  const json = JSON.stringify({ ...BASE, directory: state, ...options.config })
+  if (options.parent) symlinkSync(root, join(root, options.parent))
+  const directory = options.parent ? join(root, options.parent, "s") : state
+  const json = JSON.stringify({ ...BASE, directory, ...options.config })
   writeFileSync(file, options.raw?.(json) ?? json)
   chmodSync(file, options.mode ?? 0o600)
   if (options.link) symlinkSync(file, join(root, "l"))
+  if (options.hardLink) linkSync(file, join(root, "h"))
   const childEnv = { PATH: process.env.PATH, AGENT_CHAT_CLAUDE_CONFIG: options.link ? join(root, "l") : file, ...options.env }
   const session = options.session ?? "m"
 
@@ -198,7 +204,9 @@ function expectRequest(request, result, hold = 3_540_000) {
   const { started_at: startedAt, ...rest } = request
   assert.ok(Number.isFinite(startedAt), "started_at is a number")
   assert.ok(startedAt >= result.before && startedAt <= result.after, `started_at ${startedAt}`)
-  const setup_hash = setupHash(loadConfig(result.env), connectionKey(result.env).hash)
+  const config = loadConfig(result.env)
+  // The receiver hashes the resolved directory, so both waiters must.
+  const setup_hash = setupHash({ ...config, directory: realpathSync(config.directory) }, connectionKey(result.env).hash)
   assert.deepEqual(rest, { op: "wait", hold_ms: hold, owner_pid: process.pid, setup_hash })
 }
 
