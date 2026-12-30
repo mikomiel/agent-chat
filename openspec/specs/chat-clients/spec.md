@@ -2030,7 +2030,11 @@ Each integration package MUST keep chat off when its private config file has a l
 #### Scenario: The message at a session start
 - **WHEN** a `claude-code` or `codex` main session starts with such a file
 - **THEN** the `session-start` hook gives the message once, also when the record does not enable chat
-- **AND** every other hook, a delegated agent and a delegated child give nothing
+- **AND** every other hook, except as the next scenario says, a delegated agent and a delegated child give nothing
+
+#### Scenario: An MCP call in Claude Code
+- **WHEN** a `claude-code` session with such a file calls a tool of the MCP server `agent-chat`
+- **THEN** the hook denies the call, whatever the `session` argument is, because the refused record could have asked for the session check
 
 #### Scenario: The message in Pi
 - **WHEN** Pi starts with such a file

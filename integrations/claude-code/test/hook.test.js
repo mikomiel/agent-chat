@@ -258,6 +258,23 @@ test("only a main session start speaks for a hard-linked config", async () => {
   } finally { rmSync(w.root, { recursive: true, force: true }) }
 })
 
+// The refused record could have asked for the session check, and nobody reads it. Under a shared key, a call that passes here
+// could name another live session.
+test("a hard-linked config denies every agent-chat MCP call, and no other call", async () => {
+  const w = world()
+  try {
+    linkSync(w.file, join(w.root, "second.json"))
+    for (const change of [{}, { tool_input: { room: "r", session: "another" } }, { tool_input: { room: "r", session: "session-1" } }, { agent_id: "agent-7" }]) {
+      const result = await run("mcp-call", { ...mcpCall, ...change }, { env: w.env })
+      assert.equal(result.code, 0)
+      const { hookSpecificOutput: output } = json(result.stdout)
+      assert.deepEqual([output.hookEventName, output.permissionDecision], ["PreToolUse", "deny"])
+      assert.match(output.permissionDecisionReason, /^Agent Chat is off \(CONFIG_HARD_LINKED\)/)
+    }
+    silent(await run("mcp-call", { ...mcpCall, tool_name: "mcp__other__send" }, { env: w.env }))
+  } finally { rmSync(w.root, { recursive: true, force: true }) }
+})
+
 test("a session start says nothing of a hard link for a file that is refused for another reason", async () => {
   const w = world()
   try {

@@ -140,7 +140,8 @@ the host token is never logged. When a file that is otherwise private and at mos
 16 KiB has more than one hard link, the `session-start` hook (every `source`)
 shows one `systemMessage` with the code `CONFIG_HARD_LINKED`, without the path or
 a value. The hook does not read the file, so it says so also when the record does
-not enable chat. **Upgrade note:** earlier versions loaded a file with more than one hard link.
+not enable chat. Calls to the MCP server `agent-chat` are then denied, because the
+record could have set `mcpSessionArgument`. **Upgrade note:** earlier versions loaded a file with more than one hard link.
 Replace such a file with a separate copy. A field that only a newer package version knows is
 an unknown field to an older one: a package that predates `idleWakeHoldSeconds`,
 `idleReleaseSeconds` or `mcpSessionArgument` refuses a record that sets it. Install the version that lists the field before
