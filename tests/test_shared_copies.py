@@ -30,7 +30,7 @@ MANIFEST = {
     "boot.js": ["antigravity", "claude-code", "codex", "deepseek", "opencode", "pi"],
     "ipc-core.js": ["antigravity", "claude-code", "codex"],
     "process.js": ["antigravity", "claude-code", "codex"],
-    "trust.js": ["codex"],
+    "trust.js": ["antigravity", "claude-code", "codex"],
 }
 # A package that ships no copy of a shared source, and why.
 NO_COPY = {
@@ -44,8 +44,6 @@ NO_COPY = {
     ("process.js", "deepseek"): "runs in the harness process, with no owner process to watch",
     ("process.js", "opencode"): "runs in the harness process, with no owner process to watch",
     ("process.js", "pi"): "runs in the harness process, with no owner process to watch",
-    ("trust.js", "antigravity"): "adopts shared trust checks with its canonical directory callers in a follow-up",
-    ("trust.js", "claude-code"): "adopts shared trust checks with its canonical directory callers in a follow-up",
     ("trust.js", "deepseek"): "runs in the harness process, with no receiver socket",
     ("trust.js", "opencode"): "runs in the harness process, with no receiver socket",
     ("trust.js", "pi"): "runs in the harness process, with no receiver socket",

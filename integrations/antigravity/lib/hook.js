@@ -105,10 +105,10 @@ export async function runHook(name, io) {
   const run = async () => {
     const payload = await readPayload(io.stdin)
     const id = payload?.conversationId
-    const config = typeof id === "string" && id && id === payload.rootConversationId ? loadConfig(io.env) : null
-    if (!config) return
+    const loaded = typeof id === "string" && id && id === payload.rootConversationId ? loadConfig(io.env) : null
+    if (!loaded) return
+    const config = { ...loaded, directory: assertPrivateDirectory(loaded.directory) }
     const where = paths(config.directory, id)
-    assertPrivateDirectory(config.directory)
     await dispatch(name, { payload, config, where, io, print, mono, began })
   }
   try {
