@@ -59,7 +59,7 @@ func Run() int {
 		}
 		// The first signal has ended the request that ran. A later one ends this one, except after a settlement: the parent that
 		// left sends its SIGTERM then, and it must not cost the end.
-		if w.unshown == "" {
+		if !w.abandoned() {
 			ctx, cancel = signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 			defer cancel()
 		}
@@ -96,11 +96,11 @@ func (w *worker) serve(stop context.Context, input *bufio.Reader, output io.Writ
 		if w.unshown != "" && w.parentLeft() {
 			return sequence, cmp.Or(err, stop.Err()) // without the answer, which would permit to show the messages
 		}
+		if err != nil {
+			return sequence, err // leave looks for the parent once more
+		}
 		operation, _ := frame["op"].(string)
 		w.delivered(operation)
-		if err != nil {
-			return sequence, err
-		}
 		// An outage that used the whole limit is still answered.
 		if least := time.Now().Add(errorTime); alarm.Before(least) {
 			alarm = least

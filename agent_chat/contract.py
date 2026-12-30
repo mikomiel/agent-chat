@@ -1,9 +1,9 @@
 """The wire rules, limits and error codes that a client process needs, on the standard library alone.
 
-Every joined session runs `agent_chat.instance_worker` for its whole life, so that process must not load a third-party
-module: this module imports none, and a test pins that. `agent_chat.models` re-exports these names and its pydantic
-models apply the same rules and constants, so each rule is written once. The server stays the authority. A value that
-breaks a rule here raises ValueError or TypeError.
+Every session that an integration package joins runs `agent_chat.instance_worker` for its whole life, so that process
+must not load a third-party module: this module imports none, and a test pins that. `agent_chat.models` re-exports
+these names and its pydantic models apply the same rules and constants, so each rule is written once. The server stays
+the authority. A value that breaks a rule here raises ValueError or TypeError.
 """
 
 import re

@@ -81,7 +81,18 @@ sudo chmod 0400 secrets/agent-chat-dsn
 
 Do not leave the file world-readable. The migration command below is the
 readability check: it exits with `DSN_CREDENTIAL_UNREADABLE` if the runtime
-identity cannot open it.
+identity cannot open it. On an SELinux host, also check the label with
+`ls -Z secrets/agent-chat-dsn`: the audit log can stay empty when the policy
+denies a file that was made under `/root`.
+
+Docker confines containers with SELinux only when its daemon option is on, and
+the option is off by default. On an SELinux-enforcing host, set
+`"selinux-enabled": true` in `/etc/docker/daemon.json` and restart Docker. Then
+check that this command lists `name=selinux`:
+
+```sh
+docker info --format '{{.SecurityOptions}}'
+```
 
 The `,z` option on the configuration bind mounts applies the shared SELinux
 label. It is harmless on hosts without SELinux and lets the one-shot migration
@@ -278,14 +289,27 @@ and confirm the resolved image tags, configuration mounts, DSN file path
 and network before pulling or migrating. Check the DSN path without
 printing its contents.
 
+Check out the tag of the new release. `compose.yaml` belongs to the release and
+can change with it, so do not keep the old file. If you installed copies of
+`compose.yaml` or `.env.example` elsewhere, compare them with the new files and
+take over the changes.
+
 Set the new version in both image variables. Then run the same pull and
 migration check as in [Start](#start). For a
 [build from source](#build-from-source), build with new tags instead of the
 pull. If the check fails, keep serving from the previous containers while you
 investigate. Keep the candidate images and Compose inputs fixed through the
 upgrade.
-Schedule a maintenance window if the schema change can interrupt the
-previous version.
+
+Schedule a short maintenance window for every upgrade with pending migrations.
+`/readyz` fails on both origins from the apply until the services are recreated,
+because the old server refuses the new schema with `SCHEMA_MISMATCH`. The MCP
+origin returns last: with both services in one `up` command, Compose started the
+MCP container only after the server was healthy, also with `--no-deps`.
+In an upgrade from 0.20.1 to 0.22.0 on 2026-12-30 with Docker 29.10.2, with the
+images already pulled and no pause between the commands, readiness was missing
+for about 7 seconds on the web origin and 14 seconds on the MCP origin. Only
+readiness was measured.
 
 If migrations are pending, review the listed files and pass the printed
 `reviewed=` value (the digest only) to the one-shot apply:
