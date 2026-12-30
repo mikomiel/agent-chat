@@ -165,7 +165,11 @@ func TestHold(t *testing.T) {
 		t.Errorf("started_at is %v ms old, %v", age, err)
 	}
 	got.StartedAt = 0
-	if want := (request{Op: "wait", HoldMS: 60_000, OwnerPID: 7, SetupHash: loadConfig().setupHash}); got != want {
+	setup, err := loadConfig().setupHash(directory, os.Getenv("AGENT_CHAT_CONNECTION_KEY"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (request{Op: "wait", HoldMS: 60_000, OwnerPID: 7, SetupHash: setup}); got != want {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 }

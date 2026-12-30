@@ -60,14 +60,23 @@ def _grant(
 
 
 PAIR = (_msg(FIRST, BODY), _msg(SECOND, "ż" * 5000, session_id=None))
+# The keys of a join result without names. The header and name keys are literals: they are the wire contract.
+JOIN_KEYS = {"session_id", "instance_id", "room_id", "host", "harness", "instance_file", "capabilities"}
+NAMES = {
+    "room_slug": "synthetic-room", "room_label": "Synthetic room ż",
+    "session_label": "claude@synthetic/native", "session_title": "Title ż \"q\" \u2028\n",
+}
 
 
 class _ScriptedServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, script: list[Any], *, join_host: str = "synthetic") -> None:
+    def __init__(
+        self, script: list[Any], *, join_host: str = "synthetic", join_extra: dict[str, Any] | None = None
+    ) -> None:
         self.script = list(script)
         self.join_host = join_host
+        self.join_extra = dict(join_extra or {})
         self.seen: list[dict[str, Any]] = []
         self.bearer = ""
 
@@ -85,6 +94,7 @@ class _ScriptedServer(ThreadingHTTPServer):
                 if self.path == "/v1/sessions":
                     status = 200
                     reply: dict[str, Any] = WHO | {"room_id": ROOM, "host": srv.join_host, "harness": "claude"}
+                    reply |= srv.join_extra
                 else:
                     srv.bearer = auth.removeprefix("Bearer ")
                     step = srv.script.pop(0) if srv.script else (200, WHO)
@@ -93,6 +103,7 @@ class _ScriptedServer(ThreadingHTTPServer):
                     "method": self.command, "path": self.path, "body": body,
                     "connection_key_digest": self.headers.get("Agent-Chat-Connection-Key-Digest"),
                     "idempotency_key": self.headers.get("Idempotency-Key"),
+                    "join_names": self.headers.get("Agent-Chat-Join-Names"),
                 })
                 data = json.dumps(reply).encode("utf-8")
                 self.send_response(status)
@@ -198,6 +209,76 @@ def test_join_creates_private_binding_redacts_host_token_and_cleans_up_on_eof(tm
             process.kill()
             process.wait(timeout=5)
         server.close()
+
+
+def _join_once(tmp_path: Path, join_extra: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], int, str]:
+    """One join and, when it succeeds, EOF. Returns the reply, the requests, the exit code and stderr."""
+    directory = tmp_path / "binding"
+    directory.mkdir(mode=0o700)
+    server = _ScriptedServer([], join_extra=join_extra)
+    process = _start(directory)
+    try:
+        reply = _ask(process, _join_frame(server.origin, directory))
+        assert process.stdin is not None and process.stderr is not None
+        process.stdin.close()
+        code = process.wait(timeout=30)
+        return reply, server.seen, code, process.stderr.read()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        server.close()
+
+
+def test_join_asks_for_names_on_the_registration_only(tmp_path: Path) -> None:
+    reply, seen, code, stderr = _join_once(tmp_path, {})
+    assert "result" in reply and code == 0 and stderr == ""
+    assert [(item["path"], item["join_names"]) for item in seen] == [
+        ("/v1/sessions", "1"), ("/v1/instance/end", None),
+    ]
+
+
+def test_join_result_without_names_has_only_the_base_keys(tmp_path: Path) -> None:
+    """An older service ignores the header and sends no names; the join frame must not change."""
+    reply, _, code, stderr = _join_once(tmp_path, {})
+    assert set(reply["result"]) == JOIN_KEYS and code == 0 and stderr == ""
+
+
+@pytest.mark.parametrize("title", [NAMES["session_title"], None])
+def test_join_result_carries_the_names_unchanged(tmp_path: Path, title: str | None) -> None:
+    names = NAMES | {"session_title": title}
+    reply, _, code, stderr = _join_once(tmp_path, names)
+    assert code == 0 and stderr == ""
+    assert set(reply["result"]) == JOIN_KEYS | set(NAMES)
+    assert {key: reply["result"][key] for key in NAMES} == names
+
+
+def test_join_result_redacts_a_host_token_reflected_in_a_name(tmp_path: Path) -> None:
+    reply, _, code, _ = _join_once(tmp_path, NAMES | {"session_title": f"t-{HOST_TOKEN}"})
+    assert code == 0 and reply["result"]["session_title"] == "t-[REDACTED]"
+
+
+@pytest.mark.parametrize(
+    "join_extra",
+    [
+        *({key: value for key, value in NAMES.items() if key != missing} for missing in NAMES),
+        {"room_slug": NAMES["room_slug"]},
+        {"unknown": "x"},
+        NAMES | {"unknown": "x"},
+        NAMES | {"room_slug": "Not A Slug"},
+        NAMES | {"room_slug": None},
+        NAMES | {"room_label": ""},
+        NAMES | {"room_label": None},
+        NAMES | {"session_label": 7},
+        NAMES | {"session_label": ""},
+        NAMES | {"session_title": 7},
+    ],
+)
+def test_join_refuses_any_other_registration_answer(tmp_path: Path, join_extra: dict[str, Any]) -> None:
+    reply, seen, code, stderr = _join_once(tmp_path, join_extra)
+    assert reply == {"id": 0, "error": {"code": "REQUEST_UNCERTAIN"}}
+    assert code == 1 and stderr == ""
+    assert [item["path"] for item in seen] == ["/v1/sessions"]
 
 
 @pytest.mark.parametrize(

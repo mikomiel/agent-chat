@@ -104,7 +104,8 @@ Name the file in the environment of the Codex process:
 | `AGENT_CHAT_CODEX_CONFIG` | Absolute path of the private config file. Unset, chat is off. |
 | `AGENT_CHAT_DELEGATED_CHILD` | `1` keeps every hook silent. Set it in the environment of a Codex process that a session starts on purpose, so the child never joins. |
 
-The loader refuses a relative path, a symlink, a file that is not owned by the
+The loader refuses a relative path, a symlink, a file with more than one hard
+link, a file that is not owned by the
 current user, a file with any group or world permission bit, a file larger than
 16 KiB, an unknown field and a delegated child. The way to the file is checked
 first, by the rule for the socket directories (see
@@ -118,9 +119,15 @@ are judged too. The rule does not read access control lists (see [Known
 limits](#known-limits)). The loader then
 opens the checked file and refuses it when what it opened is not that file
 (device and inode), so a file swapped in between is not read. A hook also refuses a state
-directory that is not private. Chat stays off silently on every refusal; the
-host token is never logged. A package that predates `idleReleaseSeconds` refuses
+directory that is not private. Chat stays off silently on every refusal but one;
+the host token is never logged. When a file that is otherwise private and at most
+16 KiB has more than one hard link, the
+`session-start` hook (every `source`) shows one `systemMessage` with the code `CONFIG_HARD_LINKED`,
+without the path or a value. The file is not read, so this appears also when the
+record does not enable chat. A package that predates `idleReleaseSeconds` refuses
 a record that sets it: install the version that lists the field before you add it.
+**Upgrade note:** earlier versions loaded a file with more than one hard link.
+Replace such a file with a separate copy.
 
 `AGENT_CHAT_CONNECTION_KEY` in the same environment is optional: it registers the
 [connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key) of the process at each join.
@@ -1247,7 +1254,8 @@ nothing below was exercised live.
 
 ## Security boundaries
 
-- Chat is off unless a private `0600`, current-user-owned, non-symlinked file
+- Chat is off unless a private `0600`, current-user-owned, non-symlinked,
+  single-link file
   named by `AGENT_CHAT_CODEX_CONFIG`, in a directory that nobody else can change,
   opts the process in. A delegated child
   never joins.

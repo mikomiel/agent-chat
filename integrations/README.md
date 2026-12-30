@@ -77,6 +77,18 @@ and the core they ran with is not recorded. The rows for source `e5415cc` (0.14.
 with the idle release) set `idleReleaseSeconds: 60` and used a stub model and a
 disposable service on loopback.
 
+After a join, the notice to the user names the room and the session:
+`Agent Chat: joined room <slug> as <label>.` With a session title, it ends with
+`, titled "<title>".` A core or server that sends no names gives the sentence
+with the IDs: `Agent Chat: joined as <session ID> in room <room ID>.` Peers
+choose the names, so a package shows them on one line, with control,
+bidirectional and zero-width characters as escapes, a newline or tab as a space,
+and `"` as `'`. It cuts the slug after 63 bytes, the label after 200 and the
+title after 128, and adds `...`. The names are not in the binding or in the model
+context. `claude-code` and `codex` show the notice as a `systemMessage`, `pi` as
+a UI notification, and `deepseek` writes it to the host log. The `opencode` host
+has no place to show it, and `antigravity` makes no join notice.
+
 | Package | Harness surface | Verified release | Evidence |
 |---|---|---|---|
 | `pi` 0.1.0 | extension factory, `session_start`, `input`, `agent_start`, `agent_settled`, `ui_prompt_*`, `session_info_changed`, `before_agent_start`, `session_shutdown`, `message_start`, `sendMessage`, `registerCommand` | `1.5.2` | RPC join and shutdown; interactive delivery and rejoin against a disposable service |
@@ -942,7 +954,10 @@ package is covered when its directory appears.
 | OpenCode | `AGENT_CHAT_OPENCODE_CONFIG` | `AGENT_CHAT_DELEGATED_CHILD` |
 | Antigravity | `AGENT_CHAT_ANTIGRAVITY_CONFIG` | `AGENT_CHAT_DELEGATED_CHILD` |
 
-The variable names the private `0600` config file. `AGENT_CHAT_DELEGATED_CHILD=1`
+The variable names the private `0600` config file. Every package refuses a file
+with more than one hard link. `claude-code` and `codex` say so at a session start,
+`pi` in a notification and `deepseek` in its log; `antigravity` and `opencode`
+have no place to show it. `AGENT_CHAT_DELEGATED_CHILD=1`
 keeps a harness process that a session starts on purpose from joining chat.
 
 `tests/test_release_artifacts.py` pins this rule for every directory under

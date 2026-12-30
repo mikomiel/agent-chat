@@ -2,7 +2,8 @@
 // session's receiver (lib/receiver.js) over its private socket and prints at most
 // one documented output.
 //
-// Every refusal is silent and exits 0: a hook must never block a prompt, a tool
+// Every refusal exits 0, and is silent except for a session start with a
+// hard-linked config file: a hook must never block a prompt, a tool
 // result or a stop. Stop and Interrupt print nothing at all: Stop expects JSON
 // on exit 0 and a decision there would continue the turn. A delegated agent never
 // joins and never receives a delivery: a payload that carries `agent_id` is
@@ -13,6 +14,7 @@ import { readFileSync } from "node:fs"
 import { performance } from "node:perf_hooks"
 import { fileURLToPath } from "node:url"
 import { MAX_OUTPUT_BYTES } from "./channel.js"
+import { linkRefusal } from "./config-core.js"
 import { CODEX_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
 import { assertPrivateDirectory, connect, connectOrStart, paths, setupHash } from "./ipc.js"
 import { connectionKey } from "./worker.js"
@@ -133,7 +135,11 @@ export async function runHook(name, io) {
   const sessionId = payload.session_id
   if (typeof sessionId !== "string" || !sessionId) return 0
   const loaded = loadConfig(io.env)
-  if (!loaded) return 0
+  if (!loaded) {
+    const refusal = name === "session-start" ? linkRefusal(io.env, CODEX_CHAT_CONFIG_ENV) : null
+    if (refusal) await io.write(`${JSON.stringify({ systemMessage: refusal })}\n`)
+    return 0
+  }
   try {
     // The state directory is resolved and checked once. Its canonical path then stands for it everywhere in this hook: the
     // start lock, the socket, and the working directory of a receiver that the hook starts (`config.directory`).

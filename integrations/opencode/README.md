@@ -120,11 +120,15 @@ export AGENT_CHAT_OPENCODE_CONFIG=<path-to-the-private-config.json>
 opencode
 ```
 
-The loader refuses a relative path, a symlink, a file that is not owned by the
+The loader refuses a relative path, a symlink, a file with more than one hard
+link, a file that is not owned by the
 current user, a file with any group or world permission bit, a file larger than
 16 KiB, an unknown field and a delegated child (`AGENT_CHAT_DELEGATED_CHILD=1`).
-Chat stays off silently on every refusal. The plugin has no logger, and the
-host token is never written anywhere.
+Chat stays off silently on every refusal, a file with a second hard link
+included: the plugin has no place to show a notice. The plugin has no logger, and
+the host token is never written anywhere.
+**Upgrade note:** earlier versions loaded a file with more than one hard link.
+Replace such a file with a separate copy.
 
 `AGENT_CHAT_CONNECTION_KEY` in the same environment is optional: it registers the
 [connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key) of the process at each join. The plugin
