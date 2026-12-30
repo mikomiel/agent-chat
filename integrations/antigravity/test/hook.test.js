@@ -1,12 +1,14 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
 import { receiverEnv, runHook } from "../lib/hook.js"
 import { loadConfig } from "../lib/config.js"
-import { setupHash } from "../lib/ipc.js"
+import { paths, setupHash } from "../lib/ipc.js"
+import { configIdentity, writeLatch } from "../lib/latch.js"
+import { processStartTime } from "../lib/process.js"
 import { connectionKey } from "../lib/worker.js"
 import { MAX_OUTPUT_BYTES } from "../lib/channel.js"
 
@@ -25,15 +27,17 @@ function world() {
     hostToken: "synthetic-host-token", python: "/usr/bin/python3",
   }))
   chmodSync(file, 0o600)
-  return { root, env: { AGENT_CHAT_ANTIGRAVITY_CONFIG: file } }
+  return { root, state, file, env: { AGENT_CHAT_ANTIGRAVITY_CONFIG: file } }
 }
 
 // Runs one hook command against doubles. The receiver answers each request with the next of `replies`, the last one again
 // and again; `up: false` means that no receiver runs until the hook has started one.
 async function run(name, payload, {
   env = {}, replies = [{ context: null }], up = true, writeOk = true, answerAfter = 0, hang = false, sleep = never, since = 1_000,
+  ppid = 100, prepare = () => {},
 } = {}) {
   const w = world()
+  prepare(w)
   const merged = { ...w.env, ...env }
   const out = {
     setup_hash: setupHash(loadConfig(w.env), connectionKey(merged).hash),
@@ -60,12 +64,13 @@ async function run(name, payload, {
     },
     startReceiver: (_config, conversationId, keyHash) => { out.started.push([conversationId, keyHash]) },
     write: async text => { out.log.push("write"); out.stdout.push(text); return writeOk },
-    ppid: () => 100, sleep, mono: () => 0, since: () => since,
+    ppid: () => ppid, sleep, mono: () => 0, since: () => since,
   }
   try {
     out.code = await runHook(name, io)
     // A request that the time limit left behind goes on: let it finish against the doubles.
     if (answerAfter) await delay(answerAfter * 2)
+    out.files = existsSync(w.state) ? readdirSync(w.state) : []
     return out
   } finally { rmSync(w.root, { recursive: true, force: true }) }
 }
@@ -180,6 +185,31 @@ test("a stop reports whether the user cancelled, prints an empty object and star
   }
   const gone = await run("stop", base, { up: false })
   assert.deepEqual([gone.code, gone.stdout, gone.started], [0, NOTHING, []])
+})
+
+// A marker that this test process owns, which is a live process with a readable start time.
+const mark = ({ start = processStartTime(process.pid), identity } = {}) => ({ state, file }) => {
+  assert.equal(writeLatch(paths(state, ID).socket, process.pid, start, identity ?? configIdentity(file)), true)
+}
+
+test("a turn starts no receiver while a marker holds, prints the empty object and leaves no lock", { skip: !existsSync("/proc/self/stat") }, async () => {
+  const held = await run("turn", base, { up: false, ppid: process.pid, prepare: mark() })
+  assert.deepEqual([held.code, held.stdout, held.started, held.calls], [0, NOTHING, [], []])
+  assert.equal(held.files.length, 1)
+  assert.match(held.files[0], /\.off$/)
+  const up = await run("turn", base, { ppid: process.pid, prepare: mark(), replies: [{ context: "text", ack: true }] })
+  assert.deepEqual(json(up), step("text"), "a receiver that runs is asked, whatever the markers say")
+})
+
+test("a turn starts a receiver when the marker is of an ended process or another config", { skip: !existsSync("/proc/self/stat") }, async () => {
+  for (const [label, prepare] of [
+    ["another start time", mark({ start: "1" })],
+    ["another config", mark({ identity: "0".repeat(16) })],
+  ]) {
+    const result = await run("turn", base, { up: false, ppid: process.pid, prepare })
+    assert.deepEqual(result.started, [[ID, null]], label)
+    assert.deepEqual(result.files, [], label)
+  }
 })
 
 test("the receiver gets the digest of the connection key, and a malformed key adds no text", async () => {

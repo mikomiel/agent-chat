@@ -89,6 +89,7 @@ _ATTENTION_OPEN = """
                   AND EXISTS (
                       SELECT 1 FROM agent_chat.recipients r
                       WHERE r.message_id = m.id AND r.acknowledged_at IS NULL AND r.replying_message_id IS NULL
+                        AND r.session_id IS DISTINCT FROM m.sender_session_id
                         AND (%(asked)s::uuid IS NULL OR r.session_id = %(asked)s))))
 """
 # `undecided` finds the decisions and blockers without a later operator message, by position, in one pass over the
@@ -285,7 +286,9 @@ def _attention_item(row: dict[str, Any]) -> dict[str, Any]:
                 "online": receipt["session_id"] in row["online"],
             }
             for receipt in map(receipts.hydrate_snapshot, row["receipts"])
-            if receipt["acknowledged_at"] is None and receipt["replying_message_id"] is None
+            if receipt["acknowledged_at"] is None
+            and receipt["replying_message_id"] is None
+            and receipt["session_id"] != message["sender"]["session_id"]
         ]
     return item
 
@@ -302,9 +305,9 @@ def attention(
     and changes nothing.
 
     A decision or blocker is open until its thread is resolved or an operator writes later in the thread. A question
-    or consultation is open while a recipient has neither acknowledged it nor replied to it, until its thread is
-    resolved. `waiting_for` keeps only questions: `me` those the calling session has not answered, `others` those it
-    asked. A decision waits for an operator, so neither value returns it.
+    or consultation is open while a recipient other than its sender has neither acknowledged it nor replied to it,
+    until its thread is resolved. `waiting_for` keeps only questions: `me` those the calling session has not
+    answered, `others` those it asked. A decision waits for an operator, so neither value returns it.
     """
     if not 1 <= limit <= 100 or waiting_for not in (None, *WAITING_FOR):
         raise ChatError("INVALID_REQUEST")

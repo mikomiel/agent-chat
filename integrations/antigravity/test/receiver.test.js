@@ -55,7 +55,7 @@ function hookDouble(receipt = "written") {
 }
 
 // `handlers` override one worker operation each, and `joins[n]` is what join n does instead of the ordinary answer.
-async function rig({ handlers = {}, joins = [], config = {}, alive = () => true, startTime = () => null, wakeText = () => null } = {}) {
+async function rig({ handlers = {}, joins = [], config = {}, alive = () => true, startTime = () => null, wakeText = () => null, latch } = {}) {
   const clock = scheduler()
   const r = { clock, log: [], bootIds: [], stops: 0, events: [], exitCode: undefined }
   const answers = {
@@ -80,7 +80,7 @@ async function rig({ handlers = {}, joins = [], config = {}, alive = () => true,
   }
   r.receiver = createReceiver({ ...baseConfig, ...config }, { sessionId: "conversation-1", ownerPid: 4242 }, {
     startProcess, now: clock.now, mono: clock.now, since: clock.now, random: () => 0.5, ...clock.impls,
-    alive: pid => alive(pid), startTime: pid => startTime(pid), wakeText,
+    alive: pid => alive(pid), startTime: pid => startTime(pid), wakeText, ...(latch ? { latch: (...args) => { r.events.push("latch"); return latch(...args) } } : {}),
     release: () => r.events.push("release"), exit: code => { r.exitCode = code; r.events.push(`exit:${code}`) },
   })
   void r.receiver.start()
@@ -460,6 +460,72 @@ test("an open claim and a latched chat block the idle release", async () => {
   const latched = await rig({ config: { idleReleaseSeconds: 600 }, joins: [async () => { throw joinRefusal("UNAUTHENTICATED") }] })
   await latched.clock.advance(1_200_000)
   assert.equal(latched.exitCode, undefined)
+})
+
+const refusedJoin = [async () => { throw joinRefusal("UNAUTHENTICATED") }]
+
+test("a latched receiver records the latch and then ends at its next check, also without an idle release", async () => {
+  for (const idleReleaseSeconds of [600, 0]) {
+    const seen = []
+    const r = await rig({ config: { idleReleaseSeconds }, joins: refusedJoin, startTime: () => "1000", latch: (...args) => { seen.push(args); return true } })
+    assert.deepEqual(await r.op(turn()), [{ disabled: true }])
+    await r.clock.advance(29_000)
+    assert.equal(r.exitCode, undefined)
+    await r.clock.advance(1_000)
+    assert.deepEqual(seen, [[4242, "1000"]])
+    assert.deepEqual(r.events, ["stop", "latch", "release", "exit:0"], "the record is there before the socket goes")
+    assert.equal(r.clock.count(), 0, "every timer is cleared")
+  }
+})
+
+test("a latched receiver that cannot record the latch stays, and ends when a later check can", async () => {
+  let writable = false
+  const r = await rig({ config: { idleReleaseSeconds: 600 }, joins: refusedJoin, latch: () => writable })
+  await r.clock.advance(1_200_000)
+  assert.equal(r.exitCode, undefined)
+  assert.deepEqual(await r.op(turn()), [{ disabled: true }])
+  writable = true
+  await r.clock.advance(30_000)
+  assert.equal(r.exitCode, 0)
+})
+
+test("every fail-closed end of chat is a latch: a long binding, a lost worker and a spent rejoin policy too", async () => {
+  for (const [label, options, act] of [
+    ["binding too long", { config: { python: `/opt/${"p".repeat(4_096)}` } }],
+    ["lost worker", { handlers: { heartbeat: () => ({}), pending: () => { throw Object.assign(new Error("x"), { code: "CHAT_WORKER_CLOSED" }) } } }, r => r.op(turn())],
+    ["spent policy", { joins: async () => { throw joinRefusal("INSTANCE_LIMIT") } }, r => r.clock.advance(3 * 3_600_000)],
+  ]) {
+    const r = await rig({ latch: () => true, ...options })
+    await act?.(r)
+    await r.clock.advance(30_000)
+    assert.ok(r.events.includes("latch"), label)
+    assert.equal(r.exitCode, 0, label)
+  }
+})
+
+test("a mute, a cancelled turn, a plan turn, a wait for a place and an idle release record no latch", async () => {
+  for (const [label, options, act] of [
+    ["muted", { handlers: offered({ status: () => ({ muted: true }) }) }, r => r.op(turn())],
+    ["cancelled", {}, async r => { await r.op(turn()); await r.op(stop({ stopped: true })) }],
+    ["plan", {}, async r => { await r.op(turn({ plan: true })); await r.op(stop()) }],
+    ["no free place", { joins: async () => { throw joinRefusal("INSTANCE_LIMIT") } }, r => r.op(turn())],
+  ]) {
+    const r = await rig({ config: { idleReleaseSeconds: 600 }, latch: () => true, ...options })
+    await act(r)
+    await r.clock.advance(570_000)
+    assert.equal(r.exitCode, undefined, label)
+    await r.clock.advance(60_000)
+    assert.equal(r.exitCode, 0, `${label}: the idle release`)
+    assert.equal(r.events.includes("latch"), false, label)
+  }
+})
+
+test("a latched receiver whose owner is gone ends without a record", async () => {
+  let running = true
+  const r = await rig({ joins: refusedJoin, alive: () => running, latch: () => true })
+  running = false
+  await r.clock.advance(30_000)
+  assert.deepEqual(r.events, ["stop", "release", "exit:0"])
 })
 
 const ARM = "start the waiter"
