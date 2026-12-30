@@ -1510,6 +1510,42 @@ def test_a_settle_waits_out_a_stalled_read_that_holds_the_event_clock(
                 process.wait(timeout=3)
 
 
+@pytest.mark.parametrize("delivery_enabled", [True])
+def test_a_grant_that_its_parent_left_is_offered_to_the_next_instance(
+    process_api, credentials, send, join_frame, db,
+) -> None:
+    """#599 against the real ledger: the settlement comes before the end, so the batch is not lost as uncertain."""
+    message = None
+    for boot in range(2):
+        join_frame["boot_id"] = str(uuid4())
+        with subprocess.Popen(
+            worker_cmd(),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
+        ) as process:
+            try:
+                joined = _frame(process, join_frame)["result"]
+                assert "result" in _frame(process, {"id": 1, "op": "heartbeat", "state": HEARTBEAT_STATE})
+                if message is None:
+                    message = send(
+                        process_api, credentials, "synthetic coordination", kind="question",
+                        recipients=[joined["session_id"]],
+                    )
+                else:
+                    time.sleep(BACKOFF_SECONDS[0] + 0.5)
+                assert _frame(process, {"id": 2, "op": "pending"})["result"] == {"messages": [message["id"]]}
+                claim = {"id": 3, "op": "claim", "key": str(uuid4()), "messages": [message["id"]]}
+                # The input ends right behind the claim, long before the service can answer it.
+                output, errors = process.communicate(json.dumps(claim) + "\n", timeout=30)
+                assert (process.returncode, output, errors) == (0, "", "")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=3)
+        attempts = db.execute("SELECT outcome, reason FROM agent_chat.delivery_attempts").fetchall()
+        assert attempts == [{"outcome": "deferred", "reason": "unknown"}] * (boot + 1)
+    assert db.execute("SELECT count(*) AS n FROM agent_chat.instances WHERE ended_at IS NULL").fetchone()["n"] == 0
+
+
 def test_pending_with_bodies_keeps_the_empty_backoff_and_passes_the_sizing_through(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

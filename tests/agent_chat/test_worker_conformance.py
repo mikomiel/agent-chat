@@ -11,6 +11,7 @@ import fcntl
 import hashlib
 import json
 import os
+import resource
 import select
 import shlex
 import signal
@@ -18,7 +19,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -211,10 +212,10 @@ def _join_frame(origin: str, target_dir: Path, **overrides: Any) -> dict[str, An
     } | overrides
 
 
-def _start(directory: Path) -> subprocess.Popen[str]:
+def _start(directory: Path, before_exec: Callable[[], None] | None = None) -> subprocess.Popen[str]:
     return subprocess.Popen(
         worker_cmd(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, cwd=ROOT, env={},
+        text=True, cwd=ROOT, env={}, preexec_fn=before_exec,
     )
 
 
@@ -665,6 +666,172 @@ def test_a_claim_whose_parent_closed_stdin_leaves_no_open_grant(
         assert process.wait(timeout=30) == (1 if "error" in expected else 0)
         assert process.stderr.read() == "" and list(directory.iterdir()) == []
         assert server.seen == _requests(server.bearer, *sent)
+
+
+LEAVE = [
+    pytest.param("eof", id="end-of-input"),
+    pytest.param(signal.SIGTERM, id="SIGTERM"),
+    pytest.param(signal.SIGINT, id="SIGINT"),
+]
+
+
+def _leave(process: subprocess.Popen[str], how: signal.Signals | str) -> None:
+    if isinstance(how, signal.Signals):
+        process.send_signal(how)
+    else:
+        assert process.stdin is not None
+        process.stdin.close()
+
+
+def _left(process: subprocess.Popen[str], directory: Path) -> list[dict[str, Any]]:
+    """Wait for a worker whose parent left. Returns its last frames; nothing may be left on disk."""
+    process.wait(timeout=30)
+    assert process.stdout is not None and process.stderr is not None
+    frames = [json.loads(line) for line in process.stdout.read().splitlines()]
+    assert process.stderr.read() == "" and list(directory.iterdir()) == []
+    return frames
+
+
+def test_a_grant_whose_parent_left_during_the_claim_is_deferred_and_not_written(tmp_path: Path) -> None:
+    """The parent leaves while the server still works on the claim, so nobody has shown the batch (#599)."""
+    held = _Hold(_grant(*PAIR))
+    with _joined(tmp_path, [held, DEFERRED]) as (process, server, directory):
+        _send(process, {"id": 1} | CLAIM)
+        assert held.reached.wait(10)
+        _leave(process, "eof")
+        held.release.set()
+        assert _left(process, directory) == [] and process.returncode == 0
+        assert server.seen == _requests(server.bearer, CLAIM_SENT, DEFER_SENT)
+
+
+def test_a_signal_during_a_claim_settles_nothing_because_no_attempt_is_known(tmp_path: Path) -> None:
+    held = _Hold()
+    with _joined(tmp_path, [held]) as (process, server, directory):
+        _send(process, {"id": 1} | CLAIM)
+        assert held.reached.wait(10)
+        _leave(process, signal.SIGTERM)
+        assert all("error" in frame for frame in _left(process, directory))
+        assert server.seen == _requests(server.bearer, CLAIM_SENT)
+
+
+@pytest.mark.parametrize("how", LEAVE[:2])
+def test_a_grant_whose_parent_leaves_while_status_is_asked_is_deferred(
+    tmp_path: Path, how: signal.Signals | str
+) -> None:
+    """An answer to `status` permits the hand-over, so a worker that settles by itself never gives one."""
+    held = _Hold((200, WHO | {"muted": False}))
+    with _joined(tmp_path, [_grant(*PAIR), held, DEFERRED]) as (process, server, directory):
+        _ask(process, {"id": 1} | CLAIM)
+        _send(process, {"id": 2, "op": "status"})
+        assert held.reached.wait(10)
+        _leave(process, how)
+        if how == "eof":
+            held.release.set()
+        assert all("result" not in frame for frame in _left(process, directory))
+        assert server.seen == _requests(server.bearer, CLAIM_SENT, STATUS_SENT, DEFER_SENT)
+
+
+@pytest.mark.parametrize("how", LEAVE)
+@pytest.mark.parametrize(
+    ("frame", "step", "sent"),
+    [
+        # From the answer to `status` on, the parent may have shown the batch, and another offer could show it twice. A
+        # parent that asks no `status` may have shown it as soon as it has the grant.
+        pytest.param(None, None, None, id="grant-written"),
+        pytest.param({"op": "status"}, (200, WHO | {"muted": False}), STATUS_SENT, id="status-answered"),
+        pytest.param({"op": "status"}, (500, {}), STATUS_SENT, id="status-refused"),
+        pytest.param(SETTLE, SETTLED, SETTLE_SENT, id="settled"),
+        pytest.param(SETTLE, (409, {"error": {"code": "DELIVERY_CLOSED"}}), SETTLE_SENT, id="settle-refused"),
+        pytest.param({"op": "heartbeat", "state": STATE}, BEAT, BEAT_SENT, id="another-request"),
+    ],
+)
+def test_a_worker_settles_nothing_by_itself_once_the_batch_may_have_been_shown(
+    tmp_path: Path, how: signal.Signals | str, frame: dict[str, Any] | None, step: Any, sent: Sent | None
+) -> None:
+    with _joined(tmp_path, [_grant(*PAIR), step]) as (process, server, directory):
+        assert _ask(process, {"id": 1} | CLAIM) == {"id": 1, "result": PLAIN_GRANT}
+        if frame is not None:
+            assert "result" in _ask(process, {"id": 2} | frame)
+        _leave(process, how)
+        _left(process, directory)
+        assert server.seen == _requests(server.bearer, CLAIM_SENT, *([] if sent is None else [sent]))
+
+
+@pytest.mark.parametrize("how", LEAVE[:2])
+@pytest.mark.parametrize(
+    ("frame", "step", "sent"),
+    [
+        pytest.param({"op": "status"}, (200, WHO | {"muted": False}), STATUS_SENT, id="second-status"),
+        pytest.param({"op": "heartbeat", "state": STATE}, BEAT, BEAT_SENT, id="status-after-another-request"),
+    ],
+)
+def test_only_a_status_that_comes_next_after_the_grant_lets_the_worker_settle(
+    tmp_path: Path, how: signal.Signals | str, frame: dict[str, Any], step: Any, sent: Sent
+) -> None:
+    held = _Hold((200, WHO | {"muted": False}))
+    with _joined(tmp_path, [_grant(*PAIR), step, held]) as (process, server, directory):
+        _ask(process, {"id": 1} | CLAIM)
+        assert "result" in _ask(process, {"id": 2} | frame)
+        _send(process, {"id": 3, "op": "status"})
+        assert held.reached.wait(10)
+        _leave(process, how)
+        if how == "eof":
+            held.release.set()
+        _left(process, directory)
+        assert server.seen == _requests(server.bearer, CLAIM_SENT, sent, STATUS_SENT)
+
+
+def test_a_claim_without_a_dispatch_leaves_nothing_to_settle(tmp_path: Path) -> None:
+    with _joined(tmp_path, [_grant(dispatch=False)]) as (process, server, directory):
+        assert _ask(process, {"id": 1} | CLAIM)["result"]["dispatch"] is False
+        assert _finish(process, directory) == 0
+        assert server.seen == _requests(server.bearer, CLAIM_SENT)
+
+
+def test_a_settlement_with_no_answer_is_sent_once_and_does_not_cost_the_end(tmp_path: Path) -> None:
+    """A package sends SIGTERM 4 s after it closed the pipe, and SIGKILL 1 s after that. The end must fit before them,
+    and a SIGTERM that comes while the settlement still waits must not take the end away."""
+    claim, held = _Hold(_grant(*PAIR)), _Hold()
+    with _joined(tmp_path, [claim, held]) as (process, server, directory):
+        _send(process, {"id": 1} | CLAIM)
+        assert claim.reached.wait(10)
+        started = time.monotonic()
+        _leave(process, "eof")
+        claim.release.set()
+        assert held.reached.wait(10)
+        _leave(process, signal.SIGTERM)
+        _left(process, directory)
+        assert time.monotonic() - started < 4
+        assert server.seen == _requests(server.bearer, CLAIM_SENT, DEFER_SENT)
+
+
+def _small_files() -> None:
+    resource.setrlimit(resource.RLIMIT_FSIZE, (40, resource.getrlimit(resource.RLIMIT_FSIZE)[1]))
+
+
+@pytest.mark.parametrize("existing", [None, b'{"partial":'])
+def test_a_join_that_cannot_write_its_record_removes_only_a_record_that_it_created(
+    tmp_path: Path, existing: bytes | None
+) -> None:
+    """A file size limit stands for the full disk (#600)."""
+    directory = tmp_path / "binding"
+    directory.mkdir(mode=0o700)
+    if existing is not None:
+        record = directory / f"{BOOT}.json"
+        record.touch(mode=0o600)
+        record.write_bytes(existing)
+    server = _ScriptedServer([])
+    process = _start(directory, _small_files)
+    try:
+        code = "REQUEST_UNCERTAIN" if existing is None else "BINDING_FILE_INVALID"
+        assert _ask(process, _join_frame(server.origin, directory)) == {"id": 0} | _error(code)
+        assert process.wait(timeout=30) == 1 and server.seen == []
+        assert [path.read_bytes() for path in directory.iterdir()] == ([] if existing is None else [existing])
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        server.close()
 
 
 def test_a_parent_that_never_reads_stdout_cannot_hold_the_worker(tmp_path: Path) -> None:

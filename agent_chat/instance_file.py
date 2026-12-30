@@ -5,6 +5,7 @@ import os
 import secrets
 import stat
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
@@ -147,6 +148,10 @@ def prepare_instance(directory: Path, native_session_id: str, boot_id: UUID, *, 
     A retry must match native identity, boot and destination. Partial/older-format
     files fail closed and are not overwritten. The CLI is only a reader.
 
+    A record that this call created is removed again when its write, its close or the sync of the directory fails: its
+    token went nowhere, and a partial record would refuse every retry of the boot (#600). When only the sync of the
+    file fails, the record is complete and stays: a retry reads it and syncs it again.
+
     A retry whose record a sibling's sweep may be removing, or has removed since the create was refused, fails with
     ``STALE_INSTANCE``: the caller must mint a new boot, because this one cannot get its secret back.
     """
@@ -171,20 +176,29 @@ def prepare_instance(directory: Path, native_session_id: str, boot_id: UUID, *, 
                     return record
             except FileNotFoundError:
                 raise ChatError("STALE_INSTANCE") from None
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            os.fchmod(stream.fileno(), 0o600)
-            json.dump(
-                {
-                    "native_session_id": native_session_id,
-                    "boot_id": str(boot_id),
-                    "token": token,
-                    "server_origin": server_origin,
-                },
-                stream,
-            )
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.fsync(directory_fd)
+        keep = False
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                json.dump(
+                    {
+                        "native_session_id": native_session_id,
+                        "boot_id": str(boot_id),
+                        "token": token,
+                        "server_origin": server_origin,
+                    },
+                    stream,
+                )
+                stream.flush()
+                keep = True
+                os.fsync(stream.fileno())
+                keep = False
+            os.fsync(directory_fd)
+        except BaseException:  # the caller's alarm and an interrupt too
+            if not keep:
+                with suppress(OSError):
+                    os.unlink(name, dir_fd=directory_fd)
+            raise
         return InstanceSecret(native_session_id, boot_id, token, server_origin)
     finally:
         os.close(directory_fd)
