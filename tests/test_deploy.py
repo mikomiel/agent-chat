@@ -749,6 +749,7 @@ def test_ansible_playbook_supports_hash_pinned_requirements_file(tmp_path):
         "-c",
         "{{ agent_chat_version_check }}",
         "{{ agent_chat_version[1:] }}",
+        "{{ agent_chat_extras }}",
     ]
     names = [task["name"] for task in play["tasks"]]
     assert (
@@ -817,12 +818,17 @@ def test_ansible_playbook_supports_hash_pinned_requirements_file(tmp_path):
     probe = (
         "import importlib.metadata, sys\n"
         "importlib.metadata.version = lambda name: '0.19.0' if name == 'sessionyard' else '0.0.0'\n"
+        "importlib.metadata.distributions = lambda name: iter([name] if name == 'psycopg' else [])\n"
         f"{snippet}\n"
     )
-    mismatch = subprocess.run([sys.executable, "-I", "-c", probe, "0.20.1"], capture_output=True, text=True)
+    mismatch = subprocess.run([sys.executable, "-I", "-c", probe, "0.20.1", "server"], capture_output=True, text=True)
     assert mismatch.returncode != 0 and "0.19.0" in mismatch.stderr and "0.20.1" in mismatch.stderr
-    match = subprocess.run([sys.executable, "-I", "-c", probe, "0.19.0"], capture_output=True, text=True)
+    match = subprocess.run([sys.executable, "-I", "-c", probe, "0.19.0", "server"], capture_output=True, text=True)
     assert match.returncode == 0
+    # A lockfile without the MCP packages must stop the play here, before anything live changes (#604).
+    no_mcp = [sys.executable, "-I", "-c", probe, "0.19.0", "server,mcp"]
+    lacking = subprocess.run(no_mcp, capture_output=True, text=True)
+    assert lacking.returncode != 0 and "['mcp']" in lacking.stderr and "sessionyard[server,mcp]" in lacking.stderr
 
 
 def test_ansible_playbook_refuses_the_live_instance_limit_out_of_range_or_for_an_older_release():
