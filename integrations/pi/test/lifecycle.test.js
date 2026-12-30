@@ -3158,7 +3158,7 @@ test("the extension ends its instance on session_shutdown only, never on session
   assert.deepEqual([...handlers.keys()].filter(name => name.startsWith("session_before_")), [])
 })
 
-test("a config file with a second hard link gets one session_start notice and nothing else", t => {
+test("a config file with a second hard link gets one notice and a block of the agent-chat MCP tools, and nothing else", t => {
   const dir = mkdtempSync(join(tmpdir(), "agent-chat-pi-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const file = join(dir, "chat.json")
@@ -3169,8 +3169,18 @@ test("a config file with a second hard link gets one session_start notice and no
   let started = 0
   const fake = fakePi()
   agentChatExtension(fake.pi, { env, startProcess: () => { started += 1; return fakeWorker() } })
-  assert.deepEqual([...fake.handlers.keys()], ["session_start"])
-  assert.equal(fake.handlers.get("session_start").length, 1)
+  assert.deepEqual([...fake.handlers.keys()].sort(), ["session_start", "tool_call"])
+  for (const handlers of fake.handlers.values()) assert.equal(handlers.length, 1)
+  // Under a shared key, a call that passes here could name another live session.
+  const [guard] = fake.handlers.get("tool_call")
+  for (const session of [undefined, "another", "session-1"]) {
+    const event = { toolName: "mcp__agent_chat__send", input: { room: "r", ...(session ? { session } : {}) } }
+    const { block, reason } = guard(event)
+    assert.equal(block, true)
+    assert.match(reason, /^Agent Chat is off \(CONFIG_HARD_LINKED\)/)
+    assert.deepEqual(event.input, { room: "r" })
+  }
+  assert.equal(guard({ toolName: "bash", input: {} }), undefined)
   const notices = []
   const ctx = { ...fake.ctx, ui: { ...fake.ctx.ui, notify: (text, level) => notices.push([text, level]) } }
   fake.emit("session_start", { type: "session_start", reason: "startup" }, ctx)

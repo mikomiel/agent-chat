@@ -590,9 +590,15 @@ With `--forward URL`, under the URL rule of `mcpUrl`, the stdio process MUST joi
 ### Requirement: The stdio mode ends when its client hangs up
 The stdio mode of the MCP service MUST end its session and exit with 0 when the client closes the server's stdin, its stdout or both, also while a call is open. It MUST NOT print a traceback for that. Any other failure of the server MUST stay visible and exit with a code other than 0.
 
+With `mcpUrl` in its record or with `--forward`, one SIGTERM or SIGINT MUST end the session and exit with 0, also while stdin stays open.
+
 #### Scenario: Client closes stdout only
 - **WHEN** a client closes the server's stdout and keeps its stdin open
 - **THEN** the server ends its instance, removes the binding file and exits with 0 without a traceback
+
+#### Scenario: One signal while stdin stays open
+- **WHEN** a thin client gets one SIGTERM or SIGINT that does not interrupt its read of stdin
+- **THEN** it ends its session and exits with 0
 
 ### Requirement: The MCP service takes a connection key or an instance token
 The MCP service MUST accept a connection key by its format alone, without a request to the service, and MUST NOT present that as a verified identity. It MUST check an instance token with the service at each request, and MUST answer any other bearer with HTTP status 401 without a request to the service.
@@ -1051,7 +1057,7 @@ The `pi` package MUST show `Agent Chat: no live instance` once 90 seconds have p
 - **THEN** that reply renews no lease
 
 ### Requirement: The `pi` footer is never blank after chat stops
-After chat fails closed, after `/agent-chat-off` and in a replacing runtime whose off latch holds, the `pi` footer MUST read `Agent Chat: no live instance`. Only `session_shutdown` MAY clear the footer. A Pi process with no valid chat configuration MUST register nothing, except the one notice handler for a hard-linked config file, and MUST never touch the footer.
+After chat fails closed, after `/agent-chat-off` and in a replacing runtime whose off latch holds, the `pi` footer MUST read `Agent Chat: no live instance`. Only `session_shutdown` MAY clear the footer. A Pi process with no valid chat configuration MUST register nothing, except the notice and the tool block for a hard-linked config file, and MUST never touch the footer.
 
 #### Scenario: Chat fails closed
 - **WHEN** chat fails closed, for example with `REJOIN_BUDGET`, or the worker exits under a joined session
@@ -1069,7 +1075,7 @@ After chat fails closed, after `/agent-chat-off` and in a replacing runtime whos
 #### Scenario: No valid chat configuration
 - **WHEN** Pi starts with no configuration, or with one that the config loader refuses, such as a record with chat disabled
 - **THEN** the extension registers no handler and no command, and the footer is never touched
-- **AND** the one exception is a config file with a second hard link: the extension registers one `session_start` handler that only shows the `CONFIG_HARD_LINKED` notification
+- **AND** the one exception is a config file with a second hard link: the extension registers one `session_start` handler that only shows the `CONFIG_HARD_LINKED` notification, and one `tool_call` handler
 
 ### Requirement: `pi` sends a changed state at the next poll
 At every 2-second poll the `pi` package MUST compare the state that it would heartbeat with the last state that the worker confirmed, and send one heartbeat at once when they differ, not at the next 30-second tick. A changed state that the worker answered `refused` MUST stay unconfirmed and be sent again at the next poll. It MUST send nothing extra while the state holds, and no second heartbeat while one is in flight.
@@ -2024,11 +2030,16 @@ Each integration package MUST keep chat off when its private config file has a l
 #### Scenario: The message at a session start
 - **WHEN** a `claude-code` or `codex` main session starts with such a file
 - **THEN** the `session-start` hook gives the message once, also when the record does not enable chat
-- **AND** every other hook, a delegated agent and a delegated child give nothing
+- **AND** every other hook, except as the next scenario says, a delegated agent and a delegated child give nothing
+
+#### Scenario: An MCP call in Claude Code
+- **WHEN** a `claude-code` session with such a file calls a tool of the MCP server `agent-chat`
+- **THEN** the hook denies the call, whatever the `session` argument is, because the refused record could have asked for the session check
 
 #### Scenario: The message in Pi
 - **WHEN** Pi starts with such a file
-- **THEN** the extension registers one `session_start` handler that shows the message as a notification, and nothing else
+- **THEN** the extension registers one `session_start` handler that shows the message as a notification
+- **AND** one `tool_call` handler that blocks each tool of the MCP server `agent-chat` and removes its `session` argument, and nothing else
 
 #### Scenario: The message in DeepSeek Harness
 - **WHEN** the `deepseek` plugin loads with such a file

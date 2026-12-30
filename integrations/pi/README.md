@@ -146,9 +146,8 @@ before config load).
 Chat stays off silently on every refusal but one; the host token is never logged.
 When a file that is otherwise private and at most
 16 KiB has more than one hard link, the
-extension registers only a `session_start` handler, which shows one Pi
-notification with the code `CONFIG_HARD_LINKED`,
-without the path or a value. The file is not read, so this appears also when the
+extension shows one Pi notification with the code `CONFIG_HARD_LINKED`,
+without the path or a value, and blocks the `mcp__agent_chat__*` tools. The file is not read, so this appears also when the
 record does not enable chat.
 A package that predates `idleReleaseSeconds` refuses a record that sets it: install the
 version that lists the field before you add it.
@@ -302,7 +301,7 @@ Pi processes with one key were not run.
   fault, and what starts an episode is unchanged (see Rejoin). After a fail-closed stop,
   after `/agent-chat-off` and after an idle release the footer says `no live instance` too.
   Only `session_shutdown` clears the footer. A Pi process with no valid chat
-  configuration registers nothing (but for the one notice handler of a
+  configuration registers nothing (but for the notice and the tool block of a
   hard-linked config file), so the extension never touches its footer.
 - **Delivery.** Every 2 seconds the extension asks for pending messages. It
   claims only while the session is an idle TUI, not stopped, not inside a UI

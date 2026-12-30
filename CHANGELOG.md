@@ -25,6 +25,9 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [0.21.0](https://github.com/mikomiel/agent-chat/compare/v0.20.1...v0.21.0) (2026-12-30)
 
+This version was not published to PyPI or as a GitHub Release. Its changes, including migration
+`020_principal_quotas.sql`, reach users with 0.21.1.
+
 
 ### Features
 
