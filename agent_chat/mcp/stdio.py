@@ -1,8 +1,8 @@
 """The opt-in stdio mode: one pull-only session for an MCP client that has no native adapter.
 
-One owner thread runs one `Adapter`, whose requests go to an `agent_chat.instance_worker` child. Only that thread
-calls the adapter. A tool handler reads one value that the thread publishes: the path of the live binding file, or the
-code that says why there is none.
+One owner thread runs one `Adapter` and sends its requests from this process. Only that thread calls the adapter. A
+tool handler reads one value that the thread publishes: the path of the live binding file, or the code that says why
+there is none. A second thread ends the instance at the stop, because a request can hold the owner thread then.
 
 With `mcpUrl` in its file the process serves no tool itself: `thin` forwards the calls to that shared MCP service,
 under a connection key that lives in this process only. So this module imports neither FastMCP nor pydantic.
@@ -19,7 +19,6 @@ import secrets
 import select
 import signal
 import stat
-import subprocess
 import sys
 import time
 from collections.abc import Sequence
@@ -30,11 +29,12 @@ from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
+from .. import instance_client
 from ..adapter import Adapter, AdapterConfig, AdapterOperations
 from ..client import Client, Upstream
 from ..contract import HARNESS_PATTERN, LEASE_SECONDS, ChatError
 from ..instance_client import JoinedInstance
-from ..instance_file import InstanceSecret, read_instance
+from ..instance_file import InstanceSecret, discard_instance, read_instance
 from ..protocol import connection_key_digest, validate_origin
 from . import INSTRUCTIONS, PULL_INSTRUCTIONS
 
@@ -43,11 +43,11 @@ if TYPE_CHECKING:
 
 CONFIG_VARIABLE = "AGENT_CHAT_MCP_STDIO_CONFIG"
 MAX_CONFIG_BYTES = 16 * 1024
-# How long a worker whose stdin is closed may take to end its instance before it is killed.
-WORKER_CLOSE_SECONDS = 5.0
-# How long this process waits for its own clean end. A worker that is still busy then finishes on its own, because its
-# stdin closes with this process.
-STOP_SECONDS = 5.0
+# The limit of one `end` request, and how long this process waits for its own clean end. It leaves a second of the
+# 5 seconds in which the process must be gone. An instance that is not ended by then waits for its lease.
+STOP_SECONDS = 4.0
+# The failures of a heartbeat that do not say that the instance is over. The last one is the request's own deadline.
+HEARTBEAT_OUTAGE = frozenset({"TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "REQUEST_UNCERTAIN", "CLI_INTERRUPTED"})
 # The keys of the private file and their types. They follow the records of the integration packages.
 _REQUIRED = {"chatEnabled": bool, "serverOrigin": str, "hostToken": str, "harness": str, "directory": str}
 _OPTIONAL = {"writes": bool, "mcpUrl": str}
@@ -123,103 +123,67 @@ class _PullOnly:
         pass
 
 
-class _WorkerOperations:
-    """The adapter's requests, sent to one worker process at a time.
+class _SessionOperations:
+    """The adapter's requests. It has no `pending`, `claim` or `settle`, because the adapter's poll is off.
 
-    It has no `pending`, `claim` or `settle`, because the adapter's poll is off.
-
-    Every failed request ends its worker, and waits for that, before the adapter plans the next join. So two workers
-    of the session never overlap. The worker removes the binding file of an instance that it ends, and the adapter
-    reads that file to choose between the same boot and a new one, so it must not read it earlier.
+    It differs from the adapter's default operations in three ways: a join resolves the server name once for all
+    requests of its instance, a short outage of the heartbeat is no failure, and an instance is ended once, by the
+    first of a failed request, the adapter's stop and the stop of the process.
     """
 
-    def __init__(self) -> None:
-        self._process: subprocess.Popen[bytes] | None = None
-        self._sequence = 0
+    def __init__(self, directory: Path) -> None:
+        self._directory = directory
         self._boot: UUID | None = None
         self._confirmed = 0.0
+        # The instance that nobody has ended yet. Two threads can end it, and `pop` gives it to one of them.
+        self._live: list[JoinedInstance] = []
 
     def join_instance(
-        self, directory: Path, native_session_id: str, boot_id: UUID, *, server_origin: str, host_token: str,
-        harness: str, enabled: bool, deadline: float, connection_key_hash: str | None = None,
+        self, directory: Path, native_session_id: str, boot_id: UUID, *, deadline: float, **registration: Any
     ) -> JoinedInstance:
+        """A failed join ends nothing and keeps its record: the adapter repeats the same boot, which finds an instance
+        that the service registered although its answer was lost."""
         if boot_id != self._boot:  # a repeated join does not renew the lease of its first try
             self._boot, self._confirmed = boot_id, time.monotonic()
-        # As in the packages, the worker gets an empty environment. An OSError here, such as a missing directory, goes
-        # to the adapter, which reports BINDING_FILE_UNSAFE.
-        self._process = subprocess.Popen(
-            [sys.executable, "-I", "-m", "agent_chat.instance_worker"],
-            cwd=directory, env={}, bufsize=0, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        instance = instance_client.join_instance(
+            directory, native_session_id, boot_id, deadline=deadline, resolve_by=deadline, **registration
         )
-        self._sequence = 0
-        joined = self._ask(
-            "join", deadline, enabled=enabled, directory=str(directory), native_session_id=native_session_id,
-            boot_id=str(boot_id), server_origin=server_origin, host_token=host_token, harness=harness,
-            **({} if connection_key_hash is None else {"connection_key_hash": connection_key_hash}),
-        )
-        return JoinedInstance(
-            read_instance(directory / f"{boot_id}.json"),  # the answer carries no token
-            UUID(joined["session_id"]), UUID(joined["instance_id"]), UUID(joined["room_id"]),
-            joined["host"], joined["harness"],
-        )
+        self._live.append(instance)
+        return instance
 
     def heartbeat(
         self, instance: JoinedInstance, state: Heartbeat | dict[str, Any], *, deadline: float
     ) -> dict[str, Any]:
-        """A heartbeat that the worker answers `refused` renewed nothing. It passes only while the lease of the last
-        confirmed one still runs; after that the instance can be over, and the outage is a failure."""
+        """An outage renews nothing. It passes only while the lease of the last confirmed heartbeat still runs; after
+        that the instance can be over. Any failure that does not pass ends the instance before the adapter sees it."""
         sent = time.monotonic()
-        sent_state = state if isinstance(state, dict) else state.model_dump(mode="json", exclude_unset=True)
-        result = self._ask("heartbeat", deadline, state=sent_state)
-        if "refused" not in result:
-            self._confirmed = sent
-        elif time.monotonic() - self._confirmed >= LEASE_SECONDS:
-            self.close()
-            raise ChatError(result["refused"])
+        try:
+            result = instance_client.heartbeat(instance, state, deadline=deadline)
+        except ChatError as error:
+            if error.code in HEARTBEAT_OUTAGE and time.monotonic() - self._confirmed < LEASE_SECONDS:
+                return {"refused": error.code}
+            self.end_live()
+            raise
+        self._confirmed = sent
         return result
 
     def end(self, instance: JoinedInstance, *, deadline: float) -> dict[str, Any]:
-        return self._ask("end", deadline)
+        self.end_live()
+        return {}
 
-    def close(self) -> None:
-        """Close the worker's stdin, which ends its instance, and wait until it has exited."""
-        process, self._process = self._process, None
-        if process is None:
-            return
-        assert process.stdin is not None and process.stdout is not None
-        process.stdin.close()
+    def end_live(self) -> bool:
+        """Remove the record of the live instance and send one `end`. False when there is none, or another thread has
+        taken it."""
         try:
-            process.wait(WORKER_CLOSE_SECONDS)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
-        process.stdout.close()
-
-    def _ask(self, operation: str, deadline: float, **fields: Any) -> dict[str, Any]:
+            instance = self._live.pop()
+        except IndexError:
+            return False
+        discard_instance(self._directory, instance.binding.boot_id)
         try:
-            answer = self._exchange({"id": self._sequence, "op": operation, **fields}, deadline)
-        except (OSError, ValueError):  # no answer in time, or a worker that died: the request may have been sent
-            answer = {"error": {"code": "REQUEST_UNCERTAIN"}}
-        if "error" in answer:
-            self.close()
-            raise ChatError(answer["error"]["code"])
-        self._sequence += 1
-        return answer["result"]
-
-    def _exchange(self, frame: dict[str, Any], deadline: float) -> dict[str, Any]:
-        """One frame and its one-line answer."""
-        process = self._process
-        assert process is not None and process.stdin is not None and process.stdout is not None
-        process.stdin.write(json.dumps(frame).encode() + b"\n")
-        line = b""
-        while not line.endswith(b"\n"):
-            if not select.select([process.stdout], [], [], max(0.0, deadline - time.monotonic()))[0]:
-                raise TimeoutError
-            chunk = process.stdout.read(65536)
-            if not chunk:
-                raise ConnectionError
-            line += chunk
-        return json.loads(line)
+            instance_client.end(instance, deadline=time.monotonic() + STOP_SECONDS)
+        except (ChatError, OSError):
+            pass  # the server lease ends the instance
+        return True
 
 
 class StdioSession:
@@ -238,6 +202,7 @@ class StdioSession:
         self.native_session_id = str(uuid4())
         self._stopping = Event()
         self._owner: Thread | None = None
+        self._ender: Thread | None = None
         self._host_token = ""
         self._upstream = Upstream()
         # What tool handlers read: the live binding file, or a code. Only the owner thread replaces it once it runs.
@@ -260,8 +225,12 @@ class StdioSession:
         self._view = "NOT_JOINED"
         if service is not None:
             config = replace(config, connection_key_hash=connection_key_digest(self.key))
-        self._owner = Thread(target=self._run, args=(config,), name="agent-chat-session", daemon=True)
+        operations = _SessionOperations(config.directory)
+        self._owner = Thread(target=self._run, args=(config, operations), name="agent-chat-session", daemon=True)
         self._owner.start()
+        # It starts now and not in `close`, which can run in a signal handler, where a thread start is not safe.
+        self._ender = Thread(target=self._end, args=(operations, self._owner), name="agent-chat-end", daemon=True)
+        self._ender.start()
 
     def binding(self) -> InstanceSecret:
         """The live binding, read from its file at each call, or the code that says why there is none."""
@@ -273,7 +242,7 @@ class StdioSession:
         except ChatError as error:
             if error.code != "BINDING_FILE_MISSING":
                 raise
-            # A worker that ends removes the file first; the owner thread publishes the failure once it has exited.
+            # The end of a failed instance removes the file first; the owner thread then publishes the failure.
             raise ChatError("STALE_INSTANCE") from None
 
     def client(self) -> Client:
@@ -302,11 +271,17 @@ class StdioSession:
 
     def close(self) -> None:
         self._stopping.set()
-        if self._owner is not None:
-            self._owner.join(STOP_SECONDS)
+        if self._ender is not None:
+            self._ender.join(STOP_SECONDS)
 
-    def _run(self, config: AdapterConfig) -> None:
-        operations = _WorkerOperations()
+    def _end(self, operations: _SessionOperations, owner: Thread) -> None:
+        """End the instance at the stop, also while a request holds the owner thread. That request ends with the
+        process."""
+        self._stopping.wait()
+        if not operations.end_live():
+            owner.join()  # it runs a join, or it already ends the instance
+
+    def _run(self, config: AdapterConfig, operations: _SessionOperations) -> None:
         adapter = Adapter(config, _PullOnly(), operations=cast(AdapterOperations, operations))
         adapter.start(self.native_session_id)
         while True:
@@ -319,7 +294,6 @@ class StdioSession:
             if due is None or self._stopping.wait(max(0.0, due - time.monotonic())):
                 break
         adapter.stop()
-        operations.close()
 
 
 class ForwardSession:

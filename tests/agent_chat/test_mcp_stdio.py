@@ -1,4 +1,4 @@
-"""The stdio mode of the MCP service: a real server process, a real worker, a real service over PostgreSQL.
+"""The stdio mode of the MCP service: a real server process and a real service over PostgreSQL.
 
 With `mcpUrl` in its record the process is a thin client of a shared MCP service, which runs here in the test.
 """
@@ -21,11 +21,12 @@ from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread, Timer
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-from agent_chat import adapter
+from agent_chat import adapter, client, instance_client
 from agent_chat.adapter import Adapter
 from agent_chat.instance_file import read_instance
 from agent_chat.mcp import INSTRUCTIONS, stdio, thin
@@ -33,12 +34,26 @@ from agent_chat.mcp.app import create_mcp
 from agent_chat.mcp.auth import AgentChatTokenVerifier
 from agent_chat.mcp.tools import READ_TOOL_NAMES, RETRY_HINT, WRITE_TOOL_NAMES, _run
 from agent_chat.metrics import Metrics
-from agent_chat.models import ChatError, Heartbeat
+from agent_chat.models import ChatError
 
 from .test_admin import ensure
 from .test_mcp import join, serve_mcp
 
 HOST_TOKEN = "a" * 64
+#: The server with a heartbeat every 0.2 seconds, and a name lookup that never answers.
+FAST = ("-c", """
+import sys
+from dataclasses import replace
+from agent_chat import client
+from agent_chat.mcp import __main__, stdio
+load = stdio.load_config
+def fast(path):
+    config, *rest = load(path)
+    return replace(config, heartbeat_seconds=0.2), *rest
+stdio.load_config = fast
+client._RESOLVER = "import time; time.sleep(60)"
+sys.exit(__main__.main())
+""")
 
 
 @pytest.fixture
@@ -86,11 +101,11 @@ def until(probe, seconds=20.0):
 class Server:
     """`agent-chat-mcp` in a stdio mode as an MCP client runs it. It keeps everything the process writes."""
 
-    def __init__(self, log, arguments, environment):
+    def __init__(self, log, arguments, environment, program):
         self.output, self.log, self.sequence, self.calls = "", log, 0, 0
         with log.open("wb") as errors:
             self.process = subprocess.Popen(
-                [sys.executable, "-m", "agent_chat.mcp", *arguments], text=True, stderr=errors,
+                [sys.executable, *program, *arguments], text=True, stderr=errors,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 env=environment,
             )
@@ -131,10 +146,10 @@ class Server:
 
 
 @contextmanager
-def serve(config, tmp_path, *, arguments=("--stdio",), environment=None):
+def serve(config, tmp_path, *, arguments=("--stdio",), environment=None, program=("-m", "agent_chat.mcp")):
     if config is not None:
         environment = {stdio.CONFIG_VARIABLE: str(config)}
-    server = Server(tmp_path / "stderr.log", arguments, environment or {})
+    server = Server(tmp_path / "stderr.log", arguments, environment or {}, program)
     with server.process:
         try:
             yield server
@@ -149,6 +164,7 @@ def test_one_session_joins_pulls_answers_and_ends_when_stdin_closes(
     with serve(write(tmp_path, {**served_record, "writes": True}), tmp_path) as server:
         assert "Nothing is delivered to this session" in server.initialized["instructions"]
         status = server.joined()
+        assert processes(server.process.pid) == [server.process.pid]  # the joined session has no child
         assert status["pending"] == 0 and status["native_state"] == "unknown"
         assert {tool["name"] for tool in server.ask("tools/list")["tools"]} == READ_TOOL_NAMES | WRITE_TOOL_NAMES
         (binding,) = directory.iterdir()
@@ -231,6 +247,101 @@ def processes(root):
         return [root, *(int(pid) for task in tasks for pid in task.split())]
 
 
+def gone(pid):
+    """Whether a process has ended. A test container may have no init that reaps an orphan."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] in "ZX"
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+
+
+@contextmanager
+def stalling_service(*, end_answers=True):
+    """An Agent Chat service that registers a session and then sends an endless header to each heartbeat, so that
+    neither the timeout of one read nor an answer ends the request. The `end` gets an answer, or the same header."""
+    service = SimpleNamespace(paths=[], stalled=Event())
+    names = {name: str(uuid4()) for name in ("session_id", "instance_id", "room_id")}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            service.paths.append(self.path)
+            if self.path == "/v1/sessions":
+                answer = {**names, "host": "node-a", "harness": "vibe"}
+            elif self.path == "/v1/instance/end" and end_answers:
+                answer = {"instance_id": names["instance_id"]}
+            else:
+                with suppress(OSError):
+                    self.wfile.write(b"HTTP/1.0 200 OK\r\nX-Synthetic: ")
+                    if self.path == "/v1/instance/heartbeat":
+                        service.stalled.set()
+                    for _ in range(300):
+                        self.wfile.write(b"a")
+                        time.sleep(0.1)
+                return
+            body = json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        service.origin = f"http://127.0.0.1:{server.server_port}"
+        try:
+            yield service
+        finally:
+            server.shutdown()
+
+
+@pytest.mark.parametrize("end_answers", [True, False])
+@pytest.mark.parametrize("stopped_by", ["stdin", "SIGTERM"])
+def test_a_stop_during_a_stalled_heartbeat_ends_the_process_and_sends_one_end(
+    record, tmp_path, stopped_by, end_answers
+):
+    with stalling_service(end_answers=end_answers) as service:
+        config = write(tmp_path, {**record, "serverOrigin": service.origin})
+        with serve(config, tmp_path, program=FAST) as server:
+            assert service.stalled.wait(20)
+            before = time.monotonic()
+            if stopped_by == "stdin":
+                server.process.stdin.close()
+            else:
+                server.process.send_signal(signal.SIGTERM)
+            assert server.process.wait(timeout=15) == 0
+            assert time.monotonic() - before < 5
+        assert service.paths.count("/v1/instance/end") == 1
+    assert not list(Path(record["directory"]).iterdir())
+
+
+def test_sigkill_during_a_stalled_heartbeat_leaves_no_process(record, tmp_path):
+    with stalling_service() as service:
+        config = write(tmp_path, {**record, "serverOrigin": service.origin})
+        with serve(config, tmp_path, program=FAST) as server:
+            assert service.stalled.wait(20)
+            pids = processes(server.process.pid)
+            server.process.kill()
+            server.process.wait(timeout=15)
+            until(lambda: all(map(gone, pids)), 2)
+
+
+@pytest.mark.parametrize("signum", [signal.SIGKILL, signal.SIGTERM])
+def test_a_signal_during_the_name_lookup_leaves_no_process(record, tmp_path, signum):
+    """The lookup child is bound to the thread that started it, which here is not the main thread."""
+    config = write(tmp_path, {**record, "serverOrigin": "https://chat.example.invalid"})
+    with serve(config, tmp_path, program=FAST) as server:
+        _, child = until(lambda: len(pids := processes(server.process.pid)) == 2 and pids)
+        before = time.monotonic()
+        server.process.send_signal(signum)
+        assert server.process.wait(timeout=15) == (0 if signum == signal.SIGTERM else -signum)
+        until(lambda: gone(child), 2)
+        assert time.monotonic() - before < 5
+
+
 def test_the_connection_key_stays_in_memory_and_a_call_names_only_this_session(
     live_record, tmp_path, process_api, db, monkeypatch
 ):
@@ -255,7 +366,7 @@ def test_the_connection_key_stays_in_memory_and_a_call_names_only_this_session(
             stored = db.execute("SELECT connection_key_hash FROM agent_chat.instances").fetchone()
             assert key.startswith("ack_") and stored["connection_key_hash"] == sha256(key.encode()).hexdigest()
             pids = processes(server.process.pid)
-            assert len(pids) == 2  # the client and its worker
+            assert pids == [server.process.pid]
             exposed = b"".join(Path(f"/proc/{p}/{name}").read_bytes() for p in pids for name in ("cmdline", "environ"))
             exposed += b"".join(path.read_bytes() for path in tmp_path.rglob("*") if path.is_file())
             assert key.encode() not in exposed and key not in server.output + server.log.read_text()
@@ -604,11 +715,11 @@ def refusal(session):
 
 
 @pytest.fixture
-def no_worker(monkeypatch):
+def no_session(monkeypatch):
     def refuse(*_args, **_kwargs):
-        pytest.fail("a worker was started")
+        pytest.fail("a session was started")
 
-    monkeypatch.setattr(stdio.subprocess, "Popen", refuse)
+    monkeypatch.setattr(stdio, "Thread", refuse)
 
 
 @pytest.mark.parametrize("change", [
@@ -617,17 +728,17 @@ def no_worker(monkeypatch):
     {"writes": "true"}, {"mcpUrl": 7}, {"mcpUrl": "http://mcp.example.invalid/mcp"},
     {"mcpUrl": "https://mcp.example.invalid/mcp?key=1"}, {"mcpUrl": "https://user@mcp.example.invalid/mcp"},
 ])
-def test_a_record_with_a_missing_extra_or_invalid_key_is_refused(record, tmp_path, no_worker, change):
+def test_a_record_with_a_missing_extra_or_invalid_key_is_refused(record, tmp_path, no_session, change):
     changed = {key: value for key, value in {**record, **change}.items() if value is not None}
     assert refusal(stdio.StdioSession(str(write(tmp_path, changed)))) == "CONFIG_INVALID"
 
 
 @pytest.mark.parametrize("content", [b"[]", b"{", b'{"hostToken": "\xff"}', b" " * (16 * 1024 + 1)])
-def test_a_file_that_is_not_one_small_utf_8_json_object_is_refused(tmp_path, no_worker, content):
+def test_a_file_that_is_not_one_small_utf_8_json_object_is_refused(tmp_path, no_session, content):
     assert refusal(stdio.StdioSession(str(write(tmp_path, content)))) == "CONFIG_INVALID"
 
 
-def test_an_unsafe_file_is_refused(record, tmp_path, no_worker, monkeypatch):
+def test_an_unsafe_file_is_refused(record, tmp_path, no_session, monkeypatch):
     path = write(tmp_path, {**record, "chatEnabled": False})
     assert refusal(stdio.StdioSession(str(path))) == "INTEGRATION_DISABLED"
     link, fifo = tmp_path / "link.json", tmp_path / "fifo.json"
@@ -650,7 +761,7 @@ def test_a_call_before_the_first_join_is_not_joined_and_a_refusal_is_final(recor
         answer.wait(20)
         raise ChatError("UNAUTHENTICATED")
 
-    monkeypatch.setattr(stdio._WorkerOperations, "join_instance", join)
+    monkeypatch.setattr(stdio._SessionOperations, "join_instance", join)
     session = stdio.StdioSession(str(write(tmp_path, record)))
     assert refusal(session) == "NOT_JOINED"
     answer.set()
@@ -674,23 +785,6 @@ def test_an_internal_http_origin_gets_no_exception(record, tmp_path):
 
 
 @pytest.fixture
-def workers(monkeypatch):
-    """Every worker process, in order. A new one may start only after the one before it has exited."""
-    started = []
-    popen = subprocess.Popen
-
-    def start(command, **options):
-        process = None
-        if "agent_chat.instance_worker" in command:  # the service of the test is a child process too
-            assert not started or started[-1].poll() is not None, "two workers overlap"
-            started.append(process := popen(command, **options))
-        return process or popen(command, **options)
-
-    monkeypatch.setattr(stdio.subprocess, "Popen", start)
-    return started
-
-
-@pytest.fixture
 def fast_session(live_record, tmp_path, monkeypatch):
     """A joined session with short heartbeat, lease and rejoin times."""
     load = stdio.load_config
@@ -710,17 +804,44 @@ def fast_session(live_record, tmp_path, monkeypatch):
         session.close()
 
 
-def test_an_outage_ends_the_worker_and_the_session_rejoins_when_the_service_is_back(
-    workers, fast_session, process_api, db
-):
+def test_an_outage_past_the_lease_withdraws_the_binding_and_the_session_rejoins(fast_session, process_api):
     first = fast_session._view
     process_api.stop()
     until(lambda: not isinstance(fast_session._view, Path))
     assert refusal(fast_session) in {"TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE", "REQUEST_UNCERTAIN"}
     process_api.restart()
     second = until(lambda: isinstance(fast_session._view, Path) and fast_session._view, 60)
-    assert second != first and len(workers) > 1
+    assert second != first and not first.exists()
     assert fast_session.client().request("GET", "/v1/instance/status")["online"] is True
+
+
+def test_an_outage_of_ten_seconds_keeps_the_instance(live_record, tmp_path, monkeypatch, process_api, db):
+    load = stdio.load_config
+
+    def fast(path):
+        config, *rest = load(path)
+        return replace(config, heartbeat_seconds=1.0), *rest
+
+    def confirmed():
+        return db.execute("SELECT heartbeat_at FROM agent_chat.instances").fetchone()["heartbeat_at"]
+
+    monkeypatch.setattr(stdio, "load_config", fast)
+    session = stdio.StdioSession(str(write(tmp_path, live_record)))
+    try:
+        first = until(lambda: isinstance(session._view, Path) and session._view)
+        process_api.stop()
+        last, ends = confirmed(), time.monotonic() + 10
+        while time.monotonic() < ends:
+            assert session._view == first and first.exists()
+            time.sleep(0.1)
+        assert confirmed() == last
+        process_api.restart()
+        until(lambda: confirmed() > last)
+        assert session._view == first and session.client().request("GET", "/v1/instance/status")["online"] is True
+    finally:
+        session.close()
+    rows = db.execute("SELECT boot_id::text, ended_at FROM agent_chat.instances").fetchall()
+    assert [row["boot_id"] for row in rows] == [first.stem] and rows[0]["ended_at"] is not None
 
 
 def test_no_secret_of_the_join_that_the_service_reflects_reaches_a_tool_result(live_record, fast_session):
@@ -732,66 +853,110 @@ def test_no_secret_of_the_join_that_the_service_reflects_reaches_a_tool_result(l
         }
 
 
-def test_a_call_while_a_failed_worker_ends_reports_a_stale_instance(tmp_path):
-    """The worker removes the binding file before it exits, and only then does the owner thread publish the failure."""
+def test_a_call_while_a_failed_instance_ends_reports_a_stale_instance(tmp_path):
+    """The end removes the binding file first, and only after it does the owner thread publish the failure."""
     session = stdio.StdioSession(None)
     session._view = tmp_path / f"{uuid4()}.json"
     assert refusal(session) == "STALE_INSTANCE"
 
 
-def test_a_revoked_principal_is_not_joined_again(workers, fast_session, db):
+def test_a_revoked_principal_is_not_joined_again(fast_session, db):
+    first = fast_session._view
     db.execute("UPDATE agent_chat.principals SET revoked = true WHERE kind = 'agent'")
     fast_session._owner.join(20)
-    assert refusal(fast_session) == "UNAUTHENTICATED"
-    assert len(workers) == 1 and workers[0].poll() is not None
+    assert refusal(fast_session) == "UNAUTHENTICATED" and not first.exists()
 
 
-def test_a_refused_heartbeat_is_tolerated_until_the_confirmed_lease_can_have_ended(monkeypatch):
-    operations = stdio._WorkerOperations()
-    state = Heartbeat(native_state="unknown", stopped=False, plan_mode=False)
-    now, answers = [0.0], []
+def test_a_failed_heartbeat_ends_its_instance_before_the_session_rejoins(fast_session, monkeypatch, db):
+    beat, end, ends = instance_client.heartbeat, instance_client.end, []
+
+    def fail_once(*arguments, **options):
+        monkeypatch.setattr(instance_client, "heartbeat", beat)
+        raise ChatError("STALE_INSTANCE")
+
+    def counted(instance, **options):
+        ends.append(instance.instance_id)
+        return end(instance, **options)
+
+    first = fast_session._view
+    monkeypatch.setattr(instance_client, "end", counted)
+    monkeypatch.setattr(instance_client, "heartbeat", fail_once)
+    second = until(lambda: isinstance(view := fast_session._view, Path) and view != first and view)
+    rows = db.execute(
+        "SELECT id, boot_id::text, ended_at FROM agent_chat.instances ORDER BY ended_at NULLS LAST"
+    ).fetchall()
+    assert [row["boot_id"] for row in rows] == [first.stem, second.stem] and not first.exists()
+    assert rows[0]["ended_at"] is not None and rows[1]["ended_at"] is None and ends == [rows[0]["id"]]
+
+
+@pytest.mark.parametrize("code", sorted(stdio.HEARTBEAT_OUTAGE))
+def test_a_heartbeat_outage_is_tolerated_until_the_confirmed_lease_can_have_ended(tmp_path, monkeypatch, code):
+    operations, joined = stdio._SessionOperations(tmp_path), SimpleNamespace(binding=SimpleNamespace(boot_id=uuid4()))
+    now, answers, ends = [0.0], [], []
     monkeypatch.setattr(stdio.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(operations, "_ask", lambda *_args, **_kwargs: answers.pop())
+    monkeypatch.setattr(instance_client, "join_instance", lambda *_args, **_kwargs: joined)
+    monkeypatch.setattr(instance_client, "end", lambda instance, **_kwargs: ends.append(instance))
 
-    def beat(at, answer):
+    def answer(*_args, **_kwargs):
+        if (result := answers.pop()) != "confirmed":
+            raise ChatError(result)
+        return {}
+
+    monkeypatch.setattr(instance_client, "heartbeat", answer)
+
+    def beat(at, result):
         now[0] = at
-        answers.append(answer)
-        return operations.heartbeat(None, state, deadline=at + 20)
+        answers.append(result)
+        return operations.heartbeat(joined, {}, deadline=at + 20)
 
-    beat(30.0, {"heartbeat_at": "synthetic"})
+    operations.join_instance(tmp_path, "synthetic", uuid4(), deadline=20.0)
+    beat(30.0, "confirmed")
     for at in (60.0, 90.0, 119.9):
-        beat(at, {"refused": "SERVICE_UNAVAILABLE"})
-    with pytest.raises(ChatError, match="SERVICE_UNAVAILABLE"):
-        beat(120.0, {"refused": "SERVICE_UNAVAILABLE"})
+        assert beat(at, code) == {"refused": code}
+    assert ends == []
+    with pytest.raises(ChatError, match=code):
+        beat(120.0, code)
+    assert ends == [joined]
 
 
-def test_a_lost_join_answer_ends_its_worker_before_the_boot_is_planned_again(
-    workers, live_record, tmp_path, monkeypatch, db
-):
-    """The worker removes the record of an instance it ends. A retry that chose its boot before that would bring a new
-    secret for a known boot, which the service refuses for as long as the boot is tried."""
-    exchange, lost = stdio._WorkerOperations._exchange, []
+def test_a_lost_join_answer_repeats_the_same_boot(live_record, tmp_path, monkeypatch, db):
+    """The service registered the instance, so a new boot would meet `BINDING_CONFLICT` until the lease ends."""
+    join, boots = instance_client.join_instance, []
 
-    def lose_the_first(self, frame, deadline):
-        answer = exchange(self, frame, deadline)
-        if not lost:
-            lost.append(answer)
-            raise OSError("synthetic loss")
-        return answer
+    def lose_the_first(directory, native_session_id, boot_id, **options):
+        joined = join(directory, native_session_id, boot_id, **options)
+        boots.append(boot_id)
+        if len(boots) == 1:
+            raise ChatError("REQUEST_UNCERTAIN")
+        return joined
 
-    monkeypatch.setattr(stdio._WorkerOperations, "_exchange", lose_the_first)
+    monkeypatch.setattr(instance_client, "join_instance", lose_the_first)
     config, *_ = stdio.load_config(str(write(tmp_path, live_record)))
-    operations = stdio._WorkerOperations()
-    parent = Adapter(config, stdio._PullOnly(), operations=operations)
-    try:
-        parent.start(str(uuid4()))
-        assert parent.outage == "REQUEST_UNCERTAIN" and workers[0].poll() is not None
-        parent.tick(time.monotonic() + 10)
-        assert parent.available and len(workers) == 2
-    finally:
-        parent.stop()
-        operations.close()
-    assert db.execute("SELECT count(*) AS n FROM agent_chat.instances WHERE ended_at IS NULL").fetchone()["n"] == 0
+    parent = Adapter(config, stdio._PullOnly(), operations=stdio._SessionOperations(config.directory))
+    parent.start(str(uuid4()))
+    assert parent.outage == "REQUEST_UNCERTAIN"
+    parent.tick(time.monotonic() + 10)
+    assert parent.available and len(boots) == 2 and boots[0] == boots[1]
+    parent.stop()
+    rows = db.execute("SELECT ended_at FROM agent_chat.instances").fetchall()
+    assert len(rows) == 1 and rows[0]["ended_at"] is not None
+
+
+def test_only_the_join_resolves_the_server_name(live_record, tmp_path, monkeypatch):
+    resolve, lookups = client._resolve, []
+
+    def counted(*arguments, **options):
+        lookups.append(arguments)
+        return resolve(*arguments, **options)
+
+    monkeypatch.setattr(client, "_resolve", counted)
+    config, *_ = stdio.load_config(str(write(tmp_path, live_record)))
+    parent = Adapter(config, stdio._PullOnly(), operations=stdio._SessionOperations(config.directory))
+    parent.start(str(uuid4()))
+    for beat in (30, 60):
+        parent.tick(time.monotonic() + beat)
+    parent.stop()
+    assert parent.failed is None and len(lookups) == 1
 
 
 def test_thin_maps_http_refusals_handles_sse_frames_validates_types_and_caps_body():
