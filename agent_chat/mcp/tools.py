@@ -351,7 +351,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
     @mcp.tool(annotations=_READ)
     def rooms() -> dict[str, Any]:
         """List the rooms the calling session has joined."""
-        return _run(connect, lambda client: _read(client, "/v1/rooms", "rooms"))
+        return _run(connect, lambda client: _escape_value(_read(client, "/v1/rooms", "rooms")))
 
     @mcp.tool(annotations=_READ)
     def who(

@@ -1822,7 +1822,7 @@ def test_who_and_state_escape_untrusted_text_and_preserve_native_session_id():
 
         def request(self, method: str, path: str, *_args: object, **_kwargs: object) -> dict[str, object]:
             if path == "/v1/rooms":
-                return {"rooms": [{"slug": "r", "id": room_id}]}
+                return {"rooms": [{"slug": "r", "id": room_id, "label": hostile}]}
             if "/participants?" in path:
                 return {
                     "participants": [{
@@ -1855,8 +1855,10 @@ def test_who_and_state_escape_untrusted_text_and_preserve_native_session_id():
     mcp = FastMCP("test-escape-who-state")
     mcp_tools.register(mcp, FakeClient, enable_writes=False)
     listed = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
+    rooms_res = asyncio.run(listed["rooms"].run({}))
     who = asyncio.run(listed["who"].run({"room": room_id, "fields": "all"}))
     state = asyncio.run(listed["state"].run({"room": room_id}))
+    assert rooms_res.structured_content["rooms"] == [{"slug": "r", "id": room_id, "label": expected}]
     participant = who.structured_content["participants"][0]
     assert participant["label"] == expected
     assert participant["title"] == expected
