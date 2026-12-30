@@ -263,9 +263,9 @@ export async function runHook(name, io) {
   const sessionId = payload.session_id
   if (typeof sessionId !== "string" || !sessionId) return 0
   try {
-    const where = paths(config.directory, sessionId)
-    assertPrivateDirectory(config.directory)
-    const task = dispatch(name, { payload, config, where, io })
+    const resolved = { ...config, directory: assertPrivateDirectory(config.directory) }
+    const where = paths(resolved.directory, sessionId)
+    const task = dispatch(name, { payload, config: resolved, where, io })
     return limit === undefined ? await task : await Promise.race([task, io.sleep(limit).then(() => 0)])
   } catch { return 0 }
 }
