@@ -248,7 +248,8 @@ def _keyed(key: str, publish: Callable[[], dict[str, Any]]) -> dict[str, Any]:
 
 
 _ESCAPED_STARTS = [first for first, _ in ESCAPED_RANGES]
-_ESCAPED_FIELDS = frozenset({"body", "excerpt", "title", "recipient_title", "sender_label"})
+_ESCAPED_FIELDS = frozenset({"body", "excerpt", "title", "recipient_title", "sender_label", "label", "model"})
+_ESCAPED_SUBTREES = frozenset({"value"})
 
 
 def _escape_text(value: str) -> str:
@@ -266,13 +267,20 @@ def _escape_text(value: str) -> str:
     return "".join(out) if changed else value
 
 
-def _escape_value(value: Any, key: str | None = None) -> Any:
+def _escape_value(value: Any, key: str | None = None, *, escape_all: bool = False) -> Any:
     if isinstance(value, str):
-        return _escape_text(value) if key in _ESCAPED_FIELDS else value
+        return _escape_text(value) if (escape_all or key in _ESCAPED_FIELDS) else value
     if isinstance(value, list):
-        return [_escape_value(item, key) for item in value]
+        return [_escape_value(item, key, escape_all=escape_all) for item in value]
     if isinstance(value, dict):
-        return {field: _escape_value(item, field if isinstance(field, str) else None) for field, item in value.items()}
+        return {
+            (_escape_text(field) if escape_all and isinstance(field, str) else field): _escape_value(
+                item,
+                field if isinstance(field, str) else None,
+                escape_all=escape_all or (isinstance(field, str) and field in _ESCAPED_SUBTREES),
+            )
+            for field, item in value.items()
+        }
     return value
 
 
@@ -388,7 +396,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
                 online=online, limit=limit, after_session=after_id, sort=sort, harness=harness, host=host,
                 repository=repository, ref=ref, q=q, fields=names,
             )
-            return _read(client, f"/v1/rooms/{room_id}/participants?{query}", "participants")
+            return _escape_value(_read(client, f"/v1/rooms/{room_id}/participants?{query}", "participants"))
         return _run(connect, call)
 
     @mcp.tool(annotations=_READ)
@@ -461,7 +469,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
             _check(ref_key=ref_key, after_key=after_key, limit=limit)
             room_id = _room(client, room)
             query = _query(ref_key=ref_key, after_key=after_key, limit=limit)
-            answer = _read(client, f"/v1/rooms/{room_id}/state?{query}", "entries")
+            answer = _escape_value(_read(client, f"/v1/rooms/{room_id}/state?{query}", "entries"))
             return {**answer, "observation_notice": STATE_HEADER}
         return _run(connect, call)
 

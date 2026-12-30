@@ -1805,4 +1805,73 @@ def test_history_and_attention_escape_bidi_and_tag_controls():
     assert msg["sender"]["native_session_id"] == "id\u0080x"
     assert item["open_recipients"][0]["title"] == expected
     assert item["open_recipients"][0]["native_session_id"] == "id\u0080y"
+
+
+def test_who_and_state_escape_untrusted_text_and_preserve_native_session_id():
+    from fastmcp import FastMCP
+
+    from agent_chat.mcp import tools as mcp_tools
+
+    hostile = "hello\u202e\u2028\U000e0041\tline\nend"
+    expected = "hello\\u202e\\u2028\\u{e0041}\tline\nend"
+    room_id = str(uuid4())
+
+    class FakeClient:
+        def redact(self, value: dict[str, object]) -> dict[str, object]:
+            return value
+
+        def request(self, method: str, path: str, *_args: object, **_kwargs: object) -> dict[str, object]:
+            if path == "/v1/rooms":
+                return {"rooms": [{"slug": "r", "id": room_id}]}
+            if "/participants?" in path:
+                return {
+                    "participants": [{
+                        "label": hostile,
+                        "title": hostile,
+                        "model": hostile,
+                        "host": "host-a",
+                        "harness": "pi",
+                        "native_session_id": "id\u0080z",
+                    }],
+                    "next_session_id": None,
+                }
+            if "/state?" in path:
+                return {
+                    "entries": [{
+                        "state_key": "p:host-a:status",
+                        "ref_key": "resource:host-a:build",
+                        "value": {
+                            "status": hostile,
+                            "items": [hostile],
+                            "k\u202ekey": {"detail": hostile},
+                            "plain": "ok",
+                            "count": 3,
+                        },
+                    }],
+                    "next_key": None,
+                }
+            raise AssertionError(path)
+
+    mcp = FastMCP("test-escape-who-state")
+    mcp_tools.register(mcp, FakeClient, enable_writes=False)
+    listed = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
+    who = asyncio.run(listed["who"].run({"room": room_id, "fields": "all"}))
+    state = asyncio.run(listed["state"].run({"room": room_id}))
+    participant = who.structured_content["participants"][0]
+    assert participant["label"] == expected
+    assert participant["title"] == expected
+    assert participant["model"] == expected
+    assert participant["host"] == "host-a" and participant["harness"] == "pi"
+    assert participant["native_session_id"] == "id\u0080z"
+    entry = state.structured_content["entries"][0]
+    assert entry["state_key"] == "p:host-a:status"
+    assert entry["ref_key"] == "resource:host-a:build"
+    assert state.structured_content["observation_notice"] == STATE_HEADER
+    assert entry["value"] == {
+        "status": expected,
+        "items": [expected],
+        "k\\u202ekey": {"detail": expected},
+        "plain": "ok",
+        "count": 3,
+    }
     assert mcp_tools._escape_text("zażółć \U0001f600\t\n") == "zażółć \U0001f600\t\n"
