@@ -1086,7 +1086,7 @@ The instance worker MUST NOT settle the attempt of a written grant by itself bet
 - **THEN** the worker settles nothing by itself, because the first answer already permitted a hand-over
 
 ### Requirement: A failed join leaves no partial binding file
-When the write or the close of a binding file that the join created fails, or the sync of its directory fails, the join MUST remove that file and MUST send no request. It MUST NOT remove or change a file that existed before the join.
+When the write or the close of a binding file that the join of the instance worker created fails, or the sync of its directory fails, the worker MUST remove that file and MUST send no request. The worker MUST NOT remove or change a file that existed before the join. What a package does with the file after the worker has ended is a rule of its own.
 
 #### Scenario: The disk is full for a moment
 - **WHEN** a join cannot write its new binding file completely
@@ -1095,7 +1095,7 @@ When the write or the close of a binding file that the join created fails, or th
 
 #### Scenario: A partial file from before
 - **WHEN** the binding file of the boot identifier exists already and is partial
-- **THEN** the join ends with `BINDING_FILE_INVALID` and the file stays as it was
+- **THEN** the worker ends the join with `BINDING_FILE_INVALID` and does not change the file
 
 ### Requirement: A claim frame can carry the budget of the parent
 A `claim` frame MAY carry `budget_ms`, a whole number from 0 of milliseconds, counted from the receipt of the frame, in which the parent can still use an answer. Any other value MUST be `INVALID_REQUEST`. A claim without the field MUST be sent once, and one that gets no answer MUST end the worker.
