@@ -44,9 +44,11 @@ def test_mcp_service_imports_with_psycopg_blocked(tmp_path: Path) -> None:
 
 def _loaded(tmp_path: Path, module: str) -> set[str]:
     """The top-level names outside the standard library that the import of one module loads."""
+    # Python 3.15.0 has `_missing_stdlib_info` in its library, but not in `sys.stdlib_module_names`.
     probe = (
         f"import sys; before = set(sys.modules); import {module}; "
-        "print(*{name.partition('.')[0] for name in set(sys.modules) - before} - sys.stdlib_module_names)"
+        "print(*{name.partition('.')[0] for name in set(sys.modules) - before} - sys.stdlib_module_names"
+        " - {'_missing_stdlib_info'})"
     )
     result = subprocess.run(
         [sys.executable, "-I", "-c", probe], cwd=tmp_path, capture_output=True, text=True, timeout=60, check=True
