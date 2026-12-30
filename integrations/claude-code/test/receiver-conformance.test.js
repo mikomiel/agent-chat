@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { EventEmitter, once } from "node:events"
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, closeSync, cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
@@ -277,9 +277,10 @@ describe(`claude receiver conformance: ${PROGRAM ?? "node and python"}`, { concu
     const [instance] = f.server.instances
     assert.equal(instance.native, f.session)
     assert.deepEqual(f.server.of("heartbeat").map(({ sent }) => sent), [{ native_state: "unknown", stopped: true, plan_mode: false }], "no turn yet")
-    const record = join(f.state, `${instance.boot}.json`)
-    assert.equal(statSync(record).mode & 0o777, 0o600)
+    const record = openSync(join(f.state, `${instance.boot}.json`))
+    assert.equal(fstatSync(record).mode & 0o777, 0o600)
     assert.equal(sha256(JSON.parse(readFileSync(record, "utf8")).token), instance.hash)
+    closeSync(record)
     assert.equal(f.processes().length, 1 + RECEIVER.children)
 
     assert.equal((await f.hook("prompt")).stdout, "")
