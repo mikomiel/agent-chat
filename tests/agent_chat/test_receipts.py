@@ -635,8 +635,8 @@ def test_self_reply_excludes_sender_from_implicit_recipients() -> None:
     def respond(sql: str, params: Any) -> _Cursor:
         if "FROM agent_chat.requests" in sql:
             return _Cursor(row=None)
-        if "count(*) AS n" in sql:
-            return _Cursor(row={"n": 0})
+        if "AS session_count" in sql:
+            return _Cursor(row={"session_count": 0, "principal_count": 0})
         if "INSERT INTO agent_chat.recipients" in sql:
             inserted_recipients.append(params)
         return _Cursor()

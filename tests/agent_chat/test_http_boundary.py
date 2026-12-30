@@ -255,6 +255,8 @@ def test_resolved_by_attribution():
             return _Cursor(row={"room_id": room, "root_message_id": uuid4(), "live": True})
         if "SELECT ref_key" in sql:
             return _Cursor(row={"ref_key": "pr:o/r#1", "resolved_at": None, "resolved_by_principal_id": None})
+        if "SELECT count(*) AS n FROM agent_chat.principal_toggle_ledger" in sql:
+            return _Cursor(row={"n": 0})
         if "UPDATE agent_chat.threads" in sql:
             return _Cursor(
                 row={"ref_key": "pr:o/r#1", "resolved_at": "t", "resolved_by_principal_id": actor.principal_id}

@@ -7,7 +7,7 @@ from uuid import UUID
 
 from psycopg import Connection
 
-from . import events
+from . import events, sessions
 from .auth import authorize_message_room, lock_actor, require_current
 from .models import Actor, ChatError
 
@@ -39,6 +39,8 @@ def resolve(db: Connection[dict[str, Any]], actor: Actor, thread: UUID, resolved
         if (current["resolved_at"] is not None) != resolved:
             if not row["live"]:
                 raise ChatError("MESSAGE_EXPIRED")
+            if actor.session_id is not None:
+                sessions.record_principal_toggle(db, actor.principal_id)
             current = db.execute(
                 """
                 UPDATE agent_chat.threads

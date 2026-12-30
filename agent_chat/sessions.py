@@ -15,6 +15,7 @@ from .auth import lock_actor, lock_agent, require_current, require_live
 from .models import (
     DELIVERY_MAX_AGE_SECONDS,
     LEASE_SECONDS,
+    MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR,
     MAX_LIVE_INSTANCES_PER_PRINCIPAL,
     MAX_REGISTRATIONS_PER_PRINCIPAL_HOUR,
     QUOTA_WINDOW_SECONDS,
@@ -420,6 +421,24 @@ def status(db: Connection[dict[str, Any]], actor: Actor, *, delivery_enabled: bo
         return state
 
 
+def record_principal_toggle(db: Connection[dict[str, Any]], principal_id: UUID) -> None:
+    """Enforce and record one rolling-hour principal control toggle, pruning expired rows for that principal."""
+    db.execute(
+        "DELETE FROM agent_chat.principal_toggle_ledger "
+        "WHERE principal_id = %s AND occurred_at <= clock_timestamp() - make_interval(secs => %s)",
+        (principal_id, QUOTA_WINDOW_SECONDS),
+    )
+    toggled = db.execute(
+        "SELECT count(*) AS n FROM agent_chat.principal_toggle_ledger "
+        "WHERE principal_id = %s AND occurred_at > clock_timestamp() - make_interval(secs => %s)",
+        (principal_id, QUOTA_WINDOW_SECONDS),
+    ).fetchone()
+    assert toggled is not None
+    if toggled["n"] >= MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR:
+        raise ChatError("PUBLICATION_LIMIT")
+    db.execute("INSERT INTO agent_chat.principal_toggle_ledger (principal_id) VALUES (%s)", (principal_id,))
+
+
 def mute(db: Connection[dict[str, Any]], actor: Actor, session: UUID, muted: bool) -> dict[str, Any]:
     with db.transaction():
         events.lock(db)
@@ -464,6 +483,8 @@ def mute(db: Connection[dict[str, Any]], actor: Actor, session: UUID, muted: boo
                 raise ChatError("NOT_FOUND")
         require_current(db, actor, access)
         if target["muted"] != muted:
+            if actor.session_id is not None:
+                record_principal_toggle(db, actor.principal_id)
             db.execute("UPDATE agent_chat.sessions SET muted = %s WHERE id = %s", (muted, session))
             for room in sorted(room_ids):
                 events.append(db, room, "control", session=session)

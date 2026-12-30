@@ -498,6 +498,7 @@ def _prune(config: Config, environ: Mapping[str, str], limit: int, max_batches: 
             "delivery_batches",
             "browser_sessions",
             "room_state",
+            "principal_toggle_ledger",
         ),
         0,
     )

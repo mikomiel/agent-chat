@@ -475,6 +475,7 @@ def test_prune_deletes_old_expired_rows_in_bounded_batches_and_keeps_its_counts(
         "delivery_batches": 0,
         "browser_sessions": 0,
         "room_state": 1,
+        "principal_toggle_ledger": 0,
     }
     assert count(db, "room_state") == 3
     prune(db, limit=1)
