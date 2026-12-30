@@ -23,12 +23,13 @@ Each checkbox is one pull request. Each one needs green required checks and an i
 - [ ] 2.6 Start the native worker in every package, with the Python worker as the fallback. Pass `AGENT_CHAT_NATIVE_WORKER` through the hooks that start a receiver.
 - [ ] 2.7 Test the worker on a macOS runner and package it for macOS.
 - [ ] 2.8 Prove an `archive` install, then move the marketplace entry to it.
+- [ ] 2.9 Add one build command that puts the program into a package of a checkout, test it in CI, and name it in each package README that documents a start from a checkout.
 
 **Gate.** Publish one full release with the native worker as the default in all packages. Check each condition of Decision 8 in `design.md`.
 
-- [ ] 2.9 Move the tests of `instance_client.py` and `client.py` out of the worker test files.
-- [ ] 2.10 Remove the Python fallback from the packages.
-- [ ] 2.11 Remove `agent_chat.instance_worker`, its tests, the signal deferral in `client.py` that only it uses, and the text that names it. Name the last version with the Python worker in the release note.
+- [ ] 2.10 Move the tests of `instance_client.py` and `client.py` out of the worker test files.
+- [ ] 2.11 Remove the Python fallback from the packages.
+- [ ] 2.12 Remove `agent_chat.instance_worker`, its tests, the signal deferral in `client.py` that only it uses, and the text that names it. Name the last version with the Python worker in the release note.
 
 ## 3. Track B: native receiver for Claude Code
 

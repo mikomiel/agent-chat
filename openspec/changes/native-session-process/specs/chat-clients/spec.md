@@ -71,6 +71,10 @@ Each package tarball of a release MUST carry `agent-chat-session` for each suppo
 - **WHEN** a tarball lacks a program, or holds one without mode 0755
 - **THEN** the release check fails and names the file
 
+#### Scenario: Start from a checkout
+- **WHEN** a user runs the build command of a package README in a checkout and starts the package from it
+- **THEN** the package selects the native worker, and git shows no new file
+
 #### Scenario: Two builds of one commit
 - **WHEN** the release build runs twice on one commit with one Go version
 - **THEN** the programs have equal digests

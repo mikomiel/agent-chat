@@ -106,6 +106,8 @@ The program ships in `lib/native/` of each package tarball, as `agent-chat-wait`
 
 A marketplace install at a git tag has no native program. The entry can move to an `archive` source, a zip of the release, only after a test proves two things: the install keeps the executable mode, and the checksum can be in the tagged manifest although the zip is built from that tag. Until then these installs use Node and Python.
 
+Each package README also documents a start from a checkout, which has no native program either. One build command, with the Go version of `go.mod`, writes the program for this machine into `lib/native/` of a package. That directory stays out of git. The pack step refuses a checkout in which it exists, so the command and the pack step must agree on who fills it. Until the removal, a checkout without this build uses Python.
+
 ## Decision 7: Stdio mode without a worker
 
 The mode uses in-process operations, but not the default ones of `Adapter`. Those send a heartbeat failure to the rejoin policy at once, so a short server restart would cost the instance. The new operations keep three rules of today:
@@ -123,7 +125,7 @@ The Python worker is removed only when all of these are true:
 1. Every package uses the native worker by default.
 2. macOS has a tested native worker.
 3. The stdio mode starts no worker.
-4. A marketplace install contains the program.
+4. Every documented install has the program: the tarball, the marketplace install, and a checkout after the one build command of its README.
 5. One full release had the native worker as the default in all packages.
 
 `instance_client.py`, `instance_file.py` and `client.py` stay for the CLI, the `Adapter` and the MCP service. The Node receiver of Claude Code stays, with the native worker, for macOS and as the fallback.
