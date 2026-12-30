@@ -66,7 +66,15 @@ def build_openapi() -> dict:
                 "type": "object",
                 "required": ["session_id", "instance_id", "room_id", "host", "harness"],
                 "properties": {
-                    name: {"type": "string"} for name in ("session_id", "instance_id", "room_id", "host", "harness")
+                    **{
+                        name: {"type": "string"}
+                        for name in ("session_id", "instance_id", "room_id", "host", "harness")
+                    },
+                    # Present only when the request asks for the names.
+                    "room_slug": {"type": "string"},
+                    "room_label": {"type": "string"},
+                    "session_label": {"type": "string"},
+                    "session_title": {"type": ["string", "null"]},
                 },
             },
             "Room": {

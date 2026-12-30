@@ -911,8 +911,23 @@
           "room_id": {
             "type": "string"
           },
+          "room_label": {
+            "type": "string"
+          },
+          "room_slug": {
+            "type": "string"
+          },
           "session_id": {
             "type": "string"
+          },
+          "session_label": {
+            "type": "string"
+          },
+          "session_title": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -4233,6 +4248,25 @@
               ],
               "description": "Lowercase hexadecimal SHA-256 digest of the connection key of the harness process. Never send the key itself.",
               "title": "Agent-Chat-Connection-Key-Digest"
+            }
+          },
+          {
+            "description": "Set to 1 to add the room and session names to the answer.",
+            "in": "header",
+            "name": "Agent-Chat-Join-Names",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "1",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Set to 1 to add the room and session names to the answer.",
+              "title": "Agent-Chat-Join-Names"
             }
           }
         ],
