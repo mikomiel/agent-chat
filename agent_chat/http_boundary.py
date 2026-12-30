@@ -9,7 +9,7 @@ from urllib.parse import parse_qsl
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .protocol import CONNECTION_KEY_DIGEST_HEADER, NATIVE_SESSION_HEADER
+from .protocol import CONNECTION_KEY_DIGEST_HEADER, JOIN_NAMES_HEADER, NATIVE_SESSION_HEADER
 
 SECURITY_HEADERS = {
     "cache-control": "no-store",
@@ -36,6 +36,7 @@ SINGLE_HEADERS = (
     b"content-type",
     CONNECTION_KEY_DIGEST_HEADER.lower().encode("ascii"),
     NATIVE_SESSION_HEADER.lower().encode("ascii"),
+    JOIN_NAMES_HEADER.lower().encode("ascii"),
 )
 
 

@@ -525,6 +525,7 @@ def main() -> int:
                     "harness": instance.harness,
                     "instance_file": str(directory / f"{instance.binding.boot_id}.json"),
                     "capabilities": list(CAPABILITIES),
+                    **instance.names,
                 },
             },
             credentials,
