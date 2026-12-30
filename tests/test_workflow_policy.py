@@ -504,15 +504,20 @@ def test_validation_ci_is_read_only_and_runs_the_declared_checks() -> None:
     assert commands.index(guard_cmd) < commands.index(lint_cmd) < commands.index(ty_cmd) < commands.index(test_cmd)
     guard_step = next(step for step in jobs["checks"]["steps"] if step.get("run") == guard_cmd)
     assert "if" not in guard_step and "continue-on-error" not in guard_step
+    # `uv sync` follows UV_PYTHON, so a job without it would test another version than its name says.
+    versions = jobs["checks-python"]
+    assert versions["name"] == "checks-python-${{ matrix.python }}"
+    assert versions["env"]["UV_PYTHON"] == "${{ matrix.python }}"
+    assert versions["strategy"]["matrix"]["python"] == ["3.11", "3.13", "3.14"]
     # Only the additional job may leave tests out; the required `checks` runs the whole suite.
-    second = [step["run"] for step in jobs["checks-python-3-11"]["steps"] if "run" in step]
+    second = [step["run"] for step in jobs["checks-python"]["steps"] if "run" in step]
     second_test = 'uv run python -m pytest -q -n 4 --durations=15 -m "not browser"'
     assert guard_cmd in second
     assert lint_cmd in second
     assert ty_cmd in second
     assert second_test in second
     assert second.index(guard_cmd) < second.index(lint_cmd) < second.index(ty_cmd) < second.index(second_test)
-    second_guard = next(step for step in jobs["checks-python-3-11"]["steps"] if step.get("run") == guard_cmd)
+    second_guard = next(step for step in jobs["checks-python"]["steps"] if step.get("run") == guard_cmd)
     assert "if" not in second_guard and "continue-on-error" not in second_guard
     checkout = next(step for step in jobs["checks"]["steps"] if step.get("uses", "").startswith("actions/checkout@"))
     assert checkout["with"]["persist-credentials"] is False
@@ -813,12 +818,28 @@ def test_specs_and_alerts_job_pins_tools_and_requirements_fit_strict_limit() -> 
     assert too_long == []
 
 
-def test_path_filter_runs_go_and_build_for_integration_changes(tmp_path: Path) -> None:
-    """`internal/wait/parity_test.go` compares Go and JS files, so integration PRs must run `go` and `build`."""
+def test_ci_builds_each_image_that_a_release_publishes() -> None:
+    """Without this, a broken Dockerfile fails only after the release tag exists."""
+    published = workflow("release.yml")["jobs"]["image"]["strategy"]["matrix"]["include"]
+    steps = workflow("ci.yml")["jobs"]["build"]["steps"]
+    built = re.findall(r"docker build --target (\S+)", "\n".join(step.get("run", "") for step in steps))
+    assert sorted(built) == sorted(row["target"] for row in published)
+
+
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    [
+        # `internal/wait/parity_test.go` compares Go and JS files.
+        ("integrations/claude-code/lib/config.js", {"go", "build"}),
+        ("Dockerfile", {"python", "build"}),
+        (".dockerignore", {"python", "build"}),
+    ],
+)
+def test_path_filter_runs_the_jobs_that_read_a_changed_file(tmp_path: Path, changed: str, expected: set[str]) -> None:
     steps = workflow("ci.yml")["jobs"]["path-filter"]["steps"]
     (filter_step,) = [step for step in steps if step.get("id") == "filter"]
     repo = tmp_path / "repo"
-    target = repo / "integrations" / "claude-code" / "lib" / "config.js"
+    target = repo / changed
     target.parent.mkdir(parents=True)
     target.write_text("export const A = 1;\n", encoding="utf-8")
     git_env = {
@@ -864,4 +885,4 @@ def test_path_filter_runs_go_and_build_for_integration_changes(tmp_path: Path) -
         },
     )
     outputs = dict(line.split("=", 1) for line in github_output.read_text(encoding="utf-8").splitlines())
-    assert outputs == {"python": "false", "go": "true", "build": "true", "specs": "false"}
+    assert outputs == {job: str(job in expected).lower() for job in ("python", "go", "build", "specs")}
