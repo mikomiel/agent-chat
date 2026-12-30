@@ -57,9 +57,9 @@ services:
         - CMD-SHELL
         - >-
           python -c "import urllib.request as u;
-          u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8443/readyz', timeout=2)"
+          u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8443/readyz', timeout=5)"
       interval: 3s
-      timeout: 3s
+      timeout: 6s
       retries: 40
     read_only: true
     tmpfs:
