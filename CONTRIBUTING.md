@@ -111,15 +111,16 @@ uv run python -m pytest -q tests/test_deploy.py
 | `integrations` | The contract tests of the six integration packages passed on the runner's Node. |
 
 `build`, `checks-python-3.11`, `checks-python-3.13`, `checks-python-3.14` and
-`go` also run on pull requests. They are not required contexts, but they are additional checks: a missing, skipped or neutral
-result is tolerated, while a reported failure, cancellation or timeout refuses
-the merge (`additional_check_not_green`). `build` builds and verifies the Python
-distribution, not a container image; `checks` already runs the suite on the
-primary interpreter, and the jobs for the other versions are extra compatibility
-signals that leave out the tests with the `browser` marker. `go` checks
-`go.mod` `1.27.5` tidy, verify, `gofmt`, `vet`, race tests and Linux
-cross-builds (`amd64`/`arm64`). Making any of them a required context is a
-maintainer decision.
+`go` also run on pull requests. They are not required contexts, but they are
+additional checks: a missing, skipped or neutral result is tolerated, while a
+reported failure, cancellation or timeout refuses the merge
+(`additional_check_not_green`). `build` builds and verifies the Python
+distribution and builds both container images for `amd64`, without a push;
+`checks` already runs the suite on the primary interpreter, and the jobs for the
+other versions are extra compatibility signals that leave out the tests with the
+`browser` marker. `go` checks `go.mod` `1.27.5` tidy, verify, `gofmt`, `vet`,
+race tests and Linux cross-builds (`amd64`/`arm64`). Making any of them a
+required context is a maintainer decision.
 
 ## Pull requests
 

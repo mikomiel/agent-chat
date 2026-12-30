@@ -818,12 +818,28 @@ def test_specs_and_alerts_job_pins_tools_and_requirements_fit_strict_limit() -> 
     assert too_long == []
 
 
-def test_path_filter_runs_go_and_build_for_integration_changes(tmp_path: Path) -> None:
-    """`internal/wait/parity_test.go` compares Go and JS files, so integration PRs must run `go` and `build`."""
+def test_ci_builds_each_image_that_a_release_publishes() -> None:
+    """Without this, a broken Dockerfile fails only after the release tag exists."""
+    published = workflow("release.yml")["jobs"]["image"]["strategy"]["matrix"]["include"]
+    steps = workflow("ci.yml")["jobs"]["build"]["steps"]
+    built = re.findall(r"docker build --target (\S+)", "\n".join(step.get("run", "") for step in steps))
+    assert sorted(built) == sorted(row["target"] for row in published)
+
+
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    [
+        # `internal/wait/parity_test.go` compares Go and JS files.
+        ("integrations/claude-code/lib/config.js", {"go", "build"}),
+        ("Dockerfile", {"python", "build"}),
+        (".dockerignore", {"python", "build"}),
+    ],
+)
+def test_path_filter_runs_the_jobs_that_read_a_changed_file(tmp_path: Path, changed: str, expected: set[str]) -> None:
     steps = workflow("ci.yml")["jobs"]["path-filter"]["steps"]
     (filter_step,) = [step for step in steps if step.get("id") == "filter"]
     repo = tmp_path / "repo"
-    target = repo / "integrations" / "claude-code" / "lib" / "config.js"
+    target = repo / changed
     target.parent.mkdir(parents=True)
     target.write_text("export const A = 1;\n", encoding="utf-8")
     git_env = {
@@ -869,4 +885,4 @@ def test_path_filter_runs_go_and_build_for_integration_changes(tmp_path: Path) -
         },
     )
     outputs = dict(line.split("=", 1) for line in github_output.read_text(encoding="utf-8").splitlines())
-    assert outputs == {"python": "false", "go": "true", "build": "true", "specs": "false"}
+    assert outputs == {job: str(job in expected).lower() for job in ("python", "go", "build", "specs")}
