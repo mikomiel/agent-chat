@@ -99,15 +99,19 @@ func resolveOrigin(ctx context.Context, origin string) (*client, error) {
 	if err != nil || !validOrigin(origin) {
 		return nil, codeError("INVALID_ORIGIN")
 	}
-	c := &client{host: parsed.Hostname(), authority: strings.TrimSuffix(parsed.Host, ":")}
+	c := &client{host: parsed.Hostname(), authority: strings.TrimSuffix(parsed.Host, ":"+parsed.Port())}
 	port := uint64(80)
 	if parsed.Scheme == "https" {
 		c.secure, port = true, 443
 	}
+	standard := port
 	if parsed.Port() != "" {
 		if port, err = strconv.ParseUint(parsed.Port(), 10, 16); err != nil {
 			return nil, codeError("INVALID_ORIGIN")
 		}
+	}
+	if port != standard { // as http.client: the number, without a zero before it, and only when it is not the standard one
+		c.authority += ":" + strconv.FormatUint(port, 10)
 	}
 	found, err := net.DefaultResolver.LookupNetIP(ctx, "ip", c.host)
 	if err != nil || len(found) == 0 {

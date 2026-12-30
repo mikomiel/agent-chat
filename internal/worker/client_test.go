@@ -481,3 +481,17 @@ func TestChunksThatComeByteByByte(t *testing.T) {
 		t.Errorf("rest %q", rest)
 	}
 }
+
+func TestHostHeader(t *testing.T) {
+	for origin, want := range map[string]string{
+		"https://127.0.0.1": "127.0.0.1", "https://127.0.0.1:08443": "127.0.0.1:8443",
+		"http://127.0.0.1": "127.0.0.1", "http://127.0.0.1:443": "127.0.0.1:443", "https://[::1]:8443": "[::1]:8443", "https://[::1]": "[::1]",
+	} {
+		c, err := resolveOrigin(t.Context(), origin)
+		if err != nil {
+			t.Errorf("%s: %v", origin, err)
+			continue
+		}
+		equal(t, origin, c.authority, want)
+	}
+}
