@@ -397,6 +397,8 @@ def status(db: Connection[dict[str, Any]], actor: Actor, *, delivery_enabled: bo
             + """
             WHERE r.session_id = %(session)s AND m.room_id = ANY(%(rooms)s::uuid[])
               AND m.body IS NOT NULL AND m.expires_at > clock_timestamp()
+              -- IS DISTINCT FROM keeps operator messages (sender_session_id IS NULL) eligible.
+              AND m.sender_session_id IS DISTINCT FROM r.session_id
               AND r.acknowledged_at IS NULL AND r.replying_message_id IS NULL
         """,
             {

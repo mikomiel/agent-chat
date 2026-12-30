@@ -45,6 +45,7 @@ def prune(db: Connection[dict[str, Any]], limit: int = 100) -> dict[str, int]:
                         AND msg.kind IN ('question', 'consultation', 'reply')
                         AND msg.body IS NOT NULL
                         AND msg.expires_at > clock_timestamp()
+                        AND msg.sender_session_id IS DISTINCT FROM r.session_id
                         AND r.handed_at IS NULL
                         AND r.acknowledged_at IS NULL
                         AND r.replying_message_id IS NULL

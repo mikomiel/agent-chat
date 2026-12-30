@@ -791,6 +791,7 @@ def create_app(
                 WHERE r.uncertainty_reason IS NOT NULL
                   AND r.acknowledged_at IS NULL
                   AND r.replying_message_id IS NULL
+                  AND m.sender_session_id IS DISTINCT FROM r.session_id
                   AND m.expires_at > clock_timestamp()) AS uncertain,
               -- The bodies that retention.prune still has to redact. The time is not in WHERE: a volatile clock is no
               -- index condition, so with nothing overdue the scan would also read every retained message.

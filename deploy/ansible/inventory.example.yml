@@ -24,6 +24,12 @@ all:
         # Optional. Live sessions that one agent principal can have, 1-256. Unset keeps the server default.
         # agent_chat_max_live_instances_per_principal: 32
 
+        # Optional. PostgreSQL connection pool size, 4-64. Unset keeps the server default.
+        # agent_chat_pool_max_size: 16
+
+        # Optional. Hash-pinned requirements file for locked --require-hashes wheel installs.
+        # agent_chat_requirements_file: /etc/agent-chat/requirements.lock
+
         # Optional. The DSN file that you provide; the playbook never creates or reads it.
         # agent_chat_dsn_file: /etc/agent-chat/credentials/agent-chat-dsn
 
