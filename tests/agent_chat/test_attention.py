@@ -76,6 +76,23 @@ def test_a_question_lists_only_the_recipients_that_did_not_answer(db, actors, ac
     assert listed(db, operator, room) == []
 
 
+@pytest.mark.parametrize("kind", ["question", "consultation"])
+def test_the_sender_never_waits_for_its_own_answer(db, actors, actor_factory, kind):
+    room, sender, first, operator = actors
+    second = actor_factory(room)
+    post(db, sender, room, kind, sender)
+    assert listed(db, operator, room) == []
+    question = post(db, sender, room, kind, sender, first, second)
+    post(db, first, room, "reply", reply_to=question["id"])
+    item, = feed.attention(db, operator, room)["items"]
+    assert item["id"] == question["id"]
+    assert [row["session_id"] for row in item["open_recipients"]] == [second.session_id]
+    assert listed(db, sender, room, waiting_for="me") == []
+    assert listed(db, sender, room, waiting_for="others") == [question["id"]]
+    post(db, second, room, "reply", reply_to=question["id"])
+    assert listed(db, operator, room) == []
+
+
 @pytest.mark.parametrize("change", [
     "DELETE FROM agent_chat.memberships WHERE session_id = %(session)s",
     "DELETE FROM agent_chat.principal_rooms WHERE principal_id = %(principal)s",

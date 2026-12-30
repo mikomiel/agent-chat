@@ -238,10 +238,10 @@ wakes nobody, and it needs the same access as `history`. An item is one of:
 
 - a `decision_needed` or `blocked_on` message. It leaves the list when an
   operator writes later in its thread;
-- a `question` or `consultation` with a recipient that has neither acknowledged
-  it nor replied to it. `open_recipients` names those recipients, and `online`
-  tells whether each has a live lease. A recipient that is no longer in the room
-  stays listed, and its `online` is always false.
+- a `question` or `consultation` with a recipient, other than its sender, that
+  has neither acknowledged it nor replied to it. `open_recipients` names those
+  recipients, and `online` tells whether each has a live lease. A recipient that
+  is no longer in the room stays listed, and its `online` is always false.
 
 A resolved thread has no items. Reopen the thread, and its open items return.
 The state of a question is the state of its receipts: a recipient that answers
