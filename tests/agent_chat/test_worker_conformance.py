@@ -227,9 +227,14 @@ def _config_file(directory: Path) -> Path:
     return path
 
 
+def config_field(directory: Path) -> dict[str, str]:
+    """The join field that only macOS has."""
+    return {"config_file": str(_config_file(directory))} if MACOS else {}
+
+
 def _join_frame(origin: str, target_dir: Path, **overrides: Any) -> dict[str, Any]:
-    if MACOS and "config_file" not in overrides:
-        overrides["config_file"] = str(_config_file(target_dir))
+    if "config_file" not in overrides:
+        overrides |= config_field(target_dir)
     return {
         "id": 0, "op": "join", "enabled": True, "directory": str(target_dir), "native_session_id": "native",
         "boot_id": BOOT, "server_origin": origin, "host_token": HOST_TOKEN, "harness": "claude",

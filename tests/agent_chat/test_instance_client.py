@@ -22,7 +22,7 @@ if os.name == "nt":
 from agent_chat import instance_client, instance_file
 from agent_chat.instance_file import InstanceSecret, prepare_instance, read_instance
 from agent_chat.models import ChatError, DeliveryClaim, DeliveryResult, Heartbeat, ReceiptDelivery
-from tests.agent_chat.test_worker_conformance import worker_cmd
+from tests.agent_chat.test_worker_conformance import config_field, worker_cmd
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -565,7 +565,7 @@ def test_a_live_worker_ends_on_a_malformed_200_but_rides_out_a_lost_connection(
         "id": 0, "op": "join", "enabled": True, "directory": str(peer.directory),
         "native_session_id": "pi-native", "boot_id": str(peer.boot), "server_origin": peer.origin,
         "host_token": credentials.agent, "harness": "pi",
-    }
+    } | config_field(peer.directory)
     with subprocess.Popen(
         worker_cmd(),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
