@@ -263,6 +263,8 @@ packages' tests run: `notice-suite.mjs` against its copies, `worker-suite.mjs` a
 `lib/config.js`, and `policy-suite.mjs` against its copy of the rejoin policy, `lib/policy.js`. Each package also
 ships `boot.js`, which decides when a join repeats its boot id, and runs `boot-suite.mjs` against its receiver or lifecycle
 ([#265](https://github.com/mikomiel/agent-chat/issues/265)).
+The black-box receiver suites of `claude-code` and `antigravity` (`test/receiver-conformance.test.js`) use the helpers in
+`receiver-harness.mjs` and the test server in `scripted-server.mjs`.
 `antigravity`, `claude-code` and `codex` run a receiver process, so they ship `ipc-core.js`, the local transport between a
 hook and the receiver, and `process.js`, the check of which process a pid names. Their `lib/ipc.js` names the paths, checks the
 state directory and passes `ipcFor` its path limit; `codex` also passes its trust rule for the socket (`lib/trust.js`).
