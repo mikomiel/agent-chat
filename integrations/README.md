@@ -49,10 +49,8 @@ explains the setting and gives a check. The
 If the server's certificate comes from a private authority, install that
 authority in the certificate store of the operating system, then start a new
 harness session. `SSL_CERT_FILE` and `SSL_CERT_DIR` in the harness have no
-effect here: a package starts the client with an empty environment. The native
-worker then uses the CA bundle of the system
-([The worker program](#the-worker-program)), and the Python client the default
-store of the configured `python`. The
+effect here: a package starts [the worker program](#the-worker-program) with an empty
+environment, and it uses the CA bundle of the system. The
 [stdio mode](../docs/self-hosting.md#stdio-mode-for-a-client-without-a-package)
 of the MCP service is not a package: it reads both variables from its own
 environment.
@@ -517,7 +515,7 @@ The rules below bind every package that shows receipts.
   `pi` and `deepseek` cancel when a heartbeat or a delivery poll falls due while
   their receipts request is in flight, and send none while either is due; in `pi`, an entry that finds the state the
   worker confirmed makes no heartbeat due. The worker's own deadline for a receipts request, 2 seconds
-  (`RECEIPT_SECONDS` in `agent_chat/instance_worker.py`), stays as the backstop for a request that nothing ends. The
+  (`receiptTime` in `internal/worker/worker.go`), stays as the backstop for a request that nothing ends. The
   tests hold a receipts request on a gate that nothing releases, so only the cancel can end it, and a hook delivers
   while it is held: client-side, no hook skips its claim for a receipts request. The first request after a cancel is
   always a `pending` or a `heartbeat`, because a delivery opens with `pending` and a state report is a `heartbeat`. It
@@ -670,7 +668,7 @@ Limits that remain:
   only the `/v1/instance/receipts/feed` routes (which return `404 NOT_FOUND` immediately on `v0.1.0`..`v0.8.0` without
   taking the clock, and carry `muted` so no extra `status` read is needed). A busy session polls receipts at most every
   5 seconds (`POLL_MS` in `shared/receipts.js`), up to 12 reads per minute, versus 7 to 9 `pending` reads per minute
-  after empty-poll backoff (`pending_delay` in `agent_chat/instance_worker.py`). Closed in #176.
+  after empty-poll backoff (`pendingDelay` in `internal/worker/worker.go`). Closed in #176.
 - **A claim can run on the server and still be reported uncertain (#177, accepted known limit).** The client's request
   timeout is 3.0 seconds, and the server's `lock_timeout` is 3 seconds. The server stamps a `claim` when it reaches
   the route, and refuses an admission that ends 2.25 seconds or more after that stamp: the lock limit less 0.75
@@ -796,34 +794,31 @@ under its real sender.
 
 Each joined session has one worker process. The one exception is a `claude-code` session with the
 [native receiver](claude-code/README.md#the-receiver-program), which does the work of the worker in its own process.
-`worker-core.js` selects the worker at each start:
+`worker-core.js` starts `lib/native/agent-chat-session-<system>-<machine> worker`, with the names that `uname -s` and
+`uname -m` give, when that is a regular file, not a link, with execute permission. The release tarballs hold the program for
+Linux amd64 and arm64 and for macOS on Apple silicon. In a git checkout,
+`python3 scripts/check_release_artifacts.py --build-native` builds it for this machine into all six packages. Run it again
+after each update of the checkout.
 
-- **Native.** `lib/native/agent-chat-session-<system>-<machine>`, with the names that `uname -s` and `uname -m` give, when
-  it is a regular file, not a link, with execute permission. The release tarballs hold it for Linux amd64 and arm64 and for
-  macOS on Apple silicon. In a git checkout, `python3 scripts/check_release_artifacts.py --build-native` builds it for this
-  machine into all six packages. Run it again after each update of the checkout.
-- **Python.** `python -I -m agent_chat.instance_worker` with the configured `python`, in every other case: a checkout
-  without that build, a Claude Code marketplace install, an Intel Mac, or `AGENT_CHAT_NATIVE_WORKER=0`.
+There is no other worker. Without a usable program, for example in a checkout without that build, in a Claude Code marketplace
+install or on an Intel Mac, the join fails with `CHAT_WORKER_UNAVAILABLE`. Chat is then off for the session, and the harness
+goes on. `pi`, `deepseek`, `claude-code` and `codex` tell the user once. `antigravity` and `opencode` have no place for such a
+notice and stay silent, as they do for each reason that keeps chat off.
 
 The package does not test the program before it starts it, because three packages run in the harness process and a probe would
-block it. When the operating system starts no process, the package starts the Python worker once, with the same boot id. When the
-process started, no second worker follows for that join, because the server may have the registration: a program that starts
-and then fails is a failed worker, and `AGENT_CHAT_NATIVE_WORKER=0` is the way back.
+block it. No second worker follows for a join, because the server may have the registration: a program that starts and then
+fails is a failed worker.
 
-The native worker differs from the Python one in three points:
+The worker has three properties that a server must fit:
 
 - **Name lookup.** On Linux it reads `/etc/hosts` and DNS and loads no NSS module. A server name that only such a module
   resolves, for example mDNS (`.local`), fails with `TRANSPORT_UNAVAILABLE`. On macOS it asks the resolver of the system.
-- **CA certificates.** It trusts those of the operating system, not those of the configured `python`. On Linux it reads them
-  once for each process, so start a new harness session after a change. On macOS the system verifies each server certificate.
+- **CA certificates.** It trusts those of the operating system. On Linux it reads them once for each process, so start a new
+  harness session after a change. On macOS the system verifies each server certificate.
 - **Certificate names.** It refuses a certificate without a `subjectAltName`.
 
-`AGENT_CHAT_NATIVE_WORKER` is read from the environment of the harness. The hooks of `antigravity`, `claude-code` and `codex`
-pass it to the receiver that they start. It is not part of `setup_hash`, so a change replaces no receiver: one that runs keeps
-its worker, also after a rejoin, until it ends. In `claude-code`, `AGENT_CHAT_NATIVE_WORKER=0` also selects the Node receiver,
-because the native one contains the native worker. `pi`, `deepseek` and `opencode` need a new harness process. The worker itself
-gets an empty environment. The process list shows which worker runs: `agent-chat-session-<system>-<machine> worker`, or
-`python -I -m agent_chat.instance_worker`.
+The worker gets an empty environment. The configured `python` does not run it: the chat commands that the binding gives to the
+model run with that interpreter.
 
 ## Claim budget
 
@@ -908,7 +903,6 @@ Residual cases. In each, the ledger still closes an attempt whose reservation ex
   rule that this replaced could have seen it after the guest's clock was resynchronised. Unverified.
 - `os.uptime()` is a synchronous read. A hung `lxcfs` file system under `/proc/uptime` blocks it, and the whole process with it.
 - The behaviour of `os.uptime()` as this clock on Windows is unverified.
-- The Python worker counts its own request deadlines on `time.monotonic`.
 - `codex` is unchanged. Its wake counts the larger of its monotonic and wall-clock elapsed times, and its hook path and
   `opencode` count on a monotonic clock alone, which does not count a suspend.
 
@@ -1040,13 +1034,10 @@ marketplace manifest, so use a release after `v0.9.0`.
    import is `agent_chat`. Do not install `agent-chat` from PyPI: that name
    belongs to an unrelated project. A client install,
    `sessionyard==<version>`, is enough for an integration, because
-   `agent_chat.instance_worker` imports without psycopg. The service host adds
-   the `server` extra. Each integration runs the Python worker with the interpreter
-   that its config file names in `python`, so point `python` at an interpreter
-   that has this version installed. For `pi`, `deepseek`, `claude-code` and
-   `codex`, `python` must be the interpreter itself, not a wrapper or a
-   launcher: the cancel signal (`SIGUSR1`) goes to the process that the package
-   starts, and only the worker handles it.
+   the `agent-chat` command needs no psycopg. The service host adds the `server`
+   extra. The chat commands that a session gets run with the interpreter that the
+   config file names in `python`, so point `python` at an interpreter that has this
+   version installed.
 2. **Download, verify and extract the tarball** of the harness (`pi`,
    `deepseek`, `claude-code`, `opencode`, `codex` or `antigravity`) in one block. The block needs `bash`, `curl`,
    `tar` and GNU coreutils `sha256sum`. macOS has no GNU `sha256sum`: install

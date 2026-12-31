@@ -3,7 +3,6 @@
 import json
 import signal
 import subprocess
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from hashlib import sha256
@@ -32,6 +31,7 @@ from agent_chat.models import (
 from agent_chat.publication import publish, request_digest
 from agent_chat.retention import prune
 from agent_chat.storage import connect
+from tests.agent_chat.test_worker_conformance import worker_cmd
 
 EXCLUDED_KINDS = ("status", *COORDINATION_KINDS)
 ROOT = Path(__file__).resolve().parents[2]
@@ -543,7 +543,7 @@ def test_a_real_worker_ends_a_held_receipts_read_on_the_cancel_signal_and_serves
         return json.loads(process.stdout.readline())
 
     with subprocess.Popen(
-        [sys.executable, "-m", "agent_chat.instance_worker"],
+        worker_cmd(),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
     ) as process:
         try:

@@ -27,9 +27,9 @@ Each checkbox is one pull request. Each one needs green required checks and an i
 
 **Gate.** Publish one full release with the native worker as the default in all packages. Check each condition of Decision 8 in `design.md`.
 
-- [ ] 2.10 Move the tests of `instance_client.py` and `client.py` out of the worker test files.
-- [ ] 2.11 Remove the Python fallback from the packages.
-- [ ] 2.12 Remove `agent_chat.instance_worker`, its tests, the signal deferral in `client.py` that only it uses, and the text that names it. Name the last version with the Python worker in the release note.
+- [x] 2.10 Move the tests of `instance_client.py` and `client.py` out of the worker test files.
+- [x] 2.11 Remove the Python fallback from the packages.
+- [x] 2.12 Remove `agent_chat.instance_worker`, its tests, the signal deferral in `client.py` that only it uses, and the text that names it. Name the last version with the Python worker in the release note.
 
 ## 3. Track B: native receiver for Claude Code
 

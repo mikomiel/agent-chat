@@ -10,10 +10,10 @@ The prototype left two problems open. After a kill of the single process, nothin
 
 - Add one static Go program, `agent-chat-session`, with a `worker` and a `receiver` subcommand. It ships in `lib/native/` of the package tarballs.
 - **Track A, native worker in every package:**
-  - `agent-chat-session worker` answers the worker protocol as the Python worker does. One conformance suite runs against both.
-  - All six packages start the native worker. The Python worker is the fallback, and `AGENT_CHAT_NATIVE_WORKER=0` selects it.
+  - `agent-chat-session worker` answers the worker protocol, and one conformance suite tests it.
+  - All six packages start the native worker. Without a program for the system, chat stays off.
   - The stdio MCP mode sends its requests in its own process and starts no worker.
-  - **BREAKING:** the Python worker is removed at the end, under the conditions in `design.md`.
+  - **BREAKING:** the Python worker and `AGENT_CHAT_NATIVE_WORKER` are removed, under the conditions in `design.md`. 0.23.0 is the last version with them.
 - **Track B, native receiver for Claude Code:**
   - `agent-chat-session receiver` replaces the Node receiver and has the worker inside it. `AGENT_CHAT_NATIVE_RECEIVER=0` selects the Node receiver.
   - A pointer file lets the next process end the instance of a killed one.
@@ -43,7 +43,6 @@ None.
 
 - New Go code in `cmd/agent-chat-session/` and `internal/`, which needs a maintainer merge.
 - `integrations/shared/worker-core.js` and its six copies, the hooks that start a receiver, `agent_chat/mcp/stdio.py`, the release checks and CI.
-- Until the removal, a change of the worker rules must change both programs in the same pull request.
 
 ## State
 

@@ -60,6 +60,13 @@ is outside the normal search path. The suite reports a failure when either
 prerequisite is missing. To run tests in parallel like CI, pass `-n 4` to
 `pytest`: `uv run python -m pytest -q -n 4`.
 
+Some tests of both kinds start the worker program `agent-chat-session` of the checkout, and fail
+without it. Build it with the Go version that `go.mod` names, and again after each change of the Go code:
+
+```sh
+python3 scripts/check_release_artifacts.py --build-native
+```
+
 Run the six integration contract test suites with Node:
 
 ```sh
@@ -75,29 +82,19 @@ set `AGENT_CHAT_TEST_WAIT=/path/to/agent-chat-wait-Linux-x86_64` and run
 `node --test test/e2e.test.js test/wait-conformance.test.js` in
 `integrations/claude-code`.
 
-`agent-chat-session worker` is the native form of `agent_chat.instance_worker`.
-Each release tarball contains the program, and the package starts it
-([The worker program](integrations/README.md#the-worker-program)).
-`python3 scripts/check_release_artifacts.py --build-native` puts the programs for this
-machine into the packages of the checkout. To run the worker tests against a compiled program, set `AGENT_CHAT_WORKER_CMD`:
+Each release tarball contains `agent-chat-session`, and the package starts `agent-chat-session worker`
+([The worker program](integrations/README.md#the-worker-program)). To run the worker tests against another program than
+the one in the checkout, set `AGENT_CHAT_WORKER_CMD` for `pytest` and `AGENT_CHAT_TEST_WORKER` for `node --test`:
 
 ```sh
 CGO_ENABLED=0 go build -o /tmp/agent-chat-session ./cmd/agent-chat-session
 AGENT_CHAT_WORKER_CMD='/tmp/agent-chat-session worker' uv run python -m pytest -q -n 4 \
-  tests/agent_chat/test_worker_conformance.py tests/agent_chat/test_instance_worker.py
-```
-
-The first module needs no PostgreSQL. CI runs it in the job `build` with the
-program from a packed tarball. In the second module, only the tests that start
-a worker process use the variable, and they need PostgreSQL.
-
-To run a package with the program, set `AGENT_CHAT_TEST_WORKER`. Without it, both
-tests use the Python worker:
-
-```sh
+  tests/agent_chat/test_worker_conformance.py tests/agent_chat/test_worker_e2e.py
 (cd integrations/claude-code && AGENT_CHAT_TEST_WORKER=/tmp/agent-chat-session node --test test/receiver-conformance.test.js)
 (cd integrations/pi && AGENT_CHAT_TEST_WORKER=/tmp/agent-chat-session node --test test/real-worker.test.js)
 ```
+
+The first module needs no PostgreSQL. CI runs it in the job `build` with the program from a packed tarball.
 
 `agent-chat-session receiver` is the native form of `integrations/claude-code/scripts/receiver.js`, with the worker in the
 same process. The hooks of `claude-code` start it when the package has the program
@@ -151,14 +148,14 @@ and `macos` also run on pull requests. They are not required contexts, but they 
 additional checks: a missing, skipped or neutral result is tolerated, while a
 reported failure, cancellation or timeout refuses the merge
 (`additional_check_not_green`). `build` builds and verifies the Python
-distribution and the integration packages, runs the packed native program in
-place of the Python worker and the Node receiver, and builds both container
+distribution and the integration packages, runs the packed program as the worker
+and as the receiver of `claude-code`, and builds both container
 images for `amd64`, without a push;
 `checks` already runs the suite on the primary interpreter, and the jobs for the
 other versions are extra compatibility signals that leave out the tests with the
 `browser` marker. `go` checks `go.mod` `1.27.5` tidy, verify, `gofmt`, `vet`,
 race tests and Linux cross-builds (`amd64`/`arm64`). `macos` runs the Go tests, the
-worker conformance suite and two packages with the native worker on Apple silicon.
+worker conformance suite and two packages with the worker program on Apple silicon.
 The native receiver and the waiter are for Linux only: the tests of the receiver skip
 there, and Go leaves the packages of the waiter out. Making any of them a
 required context is a maintainer decision.

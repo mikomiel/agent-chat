@@ -255,7 +255,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   }
 
   // The longest binding any join can give this config: the identifiers are UUIDs, the instance file is `<boot id>.json` in
-  // the state directory (agent_chat/instance_worker.py), and a host name is at most 63 characters (agent_chat/admin.py,
+  // the state directory, and a host name is at most 63 characters (agent_chat/admin.py,
   // HOST_PATTERN). Everything else is this config's and this session's. When even that does not fit MAX_BINDING_BYTES, no
   // join is made: a binding that could not be shown must not be joined for and then dropped. A join whose own binding still
   // does not fit (a server outside that grammar) is ended at once, with the same code.

@@ -68,8 +68,8 @@ def _uuid(value: Any) -> UUID:
 
 
 def _not_refused(result: Any) -> None:
-    # Only the worker writes `refused`, for an outage it tolerates. The server never sends it, so one in a server
-    # reply is a protocol violation and must not pass through as that tolerated outage.
+    # Only the native worker writes `refused`, for an outage it tolerates. The server never sends it, so one in a
+    # server reply is a protocol violation and must not pass through as that tolerated outage.
     if isinstance(result, dict) and "refused" in result:
         raise ValueError("refused in a server reply")
 
@@ -195,7 +195,7 @@ def _request(
             if _uuid(result.get("session_id")) != instance.session_id:
                 raise ValueError("different logical session in response")
     except (ValueError, TypeError):
-        # The worker tolerates a short outage on heartbeat, pending and status, so those three name a
+        # A caller can tolerate a short outage on heartbeat, pending and status, so those three name a
         # foreign or malformed binding `invalid`: a protocol violation is never an outage.
         raise ChatError(invalid or ("REQUEST_UNCERTAIN" if method == "POST" else "TRANSPORT_UNAVAILABLE")) from None
     return result
@@ -268,7 +268,7 @@ def pending(instance: JoinedInstance, sizing: bool = False, *, deadline: float |
 
 #: The most UTF-8 bytes of one body that may cross IPC: the notice's own per-body bound.
 NOTICE_BODY_BYTES = 4096
-#: The worker frame is at most 128 KiB of ASCII-escaped JSON (instance_worker.MAX_FRAME). A character escapes to
+#: The worker frame is at most 128 KiB of ASCII-escaped JSON (maxFrame in internal/worker). A character escapes to
 #: up to six bytes, so a claimed batch of bodies could overflow it; the bodies share this part of the frame.
 IPC_BODY_WIRE_BYTES = 96 * 1024
 

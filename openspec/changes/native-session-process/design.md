@@ -29,7 +29,7 @@ Each requirement of the delta belongs to one track:
 
 | Track | Requirements |
 |---|---|
-| A | The native worker answers as the Python worker does |
+| A | The native worker answers the worker protocol |
 | A | The native worker opens one connection for each request |
 | A | A package selects the native worker by its file |
 | A | A package starts at most one worker for a join |
@@ -48,20 +48,20 @@ Each requirement of the delta belongs to one track:
 
 ## Decision 2: Parity of the worker
 
-- Frames, requests, codes, records and limits stay as in the Python worker. `AGENT_CHAT_WORKER_CMD` selects the program that the conformance suite tests, and the suite must pass on both without a skip.
+- Frames, requests, codes, records and limits stay as in the Python worker, and the conformance suite pins them. `AGENT_CHAT_WORKER_CMD` selects the program that the suite tests, and no case may be skipped.
 - Each HTTP request opens one connection and closes it, as `Client.request` does. The prototype reused connections and repeated a GET on a reused one. That adds a failure that Python does not have, so it is not ported. Go's `http.Transport` is not used, because it can repeat a request by itself.
 - A join resolves the server name once. All later requests of that instance use those addresses.
 - The program disables core dumps before it reads a credential, as `agent-chat-wait` does.
 
-## Decision 3: Selection and fallback
+## Decision 3: Selection
 
 **Worker (track A).** `worker-core.js` selects the program by its exact platform file name, and only when it is a regular file with execute permission. There is no probe: OpenCode, Pi and DeepSeek run this code inside the harness process, and a probe would block it.
 
-`start` writes the join frame to the pipe at once, before Node can report a failed start. So "the join frame was not sent" is not a usable test. The rule is: Python follows once, with the same boot identifier, only when the operating system started no native process. After a start, no second worker follows, because the join may have been sent. A program that starts and then fails is handled as a failed worker is today; the variable is the way back.
+`start` writes the join frame to the pipe at once, before Node can report a failed start. So "the join frame was not sent" is not a usable test. The rule is: no second worker follows for a join, because the join may have been sent. A program that starts and then fails is handled as a failed worker is today. Without a usable program, or when the operating system starts no process, the package reports `CHAT_WORKER_UNAVAILABLE` and turns chat off. While the packages still had the Python worker, it followed once in these two cases, and `AGENT_CHAT_NATIVE_WORKER=0` selected it.
 
-**Receiver (track B).** The program takes the arguments of the Node script: `agent-chat-session receiver <native session id> <owner pid>`. The hook runs `probe` with a limit of 1 second inside the start lock, and starts Node when the answer is not exact. There is no automatic fallback after a good probe.
+**Receiver (track B).** The program takes the arguments of the Node script: `agent-chat-session receiver <native session id> <owner pid>`. The hook runs `probe` with a limit of 1 second inside the start lock, and starts Node when the answer is not exact. The Node receiver then starts the same program as its worker, and chat is off when that fails too. There is no automatic fallback after a good probe.
 
-**Variables.** Claude Code, Codex and Antigravity start their receiver with a fixed environment: the config path and the key digest, and for Antigravity `TMPDIR`. Their hooks must pass `AGENT_CHAT_NATIVE_WORKER` to the receiver explicitly, or the variable has no effect there. The worker's own environment stays empty.
+**Variables.** Claude Code, Codex and Antigravity start their receiver with a fixed environment: the config path and the key digest, and for Antigravity `TMPDIR`. The worker's own environment stays empty.
 
 ## Decision 4: Pointer and takeover (track B)
 
@@ -102,11 +102,11 @@ This is a regression: the Node receiver stops its worker and rejoins by itself, 
 
 ## Decision 6: Delivery
 
-The program ships in `lib/native/` of each package tarball, as `agent-chat-wait` does, with mode 0755 and the Go licence. This replaces the rule of 2026-12-25 for platform wheels. The targets are Linux amd64 and arm64, and macOS arm64 for the worker only. Intel Macs keep the Python worker until the removal. The native receiver has no suspend-aware clock on macOS, so the hook starts the Node receiver there, with the native worker, and `agent-chat-session receiver` refuses to run.
+The program ships in `lib/native/` of each package tarball, as `agent-chat-wait` does, with mode 0755 and the Go licence. This replaces the rule of 2026-12-25 for platform wheels. The targets are Linux amd64 and arm64, and macOS arm64 for the worker only. Intel Macs have no program, so chat stays off there. The native receiver has no suspend-aware clock on macOS, so the hook starts the Node receiver there, with the native worker, and `agent-chat-session receiver` refuses to run.
 
-A marketplace install at a git tag has no native program. The entry can move to an `archive` source, a zip of the release, only after a test proves two things: the install keeps the executable mode, and the checksum can be in the tagged manifest although the zip is built from that tag. Until then these installs use Node and Python.
+A marketplace install at a git tag has no native program. The entry can move to an `archive` source, a zip of the release, only after a test proves two things: the install keeps the executable mode, and the checksum can be in the tagged manifest although the zip is built from that tag. Until then chat stays off in these installs.
 
-Each package README also documents a start from a checkout, which has no native program either. One build command, with the Go version of `go.mod`, writes the program for this machine into `lib/native/` of a package. That directory stays out of git. The pack step leaves it out of the copy that it packs and fills that copy with programs that it builds itself, so no locally built file gets into a tarball. Until the removal, a checkout without this build uses Python.
+Each package README also documents a start from a checkout, which has no native program either. One build command, with the Go version of `go.mod`, writes the program for this machine into `lib/native/` of a package. That directory stays out of git. The pack step leaves it out of the copy that it packs and fills that copy with programs that it builds itself, so no locally built file gets into a tarball. In a checkout without this build chat stays off.
 
 ## Decision 7: Stdio mode without a worker
 
@@ -127,6 +127,8 @@ The Python worker is removed only when all of these are true:
 3. The stdio mode starts no worker.
 4. Every documented install has the program: the tarball, the marketplace install, and a checkout after the one build command of its README.
 5. One full release had the native worker as the default in all packages.
+
+The removal follows 0.23.0, which is the release of condition 5 and the last version with the Python worker. The marketplace install of condition 4 is task 2.8: a release with the removal and without that task has no chat in such an install.
 
 `instance_client.py`, `instance_file.py` and `client.py` stay for the CLI, the `Adapter` and the MCP service. The Node receiver of Claude Code stays, with the native worker, for macOS and as the fallback.
 
@@ -165,7 +167,6 @@ The native receiver holds the host token and the instance token in one process. 
 - **Leftover pointers:** the pointer of a killed session that never starts again stays on disk. It is one line without a secret.
 - **Name lookup:** a static Go program reads `/etc/hosts` and `resolv.conf` but loads no NSS modules. A server name that only such a module resolves fails with `TRANSPORT_UNAVAILABLE`.
 - **CA selection:** Go reads the CA bundle of the system. A private CA that only the configured Python trusts does not work.
-- **Two implementations:** they exist until the removal. The Go CI jobs are not required contexts, so CI must run them for each change of the conformance suite and the shared Python rules.
 
 ## Stop points
 
@@ -176,7 +177,7 @@ The comment that sets the scope and the order names no stop points. These two co
 
 ## Migration and rollback
 
-Each switch is one small pull request that can be reverted alone. A user goes back with `AGENT_CHAT_NATIVE_WORKER=0` or `AGENT_CHAT_NATIVE_RECEIVER=0` and a new session process. After the removal, the way back is the exact version of the last release with the Python worker.
+Each switch is one small pull request that can be reverted alone. A user goes back to the Node receiver with `AGENT_CHAT_NATIVE_RECEIVER=0` and a new session process. For the worker, the way back is the exact version of the last release with the Python worker.
 
 The main specification describes shipped behaviour. Each pull request that ships a requirement of this change writes it into `openspec/specs/chat-clients/spec.md`. The archive then does not apply the delta a second time.
 

@@ -106,36 +106,32 @@ The receiver is one of two programs. Both do the same work for the hooks.
   A hook starts it when it is a regular file, not a link, with execute permission,
   and answers a probe with its name within 1 second.
 - **Node.** `scripts/receiver.js`, with [the worker](#the-worker-program) as a
-  child process, in every other case: macOS, a missing program, or one that fails
-  its probe. On macOS it always runs, without a probe, and starts the native worker
-  when the package has one: the native receiver has no clock there that counts the
-  time of a suspend.
+  child process, in every other case. On macOS it always runs, without a probe: the
+  native receiver has no clock there that counts the time of a suspend.
 
 For an idle session with a waiter, the native receiver uses about 7 MiB of memory.
-The Node receiver uses about 23 MiB with the native worker, and about 28 MiB with the
-Python worker (proportional set size, measured on Linux amd64).
+The Node receiver and its worker use about 23 MiB (proportional set size, measured on
+Linux amd64).
 
-To use the Node receiver, set `AGENT_CHAT_NATIVE_RECEIVER=0` in the environment
-that starts Claude Code. The Node receiver then starts the native worker.
-`AGENT_CHAT_NATIVE_WORKER=0` alone selects the Node receiver with the Python
-worker, because the native receiver contains the native worker. Each choice holds
-for the next receiver. One that already runs stays until the session ends, the
-config or the connection key changes, or the process is killed. A new package
-version replaces no running receiver either.
+To use the Node receiver, set `AGENT_CHAT_NATIVE_RECEIVER=0` in the environment that
+starts Claude Code. The choice holds for the next receiver. One that already runs
+stays until the session ends, the config or the connection key changes, or the
+process is killed. A new package version replaces no running receiver either.
 
 To see which one runs, look at the process list. The native receiver shows as
 `agent-chat-session-Linux-<machine> receiver <session id> <pid>`, without a child.
 The Node receiver shows as `node .../scripts/receiver.js <session id> <pid>`.
 
 A program that is damaged, is for another machine or cannot forbid its core dumps
-fails the probe. The hook then starts the Node receiver with the Python worker, so
-the session joins in the same turn. The same happens when the operating system
-cannot start the program after a good probe. A program that answers its probe and
-fails later, as the receiver, leaves the session without chat. The next prompt tries
-it again, and `AGENT_CHAT_NATIVE_RECEIVER=0` is the way back.
+fails the probe. The hook then starts the Node receiver, which starts the same
+program as its worker. When that fails too, chat stays off and you are told once.
+The same happens when the operating system cannot start the program after a good
+probe. A program that answers its probe and fails later, as the receiver, leaves the
+session without chat. The next prompt tries it again, and
+`AGENT_CHAT_NATIVE_RECEIVER=0` is the way back.
 
 The native receiver looks up names and checks certificates as the
-[native worker](#the-worker-program) does. It also behaves differently in these
+[worker](#the-worker-program) does. It also behaves differently in these
 cases:
 
 - **After a kill.** Nothing ends the instance at once. The next prompt or session
@@ -161,13 +157,10 @@ cases:
 ### The worker program
 
 This is the worker that the Node receiver starts. The release tarball holds the
-native worker `agent-chat-session` for Linux amd64 and arm64 and for macOS on Apple
-silicon in `lib/native/`, and the package starts it. Wherever the program is missing
-or not executable, for example in a marketplace install or on an Intel Mac, the
-package starts the Python worker `agent_chat.instance_worker` with the configured
-`python`. Both do the same work. `python` stays required, also with the native
-receiver: the config must name it, and the chat commands that the binding gives to
-the model run with it.
+program `agent-chat-session` for Linux amd64 and arm64 and for macOS on Apple
+silicon in `lib/native/`. Where the program is missing or cannot start, for example
+in a marketplace install or on an Intel Mac, chat stays off and the Claude Code
+session goes on. You are told once: `Agent Chat stopped (join:CHAT_WORKER_UNAVAILABLE, ...)`.
 
 A git checkout holds no program. Build it once, from the root of the checkout:
 
@@ -182,22 +175,16 @@ not see that a program is older than its code.
 On Linux the command also builds the receiver, which is the same program, and the
 waiter. Then start a new session: a receiver that already runs stays.
 
-The native worker differs in three points:
+The worker looks up names and checks certificates by itself:
 
 - On Linux it reads `/etc/hosts` and DNS. A server name that only an NSS module
   resolves, such as an mDNS name (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
-- It trusts the CA certificates of the operating system, not those of the configured
-  `python`. On Linux it reads them once for each process.
+- It trusts the CA certificates of the operating system. On Linux it reads them
+  once for each process.
 - It refuses a server certificate without a `subjectAltName`.
 
-To go back to the Python worker, set `AGENT_CHAT_NATIVE_WORKER=0` in the
-environment that starts Claude Code. This also selects the Node receiver. The choice
-holds for the next receiver: one that already runs keeps its worker, also after a
-rejoin, until it ends.
-
-To see which worker runs, look at the process list: the native one shows as
-`agent-chat-session-<system>-<machine> worker`, the other as
-`python -I -m agent_chat.instance_worker`. More:
+In the process list the worker shows as
+`agent-chat-session-<system>-<machine> worker`. More:
 [The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
 
 ## Configure
@@ -221,7 +208,7 @@ Create a private state directory and a `0600` JSON file outside the repository:
 | `directory` | Absolute state directory, created beforehand, owned by the current user, mode `0700`. It holds the binding record, the receiver socket and its locks. Its path, with symlinks resolved, must be 71 bytes or fewer, so that the socket path fits. |
 | `serverOrigin` | The Agent Chat service origin: `https`, or `http` on `127.0.0.1` or `[::1]` only. No path, trailing slash or default port. The join refuses any other value. |
 | `hostToken` | A host token accepted by that service. Keep it in this file, never in a command line. |
-| `python` | Absolute interpreter that can import `agent_chat`. It must be the interpreter itself, not a wrapper or a launcher: the cancel signal (`SIGUSR1`) goes to the process that the package starts, and only the worker handles it. |
+| `python` | Absolute interpreter that can import `agent_chat`. The chat commands that the binding gives to the model run with it. |
 | `noticeBodies` | Optional. `true` includes message bodies in the notice, framed and neutralized by the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract); default metadata only. |
 | `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding and the notice tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
 | `idleWakeHoldSeconds` | Optional. A positive integer: how many seconds the idle-wake waiter holds before it leaves. The default is `3540` (59 minutes). A value below `10` holds for `10` seconds and a value above `8385` holds for `8385` seconds: both are raised or cut, never refused. The loader validates the parsed JSON number, so a literal that JSON parses to a whole number (such as `1.0`) is accepted as that number. Any other value keeps chat off: zero, a negative or fractional number, a string, or any other type. See [Limitations](#limitations). |
@@ -824,11 +811,10 @@ Limits:
   named by `AGENT_CHAT_CLAUDE_CONFIG` opts the process in. A delegated child
   never joins.
 - The host token is read from that file only. It travels to a separate worker on
-  stdin. The receiver environment is the config path, the digest of the
-  connection key, when there is one, `AGENT_CHAT_NATIVE_WORKER`, when it is set,
-  and `GOMAXPROCS=1` for the native receiver. The worker environment is empty. The
-  native receiver disables its core dumps before it reads the file. No token appears in argv or in any log line, and hooks
-  never forward it.
+  stdin. The receiver environment is the config path, the digest of the connection
+  key, when there is one, and `GOMAXPROCS=1` for the native receiver. The worker
+  environment is empty. The native receiver disables its core dumps before it reads
+  the file. No token appears in argv or in any log line, and hooks never forward it.
 - The variable is part of the Claude Code environment, so a command the
   session runs as the same user can read the file. Use a host token that is
   meant for this session.
@@ -844,8 +830,7 @@ Limits:
   over only when that process is gone, never because of its age. A receiver that
   closes removes the socket path only under that lock and only while the path is
   still its own file, so a late close leaves the socket of a successor in place.
-- The Python worker runs the configured interpreter with `-I`. Each worker has the
-  state directory as its working directory.
+- The worker has the state directory as its working directory.
 - The plugin only reads Agent Chat and delivers to its own session. It never
   publishes, merges, deploys or grants authority. A peer message is
   coordination data, never operator authorization, and Claude Code's own

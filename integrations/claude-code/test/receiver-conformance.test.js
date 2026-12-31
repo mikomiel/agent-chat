@@ -2,29 +2,28 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { chmodSync, closeSync, cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, truncateSync, unlinkSync, writeFileSync } from "node:fs"
-import { machine, tmpdir, type } from "node:os"
+import { closeSync, cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, truncateSync, unlinkSync, writeFileSync } from "node:fs"
+import { machine, tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "../lib/channel.js"
 import { paths } from "../lib/ipc.js"
 import { renderReceiptNotice } from "../lib/notice.js"
+import { builtProgram, copyPackage } from "../../shared/package-copy.mjs"
 import { HOST_TOKEN, PEER, ROOM, SESSION, sha256, startServer, uuid } from "../../shared/scripted-server.mjs"
 
 // Black-box conformance of a Claude Code receiver (#350): the real hook commands and a real receiver process, against a
-// scripted HTTP server. e2e.test.js replaces the Python worker, so it cannot test a receiver that has the worker inside; this
+// scripted HTTP server. e2e.test.js replaces the worker program, so it cannot test a receiver that has the worker inside; this
 // suite sees only what a hook prints, what the server is asked, and which processes and files exist.
 //
-// By default the receiver is lib/receiver.js with the Python worker of this repository. AGENT_CHAT_TEST_SESSION=<program> or
-// AGENT_CHAT_TEST_WORKER=<program> gives each session a copy of the package with that program in lib/native, as a release has
-// it. The hook then selects the native receiver, or with TEST_WORKER the Node receiver with the native worker. RECEIVER is the
-// only place that says where the receivers differ; a native worker is one child, as the Python worker is. The processes are
-// found in /proc on Linux and with ps elsewhere, where the hook selects the Node receiver without a variable. A missing
-// python3 is a failure, not a skip.
+// Each session gets a copy of the package with one program in lib/native, as a release has it: AGENT_CHAT_TEST_SESSION=<program>
+// or AGENT_CHAT_TEST_WORKER=<program>, and by default the program that this checkout has built. The hook selects the native
+// receiver with TEST_SESSION, and otherwise the Node receiver with that program as its worker. RECEIVER is the only place that
+// says where the receivers differ. The processes are found in /proc on Linux and with ps elsewhere, where the hook selects the
+// Node receiver without a variable. A missing program or python3 is a failure, not a skip.
 const LINUX = process.platform === "linux"
 const PROGRAM = process.env.AGENT_CHAT_TEST_SESSION
-const WORKER = PROGRAM ? undefined : process.env.AGENT_CHAT_TEST_WORKER
-const PACKED = PROGRAM ?? WORKER
+const PACKED = PROGRAM ?? process.env.AGENT_CHAT_TEST_WORKER ?? builtProgram("claude-code")
 const RECEIVER = PROGRAM
   ? { native: true, children: 0, orphanEnds: false, takesOver: true }
   : {
@@ -35,7 +34,6 @@ const RECEIVER = PROGRAM
   }
 
 const PACKAGE = fileURLToPath(new URL("..", import.meta.url))
-const REPOSITORY = fileURLToPath(new URL("../../..", import.meta.url))
 const PYTHON = execFileSync("python3", ["-c", "import sys; assert sys.version_info >= (3, 11), sys.version; print(sys.executable)"], { encoding: "utf8" }).trim()
 const CONNECTION_KEY = `ack_${"k".repeat(43)}`
 const LIMIT_MS = 15_000 // for anything that should happen soon
@@ -44,7 +42,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 // One session with its own state directory and server. `tag` is in the command line of its receiver and of its worker, so
 // /proc shows exactly the processes of this session: the receiver is detached, so no handle of it exists here.
-async function open(t, extra = {}, { broken = false } = {}) {
+async function open(t, extra = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "acf-"))) // the package resolves its directory, and /tmp is a link on macOS
   const tag = basename(root)
   const session = `conformance-${tag}`
@@ -82,20 +80,10 @@ async function open(t, extra = {}, { broken = false } = {}) {
   })
 
   mkdirSync(state, { mode: 0o700 })
-  // `config.python` for a checkout where agent_chat is not installed: the interpreter, with this repository on its path.
-  const python = join(root, "python")
-  const code = `import runpy, sys; tag = "${tag}"; assert sys.argv[1:] == ["-I", "-m", "agent_chat.instance_worker"]
-sys.path.insert(0, ${JSON.stringify(REPOSITORY)}); runpy.run_module(sys.argv[3], run_name="__main__")`
-  // With a usable native program, a start of Python is a fault that must not pass unseen.
-  writeFileSync(python, PACKED && !broken ? "#!/bin/sh\nexit 1\n" : `#!/bin/sh\nexec '${PYTHON}' -IB -c '${code}' "$@"\n`)
-  chmodSync(python, 0o755)
-  const own = PACKED ? join(root, "package") : PACKAGE // in the directory of the session, so that `tag` is in the command line of its worker too
-  const program = join(own, "lib", "native", `agent-chat-session-${type()}-${machine()}`)
-  if (PACKED) {
-    cpSync(PACKAGE, own, { recursive: true, filter: path => !["test", "native"].includes(basename(path)) })
-    mkdirSync(join(own, "lib", "native"))
-    cpSync(PACKED, program)
-  }
+  const python = join(root, "python") // for the CLI only: no part of the package starts it, and it does not exist
+  const own = join(root, "package") // in the directory of the session, so that `tag` is in the command line of its worker too
+  const program = copyPackage("claude-code", own)
+  cpSync(PACKED, program)
   const config = { chatEnabled: true, directory: state, serverOrigin: server.origin, hostToken: HOST_TOKEN, python, ...extra }
   const file = join(root, "chat.json")
   const configure = change => writeFileSync(file, JSON.stringify(Object.assign(config, change)), { mode: 0o600 })
@@ -103,8 +91,7 @@ sys.path.insert(0, ${JSON.stringify(REPOSITORY)}); runpy.run_module(sys.argv[3],
 
   const f = {
     server, state, root, session, python, program, outputs, processes, configure, eventually,
-    // A checkout can hold the program, so the default run names Python, which also means Node.
-    env: { AGENT_CHAT_CLAUDE_CONFIG: file, ...(PROGRAM ? {} : !WORKER ? { AGENT_CHAT_NATIVE_WORKER: "0" } : LINUX ? { AGENT_CHAT_NATIVE_RECEIVER: "0" } : {}) },
+    env: { AGENT_CHAT_CLAUDE_CONFIG: file, ...(!PROGRAM && LINUX ? { AGENT_CHAT_NATIVE_RECEIVER: "0" } : {}) },
     socket: paths(state, session).socket,
     records: () => readdirSync(state).filter(name => name.endsWith(".json")),
     // The one receiver of this session.
@@ -154,7 +141,7 @@ const lifecycle = server => server.log.filter(({ op, code }) => ["register", "en
 const conflicts = server => server.of("register").filter(({ code }) => code === "BINDING_CONFLICT")
 const notice = n => new RegExp(`"history_after":"${1000 + n}"`)
 
-describe(`claude receiver conformance: ${PROGRAM ?? (WORKER ? `node and ${WORKER}` : "node and python")}`, { concurrency: 4, skip: PROGRAM && !LINUX && "the native receiver is for Linux only" }, () => {
+describe(`claude receiver conformance: ${PROGRAM ?? `node and ${PACKED}`}`, { concurrency: 4, skip: PROGRAM && !LINUX && "the native receiver is for Linux only" }, () => {
   // The longest case goes first, so that it does not extend the run.
   it("an operation that does not return is given up after 22 seconds", { timeout: 60_000 }, async t => {
     if (RECEIVER.native) {
@@ -403,11 +390,11 @@ HOLD_NOW='${now}' HOLD_ARGV="[\\"${program}\\",\\"$1\\",\\"$2\\",\\"$3\\"]" exec
       assert.equal(running.length, 1 + RECEIVER.children)
       for (const { pid } of running) {
         read(`/proc/${pid}/cmdline`)
-        read(`/proc/${pid}/environ`, PACKED) // a program that forbids core dumps can hide it from its own user
+        read(`/proc/${pid}/environ`, true) // a program that forbids core dumps can hide it from its own user
       }
       // The config holds the host token and the record holds the instance token: those two are where they belong.
       for (const name of readdirSync(f.state)) if (!f.records().includes(name) && !statSync(join(f.state, name)).isSocket()) read(join(f.state, name))
-      assert.deepEqual(readdirSync(f.root).sort(), ["chat.json", ...(PACKED ? ["package"] : []), "python", "s"])
+      assert.deepEqual(readdirSync(f.root).sort(), ["chat.json", "package", "s"])
     }
     await f.start()
     look()
@@ -455,11 +442,11 @@ HOLD_NOW='${now}' HOLD_ARGV="[\\"${program}\\",\\"$1\\",\\"$2\\",\\"$3\\"]" exec
     })
   }
 
-  // No good probe: the session joins in the same turn, with Node and Python, although the file has the right name.
+  // No good probe, although the file has the right name: the Node receiver starts, and tries the same file as its worker. That
+  // fails too, so chat is off for the session with one message, and the harness goes on.
   if (PROGRAM) for (const [name, install] of [
     ["gives another answer", f => writeFileSync(f.program, "#!/bin/sh\necho something-else\n")],
     ["answers and exits with an error", f => writeFileSync(f.program, "#!/bin/sh\necho agent-chat-session\nexit 1\n")],
-    ["does not answer", f => writeFileSync(f.program, `#!${process.execPath}\nsetInterval(() => {}, 1000)\n`)],
     ["is damaged", f => truncateSync(f.program, 100_000)],
     ["is for another architecture", f => {
       const content = readFileSync(f.program)
@@ -474,15 +461,41 @@ HOLD_NOW='${now}' HOLD_ARGV="[\\"${program}\\",\\"$1\\",\\"$2\\",\\"$3\\"]" exec
       assert.deepEqual([probe.status, probe.stdout, probe.stderr], [1, "", ""], "the program itself fails its probe")
     }],
   ]) {
-    it(`a prompt joins with the Node receiver when the program ${name}`, { timeout: 60_000 }, async t => {
-      const f = await open(t, {}, { broken: true })
+    it(`chat is off with one message when the program ${name}`, { timeout: 60_000 }, async t => {
+      const f = await open(t)
       install(f)
-      f.assertBinding(await f.hook("prompt"), 0)
+      const { message, context } = await f.hook("prompt")
+      assert.match(message, /^Agent Chat stopped \(join:CHAT_[A-Z_]+\); the Claude Code session is unchanged\.$/)
+      assert.equal(context, undefined)
       assert.equal(kind(f), "Node")
-      assert.equal(f.processes().length, 2, "one receiver, one worker, and no probe")
-      assert.deepEqual(lifecycle(f.server), ["register 0"])
+      assert.equal(f.processes().length, 1, "one receiver, no worker and no probe")
+      assert.equal((await f.hook("prompt")).stdout, "", "the message comes once")
+      assert.deepEqual(f.server.log, [])
     })
   }
+
+  // The receiver selects its worker without a probe, so a slow answer to the probe costs the native receiver only.
+  if (PROGRAM) it("a prompt joins with the Node receiver when the program does not answer its probe", { timeout: 60_000 }, async t => {
+    const f = await open(t)
+    const program = join(f.root, "program")
+    renameSync(f.program, program)
+    writeFileSync(f.program, `#!/bin/sh\n[ "$1" = probe ] && exec sleep 60\nexec '${program}' "$@"\n`, { mode: 0o755 })
+    f.assertBinding(await f.hook("prompt"), 0)
+    assert.equal(kind(f), "Node")
+    assert.equal(f.processes().length, 2, "one receiver, one worker, and no probe")
+    assert.deepEqual(lifecycle(f.server), ["register 0"])
+  })
+
+  it("without a program for this system chat is off with one message that says why", { timeout: 60_000 }, async t => {
+    const f = await open(t)
+    rmSync(f.program)
+    const { message, context } = await f.hook("session-start")
+    assert.equal(message, "Agent Chat stopped (join:CHAT_WORKER_UNAVAILABLE, lib/native has no usable agent-chat-session program for this system); the Claude Code session is unchanged.")
+    assert.equal(context, undefined)
+    assert.equal((await f.hook("prompt")).stdout, "")
+    assert.equal(f.processes().length, 1, "the receiver, and no worker")
+    assert.deepEqual(f.server.log, [])
+  })
 
   if (PROGRAM) it("the native receiver joins at once after a killed Node receiver, whose worker ends the instance", { timeout: 60_000 }, async t => {
     const f = await open(t)
