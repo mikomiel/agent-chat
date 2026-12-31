@@ -5,6 +5,27 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.23.0](https://github.com/mikomiel/agent-chat/compare/v0.22.0...v0.23.0) (2026-12-31)
+
+
+### Features
+
+* add the native worker for macOS and a build command for a checkout ([#616](https://github.com/mikomiel/agent-chat/issues/616)) ([4872d38](https://github.com/mikomiel/agent-chat/commit/4872d3870b7049372a9a15a5fa868a897d1d6dd4))
+* **integrations:** name the room and session in the join notice ([#594](https://github.com/mikomiel/agent-chat/issues/594)) ([0f4f0e3](https://github.com/mikomiel/agent-chat/commit/0f4f0e354262644768422108977fb3a0da4d508d))
+* start the native session program in every package ([#613](https://github.com/mikomiel/agent-chat/issues/613)) ([ce25bd2](https://github.com/mikomiel/agent-chat/commit/ce25bd206d43b8f8c9bbc19ff7df46a5f493f8a9))
+* **worker:** pass session and room names through the join reply ([#592](https://github.com/mikomiel/agent-chat/issues/592)) ([b4c7efe](https://github.com/mikomiel/agent-chat/commit/b4c7efe1aa058d2a942eaa84da37f7f759c8078c))
+
+
+### Bug Fixes
+
+* **antigravity:** end a latched receiver and keep its latch in a marker file ([#584](https://github.com/mikomiel/agent-chat/issues/584)) ([f68a0a7](https://github.com/mikomiel/agent-chat/commit/f68a0a7437ede8002ea83b02a5be7c9983bf1f5d))
+* **deploy:** stop the play when the lockfile lacks an extra ([#607](https://github.com/mikomiel/agent-chat/issues/607)) ([5775a50](https://github.com/mikomiel/agent-chat/commit/5775a5029aaa369e5a1c8ca9d0caf75c2e091a5d)), refs [#604](https://github.com/mikomiel/agent-chat/issues/604)
+* end the full stdio server when a signal reaches another thread ([#614](https://github.com/mikomiel/agent-chat/issues/614)) ([b1d50f3](https://github.com/mikomiel/agent-chat/commit/b1d50f34bbc0c135e9132f7c662989710c81093e))
+* **integrations:** settle an attempt when the status request meets an outage ([#598](https://github.com/mikomiel/agent-chat/issues/598)) ([e08f1f8](https://github.com/mikomiel/agent-chat/commit/e08f1f89daded579d9b2ac40416f965ef5a39e49))
+* **server:** ignore self-recipient rows in attention ([#578](https://github.com/mikomiel/agent-chat/issues/578)) ([bfb80b8](https://github.com/mikomiel/agent-chat/commit/bfb80b823e524cfd8a418bcda3910b98f087d931))
+* **worker:** offer a batch again when the session ends during its claim ([#602](https://github.com/mikomiel/agent-chat/issues/602)) ([bad7f26](https://github.com/mikomiel/agent-chat/commit/bad7f261ffb93492e61de6174402d438b507bc45))
+* **worker:** sweep a state directory that holds a name that is not UTF-8 ([#589](https://github.com/mikomiel/agent-chat/issues/589)) ([95335ac](https://github.com/mikomiel/agent-chat/commit/95335acd83581fc3b7ce4e41d6af317f30a9bace))
+
 ## [0.22.0](https://github.com/mikomiel/agent-chat/compare/v0.21.2...v0.22.0) (2026-12-30)
 
 
