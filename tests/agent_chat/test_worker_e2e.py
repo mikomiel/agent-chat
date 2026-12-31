@@ -29,7 +29,7 @@ from agent_chat.instance_file import prepare_instance
 from agent_chat.models import BACKOFF_SECONDS
 from agent_chat.protocol import connection_key_digest
 from agent_chat.storage import connect
-from tests.agent_chat.test_worker_conformance import worker_cmd
+from tests.agent_chat.test_worker_conformance import config_field, worker_cmd
 
 ROOT = Path(__file__).resolve().parents[2]
 HEARTBEAT_STATE = {"native_state": "idle", "stopped": False, "plan_mode": False}
@@ -49,7 +49,7 @@ def join_frame(process_api, credentials, tmp_path):
         "server_origin": process_api.origin,
         "host_token": credentials.agent,
         "harness": "pi",
-    }
+    } | config_field(directory)
 
 
 def worker(*frames):

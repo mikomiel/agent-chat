@@ -31,7 +31,7 @@ from agent_chat.models import (
 from agent_chat.publication import publish, request_digest
 from agent_chat.retention import prune
 from agent_chat.storage import connect
-from tests.agent_chat.test_worker_conformance import worker_cmd
+from tests.agent_chat.test_worker_conformance import config_field, worker_cmd
 
 EXCLUDED_KINDS = ("status", *COORDINATION_KINDS)
 ROOT = Path(__file__).resolve().parents[2]
@@ -525,7 +525,7 @@ def test_a_real_worker_ends_a_held_receipts_read_on_the_cancel_signal_and_serves
         "id": 0, "op": "join", "enabled": True, "directory": str(directory), "native_session_id": "cancel-native",
         "boot_id": str(uuid4()), "server_origin": f"http://127.0.0.1:{http_api.args[0]}",
         "host_token": credentials.agent, "harness": "pi",
-    }
+    } | config_field(directory)
     stall = SimpleNamespace(armed=False, entered=Event(), release=Event())
     real = receipts.visible
 
