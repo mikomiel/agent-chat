@@ -8,7 +8,7 @@ The prototype left two problems open. After a kill of the single process, nothin
 
 ## What Changes
 
-- Add one static Go program, `agent-chat-session`, with a `worker` and a `receiver` subcommand. It ships in `lib/native/` of the package tarballs.
+- Add one static Go program, `agent-chat-session`, with a `worker` and a `receiver` subcommand. It ships in `lib/native/` of the package tarballs, and in the zip that the Claude Code marketplace installs.
 - **Track A, native worker in every package:**
   - `agent-chat-session worker` answers the worker protocol as the Python worker does. One conformance suite runs against both.
   - All six packages start the native worker. The Python worker is the fallback, and `AGENT_CHAT_NATIVE_WORKER=0` selects it.
