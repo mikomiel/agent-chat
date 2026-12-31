@@ -14,14 +14,13 @@
 // `session_id`, or a delegated payload carrying `agent_id`. With
 // `AGENT_CHAT_DELEGATED_CHILD=1`, `mcp-call` also denies `mcp__agent-chat__*`
 // calls while exiting 0.
-import { spawn, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { CLAUDE_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
 import { linkRefusal } from "./config-core.js"
 import { assertPrivateDirectory, connect, connectOrStart, paths, setupHash, sinceReader } from "./ipc.js"
 import { MAX_OUTPUT_BYTES } from "./channel.js"
 import { connectionKey } from "./worker.js"
-import { nativeWorker } from "./worker-core.js"
+import { launchReceiver } from "./process.js"
 
 // hooks/hooks.json sets the matching `timeout` values in seconds. Claude Code
 // enforces the timeout of an asyncRewake hook, so the waiter always leaves before
@@ -53,8 +52,6 @@ const EXIT_MS = 500
 const MAX_STDIN = 32 * 1024 * 1024
 const ORPHAN_MS = 5_000
 const RECEIVER = fileURLToPath(new URL("../scripts/receiver.js", import.meta.url))
-const NATIVE_RECEIVER_ENV = "AGENT_CHAT_NATIVE_RECEIVER"
-const PROBE_MS = 1_000 // less than half of the shortest `startMs` below, so that Node can still start and join after it
 
 // The cap is on characters; a UTF-8 byte count is never smaller, so one bound serves.
 const fits = text => text.length <= MAX_OUTPUT_BYTES && Buffer.byteLength(text, "utf8") <= MAX_OUTPUT_BYTES
@@ -287,7 +284,7 @@ export async function runHook(name, io) {
 }
 
 // The whole environment of a receiver: the config path and the digest of the connection key, when there is one. The native
-// receiver gets GOMAXPROCS=1 too (`startReceiver`).
+// receiver gets GOMAXPROCS=1 too (`launchReceiver`).
 export function receiverEnv(env, keyHash) {
   const out = { [CLAUDE_CHAT_CONFIG_ENV]: env[CLAUDE_CHAT_CONFIG_ENV] }
   if (keyHash !== null) out[CONNECTION_KEY_DIGEST_ENV] = keyHash
@@ -309,35 +306,8 @@ export function nodeIo() {
     write: (stream, text) => new Promise(resolve => {
       try { process[stream].write(text, error => resolve(!error)) } catch { resolve(false) }
     }),
-    // The receiver must outlive this hook and carry no session credential: it is
-    // detached, its stdio is ignored and receiverEnv is its whole environment.
-    // The native receiver is for Linux only: elsewhere it has no clock that counts a suspend, and would hand nothing over. The
-    // Node receiver then starts the native worker, as each package does.
-    // The native receiver is the native worker's program and does the worker's work itself (#350). It must first answer a
-    // probe with its name: `connectOrStart` holds the start lock here. After a good probe Node follows once, only when no
-    // process started: two receivers would join for one start. A Node receiver starts that same program as its worker: when
-    // that fails too, it turns chat off and says why.
-    // One processor is enough for a session, and keeps the Go runtime small.
     startReceiver(config, sessionId, keyHash) {
-      const session = [sessionId, String(process.ppid)]
-      const options = (extra = {}) => ({ cwd: config.directory, env: { ...receiverEnv(process.env, keyHash), ...extra } })
-      const launch = (command, args, extra) => {
-        const child = spawn(command, args, { ...options(extra), detached: true, stdio: "ignore" })
-        child.on("error", () => {})
-        child.unref()
-        return child.pid !== undefined
-      }
-      const program = process.platform !== "linux" || process.env[NATIVE_RECEIVER_ENV] === "0" ? null : nativeWorker()
-      const node = () => { launch(process.execPath, [RECEIVER, ...session]) }
-      if (program === null) return node()
-      const single = { GOMAXPROCS: "1" }
-      const probe = spawnSync(program, ["probe"], {
-        ...options(single), stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", timeout: PROBE_MS, killSignal: "SIGKILL",
-      })
-      if (probe.status === 0 && probe.stdout === "agent-chat-session\n") {
-        try { if (launch(program, ["receiver", ...session], single)) return } catch { /* no process started */ }
-      }
-      node()
+      launchReceiver("receiver", RECEIVER, [sessionId, String(process.ppid)], { cwd: config.directory, env: receiverEnv(process.env, keyHash) })
     },
   }
 }

@@ -355,9 +355,11 @@ packages' tests run: `notice-suite.mjs` against its copies, `worker-suite.mjs` a
 ships `boot.js`, which decides when a join repeats its boot id, and runs `boot-suite.mjs` against its receiver or lifecycle
 ([#265](https://github.com/mikomiel/agent-chat/issues/265)).
 The black-box receiver suites of `claude-code` and `antigravity` (`test/receiver-conformance.test.js`) use the helpers in
-`receiver-harness.mjs` and the test server in `scripted-server.mjs`.
+`receiver-harness.mjs` and the test server in `scripted-server.mjs`. Both packages also run `native-receiver-suite.mjs`, which
+tests which receiver a hook starts.
 `antigravity`, `claude-code` and `codex` run a receiver process, so they ship `ipc-core.js`, the local transport between a
-hook and the receiver, and `process.js`, the check of which process a pid names. Their `lib/ipc.js` names the paths, checks the
+hook and the receiver, and `process.js`, the check of which process a pid names. `process.js` also has `launchReceiver`, with
+which the hooks of `antigravity` and `claude-code` start the native receiver or the Node one. Their `lib/ipc.js` names the paths, checks the
 state directory and passes `ipcFor` its path limit; `codex` also passes its trust rule for the socket (`lib/trust.js`).
 Each runs `ipc-suite.mjs` against that file ([#323](https://github.com/mikomiel/agent-chat/issues/323)).
 In every package, `lib/worker.js` only fixes the harness name with `workerFor` from its copy of `worker-core.js`.
@@ -896,8 +898,9 @@ under its real sender.
 
 ## The worker program
 
-Each joined session has one worker process. The one exception is a `claude-code` session with the
-[native receiver](claude-code/README.md#the-receiver-program), which does the work of the worker in its own process.
+Each joined session has one worker process. The one exception is a session with a native receiver, which does the work of the
+worker in its own process: [`claude-code`](claude-code/README.md#the-receiver-program) and
+[`antigravity`](antigravity/README.md#the-receiver-program) on Linux.
 `worker-core.js` starts `lib/native/agent-chat-session-<system>-<machine> worker`, with the names that `uname -s` and
 `uname -m` give, when that is a regular file, not a link, with execute permission. The release tarballs hold the program for
 Linux amd64 and arm64 and for macOS on Apple silicon. In a git checkout,

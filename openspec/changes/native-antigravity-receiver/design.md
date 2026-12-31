@@ -73,13 +73,14 @@ The latch name must hold the same process start time and config identity as `lib
 - Linux only, `AGENT_CHAT_NATIVE_RECEIVER` not `0`, and `nativeWorker()` gives a path.
 - `probe` answers exactly within 1 second, inside the start lock.
 - The probe and the program get the config path, the digest of the connection key, an absolute `TMPDIR` and `GOMAXPROCS=1`. That is `receiverEnv` without `AGENT_CHAT_NATIVE_WORKER`, which goes away with the Python worker.
+- Both hooks use one function for these rules, `launchReceiver` in `integrations/shared/process.js`.
 - After a bad probe, or when the system cannot start the program, Node follows once. It tries the same program as its worker, so chat goes off when the program is really broken. After a native start, no Node receiver follows.
 
 The probe runs inside the turn hook limit. The time of the connect and the start already comes off the reply wait (`lib/hook.js:92-93`).
 
 On macOS the hook starts the Node receiver with no probe, with the native worker and the Node waiter. The program refuses to run there, as for Claude Code.
 
-A hook keeps a receiver that runs, of either kind. A probe does not show that the program knows the new command. A tarball holds a matching pair; a checkout needs the build command again after an update.
+A hook keeps a receiver that runs, of either kind. A probe does not show that the program knows the new command. A tarball holds a matching pair; a checkout needs the build command again after an update. Until then chat stays off, and each turn hook waits its start limit of 2.5 seconds.
 
 ## Decision 4: The idle mode
 
@@ -159,6 +160,7 @@ The native receiver holds the host token and the instance token in one process, 
 - A sandboxed command can write to the temp directory, so it can replace the copy, as it can replace `wait.js` today. The replaced file then runs only where the model runs it: in the sandbox.
 - The shared Antigravity server was never tested live.
 - A switch back to Node leaves a killed native instance to its lease, up to 90 seconds.
+- A Node receiver tries to open the wake place once. A native receiver that gives up a blocked operation keeps its wake socket until its last `end` has returned, up to 3 seconds. A Node receiver that starts in that time has no wake, which a test run showed. After an ordinary end the socket goes about 50 ms after the session socket, and 15 of 15 Node receivers that started then had their wake. The Node receiver gets no second try: the case needs a state directory that hangs for 22 seconds, comes back in those 3 seconds, and a hook that selects Node. Turn delivery goes on.
 
 ## Stop points
 
@@ -168,7 +170,7 @@ The native receiver holds the host token and the instance token in one process, 
 
 ## Migration and rollback
 
-Each pull request can be reverted alone. A user goes back with `AGENT_CHAT_NATIVE_RECEIVER=0` and a new Antigravity process. The pull request that switches writes the requirements into `openspec/specs/chat-clients/spec.md`. The archive then does not apply the delta a second time.
+Each pull request can be reverted alone. A user goes back with `AGENT_CHAT_NATIVE_RECEIVER=0` and a new Antigravity process, after the old receiver has ended, about 30 seconds after its process is gone. A conversation that is resumed earlier with the same setup keeps the old receiver, because the owner watch follows it (Decision 1). The pull request that switches writes the requirements into `openspec/specs/chat-clients/spec.md`. The archive then does not apply the delta a second time.
 
 ## Open Questions
 
