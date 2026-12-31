@@ -17,7 +17,7 @@ A probe of codex-cli 0.180.0 on 2026-12-31 ran the command by hand:
 
 **Hook turn delivers.** The command carries a fixed text and no rows. The receiver claims nothing, so a wake that runs late, twice or never costs no attempt. The alternative, a claim with identifiers in the message, would hold a reservation for a turn that may run at a later resume.
 
-**One stored wake.** An empty file `codex-<digest>.wake` in the state directory is created before the command. It stays after every result, because a failure does not prove that nothing is stored. A receiver restart finds it.
+**One stored wake.** A file `codex-<digest>.wake` with the pending message ids is created in the state directory before the command. It stays after every result, because a failure does not prove that nothing is stored. A receiver restart finds it.
 
 **Proof that the turn ran.** The hook marks a prompt whose text is the wake text and nothing else. Another hook event proves nothing: the queued message waits while another turn runs, and that turn has its own events.
 
@@ -25,7 +25,7 @@ A probe of codex-cli 0.180.0 on 2026-12-31 ran the command by hand:
 
 **Mode.** At `rust-v0.180.0`, `hook_permission_mode` in `codex-rs/core/src/hook_runtime.rs` returns only `default` or `bypassPermissions`. So the receiver reads the session file that the `Stop` names: the newest `turn_context` or `thread_settings_applied` record. A `turn_context` without `collaboration_mode` is a turn before the first Plan turn. Anything that cannot be read gives no wake.
 
-**No loop.** The pending ids of the last wake of the session are kept in `codex-<digest>.wake.ids`, also after the queued turn and a restart. The receiver wakes again only for an id that is not among them.
+**No loop.** The prompt hook of the queued turn renames the file to `codex-<digest>.wake.ran`, in one step. So the ids of the last wake stay known after the turn and after a restart. The receiver wakes again only for an id that is not among them.
 
 **Program.** The path passes the trust rule of the config file. The file is a regular executable of the user or root that group and others cannot write. A link is refused. The check runs before each command.
 

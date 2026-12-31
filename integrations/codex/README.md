@@ -517,7 +517,7 @@ sends its request: it does not wait for the worker to end its instance.
     `permission_mode` is not `plan`, with no `Interrupt`, and no start, prompt or
     tool event since. The session file that this `Stop` named (`transcript_path`)
     says that the session is not in Plan Mode. The server offers a pending message that was not pending at
-    the last queue wake of this session: `codex-<digest>.wake.ids` keeps those ids. The status says that the session is not muted. The
+    the last queue wake of this session: `codex-<digest>.wake`, or `codex-<digest>.wake.ran` after the turn, keeps those ids. The status says that the session is not muted. The
     Codex process that the receiver watches runs. A hook event that comes while
     the receiver asks stops the command. The session id is a thread id (a UUID).
   - **Text.** Always the same, `QUEUE_WAKE_TEXT` in `lib/channel.js`: "Agent
@@ -530,7 +530,7 @@ sends its request: it does not wait for the worker to end its instance.
   - **No claim.** The receiver claims and settles nothing. The prompt hook of the
     queued turn delivers what is pending then, by the rules of Busy delivery. A
     turn that runs late finds what is pending at that time, maybe nothing.
-  - **One stored wake.** Before the command the receiver creates an empty
+  - **One stored wake.** Before the command the receiver creates the
     `codex-<digest>.wake` file in the state directory. While the file exists
     there is no second command: also after a command that failed or ran out of
     time, and after a new receiver. Only a prompt hook whose prompt is the wake
@@ -1097,7 +1097,8 @@ nothing below was exercised live.
   session delivers nothing, but the turn still runs.
 - **A failed queue wake blocks the next one.** After a command that failed (a
   wrong `CODEX_HOME`, a session with no saved thread, the time limit) the
-  receiver cannot know whether a message is stored. The `.wake` file stays, and
+  receiver cannot know whether a message is stored. The same holds for a receiver
+  that was killed at the command. The `.wake` file stays, and
   the session gets no further queue wake. To allow one again, delete
   `codex-<digest>.wake` in the state directory; `<digest>` is the first 16 hex
   characters of the SHA-256 of the session id. The next new message then wakes

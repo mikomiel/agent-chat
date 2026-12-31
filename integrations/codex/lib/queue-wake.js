@@ -2,12 +2,12 @@
 //
 // Exit 0 means only that the message is stored: one for a closed session stays stored and runs at its next resume, and no
 // command lists or removes it. So one mark file per session says that a wake may be stored. It is written before the command
-// runs, whatever the command then does, and only the prompt hook of the queued turn removes it (`ran`). A second file keeps the
-// message ids of the newest wake (`seen`), so a receiver that starts later does not wake again for the same messages.
+// runs, whatever the command then does. It holds the message ids of the wake (`seen`), so a receiver that starts later does not
+// wake again for them. Only the prompt hook of the queued turn takes it away (`ran`), by one rename that keeps the ids.
 //
 // The hooks of 0.180.0 never say `plan`, so the mode is read from the session file that they name (`sessionMode`).
 import { spawn } from "node:child_process"
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs"
 import { QUEUE_WAKE_TEXT } from "./channel.js"
 import { trustedFile } from "./trust.js"
 
@@ -74,29 +74,29 @@ const run = (program, args, options) => new Promise(resolve => {
 
 // `trust` is for tests: the file-system seams of trust.js.
 export function createQueueWake({ program, sessionId, mark, cwd, env, ms = COMMAND_MS, trust = {} }) {
-  const ids = `${mark}.ids`
-  const drop = () => { try { rmSync(mark, { force: true }) } catch { /* the mark stays, and no wake follows it */ } }
+  const done = `${mark}.ran`
   return {
     stored: () => existsSync(mark),
     // The message ids that were pending at the newest wake of this session, also one of an earlier receiver.
     seen() {
-      try {
-        const found = JSON.parse(readFileSync(ids, "utf8"))
-        return Array.isArray(found) ? found : []
-      } catch { return [] }
+      for (const path of [mark, done]) {
+        try {
+          const found = JSON.parse(readFileSync(path, "utf8"))
+          if (Array.isArray(found)) return found
+        } catch { /* not there, or not complete */ }
+      }
+      return []
     },
     // Starts the command and resolves when it has ended. Null when nothing was started: also in Plan Mode, or when the
     // session file at `transcript` does not give the mode. `pending` is what `seen` answers from now on.
     send(transcript, pending = []) {
       const path = THREAD_ID.test(sessionId) && sessionMode(transcript) === "default" ? trustedProgram(program, trust) : null
       if (path === null) return null
-      try { writeFileSync(mark, "", { flag: "wx", mode: 0o600 }) } catch { return null }
-      try { writeFileSync(ids, JSON.stringify(pending), { mode: 0o600 }) } catch {
-        drop() // no command has run
-        return null
-      }
+      try { writeFileSync(mark, JSON.stringify(pending), { flag: "wx", mode: 0o600 }) } catch { return null }
       return run(path, ["queue", "--thread", sessionId, "--message", QUEUE_WAKE_TEXT], { cwd, env, timeout: ms })
     },
-    ran: drop,
+    ran() {
+      try { renameSync(mark, done) } catch { /* there is none, or it stays and no wake follows it */ }
+    },
   }
 }

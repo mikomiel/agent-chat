@@ -54,8 +54,7 @@ test("the command is `codex queue` with an argument list, the given environment 
       argv: ["queue", "--thread", THREAD, "--message", QUEUE_WAKE_TEXT], env: { HOME: w.root, CODEX_HOME: join(w.root, "codex") },
       cwd: w.state, stdin: "",
     }])
-    const { mode, size } = statSync(w.mark)
-    assert.deepEqual([mode & 0o777, size], [0o600, 0])
+    assert.equal(statSync(w.mark).mode & 0o777, 0o600)
   } finally { w.cleanup() }
 })
 
@@ -82,6 +81,7 @@ test("one stored wake: the mark refuses a second command, also for a new receive
     assert.equal(first.stored(), true)
     assert.equal(first.send(w.rollout), null, "the same receiver")
     const restarted = w.open()
+    assert.deepEqual(restarted.seen(), ["a", "b"], "the mark itself names the messages")
     assert.equal(restarted.stored(), true)
     assert.equal(restarted.send(w.rollout), null, "a new receiver of the same session")
     assert.equal(w.calls().length, 1)
@@ -94,12 +94,12 @@ test("one stored wake: the mark refuses a second command, also for a new receive
   } finally { w.cleanup() }
 })
 
-test("no command and no mark when the ids of the wake cannot be kept", () => {
+test("a receiver that ended while it wrote the mark leaves no way to a second wake", () => {
   const w = world()
   try {
-    mkdirSync(`${w.mark}.ids`)
-    assert.equal(w.open().send(w.rollout, ["a"]), null)
-    assert.equal(existsSync(w.mark), false)
+    writeFileSync(w.mark, '["a"')
+    const later = w.open()
+    assert.deepEqual([later.stored(), later.seen(), later.send(w.rollout, ["a"])], [true, [], null])
     assert.equal(w.calls().length, 0)
   } finally { w.cleanup() }
 })
