@@ -800,8 +800,7 @@ Linux amd64 and arm64 and for macOS on Apple silicon. In a git checkout,
 `python3 scripts/check_release_artifacts.py --build-native` builds it for this machine into all six packages. Run it again
 after each update of the checkout.
 
-There is no other worker. Without a usable program, for example in a checkout without that build, in a Claude Code marketplace
-install or on an Intel Mac, the join fails with `CHAT_WORKER_UNAVAILABLE`. Chat is then off for the session, and the harness
+There is no other worker. Without a usable program, for example in a checkout without that build or on an Intel Mac, the join fails with `CHAT_WORKER_UNAVAILABLE`. Chat is then off for the session, and the harness
 goes on. `pi`, `deepseek`, `claude-code` and `codex` tell the user once. `antigravity` and `opencode` have no place for such a
 notice and stay silent, as they do for each reason that keeps chat off.
 
@@ -1005,6 +1004,11 @@ package directory, and the output directory must hold no link. The checks:
   wheel holds no `integrations` path.
 - There is one tarball per directory with its entry points, the repository
   `LICENSE` and without `test/`.
+- `agent-chat-claude-code.zip`, which the Claude Code marketplace installs, holds
+  the files of the `claude-code` tarball, each with the same bytes and Unix mode.
+  The pack step writes it from that tarball. Its name has no version, because the
+  entry in `.claude-plugin/marketplace.json` has the version in the tag of its
+  URL, and release-please rewrites only the first version there.
 - A tarball holds only regular files and directories under `package/`. The
   archive headers are read as written: no `.`, `..`, empty or backslash
   segment and no duplicate.
@@ -1015,15 +1019,16 @@ package directory, and the output directory must hold no link. The checks:
   accepts nothing else.
 
 The `packages` job of the release workflow `release.yml` runs the script. The
-last job attaches the tarballs to the draft release, writes `SHA256SUMS` over all
-its files in the same form, and publishes the release.
+last job attaches the tarballs and the zip to the draft release, writes
+`SHA256SUMS` over all its files in the same form, and publishes the release.
 
 ## Install a pinned release
 
 A GitHub Release `v<version>` carries one tarball per integration,
 `agent-chat-<harness>-<version>.tgz`, and `SHA256SUMS`. Releases after `v0.9.3`
 also carry the wheel and the sdist of the core, and `SHA256SUMS` covers them too;
-the steps below work for both. Install the
+the steps below work for both. Releases after `v0.23.0` also carry
+`agent-chat-claude-code.zip`, which the Claude Code marketplace installs. Install the
 core and the integration from the same release: an integration is tested only
 with the core of its own version. Releases up to and including `v0.9.0` carry
 no integration assets, and those up to and including `v0.8.0` no Claude Code
@@ -1100,10 +1105,12 @@ marketplace manifest, so use a release after `v0.9.0`.
 | Antigravity | `agent-chat-antigravity-<version>.tgz` | `agy plugin install <absolute-extracted-dir>`. It has been run with a checkout directory, not with the archive. See the [package README](antigravity/README.md#install). |
 
 Claude Code installs by tag through the repository's `.claude-plugin/marketplace.json`.
-`claude plugin marketplace add owner/repo#<ref>` pins the catalog to a ref, so
-a tag pins the plugin. Claude Code installs a new copy only when the plugin
-version in `plugin.json` changes, so each release moves it to the new product
-version.
+`claude plugin marketplace add owner/repo#<ref>` pins the catalog to a ref, and
+the entry at a release tag after `v0.23.0` names the zip of that release, so a tag
+pins the plugin. See the [package README](claude-code/README.md#install-a-pinned-release)
+for the zip and the Claude Code version that it needs. Claude Code installs a new
+copy only when the plugin version in `plugin.json` changes, so each release moves
+it to the new product version.
 
 Do not use `pi install git:github.com/mikomiel/agent-chat@v<version>`. The Pi
 package root is `integrations/pi/`, and the Pi documentation describes no

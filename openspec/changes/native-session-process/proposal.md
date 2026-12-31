@@ -8,7 +8,7 @@ The prototype left two problems open. After a kill of the single process, nothin
 
 ## What Changes
 
-- Add one static Go program, `agent-chat-session`, with a `worker` and a `receiver` subcommand. It ships in `lib/native/` of the package tarballs.
+- Add one static Go program, `agent-chat-session`, with a `worker` and a `receiver` subcommand. It ships in `lib/native/` of the package tarballs, and in the zip that the Claude Code marketplace installs.
 - **Track A, native worker in every package:**
   - `agent-chat-session worker` answers the worker protocol, and one conformance suite tests it.
   - All six packages start the native worker. Without a program for the system, chat stays off.
