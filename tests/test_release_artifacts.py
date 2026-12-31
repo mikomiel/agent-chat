@@ -1313,9 +1313,9 @@ def test_the_checkout_build_writes_the_programs_of_this_host(
             script.build_checkout(repository)
     finally:
         os.umask(before)
-    expected = {session: 0o755, GO_LICENSE: 0o644}
+    expected = {session: 0o755 & ~umask, GO_LICENSE: 0o644 & ~umask}
     assert native_files(repository, "codex") == expected
-    assert native_files(repository, "claude-code") == expected | ({} if waiter is None else {waiter: 0o755})
+    assert native_files(repository, "claude-code") == expected | ({} if waiter is None else {waiter: 0o755 & ~umask})
     assert not (repository / "integrations" / "alpha" / "lib" / "native").exists()
     program = repository / "integrations" / "codex" / session
     probe = subprocess.run([program, "probe"], capture_output=True, text=True, check=True)

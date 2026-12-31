@@ -21,7 +21,7 @@ Each checkbox is one pull request. Each one needs green required checks and an i
 
 - [x] 2.5 Build the program into the tarballs of all six packages, for Linux amd64 and arm64, and check it in the release checks.
 - [x] 2.6 Start the native worker in every package, with the Python worker as the fallback. Pass `AGENT_CHAT_NATIVE_WORKER` through the hooks that start a receiver.
-- [ ] 2.7 Test the worker on a macOS runner and package it for macOS.
+- [x] 2.7 Test the worker on a macOS runner and package it for macOS.
 - [ ] 2.8 Prove an `archive` install, then move the marketplace entry to it.
 - [x] 2.9 Add one build command that puts the program into a package of a checkout, test it in CI, and name it in each package README that documents a start from a checkout.
 

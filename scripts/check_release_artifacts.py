@@ -313,7 +313,7 @@ def replace_file(source: Path, target: Path, mode: int) -> None:
     try:
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(source.read_bytes())
-        os.chmod(name, mode)
+        os.chmod(name, allowed(mode))
         os.replace(name, target)
     except BaseException:
         os.unlink(name)
@@ -369,6 +369,13 @@ def refuse_unsafe_artifacts(dist: Path) -> None:
             raise SystemExit(f"{child} has another hard link; npm pack would overwrite that copy too")
 
 
+def allowed(mode: int) -> int:
+    """``mode`` without what the umask takes away. A temporary file is created 0600 and needs this."""
+    umask = os.umask(0)  # the only way to read it
+    os.umask(umask)
+    return mode & ~umask
+
+
 def write_sums(dist: Path) -> None:
     """Write ``SHA256SUMS`` over the tarballs by replacing it, never by writing through a link."""
     tarballs = sorted(dist.glob("*.tgz"))
@@ -377,9 +384,7 @@ def write_sums(dist: Path) -> None:
     lines = [f"{sha256(path)}  {path.name}\n" for path in tarballs]
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=dist, prefix=f"{SUMS}.", delete=False) as handle:
         handle.write("".join(lines))
-    umask = os.umask(0)  # read the umask; a temporary file is created 0600
-    os.umask(umask)
-    os.chmod(handle.name, 0o644 & ~umask)  # never group- or world-writable; a tighter umask wins
+    os.chmod(handle.name, allowed(0o644))  # never group- or world-writable; a tighter umask wins
     os.replace(handle.name, dist / SUMS)
 
 
