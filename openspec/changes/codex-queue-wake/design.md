@@ -25,7 +25,7 @@ A probe of codex-cli 0.180.0 on 2026-12-31 ran the command by hand:
 
 **Mode.** At `rust-v0.180.0`, `hook_permission_mode` in `codex-rs/core/src/hook_runtime.rs` returns only `default` or `bypassPermissions`. So the receiver reads the session file that the `Stop` names: the newest `turn_context` or `thread_settings_applied` record. A `turn_context` without `collaboration_mode` is a turn before the first Plan turn. Anything that cannot be read gives no wake.
 
-**No loop.** The receiver keeps the pending ids of its last wake. It wakes again only for an id that is not among them.
+**No loop.** The pending ids of the last wake of the session are kept in `codex-<digest>.wake.ids`, also after the queued turn and a restart. The receiver wakes again only for an id that is not among them.
 
 **Program.** The path passes the trust rule of the config file. The file is a regular executable of the user or root that group and others cannot write. A link is refused. The check runs before each command.
 

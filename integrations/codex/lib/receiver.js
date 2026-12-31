@@ -101,7 +101,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   const queue = !socket && config.codexProgram
     ? openQueue({ program: config.codexProgram, sessionId, mark: paths(config.directory, sessionId).wake, cwd: config.directory, env })
     : null
-  let woken = new Set() // the ids that were pending at the last queue wake: only an id that is not among them wakes again
+  let woken = new Set(queue?.seen()) // the ids that were pending at the last queue wake: only an id that is not among them wakes again
   let sending = null // the queue command that runs, if any
   let transcript = null // the session file that the newest Stop named: the queue wake reads the mode there
   let live = null // { worker } while a worker runs
@@ -874,7 +874,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     // No await from here to the command, so no hook event comes between these checks and it. A Codex process that is gone
     // gets no wake: the message would stay stored and run at the next resume.
     if (!ids || live !== record || epoch !== cleared || !calm() || !ownerRunning()) return
-    const command = queue.send(transcript)
+    const command = queue.send(transcript, ids)
     if (command === null) { wakeAfter = now() + WAKE_RETRY_MS; return }
     woken = new Set(ids)
     sending = command.finally(() => { sending = null })
@@ -1124,6 +1124,9 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   }
 
   async function onEnd(_request, link) {
+    // As for an interrupt, before the reply: a poll that is asking now stores no wake for a session that ends.
+    stopped = true
+    epoch += 1
     await link.send({ ok: true })
     void shutdown()
   }

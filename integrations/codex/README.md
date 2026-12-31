@@ -517,7 +517,7 @@ sends its request: it does not wait for the worker to end its instance.
     `permission_mode` is not `plan`, with no `Interrupt`, and no start, prompt or
     tool event since. The session file that this `Stop` named (`transcript_path`)
     says that the session is not in Plan Mode. The server offers a pending message that was not pending at
-    the last queue wake of this receiver. The status says that the session is not muted. The
+    the last queue wake of this session: `codex-<digest>.wake.ids` keeps those ids. The status says that the session is not muted. The
     Codex process that the receiver watches runs. A hook event that comes while
     the receiver asks stops the command. The session id is a thread id (a UUID).
   - **Text.** Always the same, `QUEUE_WAKE_TEXT` in `lib/channel.js`: "Agent

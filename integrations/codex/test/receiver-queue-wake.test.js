@@ -10,11 +10,12 @@ const pending = (ids = () => [uid(1)], extra = {}) => deliverable({ pending: () 
 const stop = { op: "stop", permission_mode: "default" }
 
 // The command and its mark, as a double of lib/queue-wake.js.
-function queueDouble({ stored = false } = {}) {
+function queueDouble({ stored = false, seen = [] } = {}) {
   const queue = {
     opened: [], sends: 0, rans: 0, marked: stored,
     stored: () => queue.marked,
-    send(transcript) { queue.transcript = transcript; queue.sends += 1; queue.marked = true; return Promise.resolve() },
+    seen: () => seen,
+    send(transcript, ids) { Object.assign(queue, { transcript, ids, marked: true }); queue.sends += 1; return Promise.resolve() },
     ran() { queue.rans += 1; queue.marked = false },
   }
   return queue
@@ -78,6 +79,21 @@ test("a message that a woken turn did not take starts no second turn; a new one 
   ids = [uid(1), uid(2)]
   await r.clock.advance(WAKE_POLL_MS)
   assert.equal(queue.sends, 2)
+})
+
+test("a receiver that starts later does not wake again for the messages of the last wake", async () => {
+  const queue = queueDouble({ stored: true, seen: [uid(1)] })
+  let ids = [uid(1)]
+  const r = await rig({ config, queue, handlers: pending(() => ids) })
+  await r.begin()
+  await r.op(turn({ queued_wake: true }))
+  await r.op(stop)
+  await r.clock.advance(20_000)
+  assert.equal(queue.sends, 0, "the queued turn ran and took nothing, for example while the session was muted")
+  ids = [uid(1), uid(2)]
+  await r.clock.advance(20_000)
+  assert.equal(queue.sends, 1)
+  assert.deepEqual(queue.ids, ids)
 })
 
 test("no command without a message, while muted, or when the server does not deliver", async () => {
@@ -162,6 +178,26 @@ test("an answer from before a whole turn stores no wake", async () => {
   await settle()
   await Promise.all([prompt, stopped])
   assert.equal(queue.sends, 0)
+})
+
+test("a session end that arrives while the poll asks stops the command, also before its reply is written", async () => {
+  for (const op of ["pending", "status"]) {
+    const gate = deferred()
+    const replied = deferred()
+    let armed = false
+    const answer = () => (op === "pending" ? { messages: [uid(1)] } : { muted: false })
+    const queue = queueDouble()
+    const r = await rig({ config, queue, handlers: pending(undefined, { [op]: () => (armed ? gate.promise : answer()) }) })
+    await idleSession(r)
+    armed = true
+    await r.clock.advance(WAKE_POLL_MS)
+    const end = r.receiver.handle({ op: "end" }, { ...hookDouble(), send: () => replied.promise })
+    gate.resolve(answer())
+    await settle()
+    assert.equal(queue.sends, 0, op)
+    replied.resolve(true)
+    await end
+  }
 })
 
 test("no command once the Codex process is gone", async () => {

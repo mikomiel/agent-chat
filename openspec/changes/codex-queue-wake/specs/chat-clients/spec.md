@@ -52,7 +52,7 @@ The command MUST be `queue --thread <thread id> --message <text>`, an argument l
 - **THEN** nothing is started and no wake is recorded
 
 ### Requirement: codex holds at most one stored queue wake for a session
-Before the command the receiver MUST record on disk that a wake may be stored. While the record exists it MUST NOT run a second command, after any result and after a restart. Only a prompt hook whose prompt is the wake text and nothing else MUST remove it. A later wake MUST need a pending message that was not pending at the last one. The package README MUST say when a queued turn can still run in Plan Mode and that a stored wake cannot be taken back.
+Before the command the receiver MUST record on disk that a wake may be stored. While the record exists it MUST NOT run a second command, after any result and after a restart. Only a prompt hook whose prompt is the wake text and nothing else MUST remove it. A later wake MUST need a pending message that was not pending at the last one, also after a restart. The package README MUST say when a queued turn can still run in Plan Mode and that a stored wake cannot be taken back.
 
 #### Scenario: A command whose result is not known
 - **WHEN** the command fails or runs out of time, or the receiver restarts after it

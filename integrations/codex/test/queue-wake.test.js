@@ -77,7 +77,8 @@ test("one stored wake: the mark refuses a second command, also for a new receive
   try {
     const first = w.open()
     assert.equal(first.stored(), false)
-    await first.send(w.rollout)
+    assert.deepEqual(first.seen(), [])
+    await first.send(w.rollout, ["a", "b"])
     assert.equal(first.stored(), true)
     assert.equal(first.send(w.rollout), null, "the same receiver")
     const restarted = w.open()
@@ -87,6 +88,7 @@ test("one stored wake: the mark refuses a second command, also for a new receive
     restarted.ran()
     assert.equal(restarted.stored(), false)
     restarted.ran() // nothing to remove is no error
+    assert.deepEqual(w.open().seen(), ["a", "b"], "the messages of the newest wake stay known after the turn and a restart")
     await restarted.send(w.rollout)
     assert.equal(w.calls().length, 2)
   } finally { w.cleanup() }
