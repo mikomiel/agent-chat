@@ -105,6 +105,13 @@ FED = (200, WHO | {"receipts": [], "muted": False})
 SETTLE_RESULT = {"result": {"attempt_id": ATTEMPT, "outcome": "deferred", "reason": "busy"}}
 NOT_JSON = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1\r\n\r\n{"
 CUT_BODY = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 99\r\n\r\n{"
+# Replies that both workers accept: a negative length counts as none, any two bytes end a chunk, and the last of two
+# equal names counts.
+BOUND = json.dumps(WHO).encode("ascii")
+REPLY = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+NEGATIVE_LENGTH = REPLY + b"Content-Length: -1\r\n\r\n" + BOUND
+ODD_CHUNK_END = REPLY + b"Transfer-Encoding: chunked\r\n\r\n%x\r\n%sXX0\r\n\r\n" % (len(BOUND), BOUND)
+EQUAL_NAMES = REPLY + b'\r\n{"session_id": {"a": 1}, ' + BOUND[1:]
 CANCELLED = _refused("CLI_INTERRUPTED")
 # A worker that takes signals on another thread needs a moment before the next frame, or the two race.
 SIGNAL_PAUSE = 0.2
@@ -562,6 +569,11 @@ def test_invalid_join_refuses_before_http_or_disk_write(
         ("status_refused_by_server", [{"op": "status"}], [(200, WHO | {"refused": "TRANSPORT_UNAVAILABLE"})],
          _error("INVALID_RESPONSE"), [STATUS_SENT]),
         ("status_not_json", [{"op": "status"}], [NOT_JSON], _error("INVALID_RESPONSE"), [STATUS_SENT]),
+        ("status_negative_length", [{"op": "status"}], [NEGATIVE_LENGTH], {"result": WHO}, [STATUS_SENT]),
+        ("status_odd_chunk_end", [{"op": "status"}], [ODD_CHUNK_END], {"result": WHO}, [STATUS_SENT]),
+        ("status_equal_names", [{"op": "status"}], [EQUAL_NAMES], {"result": WHO}, [STATUS_SENT]),
+        ("frame_equal_names", ['{"id": 7, "op": {"a": 1}, "id": 1, "op": "status"}'], [(200, WHO)], {"result": WHO},
+         [STATUS_SENT]),
         ("status_redirect", [{"op": "status"}], [(302, {})], _error("REDIRECT_REFUSED"), [STATUS_SENT]),
         ("status_reflects_bearer", [{"op": "status"}], ["reflect"], {"result": WHO | {"note": "[REDACTED]"}},
          [STATUS_SENT]),

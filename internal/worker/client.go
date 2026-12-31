@@ -349,7 +349,7 @@ func (r *reply) read(from *bufio.Reader) error {
 		case name == "transfer-encoding":
 			chunked = strings.EqualFold(value, "chunked")
 		case name == "content-length":
-			number, err := strconv.ParseInt(value, 10, 64)
+			number, err := strconv.ParseInt(value, 10, 64) // http.client takes a negative one as no length, too
 			if number >= 0 && (err == nil || errors.Is(err, strconv.ErrRange)) {
 				length, framed = number, true
 			}
@@ -436,6 +436,7 @@ func readChunks(from *bufio.Reader, take func(int64) error) error {
 		if err := take(size); err != nil {
 			return err
 		}
+		// Like http.client, this checks only that two bytes are there.
 		if _, err := from.Discard(len("\r\n")); err != nil {
 			return err
 		}
@@ -463,16 +464,17 @@ func (r *reply) decode() (map[string]any, error) {
 	return decodeObject(r.body)
 }
 
-// decodeObject decodes a JSON object. Each number in it is a json.Number.
+// decodeObject decodes a JSON object. Each number in it is a json.Number. The last of two equal names counts.
 func decodeObject(raw []byte) (map[string]any, error) {
 	var value any
 	numbers := json.UnmarshalFromFunc(func(from *jsontext.Decoder, value *any) error {
+		*value = nil // not the value of an earlier equal name
 		if from.PeekKind() == '0' {
 			*value = jsonv1.Number("") // the type to decode into
 		}
 		return errors.ErrUnsupported
 	})
-	if json.Unmarshal(raw, &value, json.WithUnmarshalers(numbers)) != nil {
+	if json.Unmarshal(raw, &value, json.WithUnmarshalers(numbers), jsontext.AllowDuplicateNames(true)) != nil {
 		return nil, errInvalid
 	}
 	object, ok := value.(map[string]any)
