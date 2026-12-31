@@ -16,7 +16,7 @@ Three pull requests. Line counts are estimates of changed lines without rendered
 ## 3. Pull request 2: Go (about 700 to 900 lines and 400 to 600 lines of tests; a person merges)
 
 - [ ] 3.1 Add the package profile, the `turn` and `stop` operations, the latch record and the parity test.
-- [ ] 3.2 Add the wake directory, the copy, the `idle` command and the Node waiter fallback.
+- [ ] 3.2 Add the wake directory, the copy, the `idle` command and the Node waiter fallback. A test shows that neither the receiver nor the hook starts a replaced copy.
 - [ ] 3.3 The suite passes against the native receiver that the test starts itself, and CI runs it. No package selects it.
 
 **Stop point 1.** Stop when parity needs behaviour that the Node receiver does not have.

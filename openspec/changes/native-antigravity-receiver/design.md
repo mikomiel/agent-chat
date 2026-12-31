@@ -85,7 +85,9 @@ A hook keeps a receiver that runs, of either kind. A probe does not show that th
 
 **Copy.** The receiver copies its own executable to `<temp>/agent-chat-<token>/agent-chat-session` with mode 0700. The directory, token, lock and socket rules of `lib/wake.js` do not change. It keeps an existing copy that is a regular file of the user with mode 0700, one link and the same bytes. Otherwise it writes a new file and renames it into place. A new file at each receiver start would give each running waiter its own copy of the program, and a temp directory can be in memory.
 
-**A temp directory that runs no program.** The receiver runs the copy with `probe`, with an empty environment and 1 second. When that fails, it copies `scripts/wait.js` from the package and asks for the Node command of today. This does not detect a sandbox that refuses the program.
+**Never run the copy outside the sandbox.** A sandboxed command may be able to write to the temp directory, so it could replace the copy between a check and a start. No process outside the sandbox runs or reads the copy as code: not the receiver, not the hook, and not with `probe`. The hook probes only the program in the package directory.
+
+**A temp directory that runs no program.** The receiver reads the mount flags of the directory (`statfs`, `ST_NOEXEC`). When programs cannot run there, or the call fails, it copies `scripts/wait.js` from the package and asks for the Node command of today. This does not detect a sandbox that refuses the program.
 
 **Start.** The model runs `'<dir>/agent-chat-session' idle '<dir>/<id>.sock'`. The other words of the request stay as in `lib/channel.js:10-17`: `run_command`, `IsDaemon` true, no `BypassSandbox`.
 
@@ -132,7 +134,7 @@ It runs the armed command as text, so it tests whichever waiter the receiver ask
 | Receiver killed | The next turn hook starts one, which ends the old instance. The waiter connects again |
 | Operation blocked for 22 seconds | `end`, then exit. An idle session gets no wake until its next turn |
 | Wake directory unsafe or not writable | No wake; turn delivery goes on |
-| Copy does not run outside the sandbox | The Node waiter is asked for |
+| Temp directory is mounted `noexec` | The Node waiter is asked for |
 | Sandbox refuses the copy | No waiter connects, and this receiver asks no more (`lib/receiver.js:417-418`). Turn delivery goes on. The receiver does not learn why |
 | Latch record cannot be written | The latched receiver stays |
 
@@ -154,7 +156,7 @@ The native receiver holds the host token and the instance token in one process, 
 
 - A native waiter does not remove the process that the sandbox starts around a background command. Its memory cost is reported in #531 and was not checked here.
 - The copy adds about 6.5 MB to the temp directory for each state directory.
-- Whether a sandboxed command can write to the temp directory is unknown. If it can, it can replace the copy, as it can replace `wait.js` today.
+- Whether a sandboxed command can write to the temp directory is unknown. If it can, it can replace the copy, as it can replace `wait.js` today. The replaced file then runs only where the model runs it: in the sandbox.
 - The shared Antigravity server was never tested live.
 - A switch back to Node leaves a killed native instance to its lease, up to 90 seconds.
 

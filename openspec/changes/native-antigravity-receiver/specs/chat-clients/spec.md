@@ -54,7 +54,7 @@ The requirements for the pointer file, the takeover, the signals, the operation 
 - **THEN** the process sends `end` and exits, and the next turn hook starts a new one
 
 ### Requirement: The native receiver of `antigravity` asks for its program as the idle waiter
-The native receiver of `antigravity` MUST put a copy of its program into the private wake directory with mode 0700, MUST NOT replace a safe copy that has the same bytes, and MUST ask the model to run that copy with `idle` and the wake socket. When the copy does not answer its probe, the receiver MUST ask for the Node waiter. A wake MUST claim nothing and carry no message data, as with the Node receiver.
+The native receiver of `antigravity` MUST put a copy of its program into the private wake directory with mode 0700, MUST NOT replace a safe copy that has the same bytes, and MUST ask the model to run that copy with `idle` and the wake socket. The receiver and the hook MUST NOT run the copy. When the file system of the directory permits no programs, the receiver MUST ask for the Node waiter. A wake MUST claim nothing and carry no message data, as with the Node receiver.
 
 #### Scenario: Idle session
 - **WHEN** an addressed message waits for an idle conversation whose native waiter is connected
@@ -65,8 +65,12 @@ The native receiver of `antigravity` MUST put a copy of its program into the pri
 - **THEN** it keeps the file of the copy
 
 #### Scenario: Temp directory that runs no program
-- **WHEN** the copy cannot run in the temp directory
+- **WHEN** the file system of the temp directory is mounted without the permission to run programs
 - **THEN** the receiver asks for the Node waiter
+
+#### Scenario: Replaced copy
+- **WHEN** a sandboxed command replaces the copy
+- **THEN** no process outside the sandbox runs the replaced file, and the next receiver writes the program again
 
 #### Scenario: Sandbox refuses the program
 - **WHEN** the model cannot run the copy and no waiter connects
