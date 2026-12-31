@@ -105,6 +105,14 @@ FED = (200, WHO | {"receipts": [], "muted": False})
 SETTLE_RESULT = {"result": {"attempt_id": ATTEMPT, "outcome": "deferred", "reason": "busy"}}
 NOT_JSON = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1\r\n\r\n{"
 CUT_BODY = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 99\r\n\r\n{"
+# Replies that both workers accept: a length that is negative or no number counts as none, any two bytes end a chunk,
+# and the last of two equal names counts.
+BOUND = json.dumps(WHO).encode("ascii")
+REPLY = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+NEGATIVE_LENGTH = REPLY + b"Content-Length: -1\r\n\r\n" + BOUND
+NO_NUMBER = NEGATIVE_LENGTH.replace(b"-1", b"bogus")
+ODD_CHUNK_END = REPLY + b"Transfer-Encoding: chunked\r\n\r\n%x\r\n%sXX0\r\n\r\n" % (len(BOUND), BOUND)
+EQUAL_NAMES = REPLY + b'\r\n{"session_id": {"a": 1}, ' + BOUND[1:]
 CANCELLED = _refused("CLI_INTERRUPTED")
 # A worker that takes signals on another thread needs a moment before the next frame, or the two race.
 SIGNAL_PAUSE = 0.2
@@ -364,14 +372,16 @@ def test_join_creates_private_binding_redacts_host_token_and_cleans_up_on_eof(tm
         server.close()
 
 
-def _join_once(tmp_path: Path, join_extra: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], int, str]:
+def _join_once(
+    tmp_path: Path, join_extra: dict[str, Any], **overrides: Any
+) -> tuple[dict[str, Any], list[dict[str, Any]], int, str]:
     """One join and, when it succeeds, EOF. Returns the reply, the requests, the exit code and stderr."""
     directory = tmp_path / "binding"
     directory.mkdir(mode=0o700)
     server = _ScriptedServer([], join_extra=join_extra)
     process = _start(directory)
     try:
-        reply = _ask(process, _join_frame(server.origin, directory))
+        reply = _ask(process, _join_frame(server.origin, directory, **overrides))
         assert process.stdin is not None and process.stderr is not None
         process.stdin.close()
         code = process.wait(timeout=30)
@@ -381,6 +391,19 @@ def _join_once(tmp_path: Path, join_extra: dict[str, Any]) -> tuple[dict[str, An
             process.kill()
             process.wait(timeout=5)
         server.close()
+
+
+def test_join_takes_a_boot_id_in_braces(tmp_path: Path) -> None:
+    reply, seen, code, _ = _join_once(tmp_path, {}, boot_id=f"{{{BOOT}}}")
+    assert code == 0 and "result" in reply and seen[0]["body"]["boot_id"] == BOOT
+
+
+def test_join_names_its_file_with_the_directory_as_pathlib_spells_it(tmp_path: Path) -> None:
+    for prefix, root in (("/", "/"), ("//", "")):
+        own = tmp_path / str(len(prefix))
+        own.mkdir()
+        reply, _, code, _ = _join_once(own, {}, directory=f"{prefix}{own}/./binding/")
+        assert code == 0 and reply["result"]["instance_file"] == f"{root}{own}/binding/{BOOT}.json"
 
 
 def test_join_asks_for_names_on_the_registration_only(tmp_path: Path) -> None:
@@ -510,6 +533,9 @@ def test_invalid_join_refuses_before_http_or_disk_write(
         ("claim_retry_replayed", [CLAIM | {"budget_ms": 8000}], [(502, {}), _grant(dispatch=False), DEFERRED],
          _refused("DELIVERY_BACKOFF"), [CLAIM_SENT] * 2 + [DEFER_SENT]),
         ("claim_bad_budget", [CLAIM | {"budget_ms": 1.0}], [], _error("INVALID_REQUEST"), []),
+        ("claim_key_in_braces", [CLAIM | {"key": f"{{{KEY}}}"}], [_grant(*PAIR)], {"result": PLAIN_GRANT},
+         [CLAIM_SENT]),
+        ("claim_id_in_braces", [CLAIM | {"messages": [f"{{{FIRST}}}"]}], [], _error("INVALID_REQUEST"), []),
         ("claim_empty_ids", [CLAIM | {"messages": []}], [], _error("INVALID_REQUEST"), []),
         ("settle_ok", [SETTLE], [SETTLED], SETTLE_RESULT, [SETTLE_SENT]),
         # A settlement that got no answer is sent again. After any answer it is not, so the next step stays unused.
@@ -522,6 +548,8 @@ def test_invalid_join_refuses_before_http_or_disk_write(
         ("settle_cut_body", [SETTLE], [CUT_BODY, SETTLED], _error("REQUEST_UNCERTAIN"), [SETTLE_SENT]),
         ("settle_bad_pair", [SETTLE | {"result": {"outcome": "handed", "reason": "busy"}}], [],
          _error("INVALID_REQUEST"), []),
+        ("settle_attempt_as_urn", [SETTLE | {"attempt": f"urn:uuid:{ATTEMPT}"}], [SETTLED], SETTLE_RESULT,
+         [SETTLE_SENT]),
         ("settle_closed_soft", [SETTLE], [(409, {"error": {"code": "DELIVERY_CLOSED"}}), SETTLED],
          _refused("DELIVERY_CLOSED"), [SETTLE_SENT]),
         ("receipts_ok", [{"op": "receipts"}], [(200, WHO | {"receipts": [RECEIPT], "muted": True})],
@@ -542,6 +570,12 @@ def test_invalid_join_refuses_before_http_or_disk_write(
         ("status_refused_by_server", [{"op": "status"}], [(200, WHO | {"refused": "TRANSPORT_UNAVAILABLE"})],
          _error("INVALID_RESPONSE"), [STATUS_SENT]),
         ("status_not_json", [{"op": "status"}], [NOT_JSON], _error("INVALID_RESPONSE"), [STATUS_SENT]),
+        ("status_negative_length", [{"op": "status"}], [NEGATIVE_LENGTH], {"result": WHO}, [STATUS_SENT]),
+        ("status_length_no_number", [{"op": "status"}], [NO_NUMBER], {"result": WHO}, [STATUS_SENT]),
+        ("status_odd_chunk_end", [{"op": "status"}], [ODD_CHUNK_END], {"result": WHO}, [STATUS_SENT]),
+        ("status_equal_names", [{"op": "status"}], [EQUAL_NAMES], {"result": WHO}, [STATUS_SENT]),
+        ("frame_equal_names", ['{"id": 7, "op": {"a": 1}, "id": 1, "op": "status"}'], [(200, WHO)], {"result": WHO},
+         [STATUS_SENT]),
         ("status_redirect", [{"op": "status"}], [(302, {})], _error("REDIRECT_REFUSED"), [STATUS_SENT]),
         ("status_reflects_bearer", [{"op": "status"}], ["reflect"], {"result": WHO | {"note": "[REDACTED]"}},
          [STATUS_SENT]),
@@ -701,6 +735,24 @@ def test_a_grant_whose_parent_left_during_the_claim_is_deferred_and_not_written(
         _leave(process, "eof")
         held.release.set()
         assert _left(process, directory) == [] and process.returncode == 0
+        assert server.seen == _requests(server.bearer, CLAIM_SENT, DEFER_SENT)
+
+
+def test_a_worker_that_leaves_removes_its_record_once_before_it_settles(tmp_path: Path) -> None:
+    """A retry of the join with the same boot identifier can write a new record while the old worker still settles."""
+    claim, settle = _Hold(_grant(*PAIR)), _Hold(DEFERRED)
+    with _joined(tmp_path, [claim, settle]) as (process, server, directory):
+        _send(process, {"id": 1} | CLAIM)
+        assert claim.reached.wait(10)
+        _leave(process, "eof")
+        claim.release.set()
+        assert settle.reached.wait(10)
+        assert list(directory.iterdir()) == []
+        record = directory / f"{BOOT}.json"
+        record.write_text("{}", encoding="utf-8")
+        settle.release.set()
+        assert process.wait(timeout=30) == 0
+        assert record.exists()
         assert server.seen == _requests(server.bearer, CLAIM_SENT, DEFER_SENT)
 
 

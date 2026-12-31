@@ -9,11 +9,14 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/mikomiel/agent-chat/internal/local"
 )
 
 // talk runs converse against a receiver that answers with the line, in two parts. It returns the exit code and the
@@ -39,7 +42,7 @@ func talk(notice io.Writer, line string) (code int, outcome string) {
 }
 
 func TestReply(t *testing.T) {
-	now, err := sinceMS()
+	now, err := local.SinceMS()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,11 +120,31 @@ func TestLeavesWithoutReply(t *testing.T) {
 	}
 }
 
+// configured makes a state directory and a config that names it, with a hold of 60 seconds. It does not use t.TempDir,
+// because that path can exceed the limit of a socket path.
+func configured(t *testing.T) string {
+	t.Helper()
+	directory, err := os.MkdirTemp("/tmp", "acw-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(directory) })
+	path := filepath.Join(directory, "chat.json")
+	text := `{"serverOrigin":"https://chat.example","hostToken":"synthetic","python":"/usr/bin/python3","chatEnabled":true,` +
+		`"idleWakeHoldSeconds":60,"directory":"` + directory + `"}`
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_CHAT_CLAUDE_CONFIG", path)
+	t.Setenv("AGENT_CHAT_DELEGATED_CHILD", "")
+	t.Setenv("AGENT_CHAT_CONNECTION_KEY", "")
+	return directory
+}
+
 // From stdin to the receiver's socket: which payloads wait, and the request that the receiver gets.
 func TestHold(t *testing.T) {
-	directory := shortDirectory(t)
-	configFile(t, with(`"idleWakeHoldSeconds":60,"directory":"`+directory+`"`))
-	path, err := socketPath(directory, "m")
+	directory := configured(t)
+	path, err := local.SocketPath(directory, "m")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,12 +183,12 @@ func TestHold(t *testing.T) {
 	if err := json.Unmarshal([]byte(<-requests), &got, json.RejectUnknownMembers(true)); err != nil {
 		t.Fatal(err)
 	}
-	now, err := sinceMS()
+	now, err := local.SinceMS()
 	if age := now - got.StartedAt; err != nil || age < 0 || age > 30_000 {
 		t.Errorf("started_at is %v ms old, %v", age, err)
 	}
 	got.StartedAt = 0
-	setup, err := loadConfig().setupHash(directory, os.Getenv("AGENT_CHAT_CONNECTION_KEY"))
+	setup, err := local.Load().SetupHash(directory, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,9 +266,8 @@ func TestReceiveStopsOnSuspendClock(t *testing.T) {
 }
 
 func TestHoldRefusesOrphanedParentBeforeDial(t *testing.T) {
-	directory := shortDirectory(t)
-	configFile(t, with(`"idleWakeHoldSeconds":60,"directory":"`+directory+`"`))
-	path, err := socketPath(directory, "m")
+	directory := configured(t)
+	path, err := local.SocketPath(directory, "m")
 	if err != nil {
 		t.Fatal(err)
 	}

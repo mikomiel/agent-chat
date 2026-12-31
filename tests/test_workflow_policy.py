@@ -828,21 +828,32 @@ def test_ci_builds_each_image_that_a_release_publishes() -> None:
 
 
 @pytest.mark.parametrize(
-    ("changed", "expected"),
+    ("changed", "jobs"),
     [
-        # `internal/wait/parity_test.go` compares Go and JS files.
         ("integrations/claude-code/lib/config.js", {"go", "build"}),
+        ("agent_chat/client.py", {"python", "go", "build"}),
+        ("agent_chat/contract.py", {"python", "go", "build"}),
+        ("agent_chat/instance_client.py", {"python", "go", "build"}),
+        ("agent_chat/instance_file.py", {"python", "go", "build"}),
+        ("agent_chat/instance_worker.py", {"python", "go", "build"}),
+        ("agent_chat/protocol.py", {"python", "go", "build"}),
+        ("agent_chat/storage.py", {"python", "build"}),
+        ("tests/agent_chat/test_worker_conformance.py", {"python", "build"}),
+        ("tests/agent_chat/test_instance_worker.py", {"python"}),
         ("Dockerfile", {"python", "build"}),
         (".dockerignore", {"python", "build"}),
     ],
 )
-def test_path_filter_runs_the_jobs_that_read_a_changed_file(tmp_path: Path, changed: str, expected: set[str]) -> None:
+def test_path_filter_runs_go_for_the_sources_that_go_tests_read(tmp_path: Path, changed: str, jobs: set[str]) -> None:
+    """The Go tests compare `internal/local`, `internal/receiver` and `internal/wait` with JS files and
+    `internal/worker` with Python modules, so a pull request that changes one of those files must run `go`.
+    `build` runs the conformance tests against the native worker."""
     steps = workflow("ci.yml")["jobs"]["path-filter"]["steps"]
     (filter_step,) = [step for step in steps if step.get("id") == "filter"]
     repo = tmp_path / "repo"
     target = repo / changed
     target.parent.mkdir(parents=True)
-    target.write_text("export const A = 1;\n", encoding="utf-8")
+    target.write_text("1\n", encoding="utf-8")
     git_env = {
         **os.environ,
         "GIT_AUTHOR_NAME": "test",
@@ -864,7 +875,7 @@ def test_path_filter_runs_the_jobs_that_read_a_changed_file(tmp_path: Path, chan
     git("add", ".")
     git("commit", "-m", "base")
     base_sha = git("rev-parse", "HEAD")
-    target.write_text("export const A = 2;\n", encoding="utf-8")
+    target.write_text("2\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-m", "change")
     head_sha = git("rev-parse", "HEAD")
@@ -886,4 +897,4 @@ def test_path_filter_runs_the_jobs_that_read_a_changed_file(tmp_path: Path, chan
         },
     )
     outputs = dict(line.split("=", 1) for line in github_output.read_text(encoding="utf-8").splitlines())
-    assert outputs == {job: str(job in expected).lower() for job in ("python", "go", "build", "specs")}
+    assert outputs == {job: str(job in jobs).lower() for job in ("python", "go", "build", "specs")}
