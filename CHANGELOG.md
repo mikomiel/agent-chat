@@ -5,6 +5,24 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.24.0](https://github.com/mikomiel/agent-chat/compare/v0.23.0...v0.24.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* remove the Python worker ([#626](https://github.com/mikomiel/agent-chat/issues/626))
+
+### Features
+
+* **claude-code:** install the marketplace plugin from the release zip ([#621](https://github.com/mikomiel/agent-chat/issues/621)) ([1ea7091](https://github.com/mikomiel/agent-chat/commit/1ea7091f0545e4d72a4105d164be3738bc6a53f6))
+* **codex:** wake an idle session through codex queue ([#630](https://github.com/mikomiel/agent-chat/issues/630)) ([586de88](https://github.com/mikomiel/agent-chat/commit/586de88c74049b9ab0cb3cf796df374ceaf8ba68))
+* **mcp:** run the client layers on macOS and Windows in CI ([#628](https://github.com/mikomiel/agent-chat/issues/628)) ([52e8922](https://github.com/mikomiel/agent-chat/commit/52e892230868dfd5779c1cf7f9a32ffa1b8c86bd))
+
+
+### Refactor
+
+* remove the Python worker ([#626](https://github.com/mikomiel/agent-chat/issues/626)) ([6f376d8](https://github.com/mikomiel/agent-chat/commit/6f376d8ae8c7cfe1420bcd1abf2bd68930ef1174))
+
 ## [0.23.0](https://github.com/mikomiel/agent-chat/compare/v0.22.0...v0.23.0) (2026-12-31)
 
 
