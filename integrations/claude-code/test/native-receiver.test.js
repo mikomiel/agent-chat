@@ -39,8 +39,9 @@ function foreign() {
 
 const workerChoice = env => ("AGENT_CHAT_NATIVE_WORKER" in env ? { AGENT_CHAT_NATIVE_WORKER: env.AGENT_CHAT_NATIVE_WORKER } : {})
 
-// Starts one receiver. `arrange` changes the program first, and may return a cleanup for after the start.
-async function start(t, { name = NAME, content = NATIVE, mode = 0o755, env = {}, arrange = () => {} } = {}) {
+// Starts one receiver. `arrange` changes the program first, and may return a cleanup for after the start. `platform` is what
+// the hook sees as its system: Linux by default, so that these tests also run where the native receiver is not used.
+async function start(t, { name = NAME, content = NATIVE, mode = 0o755, env = {}, platform = "linux", arrange = () => {} } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "acn-")))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const native = join(root, "lib", "native")
@@ -56,7 +57,8 @@ async function start(t, { name = NAME, content = NATIVE, mode = 0o755, env = {},
   writeFileSync(program, content)
   chmodSync(program, mode)
   const restore = arrange(program)
-  const code = `const { nodeIo } = await import(${JSON.stringify(pathToFileURL(join(root, "lib", "hook.js")).href)})
+  const code = `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} })
+const { nodeIo } = await import(${JSON.stringify(pathToFileURL(join(root, "lib", "hook.js")).href)})
 nodeIo().startReceiver({ directory: ${JSON.stringify(join(root, "s"))} }, "session-1", "digest-1")`
   const config = { AGENT_CHAT_CLAUDE_CONFIG: "/synthetic/chat.json" }
   const began = performance.now()
@@ -91,6 +93,17 @@ for (const env of [{}, { AGENT_CHAT_NATIVE_RECEIVER: "1" }]) {
     assert.deepEqual([who, probes], ["native", 1])
     assert.deepEqual(args, ["receiver", "session-1", String(process.pid)])
     assert.deepEqual(received, { ...base, GOMAXPROCS: "1" }, "nothing else of the environment, and no key")
+  })
+}
+
+// Off Linux the native receiver has no clock that counts a suspend, and hands nothing over. The Node receiver has one, and no
+// variable keeps it from the native worker, which works there.
+for (const env of [{}, { AGENT_CHAT_NATIVE_RECEIVER: "1" }]) {
+  test(`the Node receiver starts with the native worker on macOS, with AGENT_CHAT_NATIVE_RECEIVER ${env.AGENT_CHAT_NATIVE_RECEIVER ?? "unset"}`, async t => {
+    const { who, args, received, base, probes } = await start(t, { platform: "darwin", env })
+    assert.deepEqual([who, probes], ["node", 0])
+    assert.deepEqual(args, ["session-1", String(process.pid)])
+    assert.deepEqual(received, base, "no AGENT_CHAT_NATIVE_WORKER=0")
   })
 }
 

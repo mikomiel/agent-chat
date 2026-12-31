@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/mikomiel/agent-chat/internal/local"
 )
 
 // Node receivers and Go receivers compete here for one path, as separate processes. TestRaceWithNode runs a few rounds of each
@@ -27,8 +29,13 @@ const (
 	contenderEnv  = "AGENT_CHAT_TEST_CONTENDER"
 )
 
-// TestMain lets the test binary be a contender.
+// TestMain lets the test binary be a contender. The receiver refuses to run on a system without its clock, so there these
+// tests would prove nothing.
 func TestMain(m *testing.M) {
+	if _, err := local.SinceMS(); err != nil {
+		fmt.Println("SKIP: every test of the native receiver, which is for Linux only:", err)
+		return
+	}
 	if os.Getenv(contenderEnv) != "" {
 		contend(os.Stdin, os.Stdout)
 		return

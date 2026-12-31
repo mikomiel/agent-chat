@@ -65,19 +65,26 @@ While the release has the Python worker, a package MUST start it once in place o
 - **THEN** no Python worker starts for that join, and the package handles it as a worker that failed
 
 ### Requirement: The package tarballs carry the native session program
-Each package tarball of a release MUST carry `agent-chat-session` for each supported system and machine in `lib/native/`, as a static program with mode 0755, together with the licence of Go. Linux on amd64 and arm64 MUST be supported. The release check MUST refuse a tarball without one of them.
+Each package tarball of a release MUST carry `agent-chat-session` for each supported system and machine in `lib/native/`, as a static program with mode 0755, together with the licence of Go. Linux on amd64 and arm64 and macOS on arm64 MUST be supported. The release check MUST refuse a tarball without one of them.
 
 #### Scenario: Program missing or with a wrong mode
 - **WHEN** a tarball lacks a program, or holds one without mode 0755
 - **THEN** the release check fails and names the file
 
+#### Scenario: Two builds of one commit
+- **WHEN** the release build runs twice on one commit with one Go version
+- **THEN** the programs have equal digests
+
+### Requirement: One command builds the programs of a checkout
+One command MUST build the programs of this host into the packages of a checkout. The pack step MUST build its own programs and MUST NOT take a file from `lib/native/` of the checkout.
+
 #### Scenario: Start from a checkout
 - **WHEN** a user runs the build command of a package README in a checkout and starts the package from it
 - **THEN** the package selects the native worker, and git shows no new file
 
-#### Scenario: Two builds of one commit
-- **WHEN** the release build runs twice on one commit with one Go version
-- **THEN** the programs have equal digests
+#### Scenario: Pack from a checkout with its own programs
+- **WHEN** the release build packs a checkout in which somebody ran the build command
+- **THEN** no tarball holds a file of that build
 
 ### Requirement: The stdio mode sends its requests in its own process
 The stdio mode MUST send its lifecycle requests without a worker process. A heartbeat outage MUST become a failure only once the 90-second lease of the last confirmed heartbeat can have ended. After any other failure of a joined instance the mode MUST remove the binding record and send one `end` before it plans a rejoin. After a join it MUST connect only to the addresses that this join resolved.
@@ -116,6 +123,17 @@ When a hook of `claude-code` starts a receiver, it MUST start `agent-chat-sessio
 #### Scenario: Variable selects Node
 - **WHEN** Claude Code runs with `AGENT_CHAT_NATIVE_RECEIVER=0`
 - **THEN** each new receiver is the Node receiver
+
+### Requirement: The native receiver of `claude-code` is for Linux only
+The native receiver is for Linux only. On every other system the hook MUST start the Node receiver without a probe, and that receiver MUST select its worker as every package does. `agent-chat-session receiver` MUST exit with an error, before it reads the config or sends a request, on a system on which it has no clock that counts the time of a suspend.
+
+#### Scenario: Session on macOS
+- **WHEN** a hook starts a receiver on macOS on Apple silicon and the package has the program
+- **THEN** the hook runs no probe, one Node receiver starts, and it starts the native worker and no Python worker
+
+#### Scenario: Receiver without its clock
+- **WHEN** `agent-chat-session receiver` starts on macOS
+- **THEN** it exits with an error at once, sends no request and writes no file
 
 ### Requirement: The native receiver behaves as the Node receiver does
 The native receiver MUST give the hooks the same replies as the Node receiver, and MUST keep its rules for Plan Mode, mute, retries, the rejoin limits, the owner watch, a setup change, the idle release and a reservation across a suspend.

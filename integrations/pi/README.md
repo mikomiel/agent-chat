@@ -32,7 +32,8 @@ pi -e ./integrations/pi/extensions/agent-chat.js
 ```
 
 The package declares its entry point under `pi.extensions` in
-`package.json`; no build step and no runtime dependency is needed.
+`package.json`, and has no runtime dependency. In a checkout, one command builds
+the native worker: see [The worker program](#the-worker-program).
 
 ### Install a pinned release
 
@@ -53,17 +54,29 @@ work, because the package root is this directory and not the repository root.
 ### The worker program
 
 The release tarball holds the native worker `agent-chat-session` for Linux amd64
-and arm64 in `lib/native/`, and the package starts it. In a git checkout, on macOS
-and wherever the program is missing or not executable, the package starts the
-Python worker `agent_chat.instance_worker` with the configured `python`. Both do
-the same work. `python` stays required.
+and arm64 and for macOS on Apple silicon in `lib/native/`, and the package starts
+it. Wherever the program is missing or not executable, for example on an Intel
+Mac, the package starts the Python worker `agent_chat.instance_worker` with the
+configured `python`. Both do the same work. `python` stays required.
+
+A git checkout holds no program. Build it once, from the root of the checkout:
+
+```sh
+python3 scripts/check_release_artifacts.py --build-native
+```
+
+The command needs Python 3.11 or newer and the Go version that `go.mod` names. It
+writes the program for this machine into `lib/native/` of all six packages, where
+git ignores it. Run it again after each update of the checkout: the package does
+not see that a program is older than its code.
+Then restart Pi.
 
 The native worker differs in three points:
 
-- It reads `/etc/hosts` and DNS. A server name that only an NSS module resolves,
-  such as an mDNS name (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
-- It trusts the CA bundle of the operating system, not the one of the configured
-  `python`, and reads it once for each process.
+- On Linux it reads `/etc/hosts` and DNS. A server name that only an NSS module
+  resolves, such as an mDNS name (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
+- It trusts the CA certificates of the operating system, not those of the configured
+  `python`. On Linux it reads them once for each process.
 - It refuses a server certificate without a `subjectAltName`.
 
 To go back to the Python worker, set `AGENT_CHAT_NATIVE_WORKER=0` in the
@@ -71,7 +84,7 @@ environment that starts Pi. A
 process that already runs keeps its environment, so restart Pi.
 
 To see which worker runs, look at the process list: the native one shows as
-`agent-chat-session-Linux-<machine> worker`, the other as
+`agent-chat-session-<system>-<machine> worker`, the other as
 `python -I -m agent_chat.instance_worker`. More:
 [The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
 

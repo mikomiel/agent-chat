@@ -1012,6 +1012,28 @@ While the release has the Python worker, a package MUST start it once in place o
 - **WHEN** the native process starts and ends without an answer to the join
 - **THEN** no Python worker starts for that join, and the package handles it as a worker that failed
 
+### Requirement: The package tarballs carry the native session program
+Each package tarball of a release MUST carry `agent-chat-session` for each supported system and machine in `lib/native/`, as a static program with mode 0755, together with the licence of Go. Linux on amd64 and arm64 and macOS on arm64 MUST be supported. The release check MUST refuse a tarball without one of them.
+
+#### Scenario: Program missing or with a wrong mode
+- **WHEN** a tarball lacks a program, or holds one without mode 0755
+- **THEN** the release check fails and names the file
+
+#### Scenario: Two builds of one commit
+- **WHEN** the release build runs twice on one commit with one Go version
+- **THEN** the programs have equal digests
+
+### Requirement: One command builds the programs of a checkout
+One command MUST build the programs of this host into the packages of a checkout. The pack step MUST build its own programs and MUST NOT take a file from `lib/native/` of the checkout.
+
+#### Scenario: Start from a checkout
+- **WHEN** a user runs the build command of a package README in a checkout and starts the package from it
+- **THEN** the package selects the native worker, and git shows no new file
+
+#### Scenario: Pack from a checkout with its own programs
+- **WHEN** the release build packs a checkout in which somebody ran the build command
+- **THEN** no tarball holds a file of that build
+
 ### Requirement: `claude-code` selects the native receiver by a probe
 When a hook of `claude-code` starts a receiver, it MUST start `agent-chat-session receiver` only when the program for this system and machine answers its probe with exactly its name within 1 second and `AGENT_CHAT_NATIVE_RECEIVER` is not `0`. Otherwise it MUST start the Node receiver. Both MUST use the same socket, lock and frame formats.
 
@@ -1026,6 +1048,17 @@ When a hook of `claude-code` starts a receiver, it MUST start `agent-chat-sessio
 #### Scenario: Variable selects Node
 - **WHEN** Claude Code runs with `AGENT_CHAT_NATIVE_RECEIVER=0`
 - **THEN** each new receiver is the Node receiver
+
+### Requirement: The native receiver of `claude-code` is for Linux only
+The native receiver is for Linux only. On every other system the hook MUST start the Node receiver without a probe, and that receiver MUST select its worker as every package does. `agent-chat-session receiver` MUST exit with an error, before it reads the config or sends a request, on a system on which it has no clock that counts the time of a suspend.
+
+#### Scenario: Session on macOS
+- **WHEN** a hook starts a receiver on macOS on Apple silicon and the package has the program
+- **THEN** the hook runs no probe, one Node receiver starts, and it starts the native worker and no Python worker
+
+#### Scenario: Receiver without its clock
+- **WHEN** `agent-chat-session receiver` starts on macOS
+- **THEN** it exits with an error at once, sends no request and writes no file
 
 ### Requirement: A hook of `claude-code` starts at most one receiver
 A hook MUST run the probe only for a program that is a regular file with execute permission, and only while it holds the start lock. After a good probe it MUST start the Node receiver only when the operating system could not start the native program, and MUST NOT start two receivers for one start. A hook MUST keep a receiver that already runs, whichever program it is, unless another rule replaces it.

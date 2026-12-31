@@ -102,11 +102,11 @@ This is a regression: the Node receiver stops its worker and rejoins by itself, 
 
 ## Decision 6: Delivery
 
-The program ships in `lib/native/` of each package tarball, as `agent-chat-wait` does, with mode 0755 and the Go licence. This replaces the rule of 2026-12-25 for platform wheels. The first targets are Linux amd64 and arm64; macOS follows for the worker.
+The program ships in `lib/native/` of each package tarball, as `agent-chat-wait` does, with mode 0755 and the Go licence. This replaces the rule of 2026-12-25 for platform wheels. The targets are Linux amd64 and arm64, and macOS arm64 for the worker only. Intel Macs keep the Python worker until the removal. The native receiver has no suspend-aware clock on macOS, so the hook starts the Node receiver there, with the native worker, and `agent-chat-session receiver` refuses to run.
 
 A marketplace install at a git tag has no native program. The entry can move to an `archive` source, a zip of the release, only after a test proves two things: the install keeps the executable mode, and the checksum can be in the tagged manifest although the zip is built from that tag. Until then these installs use Node and Python.
 
-Each package README also documents a start from a checkout, which has no native program either. One build command, with the Go version of `go.mod`, writes the program for this machine into `lib/native/` of a package. That directory stays out of git. The pack step refuses a checkout in which it exists, so the command and the pack step must agree on who fills it. Until the removal, a checkout without this build uses Python.
+Each package README also documents a start from a checkout, which has no native program either. One build command, with the Go version of `go.mod`, writes the program for this machine into `lib/native/` of a package. That directory stays out of git. The pack step leaves it out of the copy that it packs and fills that copy with programs that it builds itself, so no locally built file gets into a tarball. Until the removal, a checkout without this build uses Python.
 
 ## Decision 7: Stdio mode without a worker
 
@@ -184,4 +184,4 @@ The main specification describes shipped behaviour. Each pull request that ships
 
 - Which measured saving counts as "far below the prototype" at stop point 2?
 - Does an `archive` install keep the executable mode, which Claude Code version does it need, and how does the checksum get into the tagged manifest? This blocks the removal only.
-- Does a downloaded program for macOS need a signature or a notarization? This blocks the macOS worker and the removal.
+- Does a downloaded program for macOS need more than the ad hoc signature of the Go linker, for example a notarization? No test covers a downloaded tarball on macOS yet. This blocks the removal.

@@ -1,3 +1,5 @@
+//go:build linux
+
 // agent-chat-wait does what `node scripts/hook.js wait` does in the Claude Code package, with a fraction of its memory.
 package main
 

@@ -606,6 +606,32 @@ def test_ci_integrations_job_covers_every_package() -> None:
     )
 
 
+def test_ci_tests_the_native_worker_on_apple_silicon() -> None:
+    """No other job runs the program for macOS: they only build it."""
+    job = workflow("ci.yml")["jobs"]["macos"]
+    assert job["runs-on"] == "macos-15", "this label is arm64; the labels for Intel end in -intel"
+    assert (job["needs"], job["if"]) == ("path-filter", "needs.path-filter.outputs.build == 'true'")
+    assert job["timeout-minutes"] <= 20
+    checkout = job["steps"][0]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"]["persist-credentials"] is False
+    for step in job["steps"]:
+        assert "if" not in step and "continue-on-error" not in step, step
+    runs = "\n".join(step.get("run", "") for step in job["steps"])
+    for command in (
+        "check_release_artifacts.py --build-native",
+        "go vet ./...",
+        "go test -v ./...",
+        "tests/agent_chat/test_worker_conformance.py",
+        "node --test test/receiver-conformance.test.js",
+        "node --test test/real-worker.test.js",
+    ):
+        assert command in runs
+    program = "integrations/codex/lib/native/agent-chat-session-Darwin-arm64"
+    assert job["env"]["AGENT_CHAT_TEST_WORKER"] == "${{ github.workspace }}/" + program
+    assert 'AGENT_CHAT_WORKER_CMD="$AGENT_CHAT_TEST_WORKER worker"' in runs
+
+
 def test_every_action_reference_is_sha_pinned() -> None:
     for path in _workflow_paths():
         document = yaml.safe_load(path.read_text(encoding="utf-8"))

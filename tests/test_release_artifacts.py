@@ -562,9 +562,11 @@ def test_a_tarball_that_drops_a_tracked_file_fails(release: tuple[Path, Path, li
 
 Entry = tuple[tarfile.TarInfo, bytes]
 X86, ARM = "lib/native/agent-chat-session-Linux-x86_64", "lib/native/agent-chat-session-Linux-aarch64"
+MAC = "lib/native/agent-chat-session-Darwin-arm64"
 WAIT_X86, WAIT_ARM = "lib/native/agent-chat-wait-Linux-x86_64", "lib/native/agent-chat-wait-Linux-aarch64"
+WAIT_MAC = "lib/native/agent-chat-wait-Darwin-arm64"
 GO_LICENSE = "lib/native/LICENSE-Go"
-NATIVE = {X86: 0o755, ARM: 0o755, GO_LICENSE: 0o644}
+NATIVE = {X86: 0o755, ARM: 0o755, MAC: 0o755, GO_LICENSE: 0o644}
 CLAUDE_NATIVE = {**NATIVE, WAIT_X86: 0o755, WAIT_ARM: 0o755}
 
 
@@ -611,6 +613,9 @@ def test_every_package_has_native_programs() -> None:
         ),
         pytest.param("codex", NATIVE, None, id="complete"),
         pytest.param("codex", without(NATIVE, X86), f"missing {X86}", id="no-program"),
+        pytest.param("codex", without(NATIVE, MAC), f"missing {MAC}", id="no-program-for-macos"),
+        pytest.param("codex", {**NATIVE, MAC: 0o644}, f"{MAC} has mode 0644, not 0755", id="wrong-mode-for-macos"),
+        pytest.param("claude-code", {**CLAUDE_NATIVE, WAIT_MAC: 0o755}, f"unexpected {WAIT_MAC}", id="macos-waiter"),
         pytest.param("codex", without(NATIVE, GO_LICENSE), f"missing {GO_LICENSE}", id="no-go-licence"),
         pytest.param("codex", {**NATIVE, X86: 0o644}, f"{X86} has mode 0644, not 0755", id="wrong-mode"),
         pytest.param("codex", {**NATIVE, "lib/native/x": 0o755}, "unexpected lib/native/x", id="extra-file"),
@@ -1112,6 +1117,8 @@ dist = pathlib.Path(sys.argv[sys.argv.index("--pack-destination") + 1])
 seen = sorted(path.relative_to(staged).as_posix() for path in staged.rglob("*"))
 log = pathlib.Path(os.environ["FAKE_NPM_LOG"]) / (staged.name + ".log")
 log.write_text("\\n".join(seen) + "\\n=== LICENSE\\n" + (staged / "LICENSE").read_text())
+native = sorted((staged / "lib" / "native").glob("*"))
+log.with_suffix(".native").write_text("".join(path.read_text() for path in native))
 (dist / f"agent-chat-{{staged.name}}-1.2.3.tgz").write_bytes(b"tarball of " + staged.name.encode())
 """
 
@@ -1174,6 +1181,12 @@ with open(os.environ["FAKE_GO_LOG"], "a") as log:
 """
 
 
+def set_host(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    system, machine = host.split("-")
+    monkeypatch.setattr(script.platform, "system", lambda: system)
+    monkeypatch.setattr(script.platform, "machine", lambda: machine)
+
+
 @pytest.fixture
 def fake_go(repository: Path, fake_npm: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A ``go`` beside the fake ``npm``, two packages with programs, and a build host that is Linux x86_64."""
@@ -1189,8 +1202,7 @@ def fake_go(repository: Path, fake_npm: Path, tmp_path: Path, monkeypatch: pytes
     monkeypatch.setenv("FAKE_GOROOT", str(tmp_path / "goroot"))
     monkeypatch.setenv("FAKE_GO_LOG", str(tmp_path / "go.log"))
     monkeypatch.setenv("FAKE_BAD_PROBE", "")
-    monkeypatch.setattr(script.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(script.platform, "machine", lambda: "x86_64")
+    set_host(monkeypatch, "Linux-x86_64")
     return tmp_path / "go.log"
 
 
@@ -1204,44 +1216,232 @@ def test_pack_builds_each_program_once_and_copies_it_into_the_staged_copies_only
         assert not (repository / "integrations" / harness / "lib" / "native").exists(), "the source is never written"
     assert "native" not in (fake_npm / "alpha.log").read_text(encoding="utf-8")
     assert sorted(fake_go.read_text(encoding="utf-8").splitlines()) == [
-        f"linux {arch} 0 local -mod=readonly build -trimpath -buildvcs=false ./cmd/{command}"
-        for arch in ("amd64", "arm64")
-        for command in ("agent-chat-session", "agent-chat-wait")
+        f"{system} {arch} 0 local -mod=readonly build -trimpath -buildvcs=false ./cmd/{command}"
+        for system, arch, command in (
+            ("darwin", "arm64", "agent-chat-session"),
+            ("linux", "amd64", "agent-chat-session"),
+            ("linux", "amd64", "agent-chat-wait"),
+            ("linux", "arm64", "agent-chat-session"),
+            ("linux", "arm64", "agent-chat-wait"),
+        )
     ]
 
 
-@pytest.mark.parametrize("command", ["agent-chat-session", "agent-chat-wait"])
-@pytest.mark.parametrize(("system", "refused"), [("Linux", True), ("Darwin", False)])
+@pytest.mark.parametrize(
+    ("host", "command", "refused"),
+    [
+        ("Linux-x86_64", "agent-chat-session", True),
+        ("Linux-x86_64", "agent-chat-wait", True),
+        ("Darwin-arm64", "agent-chat-session", True),
+        ("Darwin-arm64", "agent-chat-wait", False),
+        ("Darwin-x86_64", "agent-chat-session", False),
+    ],
+)
 def test_pack_probes_each_program_that_fits_the_host(
     repository: Path,
     fake_go: Path,
     fake_npm: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    system: str,
-    refused: bool,
+    host: str,
     command: str,
+    refused: bool,
 ) -> None:
     monkeypatch.setenv("FAKE_BAD_PROBE", command)
-    monkeypatch.setattr(script.platform, "system", lambda: system)
+    set_host(monkeypatch, host)
     if refused:
-        with pytest.raises(SystemExit, match=f"{command}-Linux-x86_64 probe returned 0 and 'something-else"):
+        with pytest.raises(SystemExit, match=f"{command}-{host} probe returned 0 and 'something-else"):
             script.pack(repository, tmp_path / "dist")
         assert list(fake_npm.iterdir()) == [], "npm never ran"
     else:
         script.pack(repository, tmp_path / "dist")
 
 
-@pytest.mark.parametrize("harness", ["claude-code", "codex"])
-def test_pack_refuses_a_native_directory_in_the_checkout(
+@pytest.mark.parametrize("harness", ["claude-code", "codex", "alpha"])
+def test_pack_takes_no_locally_built_file(
     repository: Path, fake_go: Path, fake_npm: Path, tmp_path: Path, harness: str
 ) -> None:
+    """A checkout can hold programs that its user built. Each file there, also one with the right name, stays out."""
     native = repository / "integrations" / harness / "lib" / "native"
     native.mkdir()
-    with pytest.raises(SystemExit, match=f"{native} exists; only the pack step fills that directory"):
-        script.pack(repository, tmp_path / "dist")
+    for name in (Path(X86).name, Path(GO_LICENSE).name, "agent-chat-session-Other-machine", "notes.txt"):
+        (native / name).write_text("built locally", encoding="utf-8")
+    script.pack(repository, tmp_path / "dist")
+    log = (fake_npm / f"{harness}.log").read_text(encoding="utf-8")
+    listing = log.partition("=== LICENSE\n")[0].split()
+    expected = {"claude-code": CLAUDE_NATIVE, "codex": NATIVE, "alpha": {}}[harness]
+    assert [name for name in listing if name.startswith("lib/native/")] == sorted(expected)
+    packed = (fake_npm / f"{harness}.native").read_text(encoding="utf-8")
+    assert "built locally" not in packed and ("agent-chat-session" in packed) == bool(expected)
+    assert (native / "notes.txt").read_text(encoding="utf-8") == "built locally", "the source is never written"
+
+
+def test_pack_takes_another_directory_named_native(repository: Path, fake_npm: Path, tmp_path: Path) -> None:
+    other = repository / "integrations" / "alpha" / "lib" / "other" / "native"
+    other.mkdir(parents=True)
+    (other / "a.js").write_text("export {}", encoding="utf-8")
+    script.pack(repository, tmp_path / "dist")
+    assert "lib/other/native/a.js" in (fake_npm / "alpha.log").read_text(encoding="utf-8")
+
+
+# The build of a checkout: the programs of this host go into the package directories themselves.
+
+
+def native_files(repository: Path, harness: str) -> dict[str, int]:
+    native = repository / "integrations" / harness / "lib" / "native"
+    return {f"lib/native/{path.name}": path.stat().st_mode & 0o777 for path in native.iterdir()}
+
+
+@pytest.mark.parametrize(
+    ("host", "session", "waiter"),
+    [("Linux-x86_64", X86, WAIT_X86), ("Linux-aarch64", ARM, WAIT_ARM), ("Darwin-arm64", MAC, None)],
+)
+@pytest.mark.parametrize("umask", [0o022, 0o077])
+def test_the_checkout_build_writes_the_programs_of_this_host(
+    repository: Path,
+    fake_go: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    host: str,
+    session: str,
+    waiter: str | None,
+    umask: int,
+) -> None:
+    set_host(monkeypatch, host)
+    before = os.umask(umask)
+    try:
+        for _ in range(2):  # again after an update
+            script.build_checkout(repository)
+    finally:
+        os.umask(before)
+    expected = {session: 0o755 & ~umask, GO_LICENSE: 0o644 & ~umask}
+    assert native_files(repository, "codex") == expected
+    assert native_files(repository, "claude-code") == expected | ({} if waiter is None else {waiter: 0o755 & ~umask})
+    assert not (repository / "integrations" / "alpha" / "lib" / "native").exists()
+    program = repository / "integrations" / "codex" / session
+    probe = subprocess.run([program, "probe"], capture_output=True, text=True, check=True)
+    assert probe.stdout == "agent-chat-session\n"
+    assert (repository / "integrations" / "codex" / GO_LICENSE).read_text(encoding="utf-8") == "go licence"
+
+
+def test_the_checkout_build_replaces_a_program_and_never_writes_into_it(
+    repository: Path, fake_go: Path, tmp_path: Path
+) -> None:
+    """A process can still run the old file."""
+    program = repository / "integrations" / "codex" / X86
+    program.parent.mkdir()
+    program.write_text("old", encoding="utf-8")
+    other = tmp_path / "other"
+    other.hardlink_to(program)
+    with program.open(encoding="utf-8") as running:
+        script.build_checkout(repository)
+        assert running.read() == "old"
+    assert other.read_text(encoding="utf-8") == "old"
+    assert native_files(repository, "codex") == {X86: 0o755, GO_LICENSE: 0o644}
+
+
+def test_a_failed_checkout_build_leaves_no_temporary_file(
+    repository: Path, fake_go: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script.build_checkout(repository)
+
+    def full(*_args: object) -> None:
+        raise OSError("no space left")
+
+    monkeypatch.setattr(script.os, "replace", full)
+    with pytest.raises(OSError, match="no space left"):
+        script.build_checkout(repository)
+    for harness in ("claude-code", "codex"):
+        assert {X86, GO_LICENSE} <= set(native_files(repository, harness)) <= {X86, WAIT_X86, GO_LICENSE}
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [
+        pytest.param(lambda native, outside: native.symlink_to(outside), id="native-is-a-link"),
+        pytest.param(lambda native, outside: native.write_text("x"), id="native-is-a-file"),
+        pytest.param(
+            lambda native, outside: (native.parent.rmdir(), native.parent.symlink_to(outside)), id="lib-is-a-link"
+        ),
+        pytest.param(
+            lambda native, outside: (native.mkdir(), (native / Path(X86).name).symlink_to(outside / "keep")),
+            id="program-is-a-link",
+        ),
+        pytest.param(
+            lambda native, outside: (native.mkdir(), os.mkfifo(native / Path(X86).name)), id="program-is-a-fifo"
+        ),
+        pytest.param(
+            lambda native, outside: (native / Path(X86).name).mkdir(parents=True), id="program-is-a-directory"
+        ),
+        pytest.param(
+            lambda native, outside: (native.mkdir(), (native / Path(GO_LICENSE).name).symlink_to(outside / "gone")),
+            id="licence-is-a-dangling-link",
+        ),
+    ],
+)
+def test_the_checkout_build_refuses_what_is_in_the_way(repository: Path, fake_go: Path, tmp_path: Path, plant) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("keep", encoding="utf-8")
+    plant(repository / "integrations" / "codex" / "lib" / "native", outside)
+    with pytest.raises(SystemExit, match="integrations/codex/lib.* is not a "):
+        script.build_checkout(repository)
     assert not fake_go.exists(), "refused before a program was built"
-    assert list(fake_npm.iterdir()) == [], "npm never ran"
+    assert not (repository / "integrations" / "claude-code" / "lib" / "native").exists(), "and before one was written"
+    assert [(path.name, path.read_text(encoding="utf-8")) for path in outside.iterdir()] == [("keep", "keep")]
+
+
+def test_the_checkout_build_names_an_unsupported_host(
+    repository: Path, fake_go: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_host(monkeypatch, "Darwin-x86_64")
+    supported = "Darwin-arm64, Linux-aarch64, Linux-x86"
+    with pytest.raises(SystemExit, match=f"no native program for Darwin-x86_64.*{supported}"):
+        script.build_checkout(repository)
+    assert not fake_go.exists()
+
+
+def test_the_checkout_build_needs_a_usable_go(
+    repository: Path, fake_go: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    go = tmp_path / "bin" / "go"
+    # A Go that is older than go.mod answers `go env` and refuses the build. A broken one refuses both.
+    for answer in ('[ "$1" = env ] && echo "$FAKE_GOROOT" && exit', ":"):
+        go.write_text(f"#!/bin/sh\n{answer}\necho 'go.mod requires go >= 1.27.5' >&2\nexit 1\n", encoding="utf-8")
+        with pytest.raises(SystemExit, match="go cannot build the native programs: go.mod requires go >= 1.27.5"):
+            script.build_checkout(repository)
+        assert not (repository / "integrations" / "codex" / "lib" / "native").exists()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    with pytest.raises(SystemExit, match="go is not on PATH"):
+        script.build_checkout(repository)
+
+
+def test_the_command_line_of_the_checkout_build(
+    repository: Path, fake_go: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(script, "ROOT", repository)
+    for wrong in (["--build-native", "dist"], ["--build-native", "--pack"], ["--pack"], []):
+        with pytest.raises(SystemExit) as refused:
+            script.main(wrong)
+        assert refused.value.code == 2, wrong
+    assert not fake_go.exists()
+    assert script.main(["--build-native"]) == 0
+    assert "Linux-x86_64" in capsys.readouterr().out
+    assert X86 in native_files(repository, "codex")
+
+
+def test_git_ignores_the_programs_of_a_checkout() -> None:
+    for package in PACKAGES:
+        path = f"integrations/{package.name}/{X86}"
+        assert subprocess.run(["git", "check-ignore", "-q", path], cwd=ROOT, check=False).returncode == 0, path
+
+
+@pytest.mark.parametrize("package", PACKAGES, ids=lambda path: path.name)
+def test_each_package_readme_names_the_checkout_build(package: Path) -> None:
+    readme = " ".join(package_readme(package).split())
+    assert "python3 scripts/check_release_artifacts.py --build-native" in readme
+    assert "Run it again after each update of the checkout" in readme
+    if package.name in ("antigravity", "codex"):  # these harnesses run an installed copy of the plugin
+        assert "install the plugin again" in readme
 
 
 def make_fifo(path: Path) -> None:
