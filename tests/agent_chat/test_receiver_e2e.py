@@ -74,7 +74,7 @@ class Seat:
 
     def hook(self, op, meanwhile=lambda: None, **fields):
         """The reply to one hook, whose output is confirmed."""
-        with closing(self.connect()) as link, link.makefile("rw") as stream:
+        with closing(self.connect()) as link, link.makefile("rw", encoding="utf-8") as stream:
 
             def send(frame):
                 stream.write(json.dumps(frame) + "\n")
