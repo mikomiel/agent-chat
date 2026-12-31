@@ -4,8 +4,8 @@ Three pull requests. Line counts are estimates of changed lines without rendered
 
 ## 1. Pull request 1: black-box suite (tests only, about 400 to 600 lines)
 
-- [ ] 1.1 Move the package-independent helpers of the Claude Code receiver suite to `integrations/shared/`.
-- [ ] 1.2 Add `integrations/antigravity/test/receiver-conformance.test.js`. It passes on the Node receiver.
+- [x] 1.1 Move the package-independent helpers of the Claude Code receiver suite to `integrations/shared/`.
+- [x] 1.2 Add `integrations/antigravity/test/receiver-conformance.test.js`. It passes on the Node receiver.
 
 ## 2. Live check (before the code of pull request 2)
 

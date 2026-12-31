@@ -16,6 +16,8 @@ export async function startServer(harness) {
   const events = new EventEmitter()
   const server = {
     log: [], instances: [], messages: [], receipts: [], muted: false, muteOnClaim: false,
+    down: {}, // how many of the next requests of an operation meet a brief outage
+    hold: {}, // a promise that the answer of an operation waits for; the request is in the log before that
     of: op => server.log.filter(entry => entry.op === op),
     // Resolves once `done` holds. It is asked again after each answer, so nothing here polls.
     async until(done, what, ms = LIMIT_MS) {
@@ -85,6 +87,10 @@ export async function startServer(harness) {
     if (!instance) return { op, ...refuse(401, "UNAUTHENTICATED") }
     instance.token = token
     if (!instance.live && op !== "end") return { op, instance, ...refuse(409, "STALE_INSTANCE") }
+    if (server.down[op] > 0) {
+      server.down[op] -= 1
+      return { op, instance, ...refuse(503, "SERVICE_UNAVAILABLE") }
+    }
     return { session_id: SESSION, instance_id: instance.id, ...routes[op](instance, body, settled?.[1]), op, instance }
   }
 
@@ -98,6 +104,10 @@ export async function startServer(harness) {
     const { op, instance, boot = instance?.boot, status = 200, body, ...result } = answer(`${request.method} ${request.url}`, token, sent, request.headers["agent-chat-connection-key-digest"])
     server.log.push({ op, boot, sent, code: body?.error.code ?? null, at: performance.now() })
     response.on("close", () => events.emit("answered"))
+    if (server.hold[op]) {
+      events.emit("answered") // the log has the request, whose answer comes later
+      await server.hold[op]
+    }
     response.writeHead(status, { "content-type": "application/json", connection: "close" }).end(JSON.stringify(body ?? result))
   })
   events.setMaxListeners(0)

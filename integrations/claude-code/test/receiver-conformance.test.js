@@ -1,16 +1,16 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { execFileSync, spawn, spawnSync } from "node:child_process"
-import { once } from "node:events"
-import { closeSync, cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, truncateSync, unlinkSync, writeFileSync } from "node:fs"
-import { machine, tmpdir } from "node:os"
-import { basename, join } from "node:path"
+import { spawnSync } from "node:child_process"
+import { closeSync, cpSync, existsSync, fstatSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync, unlinkSync, writeFileSync } from "node:fs"
+import { machine } from "node:os"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "../lib/channel.js"
 import { paths } from "../lib/ipc.js"
 import { renderReceiptNotice } from "../lib/notice.js"
 import { builtProgram, copyPackage } from "../../shared/package-copy.mjs"
-import { HOST_TOKEN, PEER, ROOM, SESSION, sha256, startServer, uuid } from "../../shared/scripted-server.mjs"
+import { HOST_TOKEN, PEER, ROOM, SESSION, sha256, uuid } from "../../shared/scripted-server.mjs"
+import { LIMIT_MS, PYTHON, conflicts, eventually, kill, lifecycle, notice, run, sandbox, sleep } from "../../shared/receiver-harness.mjs"
 
 // Black-box conformance of a Claude Code receiver (#350): the real hook commands and a real receiver process, against a
 // scripted HTTP server. e2e.test.js replaces the worker program, so it cannot test a receiver that has the worker inside; this
@@ -34,60 +34,21 @@ const RECEIVER = PROGRAM
   }
 
 const PACKAGE = fileURLToPath(new URL("..", import.meta.url))
-const PYTHON = execFileSync("python3", ["-c", "import sys; assert sys.version_info >= (3, 11), sys.version; print(sys.executable)"], { encoding: "utf8" }).trim()
 const CONNECTION_KEY = `ack_${"k".repeat(43)}`
-const LIMIT_MS = 15_000 // for anything that should happen soon
 const EVENTS = { "session-start": "SessionStart", prompt: "UserPromptSubmit", tool: "PostToolUse", stop: "Stop", wait: "Stop", "session-end": "SessionEnd" }
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
-// One session with its own state directory and server. `tag` is in the command line of its receiver and of its worker, so
-// /proc shows exactly the processes of this session: the receiver is detached, so no handle of it exists here.
+// One session of the package. `tag` is in the command line of its receiver and of its worker, so it shows exactly the
+// processes of this session.
 async function open(t, extra = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "acf-"))) // the package resolves its directory, and /tmp is a link on macOS
-  const tag = basename(root)
+  const { root, tag, state, server, config, file, configure, children, commands } = await sandbox(t, "acf-", "claude", extra)
   const session = `conformance-${tag}`
-  const state = join(root, "s")
-  const hooks = new Set()
+  const { python } = config
   const outputs = []
+  const processes = () => commands().map(([pid, ...argv]) => ({ pid, receiver: argv.includes(session), native: argv[1] === "receiver" }))
 
-  const commands = () => {
-    // No path here has a space, so the words of ps are the arguments.
-    if (!LINUX) return execFileSync("ps", ["-axww", "-o", "pid=,args="], { encoding: "utf8" }).trim().split("\n").map(line => line.trim().split(/\s+/))
-    return readdirSync("/proc").filter(name => /^\d+$/.test(name)).flatMap(name => {
-      try { return [[name, ...readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0")]] } catch { return [] } // it ended meanwhile
-    })
-  }
-  const processes = () => commands().filter(([, ...argv]) => argv.some(value => value.includes(tag)))
-    .map(([pid, ...argv]) => ({ pid: Number(pid), receiver: argv.includes(session), native: argv[1] === "receiver" }))
-  // No event reports the end of a process or the removal of a file here, so these two are polled.
-  async function eventually(done, what, ms = LIMIT_MS) {
-    for (const end = performance.now() + ms; !done(); await sleep(20)) if (performance.now() > end) assert.fail(`timed out waiting for ${what}`)
-  }
-
-  const server = await startServer("claude")
-  t.after(async () => {
-    for (const child of hooks) child.kill("SIGKILL")
-    try {
-      await eventually(() => {
-        const left = processes()
-        for (const { pid } of left) try { process.kill(pid, "SIGKILL") } catch (error) { if (error.code !== "ESRCH") throw error }
-        return !left.length
-      }, "the processes of this session to end")
-    } finally {
-      server.close()
-      rmSync(root, { recursive: true, force: true })
-    }
-  })
-
-  mkdirSync(state, { mode: 0o700 })
-  const python = join(root, "python") // for the CLI only: no part of the package starts it, and it does not exist
   const own = join(root, "package") // in the directory of the session, so that `tag` is in the command line of its worker too
   const program = copyPackage("claude-code", own)
   cpSync(PACKED, program)
-  const config = { chatEnabled: true, directory: state, serverOrigin: server.origin, hostToken: HOST_TOKEN, python, ...extra }
-  const file = join(root, "chat.json")
-  const configure = change => writeFileSync(file, JSON.stringify(Object.assign(config, change)), { mode: 0o600 })
-  configure({})
 
   const f = {
     server, state, root, session, python, program, outputs, processes, configure, eventually,
@@ -102,14 +63,10 @@ async function open(t, extra = {}) {
     },
     // Runs one hook command as Claude Code does. `context` and `message` are what it prints for the model and for the user.
     async hook(name, input = {}) {
-      const child = spawn(process.execPath, [join(own, "scripts", "hook.js"), name], { env: f.env, stdio: ["pipe", "pipe", "pipe"] })
-      hooks.add(child)
-      const result = { stdout: "", stderr: "" }
-      for (const stream of ["stdout", "stderr"]) child[stream].setEncoding("utf8").on("data", chunk => { result[stream] += chunk })
-      child.stdin.on("error", () => {})
-      child.stdin.end(JSON.stringify({ session_id: session, permission_mode: "default", hook_event_name: EVENTS[name], source: "startup", ...input }))
-      const [exit] = await once(child, "close")
-      hooks.delete(child)
+      const { exit, ...result } = await run(children, process.execPath, [join(own, "scripts", "hook.js"), name], {
+        env: f.env,
+        input: JSON.stringify({ session_id: session, permission_mode: "default", hook_event_name: EVENTS[name], source: "startup", ...input }),
+      })
       outputs.push(result.stdout, result.stderr)
       const output = result.stdout ? JSON.parse(result.stdout) : {}
       if (output.hookSpecificOutput) assert.equal(output.hookSpecificOutput.hookEventName, EVENTS[name])
@@ -133,13 +90,6 @@ async function open(t, extra = {}) {
   }
   return f
 }
-
-const kill = (pids, signal = "SIGKILL") => { for (const pid of pids) process.kill(pid, signal) }
-// The registrations and ends that the server accepted, each with the number of its instance.
-const lifecycle = server => server.log.filter(({ op, code }) => ["register", "end"].includes(op) && code === null)
-  .map(({ op, boot }) => `${op} ${server.instances.findIndex(instance => instance.boot === boot)}`)
-const conflicts = server => server.of("register").filter(({ code }) => code === "BINDING_CONFLICT")
-const notice = n => new RegExp(`"history_after":"${1000 + n}"`)
 
 describe(`claude receiver conformance: ${PROGRAM ?? `node and ${PACKED}`}`, { concurrency: 4, skip: PROGRAM && !LINUX && "the native receiver is for Linux only" }, () => {
   // The longest case goes first, so that it does not extend the run.
