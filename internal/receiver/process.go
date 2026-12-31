@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mikomiel/agent-chat/internal/local"
 	core "github.com/mikomiel/agent-chat/internal/worker"
 )
 
@@ -19,8 +20,14 @@ const (
 var errOperationStuck = errors.New("an operation did not return")
 
 // Run is the native receiver of one session, with the worker in this process. Its arguments are the session of the harness
-// and the pid of Claude Code.
-func Run(args []string) error { return run(args, nil) }
+// and the pid of Claude Code. It refuses a system without a clock that counts a suspend before it reads or writes anything:
+// such a receiver would join and hand nothing over.
+func Run(args []string) error {
+	if _, err := local.SinceMS(); err != nil {
+		return err
+	}
+	return run(args, nil)
+}
 
 // process is what a receiver has only because its worker runs in the same process: nobody else can end the instance after a
 // kill, or stop a call that blocks.

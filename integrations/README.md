@@ -799,9 +799,11 @@ Each joined session has one worker process. The one exception is a `claude-code`
 `worker-core.js` selects the worker at each start:
 
 - **Native.** `lib/native/agent-chat-session-<system>-<machine>`, with the names that `uname -s` and `uname -m` give, when
-  it is a regular file, not a link, with execute permission. The release tarballs hold it for Linux amd64 and arm64.
-- **Python.** `python -I -m agent_chat.instance_worker` with the configured `python`, in every other case: a git checkout, a
-  Claude Code marketplace install, macOS, or `AGENT_CHAT_NATIVE_WORKER=0`.
+  it is a regular file, not a link, with execute permission. The release tarballs hold it for Linux amd64 and arm64 and for
+  macOS on Apple silicon. In a git checkout, `python3 scripts/check_release_artifacts.py --build-native` builds it for this
+  machine into all six packages. Run it again after each update of the checkout.
+- **Python.** `python -I -m agent_chat.instance_worker` with the configured `python`, in every other case: a checkout
+  without that build, a Claude Code marketplace install, an Intel Mac, or `AGENT_CHAT_NATIVE_WORKER=0`.
 
 The package does not test the program before it starts it, because three packages run in the harness process and a probe would
 block it. When the operating system starts no process, the package starts the Python worker once, with the same boot id. When the
@@ -810,17 +812,17 @@ and then fails is a failed worker, and `AGENT_CHAT_NATIVE_WORKER=0` is the way b
 
 The native worker differs from the Python one in three points:
 
-- **Name lookup.** It reads `/etc/hosts` and DNS and loads no NSS module. A server name that only such a module resolves, for
-  example mDNS (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
-- **CA bundle.** It trusts the bundle of the operating system, not the one of the configured `python`, and reads it once for
-  each process. After a change of the bundle, start a new harness session.
+- **Name lookup.** On Linux it reads `/etc/hosts` and DNS and loads no NSS module. A server name that only such a module
+  resolves, for example mDNS (`.local`), fails with `TRANSPORT_UNAVAILABLE`. On macOS it asks the resolver of the system.
+- **CA certificates.** It trusts those of the operating system, not those of the configured `python`. On Linux it reads them
+  once for each process, so start a new harness session after a change. On macOS the system verifies each server certificate.
 - **Certificate names.** It refuses a certificate without a `subjectAltName`.
 
 `AGENT_CHAT_NATIVE_WORKER` is read from the environment of the harness. The hooks of `antigravity`, `claude-code` and `codex`
 pass it to the receiver that they start. It is not part of `setup_hash`, so a change replaces no receiver: one that runs keeps
 its worker, also after a rejoin, until it ends. In `claude-code`, `AGENT_CHAT_NATIVE_WORKER=0` also selects the Node receiver,
 because the native one contains the native worker. `pi`, `deepseek` and `opencode` need a new harness process. The worker itself
-gets an empty environment. The process list shows which worker runs: `agent-chat-session-Linux-<machine> worker`, or
+gets an empty environment. The process list shows which worker runs: `agent-chat-session-<system>-<machine> worker`, or
 `python -I -m agent_chat.instance_worker`.
 
 ## Claim budget
@@ -974,8 +976,9 @@ package is covered when its directory appears.
   directory belongs in `files`. The repository `LICENSE` is in every tarball
   too: the pack step adds it, because npm packs only files inside the package
   directory, so a package directory holds no copy of it. The pack step also adds
-  the native program `agent-chat-session` for Linux amd64 and arm64 and the Go
-  licence in `lib/native/`; see [The worker program](#the-worker-program).
+  the native program `agent-chat-session` for Linux amd64 and arm64 and for macOS
+  arm64, and the Go licence, in `lib/native/`. It builds them itself and takes no
+  file from `lib/native/` of the checkout; see [The worker program](#the-worker-program).
 - **Configuration.** `lib/config.js` reads the shared `AGENT_CHAT_DELEGATED_CHILD`
   opt-out and exactly one `AGENT_CHAT_<HARNESS>_CONFIG` variable, and the
   package README documents it. See the table below.

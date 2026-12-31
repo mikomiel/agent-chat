@@ -40,7 +40,8 @@ claude --plugin-dir ./integrations/claude-code
 ```
 
 `claude plugin validate ./integrations/claude-code` checks the manifest. The
-package needs no build step and no runtime dependency. `hooks/hooks.json`
+package has no runtime dependency. In a checkout, one command builds the native
+programs: see [The worker program](#the-worker-program). `hooks/hooks.json`
 registers six events, all in exec form. Every hook except one runs
 `node ${CLAUDE_PLUGIN_ROOT}/scripts/hook.js <command>`. The `Stop` waiter runs
 `sh ${CLAUDE_PLUGIN_ROOT}/scripts/wait.sh wait`, which replaces itself with the
@@ -66,9 +67,10 @@ verify and extract it with the checked block in
 the plugin version in `plugin.json` changes, and that version moves with each
 release. Install the core at the same version first.
 
-The release tarball also contains the native programs `agent-chat-wait` and
-`agent-chat-session` for Linux amd64 and arm64 in `lib/native/`. A git checkout
-or a marketplace install does not contain them. See
+The release tarball also contains the native programs in `lib/native/`:
+`agent-chat-session` for Linux amd64 and arm64 and for macOS on Apple silicon, and
+`agent-chat-wait` for Linux only. A marketplace install does not contain them, and
+a git checkout only after its build command. See
 [The idle-wake waiter](#the-idle-wake-waiter),
 [The receiver program](#the-receiver-program) and
 [The worker program](#the-worker-program).
@@ -77,9 +79,10 @@ or a marketplace install does not contain them. See
 
 The `Stop` waiter is one of two programs. Both do the same work.
 
-- **Native.** `scripts/wait.sh` starts `agent-chat-wait` from `lib/native/`. Only
-  the release tarball carries it, only for Linux amd64 and arm64. A git checkout
-  and a marketplace install do not.
+- **Native.** `scripts/wait.sh` starts `agent-chat-wait` from `lib/native/`, for
+  Linux amd64 and arm64 only. The release tarball carries it, and
+  [the build command](#the-worker-program) puts it into a checkout. A marketplace
+  install does not have it.
 - **Node.** `wait.sh` starts `node scripts/hook.js wait` when the program is
   missing, is for another system or does not answer its probe.
 
@@ -99,13 +102,14 @@ as `node .../scripts/hook.js wait`.
 The receiver is one of two programs. Both do the same work for the hooks.
 
 - **Native.** `lib/native/agent-chat-session-<system>-<machine> receiver`. This
-  one process is the receiver and the worker of the session. Only the release
-  tarball has the program, for Linux amd64 and arm64. A hook starts it when it is
-  a regular file, not a link, with execute permission, and answers a probe with its
-  name within 1 second.
+  one process is the receiver and the worker of the session. It runs on Linux only.
+  A hook starts it when it is a regular file, not a link, with execute permission,
+  and answers a probe with its name within 1 second.
 - **Node.** `scripts/receiver.js`, with [the worker](#the-worker-program) as a
-  child process, in every other case: a git checkout, a marketplace install,
-  macOS, or a program that fails its probe.
+  child process, in every other case: macOS, a missing program, or one that fails
+  its probe. On macOS it always runs, without a probe, and starts the native worker
+  when the package has one: the native receiver has no clock there that counts the
+  time of a suspend.
 
 For an idle session with a waiter, the native receiver uses about 7 MiB of memory.
 The Node receiver uses about 23 MiB with the native worker, and about 28 MiB with the
@@ -157,19 +161,33 @@ cases:
 ### The worker program
 
 This is the worker that the Node receiver starts. The release tarball holds the
-native worker `agent-chat-session` for Linux amd64 and arm64 in `lib/native/`, and
-the package starts it. In a git checkout, in a
-marketplace install, on macOS and wherever the program is missing or not executable, the package starts the
-Python worker `agent_chat.instance_worker` with the configured `python`. Both do
-the same work. `python` stays required, also with the native receiver: the config
-must name it, and the chat commands that the binding gives to the model run with it.
+native worker `agent-chat-session` for Linux amd64 and arm64 and for macOS on Apple
+silicon in `lib/native/`, and the package starts it. Wherever the program is missing
+or not executable, for example in a marketplace install or on an Intel Mac, the
+package starts the Python worker `agent_chat.instance_worker` with the configured
+`python`. Both do the same work. `python` stays required, also with the native
+receiver: the config must name it, and the chat commands that the binding gives to
+the model run with it.
+
+A git checkout holds no program. Build it once, from the root of the checkout:
+
+```sh
+python3 scripts/check_release_artifacts.py --build-native
+```
+
+The command needs Python 3.11 or newer and the Go version that `go.mod` names. It
+writes the program for this machine into `lib/native/` of all six packages, where
+git ignores it. Run it again after each update of the checkout: the package does
+not see that a program is older than its code.
+On Linux the command also builds the receiver, which is the same program, and the
+waiter. Then start a new session: a receiver that already runs stays.
 
 The native worker differs in three points:
 
-- It reads `/etc/hosts` and DNS. A server name that only an NSS module resolves,
-  such as an mDNS name (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
-- It trusts the CA bundle of the operating system, not the one of the configured
-  `python`, and reads it once for each process.
+- On Linux it reads `/etc/hosts` and DNS. A server name that only an NSS module
+  resolves, such as an mDNS name (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
+- It trusts the CA certificates of the operating system, not those of the configured
+  `python`. On Linux it reads them once for each process.
 - It refuses a server certificate without a `subjectAltName`.
 
 To go back to the Python worker, set `AGENT_CHAT_NATIVE_WORKER=0` in the
@@ -178,7 +196,7 @@ holds for the next receiver: one that already runs keeps its worker, also after 
 rejoin, until it ends.
 
 To see which worker runs, look at the process list: the native one shows as
-`agent-chat-session-Linux-<machine> worker`, the other as
+`agent-chat-session-<system>-<machine> worker`, the other as
 `python -I -m agent_chat.instance_worker`. More:
 [The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
 

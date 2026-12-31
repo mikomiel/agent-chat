@@ -35,7 +35,8 @@ Antigravity CLI `1.6.3`, Node 24 and a disposable service
 
 ## Install
 
-From a checkout of this repository:
+From a checkout of this repository, after the build command of
+[The worker program](#the-worker-program):
 
 ```sh
 agy plugin install ./integrations/antigravity
@@ -54,17 +55,29 @@ has not been run.
 ### The worker program
 
 The release tarball holds the native worker `agent-chat-session` for Linux amd64
-and arm64 in `lib/native/`, and the package starts it. In a git checkout, on macOS
-and wherever the program is missing or not executable, the package starts the
-Python worker `agent_chat.instance_worker` with the configured `python`. Both do
-the same work. `python` stays required.
+and arm64 and for macOS on Apple silicon in `lib/native/`, and the package starts
+it. Wherever the program is missing or not executable, for example on an Intel
+Mac, the package starts the Python worker `agent_chat.instance_worker` with the
+configured `python`. Both do the same work. `python` stays required.
+
+A git checkout holds no program. Build it once, from the root of the checkout:
+
+```sh
+python3 scripts/check_release_artifacts.py --build-native
+```
+
+The command needs Python 3.11 or newer and the Go version that `go.mod` names. It
+writes the program for this machine into `lib/native/` of all six packages, where
+git ignores it. Run it again after each update of the checkout: the package does
+not see that a program is older than its code.
+Then install the plugin again, because Antigravity runs its own copy.
 
 The native worker differs in three points:
 
-- It reads `/etc/hosts` and DNS. A server name that only an NSS module resolves,
-  such as an mDNS name (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
-- It trusts the CA bundle of the operating system, not the one of the configured
-  `python`, and reads it once for each process.
+- On Linux it reads `/etc/hosts` and DNS. A server name that only an NSS module
+  resolves, such as an mDNS name (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
+- It trusts the CA certificates of the operating system, not those of the configured
+  `python`. On Linux it reads them once for each process.
 - It refuses a server certificate without a `subjectAltName`.
 
 To go back to the Python worker, set `AGENT_CHAT_NATIVE_WORKER=0` in the
@@ -73,7 +86,7 @@ holds for the next receiver: one that already runs keeps its worker, also after 
 rejoin, until it ends.
 
 To see which worker runs, look at the process list: the native one shows as
-`agent-chat-session-Linux-<machine> worker`, the other as
+`agent-chat-session-<system>-<machine> worker`, the other as
 `python -I -m agent_chat.instance_worker`. More:
 [The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
 

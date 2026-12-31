@@ -77,11 +77,12 @@ PAIRS = sorted((name, package) for name in MANIFEST for package in PACKAGES)
 
 
 def lib_files() -> dict[str, list[str]]:
-    """Each name directly under a package's lib/, with the packages that have it."""
+    """Each name directly under a package's lib/, with its packages. ``native`` holds only built programs."""
     found: dict[str, list[str]] = {}
     for package in PACKAGES:
         for entry in (INTEGRATIONS / package / "lib").iterdir():
-            found.setdefault(entry.name, []).append(package)
+            if entry.name != "native":
+                found.setdefault(entry.name, []).append(package)
     return found
 
 

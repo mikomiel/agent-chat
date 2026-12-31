@@ -289,9 +289,6 @@ jobs:
           targets: |
             linux/amd64
             linux/arm64
-      - name: Build the session program for macOS
-        # The waiter is for Linux only, so the cross-builds above cannot cover macOS.
-        run: GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./cmd/agent-chat-session
       - name: Save Go cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -333,6 +330,9 @@ jobs:
           key: ${{ runner.os }}-go-${{ hashFiles('go.mod', '**/go.sum') }}
           restore-keys: |
             ${{ runner.os }}-go-
+      - name: Build the programs of this checkout
+        # As a user does who starts a package from a checkout. The steps below prove that no artifact takes them.
+        run: python scripts/check_release_artifacts.py --build-native
       - name: Build the distribution
         run: uv build
       - name: Pack and check the release artifacts
@@ -395,6 +395,50 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
           key: ${{ runner.os }}-go-${{ hashFiles('go.mod', '**/go.sum') }}
+
+  # The only job that runs the program for macOS. The native receiver and the waiter are for Linux only. The tests of the
+  # receiver skip themselves here and name the reason. Go leaves the packages of the waiter out by their build constraint.
+  macos:
+    name: macos
+    needs: path-filter
+    if: needs.path-filter.outputs.build == 'true'
+    runs-on: macos-15 # Apple silicon
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: '0' # as in the release
+      # The default is a long path below /var/folders, and a socket path has at most 103 bytes.
+      TMPDIR: /private/tmp
+      AGENT_CHAT_TEST_WORKER: ${{ github.workspace }}/integrations/codex/lib/native/agent-chat-session-Darwin-arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pinned uv
+        run: python -m pip install --disable-pip-version-check uv==0.14.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Vet and test the Go packages
+        # -v shows each skipped test with its reason.
+        run: |
+          go vet ./...
+          go test -v ./...
+      - name: Build the program into the packages of this checkout
+        run: python scripts/check_release_artifacts.py --build-native
+      - name: Run the worker conformance tests against it
+        run: |
+          uv sync --frozen
+          AGENT_CHAT_WORKER_CMD="$AGENT_CHAT_TEST_WORKER worker" \
+            uv run python -m pytest -q -n 3 -rs tests/agent_chat/test_worker_conformance.py
+      - name: Run two packages with it
+        run: |
+          (cd integrations/pi && node --test test/real-worker.test.js)
+          (cd integrations/claude-code && node --test test/receiver-conformance.test.js)
 
   # The scan of the tree, the whole history and the commit messages. On a pull request it reads
   # .gitleaks.toml from the base commit, so the pull request cannot change the rules of its own scan.

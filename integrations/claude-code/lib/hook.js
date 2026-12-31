@@ -312,6 +312,8 @@ export function nodeIo() {
     }),
     // The receiver must outlive this hook and carry no session credential: it is
     // detached, its stdio is ignored and receiverEnv is its whole environment.
+    // The native receiver is for Linux only: elsewhere it has no clock that counts a suspend, and would hand nothing over. The
+    // Node receiver then starts the native worker, as each package does.
     // The native receiver is the native worker's program and does the worker's work itself, so AGENT_CHAT_NATIVE_WORKER=0
     // selects Node too (#350). It must first answer a probe with its name: `connectOrStart` holds the start lock here. After a
     // good probe Node follows once, only when no process started: two receivers would join for one start. A Node receiver in
@@ -326,7 +328,7 @@ export function nodeIo() {
         child.unref()
         return child.pid !== undefined
       }
-      const program = process.env[NATIVE_RECEIVER_ENV] === "0" ? null : nativeWorker()
+      const program = process.platform !== "linux" || process.env[NATIVE_RECEIVER_ENV] === "0" ? null : nativeWorker()
       if (program === null) return void launch(process.execPath, [RECEIVER, ...session])
       const single = { GOMAXPROCS: "1" }
       const probe = spawnSync(program, ["probe"], {
