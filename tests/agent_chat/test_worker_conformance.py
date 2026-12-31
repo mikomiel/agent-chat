@@ -364,14 +364,16 @@ def test_join_creates_private_binding_redacts_host_token_and_cleans_up_on_eof(tm
         server.close()
 
 
-def _join_once(tmp_path: Path, join_extra: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], int, str]:
+def _join_once(
+    tmp_path: Path, join_extra: dict[str, Any], **overrides: Any
+) -> tuple[dict[str, Any], list[dict[str, Any]], int, str]:
     """One join and, when it succeeds, EOF. Returns the reply, the requests, the exit code and stderr."""
     directory = tmp_path / "binding"
     directory.mkdir(mode=0o700)
     server = _ScriptedServer([], join_extra=join_extra)
     process = _start(directory)
     try:
-        reply = _ask(process, _join_frame(server.origin, directory))
+        reply = _ask(process, _join_frame(server.origin, directory, **overrides))
         assert process.stdin is not None and process.stderr is not None
         process.stdin.close()
         code = process.wait(timeout=30)
@@ -381,6 +383,11 @@ def _join_once(tmp_path: Path, join_extra: dict[str, Any]) -> tuple[dict[str, An
             process.kill()
             process.wait(timeout=5)
         server.close()
+
+
+def test_join_takes_a_boot_id_in_braces(tmp_path: Path) -> None:
+    reply, seen, code, _ = _join_once(tmp_path, {}, boot_id=f"{{{BOOT}}}")
+    assert code == 0 and "result" in reply and seen[0]["body"]["boot_id"] == BOOT
 
 
 def test_join_asks_for_names_on_the_registration_only(tmp_path: Path) -> None:
@@ -510,6 +517,9 @@ def test_invalid_join_refuses_before_http_or_disk_write(
         ("claim_retry_replayed", [CLAIM | {"budget_ms": 8000}], [(502, {}), _grant(dispatch=False), DEFERRED],
          _refused("DELIVERY_BACKOFF"), [CLAIM_SENT] * 2 + [DEFER_SENT]),
         ("claim_bad_budget", [CLAIM | {"budget_ms": 1.0}], [], _error("INVALID_REQUEST"), []),
+        ("claim_key_in_braces", [CLAIM | {"key": f"{{{KEY}}}"}], [_grant(*PAIR)], {"result": PLAIN_GRANT},
+         [CLAIM_SENT]),
+        ("claim_id_in_braces", [CLAIM | {"messages": [f"{{{FIRST}}}"]}], [], _error("INVALID_REQUEST"), []),
         ("claim_empty_ids", [CLAIM | {"messages": []}], [], _error("INVALID_REQUEST"), []),
         ("settle_ok", [SETTLE], [SETTLED], SETTLE_RESULT, [SETTLE_SENT]),
         # A settlement that got no answer is sent again. After any answer it is not, so the next step stays unused.
@@ -522,6 +532,8 @@ def test_invalid_join_refuses_before_http_or_disk_write(
         ("settle_cut_body", [SETTLE], [CUT_BODY, SETTLED], _error("REQUEST_UNCERTAIN"), [SETTLE_SENT]),
         ("settle_bad_pair", [SETTLE | {"result": {"outcome": "handed", "reason": "busy"}}], [],
          _error("INVALID_REQUEST"), []),
+        ("settle_attempt_as_urn", [SETTLE | {"attempt": f"urn:uuid:{ATTEMPT}"}], [SETTLED], SETTLE_RESULT,
+         [SETTLE_SENT]),
         ("settle_closed_soft", [SETTLE], [(409, {"error": {"code": "DELIVERY_CLOSED"}}), SETTLED],
          _refused("DELIVERY_CLOSED"), [SETTLE_SENT]),
         ("receipts_ok", [{"op": "receipts"}], [(200, WHO | {"receipts": [RECEIPT], "muted": True})],
