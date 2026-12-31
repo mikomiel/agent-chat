@@ -62,7 +62,7 @@ Each requirement of the delta belongs to one track:
 
 **Receiver (track B).** The program takes the arguments of the Node script: `agent-chat-session receiver <native session id> <owner pid>`. The hook runs `probe` with a limit of 1 second inside the start lock, and starts Node when the answer is not exact. The Node receiver then starts the same program as its worker, and chat is off when that fails too. There is no automatic fallback after a good probe.
 
-**Variables.** Claude Code, Codex and Antigravity start their receiver with a fixed environment: the config path and the key digest, and for Antigravity `TMPDIR`. The worker's own environment stays empty.
+**Variables.** Claude Code, Codex and Antigravity start their receiver with a fixed environment: the config path and the key digest, for Antigravity also `TMPDIR`, and for Codex with the queue wake (`codexProgram` without `appServer`) also `HOME` and `CODEX_HOME`. The worker's own environment stays empty.
 
 ## Decision 4: Pointer and takeover (track B)
 

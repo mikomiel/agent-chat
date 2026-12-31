@@ -19,6 +19,11 @@ export const validRow = (id, extra = {}) => ({
 export const APP_SERVER = "unix:///tmp/agent-chat-app-server.sock"
 export const ADMITTED = "2026-01-01T00:00:05+00:00"
 export const bytes = text => Buffer.byteLength(text, "utf8")
+export const deferred = () => {
+  let resolve
+  const promise = new Promise(done => { resolve = done })
+  return { promise, resolve }
+}
 export const settle = async () => {
   for (let index = 0; index < 20; index += 1) await Promise.resolve()
   await new Promise(resolve => setImmediate(resolve))
@@ -131,7 +136,7 @@ export function hookDouble({ events, receipt = "written", answer = true, sendOk 
 // `skew` returns milliseconds added to the receiver's clock, so a test can move the policy's time without moving the timers.
 // `start` replaces the worker double's `startProcess`, to run the real worker wrapper over a fake child process.
 // `wall` is the receiver's wall clock, read only for a wake's check before its add.
-export async function rig({ handlers, gate, joinErrors, alive = () => true, startTime = () => null, config = {}, thread, skew = () => 0, start, wall, sessionId = "session-1", capabilities } = {}) {
+export async function rig({ handlers, gate, joinErrors, alive = () => true, startTime = () => null, config = {}, thread, queue, skew = () => 0, start, wall, sessionId = "session-1", capabilities } = {}) {
   const clock = scheduler()
   const events = []
   const worker = workerDouble({ events, handlers, gate, joinErrors, capabilities })
@@ -139,6 +144,7 @@ export async function rig({ handlers, gate, joinErrors, alive = () => true, star
   const receiver = createReceiver({ ...baseConfig, ...(thread ? { appServer: APP_SERVER } : {}), ...config }, { sessionId, ownerPid: 4242 }, {
     startProcess: start ?? worker.startProcess,
     openThread: options => { thread?.opened.push(options); return thread },
+    ...(queue ? { openQueue: options => { queue.opened.push(options); return queue } } : {}),
     now: () => clock.now() + skew(),
     ...(wall ? { wall } : {}),
     random: () => 0.5,

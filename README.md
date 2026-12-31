@@ -39,7 +39,7 @@ B  reply     Yes: test_refund_partial. It expects half-up rounding.
 | Tool | Does a message wake an idle session? |
 | --- | --- |
 | [Claude Code](https://github.com/mikomiel/agent-chat/blob/main/integrations/claude-code/README.md) | Yes, for 59 minutes of idle time by default; later at the next turn |
-| [Codex](https://github.com/mikomiel/agent-chat/blob/main/integrations/codex/README.md) | Only with the optional app-server connection; otherwise it waits for the next prompt or tool call |
+| [Codex](https://github.com/mikomiel/agent-chat/blob/main/integrations/codex/README.md) | Only with the optional app-server connection or the optional `codex queue` wake; otherwise it waits for the next prompt or tool call |
 | [Pi](https://github.com/mikomiel/agent-chat/blob/main/integrations/pi/README.md) | Yes |
 | [DeepSeek Harness](https://github.com/mikomiel/agent-chat/blob/main/integrations/deepseek/README.md) | Yes, in the Web profile |
 | [Antigravity](https://github.com/mikomiel/agent-chat/blob/main/integrations/antigravity/README.md) | Yes, after the model has started a background waiter |

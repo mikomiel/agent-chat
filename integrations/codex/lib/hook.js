@@ -13,11 +13,12 @@ import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { performance } from "node:perf_hooks"
 import { fileURLToPath } from "node:url"
-import { MAX_OUTPUT_BYTES } from "./channel.js"
+import { MAX_OUTPUT_BYTES, QUEUE_WAKE_TEXT } from "./channel.js"
 import { linkRefusal } from "./config-core.js"
 import { CODEX_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
 import { assertPrivateDirectory, connect, connectOrStart, paths, setupHash } from "./ipc.js"
 import { connectionKey } from "./worker.js"
+import { codexEnv } from "./queue-wake.js"
 
 // hooks/hooks.json sets the matching `timeout` values in seconds (SessionEnd and
 // Interrupt are limited to 3); test/plugin.test.js pins every relation.
@@ -113,7 +114,12 @@ async function dispatch(name, { payload, config, where, io, deadline, now }) {
     const link = await open(startMs)
     const waitMs = Math.max(0, Math.min(REPLY_MS, deadline - now() - EXIT_MS))
     const patience = Math.max(0, Math.min(PATIENCE_MS, waitMs - REPLY_MARGIN_MS))
-    const request = { op: "turn", event, permission_mode: mode, patience_ms: patience, owner_pid: owner, ...setup, ...(startedReceiver ? { wait_ms: patience } : {}) }
+    // The prompt of a queued wake is the proof that it ran, so the receiver may store the next one.
+    const queued = event === "prompt" && typeof payload.prompt === "string" && payload.prompt.trim() === QUEUE_WAKE_TEXT
+    const request = {
+      op: "turn", event, permission_mode: mode, patience_ms: patience, owner_pid: owner, ...setup,
+      ...(startedReceiver ? { wait_ms: patience } : {}), ...(queued ? { queued_wake: true } : {}),
+    }
     return converse(link, hookEventName, request, waitMs, io)
   }
   switch (name) {
@@ -121,7 +127,9 @@ async function dispatch(name, { payload, config, where, io, deadline, now }) {
       return again(async () => converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: owner, permission_mode: mode, ...setup }, 8_000, io, key.notice))
     case "prompt": return again(() => turn("prompt", "UserPromptSubmit", 2_500))
     case "tool": return again(repeat => turn("tool", "PostToolUse", repeat ? 2_500 : 0))
-    case "stop": return report("stop", 3_500, { permission_mode: mode, ...setup })
+    case "stop": return report("stop", 3_500, {
+      permission_mode: mode, ...setup, ...(config.codexProgram ? { transcript_path: payload.transcript_path } : {}),
+    })
     case "interrupt": return report("interrupt", 1_500)
     default: return report("end", 800)
   }
@@ -174,10 +182,12 @@ export function ownerOf(pid, read = path => readFileSync(path, "utf8"), { proven
   return fallback(current)
 }
 
-// The whole environment of a receiver: the config path and the digest of the connection key, when there is one.
-export function receiverEnv(env, keyHash) {
+// The whole environment of a receiver: the config path, the digest of the connection key, when there is one, and with the
+// queue wake what codex needs.
+export function receiverEnv(env, keyHash, config = {}) {
   const out = { [CODEX_CHAT_CONFIG_ENV]: env[CODEX_CHAT_CONFIG_ENV] }
   if (keyHash !== null) out[CONNECTION_KEY_DIGEST_ENV] = keyHash
+  if (config.codexProgram && !config.appServer) Object.assign(out, codexEnv(env))
   return out
 }
 
@@ -203,7 +213,7 @@ export function nodeIo() {
     // the receiver resolves the config path itself and refuses to run unless it finds this one.
     startReceiver(config, sessionId, keyHash) {
       const child = spawn(process.execPath, [RECEIVER, sessionId, String(ownerOf(process.ppid)), config.directory], {
-        detached: true, stdio: "ignore", cwd: config.directory, env: receiverEnv(process.env, keyHash),
+        detached: true, stdio: "ignore", cwd: config.directory, env: receiverEnv(process.env, keyHash, config),
       })
       child.on("error", () => {})
       child.unref()

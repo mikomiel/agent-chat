@@ -4,7 +4,7 @@ import { spawn } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { CHAT_PREFIX, WAKE_PREFIX } from "../lib/channel.js"
+import { CHAT_PREFIX, QUEUE_WAKE_TEXT, WAKE_PREFIX } from "../lib/channel.js"
 import { paths } from "../lib/ipc.js"
 import { connectionKey } from "../lib/worker.js"
 import { fakeAppServer } from "./fake-app-server.js"
@@ -110,7 +110,7 @@ function appServerHandler(threadId, queued) {
 
 // `through` names the state directory by a path that goes through a link above it (`<root>/via/s`, where `via` leads to
 // `<root>/real`); `state` is always the real directory.
-function fixture(session, withAppServer, { through = false } = {}) {
+function fixture(session, withAppServer, { through = false, codexProgram } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "acc-")))
   let state = join(root, "s")
   let named = state
@@ -128,6 +128,7 @@ function fixture(session, withAppServer, { through = false } = {}) {
   writeFileSync(file, JSON.stringify({
     chatEnabled: true, directory: named, serverOrigin: "https://chat.example", hostToken: "synthetic-host-token", python: "/usr/bin/python3",
     ...(withAppServer ? { appServer: `unix://${control}` } : {}),
+    ...(codexProgram ? { codexProgram } : {}),
   }))
   chmodSync(file, 0o600)
   const logFile = join(state, "worker.log")
@@ -446,5 +447,64 @@ test("a changed config replaces the receiver at the next hook, and an unchanged 
     await run("session-end", "SessionEnd")
     for (const { pid, ppid } of f.ops("join")) for (const id of [pid, ppid]) if (alive(id)) reap(id)
     rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+// A stand-in for the codex program: it records what it was started with, beside itself, and stores nothing.
+const codexSource = `#!${process.execPath}
+require("node:fs").appendFileSync(__filename + ".log", JSON.stringify({ argv: process.argv.slice(2), env: process.env }) + "\\n")
+`
+
+test("queue wake: an idle session is woken once by `codex queue` and the queued turn delivers", { timeout: 90_000 }, async t => {
+  if (/\s/.test(process.execPath)) return t.skip("the fake worker needs an interpreter path without whitespace")
+  const session = "01234567-89ab-7cde-8f01-23456789abcd"
+  const bin = realpathSync(mkdtempSync(join(tmpdir(), "accq-")))
+  const program = join(bin, "codex")
+  writeFileSync(program, codexSource)
+  chmodSync(program, 0o755)
+  const f = fixture(session, false, { codexProgram: program })
+  const env = { ...f.env, HOME: f.root, CODEX_HOME: join(f.root, "codex"), PATH: "/usr/bin", SYNTHETIC_CREDENTIAL: "synthetic" }
+  const calls = () => (existsSync(`${program}.log`) ? readFileSync(`${program}.log`, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [])
+  const common = { session_id: session, permission_mode: "default" }
+  const mark = paths(f.state, session).wake
+  const transcript = join(f.root, "rollout.jsonl")
+  const mode = name => writeFileSync(transcript, `${JSON.stringify({ type: "turn_context", payload: { collaboration_mode: { mode: name } } })}\n`)
+  const stop = () => hook(env, "stop", { ...common, hook_event_name: "Stop", transcript_path: transcript })
+  try {
+    assert.equal((await hook(env, "session-start", { ...common, hook_event_name: "SessionStart", source: "startup" })).code, 0)
+    await hook(env, "prompt", { ...common, hook_event_name: "UserPromptSubmit", prompt: "go" })
+    // The hook says `default` also in Plan Mode: the session file that the Stop names decides.
+    mode("plan")
+    await stop()
+    f.queue(uid(1))
+    await sleep(2600)
+    assert.equal(calls().length, 0, "no wake in Plan Mode")
+    mode("default")
+    await stop()
+    await f.until(() => calls().length === 1, "the queue command", 20_000)
+    assert.deepEqual(calls()[0], {
+      argv: ["queue", "--thread", session, "--message", QUEUE_WAKE_TEXT], env: { HOME: f.root, CODEX_HOME: join(f.root, "codex") },
+    })
+    assert.ok(existsSync(mark))
+    assert.equal(f.ops("claim").length, 0, "the command claims nothing")
+    await sleep(2600)
+    assert.equal(calls().length, 1, "one stored wake")
+
+    // The queued turn arrives as a user prompt: its hook delivers what is pending now and removes the mark.
+    f.queue(uid(1), uid(2))
+    const woken = await hook(env, "prompt", { ...common, hook_event_name: "UserPromptSubmit", prompt: QUEUE_WAKE_TEXT })
+    const context = JSON.parse(woken.stdout).hookSpecificOutput.additionalContext
+    assert.ok(context.startsWith(CHAT_PREFIX))
+    assert.match(context, new RegExp(uid(2)))
+    await f.until(() => f.ops("settle").length === 1, "the settle")
+    assert.equal(existsSync(mark), false)
+
+    // Idle again with a new message: the next wake.
+    await stop()
+    f.queue(uid(1), uid(2), uid(3))
+    await f.until(() => calls().length === 2, "the second queue command", 20_000)
+  } finally {
+    await f.cleanup()
+    rmSync(bin, { recursive: true, force: true })
   }
 })

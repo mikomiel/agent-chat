@@ -24,7 +24,11 @@ export function appServerPath(value) {
   return path && !path.includes("\0") && isAbsolute(path) ? path : null
 }
 
-const readConfig = readerFor(["idleReleaseSeconds", "noticeBodies", "toolRoute"], { appServer: value => appServerPath(value) !== null })
+// `codexProgram` turns the queue wake on (lib/queue-wake.js), which checks the program itself before each command.
+const readConfig = readerFor(["idleReleaseSeconds", "noticeBodies", "toolRoute"], {
+  appServer: value => appServerPath(value) !== null,
+  codexProgram: value => typeof value === "string" && !value.includes("\0") && isAbsolute(value),
+})
 
 // The way to the file is checked before the open, by the rule for the socket directories (trust.js): every directory on
 // it is owned by the user or root and nobody else can change it, so no entry on the way can be replaced to point at
