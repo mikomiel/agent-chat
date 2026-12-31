@@ -53,8 +53,8 @@ const NOT_WRITTEN = { outcome: "failed", reason: "native_unavailable" }
 const REJOIN_AFTER = new Set([...REJOIN_CODES, ...JOIN_REJOIN_CODES])
 // The core's worker answers a brief outage on a heartbeat or a pending read with a non-terminal `refused` reply and keeps
 // the binding. The next tick is the retry, so that reply retires nothing and spends no rejoin budget (#146). A refusal
-// that proves the lease gone, a worker error and a worker that exits still end the worker; claim, status and settle
-// replies still go through `check` whole.
+// that proves the lease gone, a worker error and a worker that exits still end the worker; claim and settle replies still
+// go through `check` whole. A `status` reply with such a code after a grant settles the batch deferred (#597).
 const BRIEF_OUTAGE = new Set(["SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "REQUEST_UNCERTAIN"])
 // The states that refuse a wake before anything is claimed. `unknown` is not one: the clearing read decides it.
 const NO_WAKE = new Set(["busy", "plan", "stopped", "offline"])

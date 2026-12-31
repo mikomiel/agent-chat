@@ -1,3 +1,6 @@
+// Package wait is the idle-wake hook of the Claude Code package: it holds a connection to the session's receiver while
+// the session is idle, and wakes the model with the notice that the receiver sends. It must behave like the `wait` command
+// in integrations/claude-code/lib/hook.js.
 package wait
 
 import (
@@ -12,6 +15,8 @@ import (
 	"runtime/debug"
 	"syscall"
 	"time"
+
+	"github.com/mikomiel/agent-chat/internal/local"
 )
 
 const (
@@ -57,7 +62,7 @@ func Run() int {
 // without a core file, which could hold the host token.
 func containCrash() (*os.File, error) {
 	debug.SetTraceback("crash")
-	if err := ForbidDump(); err != nil {
+	if err := local.ForbidDump(); err != nil {
 		return nil, err
 	}
 	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
@@ -100,30 +105,33 @@ func connect(stdin io.Reader, owner int, parent func() int) (net.Conn, request, 
 		AgentID   jsontext.Value `json:"agent_id"` // of a delegated agent, for any value: null is not absent
 		SessionID string         `json:"session_id"`
 	}
-	if json.Unmarshal(raw, &payload, likeNode) != nil || payload.AgentID != nil || payload.SessionID == "" {
+	if json.Unmarshal(raw, &payload, local.LikeNode) != nil || payload.AgentID != nil || payload.SessionID == "" {
 		return nil, request{}, errRefused
 	}
-	config := loadConfig()
+	config := local.Load()
 	if config == nil {
 		return nil, request{}, errRefused
 	}
-	directory, err := stateDirectory(config.directory)
+	directory, err := local.StateDirectory(config.Directory)
 	if err != nil {
 		return nil, request{}, err
 	}
-	path, err := socketPath(directory, payload.SessionID)
+	path, err := local.SocketPath(directory, payload.SessionID)
 	if err != nil {
 		return nil, request{}, err
 	}
-	setup, err := config.setupHash(directory, os.Getenv("AGENT_CHAT_CONNECTION_KEY"))
+	setup, err := config.SetupHash(directory, local.KeyDigest(os.Getenv("AGENT_CHAT_CONNECTION_KEY")))
 	if err != nil {
 		return nil, request{}, err
 	}
 	if parent() != owner {
 		return nil, request{}, errRefused
 	}
+	if path, err = local.TrustedSocket(path); err != nil {
+		return nil, request{}, err
+	}
 	conn, err := net.DialTimeout("unix", path, connectTimeout)
-	return conn, request{Op: "wait", HoldMS: config.hold.Milliseconds(), OwnerPID: owner, SetupHash: setup}, err
+	return conn, request{Op: "wait", HoldMS: config.Hold.Milliseconds(), OwnerPID: owner, SetupHash: setup}, err
 }
 
 func converse(conn net.Conn, first request, notice io.Writer, parent func() int) int {
@@ -132,7 +140,7 @@ func converse(conn net.Conn, first request, notice io.Writer, parent func() int)
 	}
 	// The hold starts before the request, so that the receiver never counts on a waiter that has left.
 	monoEnd := time.Now().UTC().Add(time.Duration(first.HoldMS) * time.Millisecond)
-	since, err := sinceMS()
+	since, err := local.SinceMS()
 	if err != nil {
 		return 0
 	}
@@ -141,7 +149,7 @@ func converse(conn net.Conn, first request, notice io.Writer, parent func() int)
 		return 0
 	}
 	holdEnd := since + float64(first.HoldMS)
-	answer, err := receive(conn, monoEnd, holdEnd, sinceMS, func() bool { return parent() != first.OwnerPID })
+	answer, err := receive(conn, monoEnd, holdEnd, local.SinceMS, func() bool { return parent() != first.OwnerPID })
 	if err != nil {
 		return 0
 	}
@@ -216,7 +224,7 @@ func receive(conn net.Conn, monoEnd time.Time, holdEnd float64, clock func() (fl
 		case len(line) > maxLine+1: // the limit does not count the newline
 			return answer, bufio.ErrTooLong
 		case err == nil:
-			return answer, json.Unmarshal(line, &answer, likeNode)
+			return answer, json.Unmarshal(line, &answer, local.LikeNode)
 		case errors.Is(err, bufio.ErrBufferFull):
 		case errors.Is(err, os.ErrDeadlineExceeded) && !orphaned():
 		default:
@@ -235,6 +243,6 @@ func lapsed(writeBy jsontext.Value) bool {
 	if json.Unmarshal(writeBy, &limit) != nil || math.IsNaN(limit) || math.IsInf(limit, 0) {
 		return true
 	}
-	now, err := sinceMS()
+	now, err := local.SinceMS()
 	return err != nil || !(now < limit)
 }

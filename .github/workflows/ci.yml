@@ -70,7 +70,18 @@ jobs:
                     go=true
                     build=true
                     ;;
+                  # The tests of internal/worker compare its rules with these modules.
+                  agent_chat/contract.py|agent_chat/protocol.py|agent_chat/client.py|agent_chat/instance_client.py|agent_chat/instance_file.py|agent_chat/instance_worker.py)
+                    python=true
+                    go=true
+                    build=true
+                    ;;
                   scripts/check_release_artifacts.py|agent_chat/*|pyproject.toml|uv.lock|Dockerfile|.dockerignore)
+                    python=true
+                    build=true
+                    ;;
+                  # `build` runs these tests against the native worker.
+                  tests/agent_chat/test_worker_conformance*.py)
                     python=true
                     build=true
                     ;;
@@ -273,11 +284,14 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-go-
       # tidy, verify, gofmt, vet, race tests and one cross-build for each target.
-      - uses: mikomiel/merge-guard/actions/go-check@868a63e9eb6cc07bd1389a68809f04a528216805  # v0.23.0
+      - uses: mikomiel/merge-guard/actions/go-check@97ab117982a4a09ff35249ec17a8024645719794  # v0.26.0
         with:
           targets: |
             linux/amd64
             linux/arm64
+      - name: Build the session program for macOS
+        # The waiter is for Linux only, so the cross-builds above cannot cover macOS.
+        run: GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./cmd/agent-chat-session
       - name: Save Go cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -330,6 +344,14 @@ jobs:
           program=package/lib/native/agent-chat-wait-Linux-x86_64
           tar -xzf "$GITHUB_WORKSPACE"/dist/agent-chat-claude-code-*.tgz -C "$RUNNER_TEMP" "$program"
           AGENT_CHAT_TEST_WAIT="$RUNNER_TEMP/$program" node --test test/e2e.test.js test/wait-conformance.test.js
+      - name: Run the worker conformance tests against the native worker
+        # These tests need no PostgreSQL. The process tests in test_instance_worker.py do, so they do not run here.
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/agent-chat-session" ./cmd/agent-chat-session
+          uv sync --frozen
+          AGENT_CHAT_WORKER_CMD="$RUNNER_TEMP/agent-chat-session worker" \
+            uv run python -m pytest -q -n 4 tests/agent_chat/test_worker_conformance.py
       - name: Prove the built wheel
         run: |
           set -euo pipefail
@@ -364,7 +386,7 @@ jobs:
   # The scan of the tree, the whole history and the commit messages. On a pull request it reads
   # .gitleaks.toml from the base commit, so the pull request cannot change the rules of its own scan.
   shared-scan:
-    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@868a63e9eb6cc07bd1389a68809f04a528216805  # v0.23.0
+    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@97ab117982a4a09ff35249ec17a8024645719794  # v0.26.0
     with:
       check-identifiers: true
       blob-config: .gitleaks.toml

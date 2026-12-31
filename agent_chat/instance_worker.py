@@ -24,6 +24,13 @@ request ends it, and one that crosses the answer is dropped.
 `claim-budget` means that a claim may carry `budget_ms`: for how many milliseconds, from the receipt of the frame, the
 parent can still use an answer. A claim that gets no answer is then sent once more, inside that time (`_claim`).
 Without the field a claim is sent once, and one that gets no answer ends the worker.
+
+A parent that leaves (it closes its end of stdin, or SIGTERM ends the worker) has certainly shown nothing of a granted
+batch in two places: before the worker begins to write the grant, and while the `status` request runs that came next
+after the grant, because a parent that asks it hands nothing over before the answer. There the worker writes no answer,
+settles the attempt `deferred` itself, once, and ends the instance, and the ledger offers the batch again (#599).
+Anywhere else it settles nothing by itself: the parent may have shown the batch, and the packages of `opencode` up to
+0.20.1 did so without a `status` request.
 """
 
 import json
@@ -88,6 +95,10 @@ SETTLE_MARGIN_SECONDS = 1.0
 CLAIM_RETRY_SECONDS = 3.5
 CLAIM_SUBMIT_SECONDS = CLIENT_STEP_SECONDS
 CLAIM_SETTLE_SECONDS = 1.0
+# The one settlement for a parent that left. A package sends SIGTERM 4 s after it closed the pipe, and SIGKILL 1 s
+# later (`TERM_MS` and `CLOSE_MS` in integrations/shared/worker-core.js). The rest is for the request that the parent
+# left and for the end.
+LEFT_SETTLE_SECONDS = 1.0
 
 
 def _interrupt(_signum: int, _frame: Any) -> None:
@@ -224,8 +235,10 @@ def _join(request: dict[str, Any]) -> instance_client.JoinedInstance:
     )
 
 
-def _end(instance: instance_client.JoinedInstance, directory: Path) -> dict[str, Any]:
-    """Drop this binding's record, then end it.
+def _end(
+    instance: instance_client.JoinedInstance, directory: Path, unshown: UUID | None = None
+) -> dict[str, Any]:
+    """Drop this binding's record, settle the attempt `unshown` if there is one, then end the instance.
 
     The record goes first. Once its removal succeeds, a new open of its path finds nothing while the end is in
     flight, or after an end that fails or is cut short by a kill; the instance then ends when no heartbeat renews its
@@ -234,9 +247,22 @@ def _end(instance: instance_client.JoinedInstance, directory: Path) -> dict[str,
     worker's alarm is armed again after it, because the removal may have used it up: the end request, everything it
     loads first and the reply that follows stay under one hard limit, like every other worker request. The end uses
     the credential held in memory.
+
+    `unshown` is the attempt of a grant whose parent left before it could show the batch. Its settlement gets one try
+    of at most `LEFT_SETTLE_SECONDS`, and its failure changes nothing: the server then closes the attempt with the
+    instance. When the claim was slow, the parent's SIGTERM can come before the end is done. It is ignored from the
+    first line on, because the worker is ending already; the alarm and the parent's SIGKILL stay.
     """
+    if unshown is not None:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     instance_file.discard_instance(directory, instance.binding.boot_id)
     signal.setitimer(signal.ITIMER_REAL, REQUEST_SECONDS)
+    if unshown is not None:
+        deferred = DeliveryResult(outcome="deferred", reason="unknown")
+        try:
+            instance_client.settle(instance, unshown, deferred, deadline=monotonic() + LEFT_SETTLE_SECONDS)
+        except (ChatError, OSError, KeyboardInterrupt):
+            pass
     return instance_client.end(instance)
 
 
@@ -428,6 +454,8 @@ def main() -> int:
     pending_delay = 2.0
     published_state: dict[str, Any] | None = None
     failing_since: dict[str, float] = {}
+    granted: UUID | None = None  # the attempt of a grant that was written, until the next request
+    unshown: UUID | None = None  # the attempt of a grant that its parent cannot have shown now
     terminated = False
     alarmed = False  # the alarm fired in the receipts request that runs; the client reports it as a failed transport
     # What CANCEL_SIGNAL does now. "open": a receipts request runs, and the signal ends it. "answered": a receipts
@@ -550,6 +578,9 @@ def main() -> int:
             if request is None:
                 break
             operation = request.get("op")
+            if operation == "status":
+                unshown = granted
+            granted = None  # only the first `status` counts: the parent can hand the batch over after its answer
             if operation not in RECEIPTS_OPERATIONS:
                 cancel_latched = False  # a cancel is for a receipts request; it never carries over to another kind
             if operation == "heartbeat" and set(request) == {"id", "op", "state"}:
@@ -608,6 +639,15 @@ def main() -> int:
                 result = _delivery(instance, request, lambda: terminated, _parent_left)
                 if operation == "claim":
                     failing_since.pop("status", None)
+                    attempt = result.get("attempt_id") if result.get("dispatch") else None
+                    unshown = UUID(attempt) if attempt else None
+            if unshown is not None:
+                if _parent_left():
+                    break  # with no answer: the parent can show the batch only after one
+                # This was the last look. A parent that leaves from here on may have read the answer.
+                if operation == "claim":
+                    granted = unshown
+                unshown = None  # before the first byte of the answer
             _write({"id": sequence, "result": result}, credentials)
             if ended:
                 break
@@ -625,7 +665,9 @@ def main() -> int:
         if instance is not None and directory is not None and not ended:
             signal.setitimer(signal.ITIMER_REAL, REQUEST_SECONDS)
             try:
-                _end(instance, directory)
+                if unshown is not None and not (terminated or _parent_left()):
+                    unshown = None  # the worker failed, and its parent is still there
+                _end(instance, directory, unshown)
             except (ChatError, OSError, KeyboardInterrupt):
                 code = 1  # the server lease remains the fallback, not a success claim
         signal.setitimer(signal.ITIMER_REAL, 0)

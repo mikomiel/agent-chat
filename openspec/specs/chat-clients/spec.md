@@ -567,7 +567,7 @@ The stdio mode MUST send its lifecycle requests without a worker process. A hear
 
 #### Scenario: Process killed
 - **WHEN** the process gets SIGKILL
-- **THEN** no process of the mode is left, and the 90-second lease ends the instance
+- **THEN** no process of the mode is left on Linux, and the 90-second lease ends the instance
 
 ### Requirement: Fallback tool calls use the binding record of the instance
 When it serves the tools itself, the stdio mode MUST use for a tool call the instance token of the live binding record. In both forms its join and lifecycle requests MUST apply the client's origin rules without the internal-service HTTP allowance.
@@ -1042,6 +1042,64 @@ The instance worker MUST answer a `status` request that fails with `TRANSPORT_UN
 #### Scenario: The settlement fails too
 - **WHEN** the settlement of that attempt ends the worker
 - **THEN** the package handles it as any other worker error
+
+### Requirement: A parent that asks `status` after a grant has handed nothing over
+A parent of the instance worker that sends `status` as its next request after a granted claim MUST NOT have handed anything of the batch to the harness, and MUST NOT do so before it has read the answer. A parent MAY hand a batch over without a `status` request, as the `opencode` package did up to 0.20.1.
+
+#### Scenario: The parent leaves while `status` runs
+- **WHEN** a parent asks `status` as its next request after a grant, and leaves before it has read the answer
+- **THEN** the harness was given nothing of the batch
+
+### Requirement: The instance worker defers a grant that its parent cannot have shown
+The instance worker MUST settle the attempt of a granted claim once, `deferred` with reason `unknown`, and MUST then end the instance, when its parent has left before the worker begins to write the grant, or before it begins to write the answer to a `status` request that came next after the grant. The worker MUST then write neither that grant nor that answer. A parent has left when it closed its end of the worker's standard input, or when SIGTERM ends the worker.
+
+#### Scenario: The parent leaves during the claim
+- **WHEN** the parent closes the pipe while the claim is in flight, and the server then grants it
+- **THEN** the worker writes no grant, settles the attempt `deferred` with reason `unknown` and then ends the instance
+- **AND** the server can offer the batch to the next instance of the same session
+
+#### Scenario: The parent leaves while `status` runs
+- **WHEN** the parent leaves while the `status` request that came next after the grant is in flight
+- **THEN** the worker gives no answer to `status`, settles the attempt `deferred` with reason `unknown` and then ends the instance
+
+#### Scenario: A signal during the claim
+- **WHEN** SIGTERM interrupts the claim itself
+- **THEN** the worker knows no attempt, settles nothing and ends the instance
+
+#### Scenario: The settlement gets no answer
+- **WHEN** that settlement fails or has no answer after 1 second
+- **THEN** the worker does not send it again and ends the instance, also when a SIGTERM arrives meanwhile
+
+### Requirement: The instance worker settles nothing by itself once the batch may have been shown
+The instance worker MUST NOT settle the attempt of a written grant by itself between the grant and the next request, after it began to write the answer to the first `status` request, or after any other request, because the parent may have shown the batch.
+
+#### Scenario: The parent leaves at the moment of the write
+- **WHEN** the parent leaves after the last look of the worker, which comes directly before the write
+- **THEN** this counts as leaving after the write, because the worker cannot know what the parent has read
+
+#### Scenario: The parent leaves after the grant was written
+- **WHEN** the parent leaves after the worker wrote the grant and before it sends another request
+- **THEN** the worker settles nothing by itself and ends the instance
+
+#### Scenario: The parent leaves after the answer to `status`
+- **WHEN** the parent leaves after the worker began to answer `status`, also as refused, or after it sent a `settle` or any other request
+- **THEN** the worker settles nothing by itself and ends the instance
+
+#### Scenario: A second `status` request
+- **WHEN** the parent leaves while a second `status` request after the grant is in flight, such as the one that `codex` sends before it queues a wake
+- **THEN** the worker settles nothing by itself, because the first answer already permitted a hand-over
+
+### Requirement: A failed join leaves no partial binding file
+When the write or the close of a binding file that the join of the instance worker created fails, or the sync of its directory fails, the worker MUST remove that file and MUST send no request. The worker MUST NOT remove or change a file that existed before the join. What a package does with the file after the worker has ended is a rule of its own.
+
+#### Scenario: The disk is full for a moment
+- **WHEN** a join cannot write its new binding file completely
+- **THEN** the join ends with `REQUEST_UNCERTAIN` and leaves no binding file
+- **AND** the next join uses a new boot identifier and succeeds once the disk has space
+
+#### Scenario: A partial file from before
+- **WHEN** the binding file of the boot identifier exists already and is partial
+- **THEN** the worker ends the join with `BINDING_FILE_INVALID` and does not change the file
 
 ### Requirement: A claim frame can carry the budget of the parent
 A `claim` frame MAY carry `budget_ms`, a whole number from 0 of milliseconds, counted from the receipt of the frame, in which the parent can still use an answer. Any other value MUST be `INVALID_REQUEST`. A claim without the field MUST be sent once, and one that gets no answer MUST end the worker.
