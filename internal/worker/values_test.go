@@ -15,13 +15,19 @@ import (
 
 const boot = "0b9d2c3e-1f4a-4b5c-8d6e-7f8091a2b3c4"
 
-func readPython(t *testing.T, name string) string {
+// readSource is a file of the repository.
+func readSource(t *testing.T, path ...string) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "agent_chat", name))
+	raw, err := os.ReadFile(filepath.Join(append([]string{"..", ".."}, path...)...))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return string(raw)
+}
+
+func readPython(t *testing.T, name string) string {
+	t.Helper()
+	return readSource(t, "agent_chat", name)
 }
 
 func matchOne(t *testing.T, source, pattern string) string {

@@ -1,7 +1,7 @@
 """Language-neutral black-box conformance tests for the instance worker frame protocol.
 
-Defaults to `python -I -m agent_chat.instance_worker`. Set `AGENT_CHAT_WORKER_CMD` to run the same suite against any
-compatible worker executable without changing these tests.
+The worker is the program that `python3 scripts/check_release_artifacts.py --build-native` puts into the packages of a
+checkout. Set `AGENT_CHAT_WORKER_CMD` to run the same suite against another program, such as that of a packed package.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ import select
 import shlex
 import signal
 import subprocess
-import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -44,8 +43,14 @@ BEAT = (200, WHO | STATE | {"heartbeat_at": "2026-01-02T03:04:05Z", "big": 12345
 
 
 def worker_cmd() -> list[str]:
-    override = os.environ.get("AGENT_CHAT_WORKER_CMD")
-    return shlex.split(override) if override else [sys.executable, "-I", "-m", "agent_chat.instance_worker"]
+    if override := os.environ.get("AGENT_CHAT_WORKER_CMD"):
+        return shlex.split(override)
+    host = os.uname()
+    native = ROOT / "integrations/claude-code/lib/native"
+    program = native / f"agent-chat-session-{host.sysname}-{host.machine}"
+    # A failure, not a skip: a run without the program would test no worker and still be green.
+    assert program.is_file(), "build the worker first: python3 scripts/check_release_artifacts.py --build-native"
+    return [str(program), "worker"]
 
 
 def _msg(identifier: str, body: str, **sender: Any) -> dict[str, Any]:
@@ -105,8 +110,8 @@ FED = (200, WHO | {"receipts": [], "muted": False})
 SETTLE_RESULT = {"result": {"attempt_id": ATTEMPT, "outcome": "deferred", "reason": "busy"}}
 NOT_JSON = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1\r\n\r\n{"
 CUT_BODY = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 99\r\n\r\n{"
-# Replies that both workers accept: a length that is negative or no number counts as none, any two bytes end a chunk,
-# and the last of two equal names counts.
+# Replies that the worker and the Python client accept: a length that is negative or no number counts as none, any two
+# bytes end a chunk, and the last of two equal names counts.
 BOUND = json.dumps(WHO).encode("ascii")
 REPLY = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
 NEGATIVE_LENGTH = REPLY + b"Content-Length: -1\r\n\r\n" + BOUND
@@ -598,6 +603,38 @@ def test_worker_frame_conformance_cases(
     assert replies[1:] == [{"id": index} | expected for index in range(1, len(frames) + 1)], name
     assert seen == _requests(bearer, *sent), name
     assert code == (1 if "error" in expected else 0)
+
+
+# The definite answers of the delivery ledger, each with its HTTP status. Literals: they are the wire contract.
+LEDGER_REFUSALS = {
+    "DELIVERY_DISABLED": 403, "DELIVERY_BLOCKED": 409, "DELIVERY_IN_FLIGHT": 409, "DELIVERY_BATCH_CONFLICT": 409,
+    "DELIVERY_CLOSED": 409, "DELIVERY_EXHAUSTED": 409, "DELIVERY_BACKOFF": 409, "DELIVERY_INELIGIBLE": 409,
+    "CONSULTATION_LIMIT": 409, "WAKE_LIMIT": 429, "NOT_FOUND": 404, "MESSAGE_EXPIRED": 410,
+}
+
+
+@pytest.mark.parametrize(("frame", "sent"), [(CLAIM, CLAIM_SENT), (SETTLE, SETTLE_SENT)], ids=["claim", "settle"])
+@pytest.mark.parametrize("refusal", LEDGER_REFUSALS)
+def test_a_ledger_refusal_is_a_result_and_the_worker_goes_on(
+    tmp_path: Path, refusal: str, frame: dict[str, Any], sent: Sent
+) -> None:
+    script = [(LEDGER_REFUSALS[refusal], _error(refusal)), (200, WHO)]
+    replies, seen, code, stderr, remaining, bearer = _play(tmp_path, [frame, {"op": "status"}], script)
+    assert replies[1:] == [{"id": 1} | _refused(refusal), {"id": 2, "result": WHO}]
+    assert seen == _requests(bearer, sent, STATUS_SENT)
+    assert code == 0 and stderr == "" and remaining == []
+
+
+def test_a_server_without_the_receipts_routes_is_refused_and_the_worker_goes_on(tmp_path: Path) -> None:
+    """A server of an earlier release answers NOT_FOUND on the feed and on its mark."""
+    missing = (404, _error("NOT_FOUND"))
+    frames = [{"op": "receipts"}, {"op": "receipts_delivered", "receipts": [SECOND, FIRST]}, {"op": "status"}]
+    replies, seen, code, stderr, remaining, bearer = _play(tmp_path, frames, [missing, missing, (200, WHO)])
+    assert replies[1:] == [
+        {"id": 1} | _refused("NOT_FOUND"), {"id": 2} | _refused("NOT_FOUND"), {"id": 3, "result": WHO},
+    ]
+    assert seen == _requests(bearer, FEED_SENT, MARK_SENT, STATUS_SENT)
+    assert code == 0 and stderr == "" and remaining == []
 
 
 @pytest.mark.parametrize("repeated", [False, True])

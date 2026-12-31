@@ -1,35 +1,25 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
-import { machine, tmpdir, type } from "node:os"
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { pathToFileURL } from "node:url"
+import { builtProgram, copyPackage } from "../../shared/package-copy.mjs"
 import { HOST_TOKEN, startServer, uuid } from "../../shared/scripted-server.mjs"
 
-// The extension with its real worker process, against a scripted server (#350). By default the worker is the Python one of
-// this repository. AGENT_CHAT_TEST_WORKER=<program> puts a native one into a copy of the package, and Python then fails.
-const WORKER = process.env.AGENT_CHAT_TEST_WORKER
-const PACKAGE = fileURLToPath(new URL("..", import.meta.url))
-const REPOSITORY = fileURLToPath(new URL("../../..", import.meta.url))
-const PYTHON = execFileSync("python3", ["-c", "import sys; assert sys.version_info >= (3, 11), sys.version; print(sys.executable)"], { encoding: "utf8" }).trim()
+// The extension with its real worker process, against a scripted server (#350). A copy of the package holds the program
+// AGENT_CHAT_TEST_WORKER=<program>, by default the one that this checkout has built.
+const WORKER = process.env.AGENT_CHAT_TEST_WORKER ?? builtProgram("pi")
 
-test(`a session joins, gets a message and ends with ${WORKER ?? "the Python worker"}`, { timeout: 60_000 }, async t => {
+test(`a session joins, gets a message and ends with ${WORKER}`, { timeout: 60_000 }, async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "acr-")))
   const server = await startServer("pi")
   t.after(() => { server.close(); rmSync(root, { recursive: true, force: true }) })
   const own = join(root, "package")
-  cpSync(PACKAGE, own, { recursive: true, filter: path => path !== join(PACKAGE, "test") && path !== join(PACKAGE, "lib", "native") })
-  if (WORKER) {
-    mkdirSync(join(own, "lib", "native"))
-    cpSync(WORKER, join(own, "lib", "native", `agent-chat-session-${type()}-${machine()}`))
-  }
+  cpSync(WORKER, copyPackage("pi", own))
   const state = join(root, "s")
   mkdirSync(state, { mode: 0o700 })
-  const python = join(root, "python")
-  const code = `import runpy, sys; sys.path.insert(0, ${JSON.stringify(REPOSITORY)}); runpy.run_module(sys.argv[3], run_name="__main__")`
-  writeFileSync(python, WORKER ? "#!/bin/sh\nexit 1\n" : `#!/bin/sh\nexec '${PYTHON}' -IB -c '${code}' "$@"\n`)
-  chmodSync(python, 0o755)
+  const python = join(root, "python") // for the CLI only: the extension never starts it, and it does not exist
   const file = join(root, "chat.json")
   writeFileSync(file, JSON.stringify({ chatEnabled: true, directory: state, serverOrigin: server.origin, hostToken: HOST_TOKEN, python }), { mode: 0o600 })
 

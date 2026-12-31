@@ -512,11 +512,11 @@ All tests are in `integrations/shared/worker-suite.mjs`.
 | a worker that exits with a request in flight settles it with the CHAT_ code, not the core's | `worker.TestInstanceStop`; `receiver.TestWorkerFailure` (ErrStopped); `receiver.TestWorkerThatEndsDuringDelivery` |  |
 | a failure description carries fixed codes only | `receiver.TestDescribeFailure`; `receiver.TestWorkerFailure`, `receiver.TestInProcessParity` |  |
 | a spawn with no ${missing} that then emits an error is a start failure, and the error is handled |  | Start of a Node child. The Go receiver starts no child; `receiver.TestWorkerThatDoesNotStart` covers the result of a start failure. |
-| the native program for this system and machine is the worker, with AGENT_CHAT_NATIVE_WORKER ${variable} |  | worker.js of the Node receiver selects the program. The Go receiver has its worker inside. |
-| Python is the worker when ${name} |  | worker.js of the Node receiver selects the program. The Go receiver has its worker inside. |
-| a native start that ${name} is followed by Python once |  | worker.js of the Node receiver selects the program. The Go receiver has its worker inside. |
-| a stop right after a failed native start ends the worker, and the late error starts nothing |  | worker.js of the Node receiver selects the program. The Go receiver has its worker inside. |
-| a native worker that started and then ${name} is a failed worker: nothing else starts for that join |  | worker.js of the Node receiver selects the program. The Go receiver has its worker inside. |
+| the program for this system and machine is the worker |  | worker.js of the Node receiver selects the program. The Go receiver has its worker inside. |
+| there is no worker when ${name} |  | worker.js of the Node receiver selects the program. The Go receiver has its worker inside. |
+| a program that the operating system refuses to start is a start failure, and nothing else starts |  | worker.js of the Node receiver selects the program. The Go receiver has its worker inside. |
+| a start that throws is the same start failure |  | worker.js of the Node receiver selects the program. The Go receiver has its worker inside. |
+| a worker that started and then ${name} is a failed worker: nothing else starts for that join |  | worker.js of the Node receiver selects the program. The Go receiver has its worker inside. |
 | a real native process gets no variable of the harness |  | Start of a child by worker.js. native-receiver.test.js checks the environment of the native receiver. |
 | the receipts operations are sent as the worker's frames and answer as the worker did | `worker.TestInstanceReceipts`; test_worker_conformance.py `test_worker_frame_conformance_cases` (receipts_ok, receipts_marked) |  |
 | a failure of a receipts operation names the operation, and no other label | `receiver.TestFailedReceiptsRequest`; `receiver.TestWorkerFailure` |  |

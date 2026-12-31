@@ -1,4 +1,4 @@
-"""The worker resolves the server host once at join; later requests connect to those addresses only.
+"""A join with `resolve_by` resolves the server host once; later requests connect to those addresses only.
 
 The servers here are private loopback peers and every credential is synthetic. A named host needs HTTPS, so
 the TLS wrap is replaced by one that records the verified name and keeps the plain socket.
@@ -21,13 +21,12 @@ from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
-from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 
-from agent_chat import client, instance_client, instance_file, instance_worker
+from agent_chat import client, instance_client, instance_file
 from agent_chat.instance_file import InstanceSecret, prepare_instance, read_instance
 from agent_chat.models import ChatError, Heartbeat
 
@@ -35,6 +34,25 @@ ROOT = Path(__file__).resolve().parents[2]
 HOST_TOKEN = secrets.token_hex(32)  # a fresh fake host token per run
 HOSTNAME = "chat.example.test"
 IDLE = Heartbeat(native_state="idle", stopped=False, plan_mode=False)
+
+
+def _interrupt(_signum: int, _frame: Any) -> None:
+    """The alarm handler of a caller, as the CLI has one."""
+    raise client.Interrupted("synthetic alarm")
+
+
+def _join(directory: Path, native: str, boot_id: UUID, *, within: float) -> instance_client.JoinedInstance:
+    """A join of a named host whose lookup may take `within` seconds."""
+    return instance_client.join_instance(
+        directory,
+        native,
+        boot_id,
+        server_origin=f"https://{HOSTNAME}:8443",
+        host_token=HOST_TOKEN,
+        harness="pi",
+        enabled=True,
+        resolve_by=time.monotonic() + within,
+    )
 
 
 def _refused_port() -> int:
@@ -193,53 +211,28 @@ def test_a_hanging_resolver_at_join_is_bounded_by_the_join_deadline(
     # The old in-process resolver meets the same stall as the child, so only the bound differs.
     monkeypatch.setattr(socket, "getaddrinfo", stalled)
     monkeypatch.setattr(client, "_RESOLVER", "import time; time.sleep(30)")
-    monkeypatch.setattr(instance_worker, "REQUEST_SECONDS", 0.5)
     directory = tmp_path / "binding"
     directory.mkdir(mode=0o700)
-    frame = {
-        "id": 0,
-        "op": "join",
-        "enabled": True,
-        "directory": str(directory),
-        "native_session_id": "stall-native",
-        "boot_id": str(uuid4()),
-        "server_origin": f"https://{HOSTNAME}:8443",
-        "host_token": HOST_TOKEN,
-        "harness": "pi",
-    }
+    boot_id = uuid4()
     started = time.monotonic()
     with pytest.raises(ChatError) as error:
-        instance_worker._join(frame)
+        _join(directory, "stall-native", boot_id, within=0.5)
     assert time.monotonic() - started < 2
     # The code that a failed connection has, which every integration's rejoin policy already handles.
     assert error.value.code == "TRANSPORT_UNAVAILABLE"
     assert len(children) == 1 and children[0].poll() is not None
     # The join never removes its record: it stays for a retry of the same boot or the next start's stale sweep.
-    assert [path.name for path in directory.iterdir()] == [f"{frame['boot_id']}.json"]
+    assert [path.name for path in directory.iterdir()] == [f"{boot_id}.json"]
 
 
-def test_the_worker_alarm_cuts_a_hanging_join_lookup_short_as_a_transport_refusal(
+def test_the_callers_alarm_cuts_a_hanging_join_lookup_short_as_a_transport_refusal(
     children: list[subprocess.Popen[bytes]], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """As in production, the worker's alarm fires before the lookup's own deadline.
-
-    Fails on the old code: no resolver child exists, and the in-process lookup is not the replaced stall. This pins
-    the code and the reaped child on the alarm's path, the one the worker takes in production.
-    """
+    """The alarm fires before the lookup's own deadline: the code is the same, and the child is reaped."""
     monkeypatch.setattr(client, "_RESOLVER", "import time; time.sleep(30)")
     directory = tmp_path / "binding"
     directory.mkdir(mode=0o700)
-    frame = {
-        "id": 0,
-        "op": "join",
-        "enabled": True,
-        "directory": str(directory),
-        "native_session_id": "alarm-native",
-        "boot_id": str(uuid4()),
-        "server_origin": f"https://{HOSTNAME}:8443",
-        "host_token": HOST_TOKEN,
-        "harness": "pi",
-    }
+    boot_id = uuid4()
     launch = subprocess.Popen
     armed: list[float] = []
 
@@ -247,14 +240,14 @@ def test_the_worker_alarm_cuts_a_hanging_join_lookup_short_as_a_transport_refusa
         child = launch(*args, **kwargs)
         # Not before the join: it first syncs its record to disk, and on a busy host that outlasts a short alarm.
         armed.append(time.monotonic())
-        signal.setitimer(signal.ITIMER_REAL, 0.3)  # well inside REQUEST_SECONDS, the lookup's own deadline
+        signal.setitimer(signal.ITIMER_REAL, 0.3)  # well inside the lookup's own deadline
         return child
 
     monkeypatch.setattr(subprocess, "Popen", launch_and_arm)
-    previous = signal.signal(signal.SIGALRM, instance_worker._interrupt)
+    previous = signal.signal(signal.SIGALRM, _interrupt)
     try:
         with pytest.raises(ChatError) as error:
-            instance_worker._join(frame)
+            _join(directory, "alarm-native", boot_id, within=20)
         assert time.monotonic() - armed[0] < 2
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
@@ -263,39 +256,7 @@ def test_the_worker_alarm_cuts_a_hanging_join_lookup_short_as_a_transport_refusa
     assert error.value.code == "TRANSPORT_UNAVAILABLE"
     assert len(children) == 1 and children[0].poll() is not None
     # The join never removes its record: it stays for a retry of the same boot or the next start's stale sweep.
-    assert [path.name for path in directory.iterdir()] == [f"{frame['boot_id']}.json"]
-
-
-def test_the_join_lookup_gets_what_is_left_of_the_worker_alarm(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails on the old code: the lookup got a fresh REQUEST_SECONDS after the frame, past the worker's deadline."""
-    seen: dict[str, float] = {}
-
-    def capture(*_args: Any, resolve_by: float, **_kwargs: Any) -> Any:
-        seen["left"] = resolve_by - time.monotonic()
-        raise ChatError("TRANSPORT_UNAVAILABLE")
-
-    monkeypatch.setattr(instance_client, "join_instance", capture)
-    frame = {
-        "id": 0,
-        "op": "join",
-        "enabled": True,
-        "directory": "/nonexistent-binding",
-        "native_session_id": "budget-native",
-        "boot_id": str(uuid4()),
-        "server_origin": f"https://{HOSTNAME}:8443",
-        "host_token": HOST_TOKEN,
-        "harness": "pi",
-    }
-    previous = signal.signal(signal.SIGALRM, instance_worker._interrupt)
-    try:
-        signal.setitimer(signal.ITIMER_REAL, 5)
-        time.sleep(0.2)  # the parent is slow to send the frame
-        with pytest.raises(ChatError):
-            instance_worker._join(frame)
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
-    assert 0 < seen["left"] <= 4.85
+    assert [path.name for path in directory.iterdir()] == [f"{boot_id}.json"]
 
 
 @pytest.mark.parametrize(
@@ -308,7 +269,7 @@ def test_a_resolver_that_cannot_be_reaped_is_abandoned_within_two_seconds_of_the
     """Fails on a1ce007: the kill was followed by a wait with no bound, and so was the context manager's exit.
 
     The child stands for one stuck in uninterruptible I/O: the kill reaches it and it stays alive. An unbounded wait
-    would hold the worker past its deadline for as long as the child stays stuck.
+    would hold the caller past its deadline for as long as the child stays stuck.
     """
     created: list[Any] = []
 
@@ -331,7 +292,7 @@ def test_a_resolver_that_cannot_be_reaped_is_abandoned_within_two_seconds_of_the
             assert timeout is not None
             time.sleep(timeout)  # the lookup is still pending when its time is up
             if cause == "alarm":
-                raise client.Interrupted("worker interrupted")
+                raise client.Interrupted("synthetic alarm")
             raise subprocess.TimeoutExpired("resolver", timeout)
 
         def poll(self) -> None:
@@ -363,16 +324,7 @@ def _join_with_refused_addresses(
     """A join whose lookup succeeds and lists two addresses that both refuse the connection."""
     listed = [_entry(_refused_port()), _entry(_refused_port())]
     monkeypatch.setattr(client, "_RESOLVER", f"print({json.dumps(listed)!r})")
-    return instance_client.join_instance(
-        directory,
-        "refused-native",
-        boot_id,
-        server_origin=f"https://{HOSTNAME}:8443",
-        host_token=HOST_TOKEN,
-        harness="pi",
-        enabled=True,
-        resolve_by=time.monotonic() + 5,
-    )
+    return _join(directory, "refused-native", boot_id, within=5)
 
 
 @pytest.mark.parametrize("earlier", [False, True], ids=["created-by-this-join", "left-by-an-earlier-attempt"])
@@ -494,7 +446,7 @@ def test_an_alarm_while_marking_the_record_live_ends_the_join_before_any_request
     real = os.utime
 
     def alarm_in_utime(*args: Any, **kwargs: Any) -> None:
-        raise client.Interrupted("worker interrupted")
+        raise client.Interrupted("synthetic alarm")
 
     monkeypatch.setattr(os, "utime", alarm_in_utime)
     with pytest.raises(client.Interrupted):
@@ -529,7 +481,7 @@ def test_an_alarm_in_the_record_step_ends_the_join_and_keeps_the_earlier_record(
         def call(path: Any, *args: Any, **kwargs: Any) -> Any:
             if not fired and kwargs.get("dir_fd") is None and str(directory) in str(path):
                 fired.append(name)
-                raise client.Interrupted("worker interrupted")
+                raise client.Interrupted("synthetic alarm")
             return original(path, *args, **kwargs)
 
         return call
@@ -633,84 +585,67 @@ def _alive(pid: int) -> bool:
         return False
 
 
-def _kill_the_worker_during_its_join_lookup(tmp_path: Path, setup: str, *, gone_within: float) -> None:
-    """Start the real worker with `setup` run first, kill it while the lookup blocks, and wait for the child to go.
+def _kill_the_caller_during_its_join_lookup(tmp_path: Path, setup: str, *, within: int, gone_within: float) -> None:
+    """Start a process that joins, with `setup` run first, kill it while the lookup blocks, and see the child go.
 
     Only the lookup in the resolver child is replaced, by one that never answers.
     """
     directory = tmp_path / "binding"
     directory.mkdir(mode=0o700)
-    frame = {
-        "id": 0,
-        "op": "join",
-        "enabled": True,
-        "directory": str(directory),
-        "native_session_id": "killed-native",
-        "boot_id": str(uuid4()),
-        "server_origin": f"https://{HOSTNAME}:8443",
-        "host_token": HOST_TOKEN,
-        "harness": "pi",
-    }
     source = (
-        "import agent_chat.client as client; client._RESOLVER = 'import time; time.sleep(60)'\n"
-        "from agent_chat import instance_worker\n" + setup + "raise SystemExit(instance_worker.main())\n"
+        "import sys, time, uuid\n"
+        "from pathlib import Path\n"
+        "from agent_chat import client, instance_client\n"
+        "client._RESOLVER = 'import time; time.sleep(60)'\n" + setup + "instance_client.join_instance(\n"
+        "    Path(sys.argv[1]), 'killed-native', uuid.uuid4(), server_origin=sys.argv[2], host_token='a' * 64,\n"
+        f"    harness='pi', enabled=True, resolve_by=time.monotonic() + {within})\n"
     )
     resolver: int | None = None
     with subprocess.Popen(
-        [sys.executable, "-c", source],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        cwd=ROOT,
-        env={},
-    ) as worker:
+        [sys.executable, "-c", source, str(directory), f"https://{HOSTNAME}:8443"], cwd=ROOT, env={}
+    ) as caller:
         try:
-            assert worker.stdin is not None
-            worker.stdin.write((json.dumps(frame) + "\n").encode())
-            worker.stdin.flush()
             until = time.monotonic() + 10
             while resolver is None and time.monotonic() < until:
-                found = _children_of(worker.pid)
+                found = _children_of(caller.pid)
                 resolver = found[0] if found else None
                 time.sleep(0.02)
             assert resolver is not None, "the join started no resolver child"
             time.sleep(0.5)  # past the child's start-up, so it is blocked in the lookup itself
             assert _alive(resolver)
-            worker.kill()
-            worker.wait(timeout=5)
+            caller.kill()
+            caller.wait(timeout=5)
             until = time.monotonic() + gone_within
             while _alive(resolver) and time.monotonic() < until:
                 time.sleep(0.02)
-            assert not _alive(resolver), "the resolver child outlived the killed worker"
+            assert not _alive(resolver), "the resolver child outlived the killed caller"
         finally:
-            if worker.poll() is None:
-                worker.kill()
+            if caller.poll() is None:
+                caller.kill()
             if resolver is not None and _alive(resolver):
                 with contextlib.suppress(ProcessLookupError):  # it can go between the check and the signal
                     os.kill(resolver, signal.SIGKILL)  # by exact pid, only on failure
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the parent-death signal is Linux-only")
-def test_a_killed_worker_leaves_no_resolver_behind(tmp_path: Path) -> None:
-    """Fails on the old code: no resolver child exists, the join resolves in the worker itself."""
-    # The worker keeps its 20-second limit, so only the parent-death signal can end the child this soon.
-    _kill_the_worker_during_its_join_lookup(tmp_path, "", gone_within=3)
+def test_a_killed_caller_leaves_no_resolver_behind(tmp_path: Path) -> None:
+    # The lookup keeps its 20 seconds, so only the parent-death signal can end the child this soon.
+    _kill_the_caller_during_its_join_lookup(tmp_path, "", within=20, gone_within=3)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the child's own alarm needs POSIX signals")
 def test_a_resolver_whose_death_signal_is_refused_ends_at_its_own_alarm(tmp_path: Path) -> None:
-    """Fails on f00a0a7: with prctl refused, nothing bounded the child, which slept on after the worker died."""
+    """Fails on f00a0a7: with prctl refused, nothing bounded the child, which slept on after its parent died."""
     setup = (
         "refused = client._DIE_WITH_PARENT.replace('prctl(1,9,0,0,0)', 'prctl(-1,0,0,0,0)')\n"
         "assert refused != client._DIE_WITH_PARENT, 'the death-signal call was not found'\n"
         "client._DIE_WITH_PARENT = refused  # an invalid option: prctl fails with EINVAL, as a denying sandbox would\n"
-        "instance_worker.REQUEST_SECONDS = 2\n"
     )
-    # The child's alarm is the 2-second join limit rounded up, counted from its start; the margin covers the rest.
-    _kill_the_worker_during_its_join_lookup(tmp_path, setup, gone_within=2 + 2)
+    # The child's alarm is the 2-second lookup limit rounded up, counted from its start; the margin covers the rest.
+    _kill_the_caller_during_its_join_lookup(tmp_path, setup, within=2, gone_within=2 + 2)
 
 
-def test_refused_cached_addresses_answer_transport_unavailable_and_the_worker_keeps_serving(
+def test_refused_cached_addresses_answer_transport_unavailable_to_every_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails on the old code: a binding keeps no addresses, so there is nothing to connect to without a lookup."""
@@ -737,46 +672,15 @@ def test_refused_cached_addresses_answer_transport_unavailable_and_the_worker_ke
     def no_lookup(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("a request re-resolved the host")
 
-    heartbeat = {"native_state": "idle", "stopped": False, "plan_mode": False}
-    frames = iter(
-        [
-            {"id": 0, "op": "join", "directory": "/synthetic", "host_token": "synthetic-host-secret"},
-            {"id": 1, "op": "heartbeat", "state": heartbeat},
-            {"id": 2, "op": "pending"},
-            {"id": 3, "op": "heartbeat", "state": heartbeat},
-        ]
-    )
-    output = io.BytesIO()
-
-    def readline(_size: int) -> bytes:
-        frame = next(frames, None)
-        return b"" if frame is None else (json.dumps(frame) + "\n").encode()
-
     monkeypatch.setattr(socket, "socket", Refused)
     monkeypatch.setattr(socket, "getaddrinfo", no_lookup)
     monkeypatch.setattr(subprocess, "Popen", no_lookup)
-    monkeypatch.setattr(instance_worker, "_join", lambda _request: instance)
-    monkeypatch.setattr(
-        instance_worker,
-        "sys",
-        SimpleNamespace(
-            stdin=SimpleNamespace(buffer=SimpleNamespace(readline=readline)), stdout=SimpleNamespace(buffer=output)
-        ),
-    )
-    monkeypatch.setattr(
-        instance_worker,
-        "signal",
-        SimpleNamespace(
-            SIGALRM=14, SIGTERM=15, ITIMER_REAL=0, signal=lambda *_args: None, setitimer=lambda *_args: None
-        ),
-    )
-    code = instance_worker.main()
-    replies = [json.loads(line) for line in output.getvalue().splitlines()]
-    # Each request is a tolerated outage, not a fatal error: the worker answers the next frame.
-    assert [reply["result"] for reply in replies[1:]] == [{"refused": "TRANSPORT_UNAVAILABLE"}] * 3
-    # Every request, and the end at EOF, tried each cached address in order and nothing else.
-    assert attempts == [("127.0.0.1", 1), ("127.0.0.1", 2)] * 4
-    assert code == 1  # the end at EOF failed too; the server lease remains the fallback
+    requests = [lambda: instance_client.heartbeat(instance, IDLE), lambda: instance_client.pending(instance)]
+    for request in [*requests, lambda: instance_client.end(instance)]:
+        with pytest.raises(ChatError, match="^TRANSPORT_UNAVAILABLE$"):
+            request()
+    # Every request tried each cached address in order and nothing else.
+    assert attempts == [("127.0.0.1", 1), ("127.0.0.1", 2)] * 3
 
 
 def test_an_ip_literal_origin_is_not_resolved(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -796,7 +700,7 @@ def test_an_ip_literal_origin_is_not_resolved(monkeypatch: pytest.MonkeyPatch) -
     )
 
 
-def test_the_worker_alarm_during_a_connect_ends_the_request_without_trying_the_next_address(
+def test_the_callers_alarm_during_a_connect_ends_the_request_without_trying_the_next_address(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails on the previous version: the address loop took the alarm for a failed address and tried the next."""
@@ -823,7 +727,7 @@ def test_the_worker_alarm_during_a_connect_ends_the_request_without_trying_the_n
             raise ConnectionRefusedError("synthetic refused address")
 
     monkeypatch.setattr(socket, "socket", Blocking)
-    previous = signal.signal(signal.SIGALRM, instance_worker._interrupt)
+    previous = signal.signal(signal.SIGALRM, _interrupt)
     try:
         signal.setitimer(signal.ITIMER_REAL, 0.3)
         started = time.monotonic()

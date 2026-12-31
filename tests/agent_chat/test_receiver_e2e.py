@@ -2,7 +2,7 @@
 
 integrations/claude-code/test/receiver-conformance.test.js has the cases, with a scripted server. This is the one run
 that proves that the service accepts what the receiver sends. By default the receiver is the Node receiver with the
-Python worker, in the Node.js that Playwright brings. AGENT_CHAT_TEST_SESSION=<program> selects the native one.
+worker of the checkout, in the Node.js that Playwright brings. AGENT_CHAT_TEST_SESSION=<program> selects a native one.
 """
 
 import json
@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 from playwright._impl._driver import compute_driver_executable
+
+from tests.agent_chat.test_worker_conformance import worker_cmd
 
 ROOT = Path(__file__).resolve().parents[2]
 SESSION = "synthetic-claude-session"
@@ -40,6 +42,7 @@ def seat_root():
 def receiver_cmd():
     if program := os.environ.get("AGENT_CHAT_TEST_SESSION"):
         return [program, "receiver"]
+    worker_cmd()  # fails when the checkout has no worker
     return [compute_driver_executable()[0], str(ROOT / "integrations/claude-code/scripts/receiver.js")]
 
 
