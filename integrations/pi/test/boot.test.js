@@ -38,8 +38,8 @@ test("the footer counts the lease of an adopted registration from the first join
   assert.equal(r.ids()[1], r.ids()[0])
   clock = LEASE_SECONDS * 1000 - 1
   await r.receiver.poll()
-  assert.equal(r.receiver.footer(), "Agent Chat: stopped (type to resume)")
+  assert.equal(r.receiver.footer(), "SessionYard: stopped (type to resume)")
   clock += 1
   await r.receiver.poll()
-  assert.equal(r.receiver.footer(), "Agent Chat: no live instance")
+  assert.equal(r.receiver.footer(), "SessionYard: no live instance")
 })

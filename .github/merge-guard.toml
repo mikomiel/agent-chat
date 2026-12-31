@@ -2,7 +2,7 @@
 # This file is a sensitive path: a person merges every change to it.
 
 [repository]
-name = "mikomiel/agent-chat"
+name = "mikomiel/sessionyard"
 base_branch = "main"
 forge = "github"
 

@@ -23,7 +23,7 @@ const COMMANDS = {
 }
 
 test("the manifest names the plugin, points at the hooks file and holds nothing else Codex would load", () => {
-  assert.equal(manifest.name, "agent-chat")
+  assert.equal(manifest.name, "sessionyard")
   assert.match(manifest.name, /^[a-z0-9]+(-[a-z0-9]+)*$/)
   assert.equal(manifest.version, pkg.version)
   assert.equal(manifest.hooks, "./hooks/hooks.json")
@@ -75,7 +75,7 @@ test("every in-process time limit ends before the hook's own timeout", () => {
 })
 
 test("the package has no runtime dependency and tests with node --test", () => {
-  assert.equal(pkg.name, "agent-chat-codex")
+  assert.equal(pkg.name, "sessionyard-codex")
   assert.equal(pkg.type, "module")
   assert.equal("dependencies" in pkg, false)
   assert.equal("devDependencies" in pkg, false)

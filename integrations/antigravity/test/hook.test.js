@@ -85,7 +85,7 @@ const json = result => {
 }
 
 test("a context becomes one system message step, and the receipt follows the write", async () => {
-  for (const reply of [{ context: "Agent Chat message(s)", ack: true, write_by: 2_000 }, { context: "binding", ack: true }]) {
+  for (const reply of [{ context: "SessionYard message(s)", ack: true, write_by: 2_000 }, { context: "binding", ack: true }]) {
     const result = await run("turn", base, { replies: [reply] })
     assert.equal(result.code, 0)
     assert.deepEqual(json(result), step(reply.context))

@@ -52,7 +52,7 @@ Each requirement of the delta belongs to one track:
 - Frames, requests, codes, records and limits stay as in the Python worker, and the conformance suite pins them. `AGENT_CHAT_WORKER_CMD` selects the program that the suite tests, and no case may be skipped.
 - Each HTTP request opens one connection and closes it, as `Client.request` does. The prototype reused connections and repeated a GET on a reused one. That adds a failure that Python does not have, so it is not ported. Go's `http.Transport` is not used, because it can repeat a request by itself.
 - A join resolves the server name once. All later requests of that instance use those addresses.
-- The program disables core dumps before it reads a credential, as `agent-chat-wait` does.
+- The program disables core dumps before it reads a credential, as `sessionyard-wait` does.
 
 ## Decision 3: Selection
 
@@ -60,7 +60,7 @@ Each requirement of the delta belongs to one track:
 
 `start` writes the join frame to the pipe at once, before Node can report a failed start. So "the join frame was not sent" is not a usable test. The rule is: no second worker follows for a join, because the join may have been sent. A program that starts and then fails is handled as a failed worker is today. Without a usable program, or when the operating system starts no process, the package reports `CHAT_WORKER_UNAVAILABLE` and turns chat off. While the packages still had the Python worker, it followed once in these two cases, and `AGENT_CHAT_NATIVE_WORKER=0` selected it.
 
-**Receiver (track B).** The program takes the arguments of the Node script: `agent-chat-session receiver <native session id> <owner pid>`. The hook runs `probe` with a limit of 1 second inside the start lock, and starts Node when the answer is not exact. The Node receiver then starts the same program as its worker, and chat is off when that fails too. There is no automatic fallback after a good probe.
+**Receiver (track B).** The program takes the arguments of the Node script: `sessionyard-session receiver <native session id> <owner pid>`. The hook runs `probe` with a limit of 1 second inside the start lock, and starts Node when the answer is not exact. The Node receiver then starts the same program as its worker, and chat is off when that fails too. There is no automatic fallback after a good probe.
 
 **Variables.** Claude Code, Codex and Antigravity start their receiver with a fixed environment: the config path and the key digest, for Antigravity also `TMPDIR`, and for Codex with the queue wake (`codexProgram` without `appServer`) also `HOME` and `CODEX_HOME`. The worker's own environment stays empty.
 
@@ -103,9 +103,9 @@ This is a regression: the Node receiver stops its worker and rejoins by itself, 
 
 ## Decision 6: Delivery
 
-The program ships in `lib/native/` of each package tarball, as `agent-chat-wait` does, with mode 0755 and the Go licence. This replaces the rule of 2026-12-25 for platform wheels. The targets are Linux amd64 and arm64, and macOS arm64 for the worker only. Intel Macs have no program, so chat stays off there. The native receiver has no suspend-aware clock on macOS, so the hook starts the Node receiver there, with the native worker, and `agent-chat-session receiver` refuses to run.
+The program ships in `lib/native/` of each package tarball, as `sessionyard-wait` does, with mode 0755 and the Go licence. This replaces the rule of 2026-12-25 for platform wheels. The targets are Linux amd64 and arm64, and macOS arm64 for the worker only. Intel Macs have no program, so chat stays off there. The native receiver has no suspend-aware clock on macOS, so the hook starts the Node receiver there, with the native worker, and `sessionyard-session receiver` refuses to run.
 
-A marketplace install from git has no native program, so the marketplace entry is an `archive` source: the zip `agent-chat-claude-code.zip` of the release, at the URL of its tag. The pack step writes it from the `claude-code` tarball, and release-please moves the version in the URL. Claude Code has this source since 2.1.224.
+A marketplace install from git has no native program, so the marketplace entry is an `archive` source: the zip `sessionyard-claude-code.zip` of the release, at the URL of its tag. The pack step writes it from the `claude-code` tarball, and release-please moves the version in the URL. Claude Code has this source since 2.1.224.
 
 A trial on 2026-12-31 with Claude Code 2.1.358, in an empty configuration directory and against a local HTTPS server, showed:
 

@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/mikomiel/agent-chat/internal/local"
+	"github.com/mikomiel/sessionyard/internal/local"
 )
 
 const (

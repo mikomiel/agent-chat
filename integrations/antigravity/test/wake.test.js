@@ -59,7 +59,7 @@ test("the command starts the waiter from its private copy, and the wake ends it 
   const link = await w.accept()
   await link.send("wake")
   assert.deepEqual(await waiter.ended, [0, null])
-  assert.match(waiter.stdout, /^Agent Chat: a message is waiting\.[^\n]*\n$/)
+  assert.match(waiter.stdout, /^SessionYard: a message is waiting\.[^\n]*\n$/)
   assert.equal(waiter.stderr, "")
 })
 
@@ -181,13 +181,13 @@ test("the last close removes a directory with the native program, and runs no fi
   const ran = join(w.temporary, "ran")
   const wake = await w.open()
   const directory = wakeDirectory(w.temporary, w.state)
-  const program = join(directory, "agent-chat-session")
+  const program = join(directory, "sessionyard-session")
   writeFileSync(program, "#!/bin/sh\n: > ../ran\n", { mode: 0o700 })
   assert.match(wake.text, /`node '/, "this receiver asks for its own waiter")
   wake.close()
   assert.deepEqual([existsSync(directory), existsSync(ran)], [false, false])
 
-  for (const name of ["agent-chat-session", "agent-chat-session.1", "other"]) {
+  for (const name of ["sessionyard-session", "sessionyard-session.1", "other"]) {
     const next = await w.open()
     mkdirSync(join(directory, name))
     next.close()

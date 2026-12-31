@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createAgentChat } from "../extensions/agent-chat.js"
+import { createAgentChat } from "../extensions/sessionyard.js"
 import { createLifecycle } from "../lib/lifecycle.js"
 import { createDelivery } from "../lib/delivery.js"
 import { MAX_CONTEXT_BYTES } from "../lib/channel.js"
@@ -33,7 +33,7 @@ const row = n => ({
 })
 
 function configFile() {
-  const dir = mkdtempSync(join(tmpdir(), "agent-chat-plugin-receipts-"))
+  const dir = mkdtempSync(join(tmpdir(), "sessionyard-plugin-receipts-"))
   const file = join(dir, "chat.json")
   writeFileSync(file, JSON.stringify(config))
   chmodSync(file, 0o600)

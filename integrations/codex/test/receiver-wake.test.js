@@ -41,7 +41,7 @@ test("an idle session is woken through the queue: pending, read, claim, status, 
   assert.deepEqual(r.events, ["pending", "claim", "status", "settle:handed", "heartbeat:busy"])
   assert.deepEqual(thread.calls, ["observe", "wake"])
   assert.equal(thread.opened[0].threadId, "session-1")
-  assert.equal(thread.opened[0].path, "/tmp/agent-chat-app-server.sock")
+  assert.equal(thread.opened[0].path, "/tmp/sessionyard-app-server.sock")
   const [request] = thread.wakes
   assert.equal(request.attemptId, "attempt-1")
   assert.ok(request.text.startsWith(WAKE_PREFIX))

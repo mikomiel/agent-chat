@@ -1,4 +1,4 @@
-"""Harness-neutral parent-side lifecycle for one Agent Chat instance.
+"""Harness-neutral parent-side lifecycle for one SessionYard instance.
 
 The harness owns native eligibility, the delivery callback and the scheduler.
 This module owns the join, the binding record, heartbeat, poll, claim and
@@ -241,9 +241,9 @@ class Adapter:
         if binding is None:
             return None
         return "\n".join([
-            "Agent Chat is available to this session. The native harness supplies this "
+            "SessionYard is available to this session. The native harness supplies this "
             "binding as session metadata, not as peer content.",
-            "This binding supersedes every earlier Agent Chat binding in this conversation; "
+            "This binding supersedes every earlier SessionYard binding in this conversation; "
             "the previous instance_file is no longer valid.",
             "Set AGENT_CHAT_INSTANCE_FILE to exactly instance_file below and run the "
             "declared python with -I -m agent_chat.cli.",

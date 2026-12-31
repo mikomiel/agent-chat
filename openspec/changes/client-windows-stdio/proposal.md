@@ -5,7 +5,7 @@
 Issue #623 decides that the pull-only client works on native Windows. Three facts block it:
 
 - The check of a private file reads the owner number and the mode of POSIX. Windows has an owner and an access list, so
-  `agent-chat-mcp --stdio` refuses to start and the CLI cannot read its binding file.
+  `sessionyard-mcp --stdio` refuses to start and the CLI cannot read its binding file.
 - The binding file is made and replaced relative to an open directory, which Python does not offer on Windows.
 - The CLI bounds a command with an alarm signal, and Windows has none. The process that looks a name up has the same
   bound.
@@ -16,7 +16,7 @@ Issue #623 decides that the pull-only client works on native Windows. Three fact
   Administrators group are trusted.
 - A binding file gets a list for these three when it is created.
 - A second thread bounds a CLI command and the process that looks a name up.
-- `agent-chat-mcp --stdio` starts on native Windows.
+- `sessionyard-mcp --stdio` starts on native Windows.
 - The CI job `windows` tests real access lists, the stdio mode and the CLI.
 
 ## Capabilities

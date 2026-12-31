@@ -2,7 +2,7 @@
 
 This list belongs to task 3.4. It names each JavaScript test of `integrations/claude-code/test/`, with the Go test or the shared suite that covers the same behaviour, or the reason why there is none.
 
-- `receiver.TestEnd` is the test `TestEnd` in the Go package `internal/receiver`. `agent-chat-session.` is the package `cmd/agent-chat-session`. Text in parentheses names the case, or what the Go test shows.
+- `receiver.TestEnd` is the test `TestEnd` in the Go package `internal/receiver`. `sessionyard-session.` is the package `cmd/sessionyard-session`. Text in parentheses names the case, or what the Go test shows.
 - A long JavaScript title ends with `...`. A title with `${...}` stands for each value of its table.
 - `receiver-conformance.test.js` and `wait-conformance.test.js` run on the Node program, and on the native one when `AGENT_CHAT_TEST_SESSION` or `AGENT_CHAT_TEST_WAIT` names it. `tests/agent_chat/test_worker_conformance.py` does the same for the worker, with `AGENT_CHAT_WORKER_CMD`.
 - The hook stays JavaScript, so its tests need no Go test.
@@ -14,7 +14,7 @@ This list belongs to task 3.4. It names each JavaScript test of `integrations/cl
 | `receiver-conformance.test.js` | The same file, on the native program |  |
 | `wait-conformance.test.js` | The same file, on the native program |  |
 | `hook.test.js` |  | It tests the hook, which stays JavaScript. The Go waiter has its own tests in internal/wait and runs wait-conformance.test.js. |
-| `native-receiver.test.js` |  | It tests which program the JavaScript hook starts. The Go side of the probe is in `agent-chat-session.TestCommands`. |
+| `native-receiver.test.js` |  | It tests which program the JavaScript hook starts. The Go side of the probe is in `sessionyard-session.TestCommands`. |
 | `plugin.test.js` |  | It tests the plugin manifest and the hook declarations. The native program does not change them. |
 | `wait-launcher.test.js` |  | It tests the shell launcher that selects the native or the Node waiter, not Go code. |
 
@@ -57,7 +57,7 @@ This list belongs to task 3.4. It names each JavaScript test of `integrations/cl
 | a missing or unusable permission mode is unknown and claims nothing | `receiver.TestStatesOfTurnAndStop` (each value); `receiver.TestStateWithoutDelivery` |  |
 | a muted session settles deferred and writes nothing | `receiver.TestMute` |  |
 | a reservation too short to write inside is uncertain and asks for no status | `receiver.TestShortReservation` |  |
-| the reservation clock is the uptime in milliseconds, and on macOS the high-resolution clock | `local.TestSinceIsHostUptime`; `receiver.TestHostClocks` (Linux half; the native receiver is not used on macOS: `agent-chat-session.TestReceiverRefusesThisSystem`) |  |
+| the reservation clock is the uptime in milliseconds, and on macOS the high-resolution clock | `local.TestSinceIsHostUptime`; `receiver.TestHostClocks` (Linux half; the native receiver is not used on macOS: `sessionyard-session.TestReceiverRefusesThisSystem`) |  |
 | by default a receiver counts a reservation on that clock: a suspend that only it shows writes nothing | `receiver.TestHostClocks`, `receiver.TestReservationAcrossSuspend` |  |
 | by default a receiver checks the reservation clock against performance.now: one that stands while it runs on is stuck | `receiver.TestHostClocks`, `receiver.TestReservationAcrossSuspend` |  |
 | a refused claim writes nothing and settles nothing | `receiver.TestClaimThatIsRefused` |  |
@@ -483,7 +483,7 @@ The last tests are in `integrations/shared/config-suite.mjs`, from "the loader r
 | noticeBodies takes a boolean only | `local.TestConfigValues`, `local.TestConfigRefusesContent` |  |
 | idleReleaseSeconds takes 0 or a positive integer only | `local.TestConfigValues`, `local.TestConfigRefusesContent` |  |
 | toolRoute is optional and takes exactly cli, mcp or mcp-with-cli-fallback | `local.TestConfigValues`; `local.TestConfigAndConstantParity` |  |
-| any other toolRoute keeps chat off and logs nothing | `local.TestConfigRefusesContent`; `agent-chat-session.TestReceiverRefuses` (no output without a usable config) |  |
+| any other toolRoute keeps chat off and logs nothing | `local.TestConfigRefusesContent`; `sessionyard-session.TestReceiverRefuses` (no output without a usable config) |  |
 | a valid toolRoute does not open the key set: an unknown sibling key still keeps chat off | `local.TestConfigRefusesContent` (unknown key) |  |
 
 ## worker.test.js
@@ -539,7 +539,7 @@ All tests are in `integrations/shared/worker-suite.mjs`.
 | a session joins, receives in a turn and by wake, ignores a delegate and ends | receiver-conformance.test.js 'a session joins, shows its binding once and ends', 'a prompt and a tool event deliver what is pending, and settle it as handed', 'an idle session is woken with exit code 2 and the notice on stderr'; test_receiver_e2e.py `test_session_against_the_service` (the delegate is hook code) |  |
 | a hook whose output pipe was closed exits 0, and the delivery it could not write settles uncertain | `receiver.TestReceiptOfNotice`; `wait.TestFailedNotice` (the turn hook is JavaScript) |  |
 | the prompt that replaces a killed receiver announces the new binding in the same turn | receiver-conformance.test.js 'after a kill of the receiver, the next prompt joins in the same turn' |  |
-| of two receivers that start at once, one joins and answers the hooks, and the other exits without a join or output | `agent-chat-session.TestReceiverThatLosesTheSocket`; `receiver.TestRaceWithNode` |  |
+| of two receivers that start at once, one joins and answers the hooks, and the other exits without a join or output | `sessionyard-session.TestReceiverThatLosesTheSocket`; `receiver.TestRaceWithNode` |  |
 | a waiter configured for a one-second hold holds for the 10-second floor, then leaves quietly with no claim and no output | wait-conformance.test.js 'the hold runs out'; `local.TestConfigHold`; receiver-conformance.test.js 'nothing is asked for or claimed in Plan Mode, in a turn or while idle' |  |
 | a waiter with the shortest configured hold delivers a message that was already queued, before the hold ends | `receiver.TestHoldOfWaiter`, `receiver.TestWake` |  |
 | a start with another connection key replaces the receiver, and only digests leave the hook | `local.TestSetupHash`; `receiver.TestOtherSetupRetires`; receiver-conformance.test.js 'no token or connection key is in an argument, an environment, an output or another file' |  |

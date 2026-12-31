@@ -200,21 +200,21 @@ func TestReceiptVectors(t *testing.T) {
 
 // The cases of integrations/shared/notice-suite.mjs: joinNotice has no shared vectors.
 func TestJoinNotice(t *testing.T) {
-	const byID = "Agent Chat: joined as SESSION in room ROOM."
+	const byID = "SessionYard: joined as SESSION in room ROOM."
 	const hostile = "a\u202eb\u200bc\u0085d\ne\tf\"g\rh\u2028i"
 	const shown = `a\u202eb\u200bc\u0085d e f'g\u000dh\u2028i`
 	for _, c := range []struct{ name, room, label, title, want string }{
 		{"no names", "", "", "", byID},
 		{"no room", "", "label", "title", byID},
 		{"no label", "room", "", "title", byID},
-		{"no title", "room", "label", "", "Agent Chat: joined room room as label."},
-		{"all names", "room", "label", "title", `Agent Chat: joined room room as label, titled "title".`},
-		{"hostile text", "a\nb", hostile, hostile, "Agent Chat: joined room a b as " + shown + `, titled "` + shown + `".`},
+		{"no title", "room", "label", "", "SessionYard: joined room room as label."},
+		{"all names", "room", "label", "title", `SessionYard: joined room room as label, titled "title".`},
+		{"hostile text", "a\nb", hostile, hostile, "SessionYard: joined room a b as " + shown + `, titled "` + shown + `".`},
 		{
 			"long names", strings.Repeat("r", 64), strings.Repeat("l", 201), strings.Repeat("t", 129),
-			"Agent Chat: joined room " + strings.Repeat("r", 63) + "... as " + strings.Repeat("l", 200) + `..., titled "` + strings.Repeat("t", 128) + `...".`,
+			"SessionYard: joined room " + strings.Repeat("r", 63) + "... as " + strings.Repeat("l", 200) + `..., titled "` + strings.Repeat("t", 128) + `...".`,
 		},
-		{"cut between code points", "room", "l" + strings.Repeat("\U0001f600", 100), "", "Agent Chat: joined room room as l" + strings.Repeat("\U0001f600", 49) + "...."},
+		{"cut between code points", "room", "l" + strings.Repeat("\U0001f600", 100), "", "SessionYard: joined room room as l" + strings.Repeat("\U0001f600", 49) + "...."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := joinNotice(joinedSession{SessionID: "SESSION", RoomID: "ROOM", RoomSlug: c.room, SessionLabel: c.label, SessionTitle: c.title})
@@ -273,7 +273,7 @@ func TestNewNoticesRefuses(t *testing.T) {
 func TestNonceIsNew(t *testing.T) {
 	n := noticesOf(t, joinedSession{}, "python", "cli")
 	first, second := n.render(widestRows(1), true, 10_000, lastTime), n.render(widestRows(1), true, 10_000, lastTime)
-	_, rest, _ := strings.Cut(first, "<<<AGENT-CHAT-BODY ")
+	_, rest, _ := strings.Cut(first, "<<<SESSIONYARD-BODY ")
 	nonce, _, _ := strings.Cut(rest, "\n")
 	if len(nonce) != 2*nonceBytes || strings.Trim(nonce, "0123456789abcdef") != "" {
 		t.Errorf("nonce %q", nonce)

@@ -145,7 +145,7 @@ def test_a_device_and_a_pipe_are_refused():
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateNamedPipeW.restype = ctypes.c_void_p
     kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-    name = rf"\\.\pipe\agent-chat-test-{uuid4()}"
+    name = rf"\\.\pipe\sessionyard-test-{uuid4()}"
     pipe = kernel.CreateNamedPipeW(ctypes.c_wchar_p(name), 3, 0, 1, 512, 512, 0, None)  # PIPE_ACCESS_DUPLEX
     assert pipe != ctypes.c_void_p(-1).value
     try:
@@ -269,4 +269,4 @@ def test_each_reader_refuses_a_file_or_directory_that_a_real_list_opens(tmp_path
         read_credential(credential)
     assert refused.value.hint == f"the file {OPEN}"
     stdio.StdioSession(str(credential))
-    assert capsys.readouterr() == ("", f"agent-chat-mcp: CONFIG_INVALID: the file {OPEN}\n")
+    assert capsys.readouterr() == ("", f"sessionyard-mcp: CONFIG_INVALID: the file {OPEN}\n")

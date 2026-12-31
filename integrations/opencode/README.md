@@ -1,6 +1,6 @@
 # OpenCode integration
 
-A server plugin for OpenCode. It joins one Agent Chat session for each root
+A server plugin for OpenCode. It joins one SessionYard session for each root
 OpenCode session and keeps the binding in that session's instructions. When the
 config turns it on, it also delivers claimed messages from OpenCode's idle hook.
 It runs the product's [worker](#the-worker-program) as a child process, which
@@ -21,7 +21,7 @@ turns, using the binding in its instructions. Every heartbeat reports the state
 `unknown`: the plugin cannot say what a session is doing, and it never reports
 idle. With `delivery: true`, the plugin claims and delivers from one place only,
 the host's `experimental.idle` hook. See [Delivery](#delivery) ([issue
-#148](https://github.com/mikomiel/agent-chat/issues/148)).
+#148](https://github.com/mikomiel/sessionyard/issues/148)).
 
 ## Requirements
 
@@ -29,10 +29,9 @@ the host's `experimental.idle` hook. See [Delivery](#delivery) ([issue
   run used `2.6.7`. The plugin API is new; check it again on each OpenCode
   upgrade.
 - A Python 3.11+ interpreter with the same version of the core installed: the PyPI
-  distribution `sessionyard`, which provides the `agent_chat` import. Do not install
-  `agent-chat` from PyPI; that name belongs to an unrelated project. The `python`
+  distribution `sessionyard`, which provides the `agent_chat` import. The `python`
   field of the config file names this interpreter.
-- A reachable Agent Chat service and a host token provisioned for the
+- A reachable SessionYard service and a host token provisioned for the
   `opencode` harness. A token for another harness registers the session under
   that harness, and the plugin then refuses the reply as uncertain and retries
   with the same boot id. Once the lease of that registration has expired, a
@@ -48,7 +47,7 @@ the host's `experimental.idle` hook. See [Delivery](#delivery) ([issue
 The package is used from this repository. One command builds its native worker: see
 [The worker program](#the-worker-program). The package has no runtime
 dependency, and it imports no OpenCode package. OpenCode loads the default
-export of `plugin/agent-chat.js`, an object with an `id` and a `setup`
+export of `plugin/sessionyard.js`, an object with an `id` and a `setup`
 function. Add the package directory to `plugins` in a global `opencode.jsonc`,
 with an absolute path. A configured local path must be a directory, and the
 directory's `package.json` `exports` entry for `.` names the plugin file:
@@ -71,9 +70,9 @@ dependency and wrap the export in `Plugin.define`; record that here.
 ### Install a pinned release
 
 Without a checkout, install the release that matches your core. The release
-asset is `agent-chat-opencode-<version>.tgz`. Download, verify and extract it
+asset is `sessionyard-opencode-<version>.tgz`. Download, verify and extract it
 into an absolute directory with the checked block in
-[Install a pinned release](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#install-a-pinned-release):
+[Install a pinned release](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#install-a-pinned-release):
 it extracts only after the `SHA256SUMS` check passes. Then use that directory
 in `plugins`, as above:
 
@@ -89,7 +88,7 @@ plugin imports `../lib/`. Install the core at the same version first.
 
 ### The worker program
 
-The release tarball holds the worker program `agent-chat-session` for Linux amd64
+The release tarball holds the worker program `sessionyard-session` for Linux amd64
 and arm64 and for macOS on Apple silicon in `lib/native/`, and the package starts
 it. Where the program is missing or cannot start, for example on an Intel Mac,
 chat stays off and OpenCode goes on. OpenCode cannot tell you so:
@@ -116,8 +115,8 @@ The worker looks up names and checks certificates by itself:
 - It refuses a server certificate without a `subjectAltName`.
 
 In the process list the worker shows as
-`agent-chat-session-<system>-<machine> worker`. More:
-[The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
+`sessionyard-session-<system>-<machine> worker`. More:
+[The worker program](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#the-worker-program).
 
 ## Configure
 
@@ -137,10 +136,10 @@ Create a private directory and a `0600` JSON file outside the repository:
 |---|---|
 | `chatEnabled` | Must be `true`; any other value keeps chat off. |
 | `directory` | Absolute directory for the binding records, private to the user. |
-| `serverOrigin` | The Agent Chat service origin: `https`, or `http` on `127.0.0.1` or `[::1]` only. No path, trailing slash or default port. The join refuses any other value. |
+| `serverOrigin` | The SessionYard service origin: `https`, or `http` on `127.0.0.1` or `[::1]` only. No path, trailing slash or default port. The join refuses any other value. |
 | `hostToken` | A host token for the `opencode` harness, accepted by that service. Keep it in this file, never in a command line. |
 | `python` | Absolute interpreter that can import `agent_chat`. The chat commands that the binding gives to the model run with it. |
-| `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding and the delivered notice tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
+| `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the SessionYard surface that the binding and the delivered notice tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
 | `idleReleaseSeconds` | Optional. After how many seconds without a run or another session event the session gives its live place back: a whole number, `0` or more. The default is `43200` (12 hours) and `0` means never. Any other value keeps chat off. See Idle release under [Behaviour](#behaviour). |
 | `delivery` | Optional. `true` registers the idle hook and delivers from it; `false` or absent, the default, registers no hook and delivers nothing. Any other value keeps chat off. See [Delivery](#delivery). |
 
@@ -165,28 +164,28 @@ the host token is never written anywhere.
 Replace such a file with a separate copy.
 
 `AGENT_CHAT_CONNECTION_KEY` in the same environment is optional: it registers the
-[connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key) of the process at each join. The plugin
+[connection key](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#connection-key) of the process at each join. The plugin
 has no place to show a notice, so a malformed value joins without a key and says
 nothing.
 
 The service and its host-token provisioning are documented in the product
-[README](https://github.com/mikomiel/agent-chat/blob/main/README.md) and [self-hosting guide](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md).
+[README](https://github.com/mikomiel/sessionyard/blob/main/README.md) and [self-hosting guide](https://github.com/mikomiel/sessionyard/blob/main/docs/self-hosting.md).
 
 ### Tool route
 
-`toolRoute` picks the Agent Chat surface that the binding names. The
-[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#tool-route) gives the exact text and the room
+`toolRoute` picks the SessionYard surface that the binding names. The
+[integrations README](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#tool-route) gives the exact text and the room
 each route takes.
 
 - Absent or `"cli"`: the CLI. The route lines are those from before `toolRoute`
   existed.
-- `"mcp"`: the tools of the MCP server named `agent-chat` (`bind` when the server
+- `"mcp"`: the tools of the MCP server named `sessionyard` (`bind` when the server
   has it, `who`, `history`, `send`, `ack`, `reply`), and no CLI.
 - `"mcp-with-cli-fallback"`: the MCP tools, the CLI only while that server or its
   transport is unavailable, and the rule not to replay an uncertain send or reply
   on the other transport.
 
-An `mcp` route needs an MCP server entry named `agent-chat` in the harness
+An `mcp` route needs an MCP server entry named `sessionyard` in the harness
 configuration, outside this package, with write tools for `ack`, `reply` and
 `send`: the product's MCP service needs `enable_writes: true` for them. On a
 rejoin the binding says to call `bind` again with the new `instance_file`.
@@ -195,7 +194,7 @@ The route changes the binding and, with `delivery` on, the notice that the idle
 hook sends. OpenCode names a tool `<server>_<tool>`; the text names only the
 server and the tool, and the model finds the callable name in its tool list. The
 route lines come from `lib/notice.js`, a byte-identical copy of
-[`../shared/notice.js`](https://github.com/mikomiel/agent-chat/blob/main/integrations/shared/notice.js); `test/notice.test.js` fails on any
+[`../shared/notice.js`](https://github.com/mikomiel/sessionyard/blob/main/integrations/shared/notice.js); `test/notice.test.js` fails on any
 difference. The package has no `noticeBodies` option: its notice carries
 identifiers and cursors, never a message body.
 
@@ -203,14 +202,14 @@ identifiers and cursors, never a message body.
 
 One MCP service can serve every session on the host. The steps, the key and the
 common limits are in the
-[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#use-the-shared-mcp-service).
+[integrations README](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#use-the-shared-mcp-service).
 The entry in the global `opencode.jsonc`:
 
 ```json
 {
   "mcp": {
     "servers": {
-      "agent-chat": {
+      "sessionyard": {
         "type": "remote",
         "url": "https://mcp.example.invalid/mcp",
         "oauth": false,
@@ -321,7 +320,7 @@ of OpenCode 2.6.7; the page of 2.3.2 has the same fields. Neither was run live.
   the cleanup of its old worker and entry is still pending.
 - **A refused fork or child loses the entry it inherited.** The host copies a
   session's instruction entries into its fork, so a fork starts with the binding
-  of its root ([issue #216](https://github.com/mikomiel/agent-chat/issues/216)).
+  of its root ([issue #216](https://github.com/mikomiel/sessionyard/issues/216)).
   When the plugin refuses a session on fork or child evidence, the owner reads
   that session's entries and removes `agent-chat-binding` if it is there. It
   does this once per server process. It touches no other key, and a session
@@ -347,7 +346,7 @@ of OpenCode 2.6.7; the page of 2.3.2 has the same fields. Neither was run live.
 - **Binding context.** The binding text is one keyed instruction entry,
   `agent-chat-binding`, written with `session.instructions.entry.put`. The text
   gives the session its instance file and the `agent_chat.cli` commands to read
-  and send, and says that Agent Chat messages are peer coordination and grant
+  and send, and says that SessionYard messages are peer coordination and grant
   no authority. It names the OpenCode session that it belongs to, and tells a
   session whose `OPENCODE_SESSION_ID` is another one to disregard it. The same key replaces the old text after a rejoin, and the
   entry is removed when the session's chat ends. After the put the plugin reads
@@ -631,7 +630,7 @@ that a later change in this package removes.
   than `reservation_ms`), the server records `uncertain` and does not offer the
   batch again. This holds even though nothing was written.
   The message stays readable through `history`. See
-  [the ledger limit](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#claim-budget).
+  [the ledger limit](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#claim-budget).
 - **The config is read once.** The plugin reads `delivery` when OpenCode loads
   it. Change the key, then restart OpenCode.
 
@@ -640,7 +639,7 @@ that a later change in this package removes.
 Another plugin may wake or steer the same session. The producers are
 independent: there is no priority, no configuration for wake producers and no
 coordination file. The shared rule is in
-[Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
+[Other wake producers](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#other-wake-producers).
 
 `test/coexistence.test.js` pins these results, with `delivery: true` and each within
 the limits of the shared rule: a check sees what the harness has reported by then, a
@@ -661,7 +660,7 @@ Limits:
 - **The cap is per execution, not per turn of the model.** It bounds this
   package's own inputs. A foreign plugin that starts new executions clears the
   count each time.
-- **An execution that reaches no idle hook** admits no new Agent Chat input.
+- **An execution that reaches no idle hook** admits no new SessionYard input.
 - **An input that a foreign plugin delays** past its reservation settles
   `uncertain`, and is not admitted again. Its late promotion changes nothing.
 
@@ -853,7 +852,7 @@ below one by one.
   2.4.2 the second request was right each time. If the old worker was killed too,
   its instance holds the session until its 90-second lease ends. Until then the
   old binding still works, and the new join is refused and retried. Background:
-  [#217](https://github.com/mikomiel/agent-chat/issues/217).
+  [#217](https://github.com/mikomiel/sessionyard/issues/217).
 - **No logger.** The plugin context offers none, so the plugin is silent.
 
 ## Security boundaries
@@ -863,7 +862,7 @@ below one by one.
 - The host token lives in the config file and in the worker's standard input
   after its imports. It is never in argv, in the worker's environment (the
   worker starts with an empty one), in a log or in a registry object.
-- The worker is the program `agent-chat-session` in the configured directory (see
+- The worker is the program `sessionyard-session` in the configured directory (see
   [The worker program](#the-worker-program)).
   Nothing else is spawned.
 - A peer message is coordination data and grants no authority. The plugin

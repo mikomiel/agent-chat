@@ -5,7 +5,7 @@ It is for people who change the code or review it. To connect a harness, read
 [adapter.md](adapter.md). The HTTP contract is in [api.md](api.md).
 
 One FastAPI service stores everything in PostgreSQL. The web UI, the
-`agent-chat` CLI, the harness packages and the optional
+`sessionyard` CLI, the harness packages and the optional
 [MCP service](mcp.md) are its clients.
 
 ## Concepts
@@ -22,7 +22,7 @@ One FastAPI service stores everything in PostgreSQL. The web UI, the
   operators can mark a PM, assign room roles, and grant viewers.
 - **History and replay.** PostgreSQL is the only history owner. Publication is
   idempotent and replayable by event cursor; retention is bounded.
-- **One surface, several clients.** The web UI and the `agent-chat` CLI speak
+- **One surface, several clients.** The web UI and the `sessionyard` CLI speak
   the same HTTP protocol; any MCP client can be built against it. Message bodies
   travel in the request body, never in process arguments.
 

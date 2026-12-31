@@ -103,7 +103,7 @@ def no_listener(monkeypatch):
 )
 def test_invalid_configuration_names_the_field_and_the_rule(workdir, no_listener, overrides, hint):
     code, out, err = run(["serve", "--config", write_config(workdir, **overrides)])
-    assert (code, out, err) == (2, "", f"agent-chat-admin: CONFIG_INVALID ({hint})\n")
+    assert (code, out, err) == (2, "", f"sessionyard-admin: CONFIG_INVALID ({hint})\n")
     assert no_listener == []
 
 
@@ -126,14 +126,14 @@ def test_invalid_configuration_names_the_field_and_the_rule(workdir, no_listener
 def test_configuration_failures_do_not_echo_input(workdir, content, hint):
     path = workdir / "config.json"
     path.write_text(content, encoding="utf-8")
-    assert run(["migrate", "--config", str(path)]) == (2, "", f"agent-chat-admin: CONFIG_INVALID ({hint})\n")
+    assert run(["migrate", "--config", str(path)]) == (2, "", f"sessionyard-admin: CONFIG_INVALID ({hint})\n")
 
 
 def test_missing_configuration_file_is_coded(workdir):
     assert run(["serve", "--config", str(workdir / "absent.json")]) == (
         2,
         "",
-        "agent-chat-admin: CONFIG_UNREADABLE\n",
+        "sessionyard-admin: CONFIG_UNREADABLE\n",
     )
 
 
@@ -143,7 +143,7 @@ def test_missing_configuration_file_is_coded(workdir):
 def test_usage_failures_are_coded_and_echo_nothing(argv):
     code, out, err = run(argv)
     assert (code, out) == (2, "")
-    assert err == "agent-chat-admin: USAGE (see --help)\n"
+    assert err == "sessionyard-admin: USAGE (see --help)\n"
 
 
 def test_help_exits_zero(capsys):
@@ -155,22 +155,22 @@ def test_help_exits_zero(capsys):
 def test_serve_disabled_is_inert_and_never_reads_the_dsn(workdir, no_listener):
     # CREDENTIALS_DIRECTORY is absent: a read attempt would fail with a different code.
     default = write_config(workdir)
-    assert run(["serve", "--config", default]) == (0, "", "agent-chat-admin: DISABLED\n")
+    assert run(["serve", "--config", default]) == (0, "", "sessionyard-admin: DISABLED\n")
     explicit = write_config(workdir, enabled=False, delivery_enabled=True, public_origin="https://chat.example.test")
-    assert run(["serve", "--config", explicit]) == (0, "", "agent-chat-admin: DISABLED\n")
+    assert run(["serve", "--config", explicit]) == (0, "", "sessionyard-admin: DISABLED\n")
     assert no_listener == []
 
 
 def test_serve_enabled_without_credentials_directory_is_coded(workdir, no_listener):
     code, out, err = run(["serve", "--config", write_config(workdir, enabled=True)])
-    assert (code, out, err) == (2, "", "agent-chat-admin: CREDENTIALS_DIRECTORY_MISSING\n")
+    assert (code, out, err) == (2, "", "sessionyard-admin: CREDENTIALS_DIRECTORY_MISSING\n")
     assert no_listener == []
 
 
 def test_serve_enabled_without_credential_file_is_coded(workdir, no_listener):
     environ = {"CREDENTIALS_DIRECTORY": str(workdir / "credentials")}
     code, out, err = run(["serve", "--config", write_config(workdir, enabled=True)], environ=environ)
-    assert (code, out, err) == (2, "", "agent-chat-admin: DSN_CREDENTIAL_UNREADABLE\n")
+    assert (code, out, err) == (2, "", "sessionyard-admin: DSN_CREDENTIAL_UNREADABLE\n")
     assert no_listener == []
 
 
@@ -178,7 +178,7 @@ def test_empty_credential_file_is_rejected(workdir, no_listener):
     (workdir / "credentials" / "agent-chat-dsn").write_text("\n", encoding="utf-8")
     environ = {"CREDENTIALS_DIRECTORY": str(workdir / "credentials")}
     code, _, err = run(["serve", "--config", write_config(workdir, enabled=True)], environ=environ)
-    assert (code, err) == (2, "agent-chat-admin: DSN_CREDENTIAL_UNREADABLE\n")
+    assert (code, err) == (2, "sessionyard-admin: DSN_CREDENTIAL_UNREADABLE\n")
 
 
 def test_a_crlf_line_ending_of_the_credential_file_is_not_part_of_the_dsn(workdir):
@@ -307,7 +307,7 @@ def test_listener_startup_failure_is_a_sanitized_operational_error(
     environ = write_dsn(workdir, SECRET_DSN)
     config = write_config(workdir, enabled=True)
     assert run(["serve", "--config", config], environ=environ) == (
-        1, "", "agent-chat-admin: LISTENER_UNAVAILABLE\n",
+        1, "", "sessionyard-admin: LISTENER_UNAVAILABLE\n",
     )
 
 
@@ -335,7 +335,7 @@ def test_listener_bind_failure_hides_uvicorn_address_and_error_text(workdir: Pat
             env={**os.environ, **environ}, capture_output=True, text=True, timeout=10, check=False,
         )
     assert (result.returncode, result.stdout) == (1, "")
-    assert result.stderr.count("agent-chat-admin: LISTENER_UNAVAILABLE\n") == 1
+    assert result.stderr.count("sessionyard-admin: LISTENER_UNAVAILABLE\n") == 1
     for marker in ("127.0.0.1", "Errno", "address already in use", "Traceback", "sentinel-dsn"):
         assert marker not in result.stderr
 
@@ -421,7 +421,7 @@ def test_database_failure_is_coded_and_hides_connection_details(workdir, monkeyp
     monkeypatch.setattr(admin, "MIGRATE_WAIT_SECONDS", 0)
     environ = write_dsn(workdir, SECRET_DSN)
     code, out, err = run(["migrate", "--config", write_config(workdir)], environ=environ)
-    assert (code, out, err) == (1, "", "agent-chat-admin: DATABASE_UNAVAILABLE\n")
+    assert (code, out, err) == (1, "", "sessionyard-admin: DATABASE_UNAVAILABLE\n")
     assert "secret" not in err and "nonexistent" not in err
 
 
@@ -444,7 +444,7 @@ def test_migrate_reports_a_schema_mismatch_by_code(workdir, database):
     assert run(["migrate", "--config", config], environ=environ)[0] == 0
     with connect(database) as db:
         db.execute("UPDATE agent_chat.schema_migrations SET digest = repeat('0', 64) WHERE version = 1")
-    assert run(["migrate", "--config", config], environ=environ) == (1, "", "agent-chat-admin: SCHEMA_MISMATCH\n")
+    assert run(["migrate", "--config", config], environ=environ) == (1, "", "sessionyard-admin: SCHEMA_MISMATCH\n")
 
 
 def test_a_database_that_is_not_utf8_is_refused_by_migrate_and_readiness(workdir, postgres_cluster):
@@ -452,7 +452,7 @@ def test_a_database_that_is_not_utf8_is_refused_by_migrate_and_readiness(workdir
     dsn = make_conninfo(postgres_cluster, dbname=name)
     environ = write_dsn(workdir, dsn)
     config = write_config(workdir)
-    refusal = "agent-chat-admin: DATABASE_ENCODING (server_encoding is SQL_ASCII; create the database with UTF8)\n"
+    refusal = "sessionyard-admin: DATABASE_ENCODING (server_encoding is SQL_ASCII; create the database with UTF8)\n"
     with connect(postgres_cluster) as admin:
         admin.execute(f"CREATE DATABASE {name} ENCODING 'SQL_ASCII' LOCALE 'C' TEMPLATE template0")
         try:
@@ -499,7 +499,7 @@ def test_an_unreviewed_digest_is_refused_on_a_version_with_legacy_values(workdir
     assert run(["migrate", "--config", config], environ=environ)[0] == 0
     with connect(database) as db:
         db.execute("UPDATE agent_chat.schema_migrations SET digest = repeat('0', 64) WHERE version = 9")
-    assert run(["migrate", "--config", config], environ=environ) == (1, "", "agent-chat-admin: SCHEMA_MISMATCH\n")
+    assert run(["migrate", "--config", config], environ=environ) == (1, "", "sessionyard-admin: SCHEMA_MISMATCH\n")
 
 
 def test_a_legacy_digest_recorded_for_another_version_is_refused(workdir, database):
@@ -511,7 +511,7 @@ def test_a_legacy_digest_recorded_for_another_version_is_refused(workdir, databa
             "UPDATE agent_chat.schema_migrations SET digest = %s WHERE version = 9",
             (min(storage.LEGACY_DIGESTS[11]),),
         )
-    assert run(["migrate", "--config", config], environ=environ) == (1, "", "agent-chat-admin: SCHEMA_MISMATCH\n")
+    assert run(["migrate", "--config", config], environ=environ) == (1, "", "sessionyard-admin: SCHEMA_MISMATCH\n")
 
 
 _REVIEWED_LEGACY_DIGESTS = {
@@ -563,7 +563,7 @@ def test_an_interior_gap_in_the_ledger_is_refused(workdir, database):
     assert run(["migrate", "--config", config], environ=environ)[0] == 0
     with connect(database) as db:
         db.execute("DELETE FROM agent_chat.schema_migrations WHERE version = 5")
-    assert run(["migrate", "--config", config], environ=environ) == (1, "", "agent-chat-admin: SCHEMA_MISMATCH\n")
+    assert run(["migrate", "--config", config], environ=environ) == (1, "", "sessionyard-admin: SCHEMA_MISMATCH\n")
 
 
 def test_legacy_digests_swapped_between_versions_are_refused(workdir, database):
@@ -575,7 +575,7 @@ def test_legacy_digests_swapped_between_versions_are_refused(workdir, database):
                    (_REVIEWED_LEGACY_DIGESTS[11],))
         db.execute("UPDATE agent_chat.schema_migrations SET digest = %s WHERE version = 11",
                    (_REVIEWED_LEGACY_DIGESTS[9],))
-    assert run(["migrate", "--config", config], environ=environ) == (1, "", "agent-chat-admin: SCHEMA_MISMATCH\n")
+    assert run(["migrate", "--config", config], environ=environ) == (1, "", "sessionyard-admin: SCHEMA_MISMATCH\n")
 
 
 def _digest(name):
@@ -702,7 +702,7 @@ def test_migrate_refuses_a_mismatching_reviewed_digest_without_running_any_ddl(w
     config = write_config(workdir)
     for wrong in ("0" * 64, sha256(b"").hexdigest()):
         code, out, err = run(["migrate", "--config", config, "--reviewed", wrong], environ=environ)
-        assert (code, out, err) == (1, "", "agent-chat-admin: REVIEW_MISMATCH\n")
+        assert (code, out, err) == (1, "", "sessionyard-admin: REVIEW_MISMATCH\n")
         assert wrong not in err
         # Even the bookkeeping schema stays absent: the refusal comes before any DDL.
         assert _schema_state(database) is None
@@ -724,7 +724,7 @@ def test_migrate_refuses_when_a_migration_is_added_between_the_check_and_the_app
     monkeypatch.setattr(storage, "__file__", str(copy / "storage.py"))
     monkeypatch.setattr(storage, "MIGRATIONS", (*storage.MIGRATIONS, "010_extra.sql"))
     code, out, err = _apply_reviewed(environ, config, digest)
-    assert (code, out, err) == (1, "", "agent-chat-admin: REVIEW_MISMATCH\n")
+    assert (code, out, err) == (1, "", "sessionyard-admin: REVIEW_MISMATCH\n")
     assert _schema_state(database) == [1, 2, 3, 4, 5]
     with connect(database) as db:
         row = db.execute("SELECT to_regclass('agent_chat.unreviewed') AS name").fetchone()
@@ -737,14 +737,14 @@ def test_migrate_refuses_a_reviewed_digest_once_the_pending_set_was_applied_else
     (digest,) = _reviewed_digest(environ, config)
     assert run(["migrate", "--config", config], environ=environ)[0] == 0
     code, out, err = _apply_reviewed(environ, config, digest)
-    assert (code, out, err) == (1, "", "agent-chat-admin: REVIEW_MISMATCH\n")
+    assert (code, out, err) == (1, "", "sessionyard-admin: REVIEW_MISMATCH\n")
     assert _schema_state(database) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
 
 
 @pytest.mark.parametrize("value", ["", "abc", "A" * 64, "g" * 64, "0" * 63, "0" * 65])
 def test_migrate_rejects_a_malformed_reviewed_digest_as_usage(workdir, value):
     code, out, err = run(["migrate", "--config", write_config(workdir), "--reviewed", value])
-    assert (code, out, err) == (2, "", "agent-chat-admin: USAGE (see --help)\n")
+    assert (code, out, err) == (2, "", "sessionyard-admin: USAGE (see --help)\n")
 
 
 def test_migrate_check_prints_pending_zero_when_current(workdir, database):
@@ -761,7 +761,7 @@ def test_migrate_check_reports_a_schema_mismatch_by_code(workdir, database):
     with connect(database) as db:
         db.execute("UPDATE agent_chat.schema_migrations SET digest = repeat('0', 64) WHERE version = 1")
     assert run(["migrate", "--config", config, "--check"], environ=environ) == (
-        1, "", "agent-chat-admin: SCHEMA_MISMATCH\n",
+        1, "", "sessionyard-admin: SCHEMA_MISMATCH\n",
     )
 
 
@@ -775,7 +775,7 @@ def test_migrate_check_takes_the_migration_lock(workdir, database):
         code, out, err = run(["migrate", "--config", config, "--check"], environ=environ)
         holder.execute("ROLLBACK")
     assert (code, out) == (1, "")
-    assert err == "agent-chat-admin: DATABASE_UNAVAILABLE\n"
+    assert err == "sessionyard-admin: DATABASE_UNAVAILABLE\n"
 
 
 def test_concurrent_migrate_reports_applied_once(workdir, database, monkeypatch):
@@ -890,7 +890,7 @@ def test_prune_drains_auxiliary_rows_within_the_batch_budget(workdir, db, databa
 def test_prune_rejects_out_of_range_bounds_before_reading_the_dsn(workdir, flags):
     code, out, err = run(["prune", "--config", write_config(workdir), *flags])
     assert (code, out) == (2, "")
-    assert err.startswith("agent-chat-admin: USAGE")
+    assert err.startswith("sessionyard-admin: USAGE")
 
 
 def test_module_entry_point_prints_usage_without_a_traceback():
@@ -905,7 +905,7 @@ def test_module_entry_point_prints_usage_without_a_traceback():
         capture_output=True, text=True, timeout=60, check=False,
     )
     assert failure.returncode == 2
-    assert failure.stderr == "agent-chat-admin: USAGE (see --help)\n"
+    assert failure.stderr == "sessionyard-admin: USAGE (see --help)\n"
 
 
 # The limits of an applying `migrate`. The request limit is lowered instead of waiting for the real 5 s.
@@ -948,7 +948,7 @@ def test_migrate_statement_outlasts_the_request_limit_and_keeps_the_lock_limit(p
 def test_migrate_statement_timeout_has_its_own_code_and_applies_nothing(pending_statement, database, monkeypatch):
     monkeypatch.setattr(admin, "MIGRATE_STATEMENT_TIMEOUT_MS", 200)
     result = pending_statement("CREATE TABLE agent_chat.synthetic (id integer); SELECT pg_sleep(30);")
-    assert result == (1, "", "agent-chat-admin: MIGRATE_TIMEOUT (statement)\n")
+    assert result == (1, "", "sessionyard-admin: MIGRATE_TIMEOUT (statement)\n")
     assert _schema_state(database) == list(range(1, 21))
     with connect(database) as db:
         found = db.execute("SELECT to_regclass('agent_chat.synthetic') AS name").fetchone()
@@ -960,7 +960,7 @@ def test_migrate_lock_timeout_has_its_own_code(pending_statement, database, monk
     with connect(database) as holder, holder.transaction():
         holder.execute("LOCK TABLE agent_chat.rooms IN ACCESS SHARE MODE")
         result = pending_statement("ALTER TABLE agent_chat.rooms ADD COLUMN synthetic integer;")
-    assert result == (1, "", "agent-chat-admin: MIGRATE_TIMEOUT (lock wait)\n")
+    assert result == (1, "", "sessionyard-admin: MIGRATE_TIMEOUT (lock wait)\n")
     assert _schema_state(database) == list(range(1, 21))
 
 
@@ -1094,7 +1094,7 @@ def test_ensure_refuses_a_different_shape_under_the_same_name(workdir, db, datab
     ensure(workdir, database, token, *AGENT)
     before = row(db)
     code, out, err = ensure(workdir, database, secrets.token_hex(32), *flags)
-    assert (code, out, err) == (1, "", "agent-chat-admin: PRINCIPAL_CONFLICT\n")
+    assert (code, out, err) == (1, "", "sessionyard-admin: PRINCIPAL_CONFLICT\n")
     assert row(db) == before
 
 
@@ -1102,13 +1102,13 @@ def test_ensure_refuses_a_token_used_by_another_principal(workdir, db, database)
     token = secrets.token_hex(32)
     ensure(workdir, database, token, *AGENT, name="alpha")
     code, out, err = ensure(workdir, database, token, *AGENT, name="beta")
-    assert (code, out, err) == (1, "", "agent-chat-admin: TOKEN_IN_USE\n")
+    assert (code, out, err) == (1, "", "sessionyard-admin: TOKEN_IN_USE\n")
     assert row(db, "beta") is None
     # Rotation onto a token another principal owns is refused and changes nothing.
     other = secrets.token_hex(32)
     ensure(workdir, database, other, *AGENT, name="gamma")
     before = row(db, "gamma")
-    assert ensure(workdir, database, token, *AGENT, name="gamma")[2] == "agent-chat-admin: TOKEN_IN_USE\n"
+    assert ensure(workdir, database, token, *AGENT, name="gamma")[2] == "sessionyard-admin: TOKEN_IN_USE\n"
     assert row(db, "gamma") == before
 
 
@@ -1133,7 +1133,7 @@ def test_ensure_rejects_a_malformed_stdin_token(workdir, db, database, token):
         environ=write_dsn(workdir, database),
         stdin=token,
     )
-    assert (code, out, err) == (2, "", "agent-chat-admin: TOKEN_INVALID\n")
+    assert (code, out, err) == (2, "", "sessionyard-admin: TOKEN_INVALID\n")
     assert row(db) is None
 
 
@@ -1184,7 +1184,7 @@ def test_token_and_digest_never_appear_in_output(workdir, db, database):
 def test_ensure_mirrors_the_principal_shape(workdir, db, database, flags):
     code, out, err = ensure(workdir, database, secrets.token_hex(32), *flags)
     assert (code, out) == (2, "")
-    assert err.startswith("agent-chat-admin: USAGE")
+    assert err.startswith("sessionyard-admin: USAGE")
     assert db.execute("SELECT count(*) AS n FROM agent_chat.principals").fetchone()["n"] == 0
 
 
@@ -1212,7 +1212,7 @@ def test_producer_provision_rotate_revoke_and_shape_conflicts(workdir, db, datab
     assert ensure(workdir, database, rotated, *flags)[1].endswith(" restored\n")
     for conflicting in (AGENT, ("--kind", "producer", "--host", "other", "--producer", "validation-lease")):
         code, out, err = ensure(workdir, database, rotated, *conflicting)
-        assert (code, out, err) == (1, "", "agent-chat-admin: PRINCIPAL_CONFLICT\n")
+        assert (code, out, err) == (1, "", "sessionyard-admin: PRINCIPAL_CONFLICT\n")
 
 
 @pytest.mark.parametrize(
@@ -1229,7 +1229,7 @@ def test_producer_provision_rotate_revoke_and_shape_conflicts(workdir, db, datab
 def test_producer_flags_cannot_widen_principal_shape(workdir, db, database, flags):
     code, out, err = ensure(workdir, database, secrets.token_hex(32), *flags)
     assert (code, out) == (2, "")
-    assert err.startswith("agent-chat-admin: USAGE")
+    assert err.startswith("sessionyard-admin: USAGE")
     assert db.execute("SELECT count(*) AS n FROM agent_chat.principals").fetchone()["n"] == 0
 
 
@@ -1252,15 +1252,16 @@ def test_principal_json_bad_arguments_never_echo_the_token(workdir, db, database
     code, out, err = ensure(
         workdir, database, token, "--kind", "producer", "--host", "node-a", "--json", "--token", token
     )
-    assert (code, out, err) == (2, "", "agent-chat-admin: USAGE (see --help)\n")
+    assert (code, out, err) == (2, "", "sessionyard-admin: USAGE (see --help)\n")
     assert token not in out + err
     assert db.execute("SELECT count(*) AS n FROM agent_chat.principals").fetchone()["n"] == 0
 
 
 @pytest.mark.parametrize("name", ["", "Alpha", "-alpha", ".alpha", "a b", "a/b", "a" * 65, "alpha\n", "ünï"])
 def test_principal_names_are_validated(workdir, db, database, name):
-    assert ensure(workdir, database, secrets.token_hex(32), *AGENT, name=name)[2].startswith("agent-chat-admin: USAGE")
-    assert revoke(workdir, database, name)[2].startswith("agent-chat-admin: USAGE")
+    refused = ensure(workdir, database, secrets.token_hex(32), *AGENT, name=name)[2]
+    assert refused.startswith("sessionyard-admin: USAGE")
+    assert revoke(workdir, database, name)[2].startswith("sessionyard-admin: USAGE")
     assert db.execute("SELECT count(*) AS n FROM agent_chat.principals").fetchone()["n"] == 0
 
 
@@ -1284,7 +1285,7 @@ def test_ensure_never_reads_the_token_from_argv(workdir, db, database):
     token = secrets.token_hex(32)
     argv = ["principal", "ensure", "--config", write_config(workdir), "--name", "alpha", *AGENT, "--token", token]
     code, out, err = run(argv, environ=write_dsn(workdir, database), stdin=token)
-    assert (code, out, err) == (2, "", "agent-chat-admin: USAGE (see --help)\n")
+    assert (code, out, err) == (2, "", "sessionyard-admin: USAGE (see --help)\n")
 
 
 def test_revoke_blocks_authentication_and_is_idempotent(workdir, db, database):
@@ -1307,12 +1308,12 @@ def test_revoke_blocks_an_operator_token(workdir, db, database):
 
 
 def test_revoke_of_an_unknown_name_is_coded(workdir, db, database):
-    assert revoke(workdir, database, "nobody") == (1, "", "agent-chat-admin: PRINCIPAL_NOT_FOUND\n")
+    assert revoke(workdir, database, "nobody") == (1, "", "sessionyard-admin: PRINCIPAL_NOT_FOUND\n")
 
 
 def test_revoke_cannot_reach_a_principal_created_outside_the_tool(workdir, db, database, credentials):
     # Names are not stored, so a hand-made principal has no name this tool can resolve.
-    assert revoke(workdir, database, "agent")[2] == "agent-chat-admin: PRINCIPAL_NOT_FOUND\n"
+    assert revoke(workdir, database, "agent")[2] == "sessionyard-admin: PRINCIPAL_NOT_FOUND\n"
     assert db.execute("SELECT count(*) AS n FROM agent_chat.principals WHERE revoked").fetchone()["n"] == 0
 
 
@@ -1323,7 +1324,7 @@ def test_revoke_by_id_rejects_invalid_target_arguments_before_database_access(wo
         ["principal", "revoke", "--config", config, "--name", "alpha", "--id", str(expected_id("alpha"))],
         ["principal", "revoke", "--config", config, "--id", "not-a-uuid"],
     ):
-        assert run(bad_args) == (2, "", "agent-chat-admin: USAGE (see --help)\n")
+        assert run(bad_args) == (2, "", "sessionyard-admin: USAGE (see --help)\n")
 
 
 def test_revoke_by_id_revokes_ensured_and_external_principals_and_browser_sessions(workdir, db, database, credentials):
@@ -1372,7 +1373,7 @@ def test_revoke_by_id_revokes_ensured_and_external_principals_and_browser_sessio
 
     missing = uuid4()
     assert run(["principal", "revoke", "--config", config, "--id", str(missing)], environ=environ) == (
-        1, "", "agent-chat-admin: PRINCIPAL_NOT_FOUND\n"
+        1, "", "sessionyard-admin: PRINCIPAL_NOT_FOUND\n"
     )
 
 
@@ -1555,13 +1556,13 @@ def test_revoke_and_recovery_reconcile_open_delivery_attempts_in_bounded_txs(
 def test_principal_commands_before_migrate_report_a_missing_schema(workdir, database):
     code, out, err = ensure(workdir, database, secrets.token_hex(32), *AGENT)
     assert (code, out) == (1, "")
-    assert err == "agent-chat-admin: SCHEMA_MISSING (run migrate)\n"
+    assert err == "sessionyard-admin: SCHEMA_MISSING (run migrate)\n"
 
 
 def test_principal_commands_hide_database_details(workdir):
     token = secrets.token_hex(32)
     code, out, err = ensure(workdir, SECRET_DSN, token, *AGENT)
-    assert (code, out, err) == (1, "", "agent-chat-admin: DATABASE_UNAVAILABLE\n")
+    assert (code, out, err) == (1, "", "sessionyard-admin: DATABASE_UNAVAILABLE\n")
 
 
 def test_concurrent_ensure_calls_serialize(workdir, db, database):
@@ -1588,7 +1589,7 @@ def test_viewer_ensure_reconciles_only_explicit_existing_room_grants(
     assert ensure(workdir, database, token, "--kind", "viewer")[0] == 2
     assert row(db) is None
     assert ensure(workdir, database, token, "--kind", "viewer", "--room", str(uuid4())) == (
-        1, "", "agent-chat-admin: ROOM_NOT_FOUND\n",
+        1, "", "sessionyard-admin: ROOM_NOT_FOUND\n",
     )
     assert row(db) is None
     flags = ("--kind", "viewer", "--room", str(first), "--room", str(second), "--room", str(first), "--json")
@@ -1669,8 +1670,8 @@ def test_a_list_does_not_wait_for_the_locks_of_the_writers(
 
 @pytest.mark.parametrize("what", ["room", "principal"])
 def test_a_list_reports_database_failures_by_code(workdir: Path, database: str, what: str) -> None:
-    assert listed(workdir, SECRET_DSN, what) == (1, "", "agent-chat-admin: DATABASE_UNAVAILABLE\n")
-    assert listed(workdir, database, what) == (1, "", "agent-chat-admin: SCHEMA_MISSING (run migrate)\n")
+    assert listed(workdir, SECRET_DSN, what) == (1, "", "sessionyard-admin: DATABASE_UNAVAILABLE\n")
+    assert listed(workdir, database, what) == (1, "", "sessionyard-admin: SCHEMA_MISSING (run migrate)\n")
 
 
 def test_principal_list_reports_an_older_schema_as_a_mismatch(
@@ -1679,7 +1680,7 @@ def test_principal_list_reports_an_older_schema_as_a_mismatch(
     monkeypatch.setattr(storage, "MIGRATIONS", storage.MIGRATIONS[:1])
     with connect(database) as old:
         migrate(old)
-    assert listed(workdir, database, "principal") == (1, "", "agent-chat-admin: SCHEMA_MISMATCH\n")
+    assert listed(workdir, database, "principal") == (1, "", "sessionyard-admin: SCHEMA_MISMATCH\n")
 
 
 class UnreadableInput(io.StringIO):
@@ -1773,7 +1774,7 @@ def test_room_ensure_opens_an_existing_room_and_keeps_its_label(
 def test_room_ensure_refuses_a_name_without_a_valid_slug(
     workdir: Path, db: Connection[dict[str, Any]], database: str, repository: str,
 ) -> None:
-    assert ensure_room(workdir, database, repository) == (2, "", "agent-chat-admin: USAGE (see --help)\n")
+    assert ensure_room(workdir, database, repository) == (2, "", "sessionyard-admin: USAGE (see --help)\n")
     assert db.execute("SELECT slug FROM agent_chat.rooms").fetchall() == [{"slug": "homelab"}]
 
 
@@ -1815,7 +1816,7 @@ def test_room_ensure_refuses_invalid_named_room_arguments(
         ["room", "ensure", "--config", write_config(workdir), *args],
         environ=write_dsn(workdir, database),
     )
-    assert (code, out, err) == (2, "", "agent-chat-admin: USAGE (see --help)\n")
+    assert (code, out, err) == (2, "", "sessionyard-admin: USAGE (see --help)\n")
     assert db.execute("SELECT slug FROM agent_chat.rooms").fetchall() == [{"slug": "homelab"}]
 
 
@@ -1853,7 +1854,7 @@ def test_viewer_administration_refuses_native_or_producer_metadata(
     room = db.execute("SELECT id FROM agent_chat.rooms").fetchone()
     assert room is not None
     result = ensure(workdir, database, secrets.token_hex(32), "--kind", "viewer", "--room", str(room["id"]), *flags)
-    assert result == (2, "", "agent-chat-admin: USAGE (see --help)\n")
+    assert result == (2, "", "sessionyard-admin: USAGE (see --help)\n")
     assert row(db) is None
 
 
@@ -1884,10 +1885,10 @@ def test_viewer_rotation_and_revocation_invalidate_only_its_cookies(
         browser.authenticate_cookie(db, current)
     for cookie in unrelated:
         assert browser.authenticate_cookie(db, cookie)
-    assert ensure(workdir, database, rotated, "--kind", "operator")[2] == "agent-chat-admin: PRINCIPAL_CONFLICT\n"
-    assert ensure(workdir, database, other, *flags)[2] == "agent-chat-admin: TOKEN_IN_USE\n"
+    assert ensure(workdir, database, rotated, "--kind", "operator")[2] == "sessionyard-admin: PRINCIPAL_CONFLICT\n"
+    assert ensure(workdir, database, other, *flags)[2] == "sessionyard-admin: TOKEN_IN_USE\n"
     assert ensure(workdir, database, credentials.agent, *flags, name="host-token")[2] == (
-        "agent-chat-admin: TOKEN_IN_USE\n"
+        "sessionyard-admin: TOKEN_IN_USE\n"
     )
 
 
@@ -1983,7 +1984,7 @@ def test_ensure_does_not_reclassify_an_instance_credential(
     ))
     if flags[-1] == "--room":
         flags = (*flags, credentials.room)
-    assert ensure(workdir, database, token, *flags) == (1, "", "agent-chat-admin: TOKEN_IN_USE\n")
+    assert ensure(workdir, database, token, *flags) == (1, "", "sessionyard-admin: TOKEN_IN_USE\n")
     assert row(db) is None
     assert authenticate(db, token).instance_id is not None
 
@@ -2074,10 +2075,10 @@ def test_serve_log_lines_carry_the_priority_prefix_only_on_the_journal_stream(wo
     assert started, lines
     if journal == "names-stderr":
         assert all(line.startswith("<6>") for line in started), lines
-        assert lines[-1] == "<3>agent-chat-admin: LISTENER_UNAVAILABLE", lines
+        assert lines[-1] == "<3>sessionyard-admin: LISTENER_UNAVAILABLE", lines
     else:
         assert not any(line.startswith("<") for line in lines), lines
-        assert lines[-1] == "agent-chat-admin: LISTENER_UNAVAILABLE", lines
+        assert lines[-1] == "sessionyard-admin: LISTENER_UNAVAILABLE", lines
 
 
 def run_on_journal_stderr(argv, workdir, *, environ, journal=True):
@@ -2098,7 +2099,7 @@ def test_unreachable_database_diagnostic_carries_the_error_priority(workdir, com
     monkeypatch.setattr(admin, "MIGRATE_WAIT_SECONDS", 0)
     environ = write_dsn(workdir, SECRET_DSN)
     code, out, err = run_on_journal_stderr([*command, "--config", write_config(workdir)], workdir, environ=environ)
-    assert (code, out, err) == (1, "", "<3>agent-chat-admin: DATABASE_UNAVAILABLE\n")
+    assert (code, out, err) == (1, "", "<3>sessionyard-admin: DATABASE_UNAVAILABLE\n")
     assert "sentinel-dsn" not in err and "nonexistent" not in err
 
 
@@ -2107,7 +2108,7 @@ def test_invalid_server_configuration_diagnostic_carries_the_error_priority(work
     environ = write_dsn(workdir, SECRET_DSN)
     code, out, err = run_on_journal_stderr(["serve", "--config", config], workdir, environ=environ)
     assert (code, out, err) == (
-        2, "", "<3>agent-chat-admin: CONFIG_INVALID (public_origin: must be a canonical HTTPS origin)\n",
+        2, "", "<3>sessionyard-admin: CONFIG_INVALID (public_origin: must be a canonical HTTPS origin)\n",
     )
     assert "sentinel" not in err and "secret" not in err
 
@@ -2116,12 +2117,12 @@ def test_unusable_server_credential_diagnostic_carries_the_error_priority(workdi
     code, out, err = run_on_journal_stderr(
         ["serve", "--config", write_config(workdir, enabled=True)], workdir, environ={}
     )
-    assert (code, out, err) == (2, "", "<3>agent-chat-admin: CREDENTIALS_DIRECTORY_MISSING\n")
+    assert (code, out, err) == (2, "", "<3>sessionyard-admin: CREDENTIALS_DIRECTORY_MISSING\n")
 
 
 def test_disabled_server_notice_is_informational(workdir):
     code, out, err = run_on_journal_stderr(["serve", "--config", write_config(workdir)], workdir, environ={})
-    assert (code, out, err) == (0, "", "<6>agent-chat-admin: DISABLED\n")
+    assert (code, out, err) == (0, "", "<6>sessionyard-admin: DISABLED\n")
 
 
 def test_diagnostic_has_no_priority_prefix_outside_the_journal_stream(workdir):
@@ -2130,7 +2131,7 @@ def test_diagnostic_has_no_priority_prefix_outside_the_journal_stream(workdir):
     code, out, err = run_on_journal_stderr(
         ["prune", "--config", write_config(workdir)], workdir, environ=environ, journal=False
     )
-    assert (code, out, err) == (1, "", "agent-chat-admin: DATABASE_UNAVAILABLE\n")
+    assert (code, out, err) == (1, "", "sessionyard-admin: DATABASE_UNAVAILABLE\n")
 
 
 # An applying `migrate` waits for a late database. `admin.monotonic`, `admin.sleep` and `admin.connect` are replaced
@@ -2188,7 +2189,7 @@ def test_migrate_waits_for_a_database_that_becomes_reachable(workdir, database, 
     environ = write_dsn(workdir, database)
     code, out, err = run(["migrate", "--config", write_config(workdir)], environ=environ)
     assert (code, out) == (0, APPLIED_ALL)
-    assert err == "".join(f"agent-chat-admin: WAITING_FOR_DATABASE (attempt {n})\n" for n in (1, 2, 3))
+    assert err == "".join(f"sessionyard-admin: WAITING_FOR_DATABASE (attempt {n})\n" for n in (1, 2, 3))
     assert (len(attempts), clock.slept) == (4, [1, 2, 4])
     assert _schema_state(database) == list(range(1, len(storage.MIGRATIONS) + 1))
 
@@ -2200,7 +2201,7 @@ def test_a_reviewed_apply_waits_for_the_database_too(workdir, database, clock, m
     attempts = refuse_connections(monkeypatch, times=1)
     code, out, err = _apply_reviewed(environ, config, digest)
     assert (code, out) == (0, APPLIED_ALL)
-    assert err == "agent-chat-admin: WAITING_FOR_DATABASE (attempt 1)\n"
+    assert err == "sessionyard-admin: WAITING_FOR_DATABASE (attempt 1)\n"
     assert (len(attempts), clock.slept) == (2, [1])
 
 
@@ -2211,8 +2212,8 @@ def test_migrate_gives_up_after_the_wait_budget_with_the_unchanged_failure(workd
     assert (code, out) == (1, "")
     *waiting, failure = err.splitlines()
     # Same line and exit status as a single failed attempt; one retry line per wait before it.
-    assert failure == "agent-chat-admin: DATABASE_UNAVAILABLE"
-    assert waiting == [f"agent-chat-admin: WAITING_FOR_DATABASE (attempt {n})" for n in range(1, len(attempts))]
+    assert failure == "sessionyard-admin: DATABASE_UNAVAILABLE"
+    assert waiting == [f"sessionyard-admin: WAITING_FOR_DATABASE (attempt {n})" for n in range(1, len(attempts))]
     assert len(clock.slept) == len(attempts) - 1
     # The delay doubles from 1 s to the 10 s limit, and the waits add up to the budget and no more.
     assert clock.slept[:6] == [1, 2, 4, 8, 10, 10] and max(clock.slept) == 10
@@ -2234,7 +2235,7 @@ def test_slow_attempts_end_the_wait_inside_the_budget(workdir, clock, monkeypatc
     environ = write_dsn(workdir, SECRET_DSN)
     code, out, err = run(["migrate", "--config", write_config(workdir)], environ=environ)
     assert (code, out) == (1, "")
-    assert err.splitlines()[-1] == "agent-chat-admin: DATABASE_UNAVAILABLE"
+    assert err.splitlines()[-1] == "sessionyard-admin: DATABASE_UNAVAILABLE"
     # Attempts at 0, 91 and 183 s; a fourth would end after the budget, so the wait stops at 273 s.
     assert [at - started for at in attempts] == [0, 91, 183]
     assert clock.now - started <= admin.MIGRATE_WAIT_SECONDS
@@ -2245,7 +2246,7 @@ def test_a_zero_wait_budget_is_a_single_attempt_without_a_waiting_line(workdir, 
     attempts = refuse_connections(monkeypatch)
     environ = write_dsn(workdir, SECRET_DSN)
     result = run(["migrate", "--config", write_config(workdir)], environ=environ)
-    assert result == (1, "", "agent-chat-admin: DATABASE_UNAVAILABLE\n")
+    assert result == (1, "", "sessionyard-admin: DATABASE_UNAVAILABLE\n")
     assert (len(attempts), clock.slept) == (1, [])
 
 
@@ -2259,14 +2260,14 @@ def test_a_failure_after_the_connection_is_not_retried(workdir, database, clock,
     monkeypatch.setattr(admin, "migrate", lose_the_connection)
     environ = write_dsn(workdir, database)
     result = run(["migrate", "--config", write_config(workdir)], environ=environ)
-    assert result == (1, "", "agent-chat-admin: DATABASE_UNAVAILABLE\n")
+    assert result == (1, "", "sessionyard-admin: DATABASE_UNAVAILABLE\n")
     assert (len(attempts), clock.slept) == (1, [])
 
 
 def test_a_dsn_libpq_cannot_parse_fails_at_once(workdir, clock):
     environ = write_dsn(workdir, "this is not a connection string")
     result = run(["migrate", "--config", write_config(workdir)], environ=environ)
-    assert result == (1, "", "agent-chat-admin: DATABASE_UNAVAILABLE\n")
+    assert result == (1, "", "sessionyard-admin: DATABASE_UNAVAILABLE\n")
     assert clock.slept == []
 
 
@@ -2284,7 +2285,7 @@ def test_only_an_applying_migrate_waits_for_the_database(workdir, clock, monkeyp
     environ = write_dsn(workdir, SECRET_DSN)
     argv = [*command, "--config", write_config(workdir), *flags]
     result = run(argv, environ=environ, stdin=secrets.token_hex(32) + "\n")
-    assert result == (1, "", "agent-chat-admin: DATABASE_UNAVAILABLE\n")
+    assert result == (1, "", "sessionyard-admin: DATABASE_UNAVAILABLE\n")
     assert (len(attempts), clock.slept) == (1, [])
 
 
@@ -2311,9 +2312,9 @@ def test_migrate_wait_lines_are_informational_and_the_final_failure_an_error_on_
     code, out, err = run_on_journal_stderr(["migrate", "--config", write_config(workdir)], workdir, environ=environ)
     *waiting, failure = err.splitlines()
     assert (code, out) == (1, "")
-    assert failure == "<3>agent-chat-admin: DATABASE_UNAVAILABLE"
+    assert failure == "<3>sessionyard-admin: DATABASE_UNAVAILABLE"
     assert waiting and all(
-        line == f"<6>agent-chat-admin: WAITING_FOR_DATABASE (attempt {n})" for n, line in enumerate(waiting, 1)
+        line == f"<6>sessionyard-admin: WAITING_FOR_DATABASE (attempt {n})" for n, line in enumerate(waiting, 1)
     )
 
 
@@ -2329,7 +2330,7 @@ def test_pg_dump_restore_list_and_revoke_principal(workdir, database, postgres_c
     ensured = ensure(workdir, database, token, *AGENT)
     assert ensured[0] == 0 and ensured[2] == "", ensured
     ensured_id = expected_id("alpha")
-    dump_file = workdir / "agent-chat.dump"
+    dump_file = workdir / "sessionyard.dump"
     subprocess.run(
         [
             str(pg_bin / "pg_dump"),

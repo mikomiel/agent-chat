@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/mikomiel/agent-chat/internal/local"
+	"github.com/mikomiel/sessionyard/internal/local"
 )
 
 // hookRequest is the first frame of a hook. A member of a wrong type counts as absent, as in the JavaScript.
@@ -183,7 +183,7 @@ func (r *receiver) disabledReply() statusReply {
 	reply := statusReply{Disabled: true}
 	if !r.failureShown {
 		r.failureShown = true
-		reply.Message = fmt.Sprintf("Agent Chat stopped (%s); the Claude Code session is unchanged.", r.failure)
+		reply.Message = fmt.Sprintf("SessionYard stopped (%s); the Claude Code session is unchanged.", r.failure)
 	}
 	return reply
 }
@@ -523,7 +523,7 @@ func run(pkg local.Package, args []string, start func(joinRequest) (worker, erro
 	identity := pkg.ConfigIdentity() // before the config: a write between the two then ends a latch, and never keeps one
 	config := pkg.Load()
 	if config == nil || len(args) != 2 || args[0] == "" {
-		return errors.New("Agent Chat is not configured")
+		return errors.New("SessionYard is not configured")
 	}
 	directory, err := local.StateDirectory(config.Directory)
 	if err != nil {

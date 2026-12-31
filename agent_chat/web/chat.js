@@ -930,7 +930,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       group.append(list);
       return group;
     }));
-    if (data.next_key) el("state-groups").append(text("p", t("Wyświetlono pierwsze wpisy; reszta wymaga agent-chat state."), "meta"));
+    if (data.next_key) el("state-groups").append(text("p", t("Wyświetlono pierwsze wpisy; reszta wymaga sessionyard state."), "meta"));
     // Staleness comes from the server's flags; this timer only asks it again just after the soonest fresh entry lapses.
     const lives = data.entries.filter((entry) => !entry.stale).map((entry) => entry.expires_in_seconds);
     if (lives.length) {

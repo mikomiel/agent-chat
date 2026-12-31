@@ -25,7 +25,7 @@ const OPTIONAL_VALUES = {
   toolRoute: "mcp",
   idleReleaseSeconds: 3600,
   idleWakeHoldSeconds: 60,
-  appServer: "unix:///tmp/agent-chat-app.sock",
+  appServer: "unix:///tmp/sessionyard-app.sock",
   delivery: true,
   harness: "pi",
   planEntries: [{ customType: "example-orchestrator", field: "phase", values: ["planning"] }],
@@ -34,7 +34,7 @@ const OPTIONAL_VALUES = {
 }
 
 function fixture(content, mode = 0o600) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-chat-config-")))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "sessionyard-config-")))
   const file = join(dir, "chat.json")
   writeFileSync(file, typeof content === "string" || Buffer.isBuffer(content) ? content : JSON.stringify(content))
   chmodSync(file, mode)
@@ -246,7 +246,7 @@ export function runConfigSuite(label, { loadConfig, env, url, optional } = {}) {
   })
 
   it("a FIFO is refused without blocking", t => {
-    const dir = mkdtempSync(join(tmpdir(), "agent-chat-config-"))
+    const dir = mkdtempSync(join(tmpdir(), "sessionyard-config-"))
     const fifo = join(dir, "chat.json")
     try {
       try { execFileSync("mkfifo", [fifo]) } catch (error) {
@@ -312,7 +312,7 @@ export function runConfigSuite(label, { loadConfig, env, url, optional } = {}) {
 
     it("a valid toolRoute does not open the key set: an unknown sibling key still keeps chat off", () => {
       assert.equal(withConfig({ ...base, toolRoute: "mcp", toolRouteFallback: "cli" }), null)
-      assert.equal(withConfig({ ...base, toolRoute: "cli", mcpServer: "agent-chat" }), null)
+      assert.equal(withConfig({ ...base, toolRoute: "cli", mcpServer: "sessionyard" }), null)
     })
   }
 }

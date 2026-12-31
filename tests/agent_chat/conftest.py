@@ -404,9 +404,9 @@ def _start_postgres_cluster(binaries: Path, *, fsync: bool = False):
     drops_privilege = os.geteuid() == 0
     with (
         tempfile.TemporaryDirectory(
-            prefix="agent-chat-test-", dir="/tmp" if drops_privilege else None
+            prefix="sessionyard-test-", dir="/tmp" if drops_privilege else None
         ) as directory,
-        tempfile.TemporaryDirectory(prefix="agent-chat-sock-", dir="/tmp") as socket_directory,
+        tempfile.TemporaryDirectory(prefix="sessionyard-sock-", dir="/tmp") as socket_directory,
     ):
         root = Path(directory)
         sockets = Path(socket_directory)

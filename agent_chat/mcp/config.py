@@ -1,4 +1,4 @@
-"""Configuration for the optional Agent Chat MCP service."""
+"""Configuration for the optional SessionYard MCP service."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ class Config(BaseModel):
 
     bind_host: str = Field(default="127.0.0.1", min_length=1, max_length=255)
     port: int = Field(default=8951, ge=1024, le=65535)
-    # Internal origin of the Agent Chat service. Loopback HTTP is allowed.
+    # Internal origin of the SessionYard service. Loopback HTTP is allowed.
     agent_chat_origin: str
     # Browser-origin allowlist. When unset, no browser origin is accepted.
     public_origin: str | None = None

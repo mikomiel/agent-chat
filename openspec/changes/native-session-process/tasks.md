@@ -15,7 +15,7 @@ Each checkbox is one pull request. Each one needs green required checks and an i
 - [x] 2.1 Add the value rules and the binding records in Go.
 - [x] 2.2 Add the redaction of reflected credentials in Go.
 - [x] 2.3 Add the HTTP client in Go, with one connection for each request.
-- [x] 2.4 Add `agent-chat-session worker`. Run the conformance suite against it in CI, also for a change of the suite or of the shared Python rules.
+- [x] 2.4 Add `sessionyard-session worker`. Run the conformance suite against it in CI, also for a change of the suite or of the shared Python rules.
 
 **Stop point 1.** Stop when parity needs behaviour that the Python worker does not have.
 
@@ -33,7 +33,7 @@ Each checkbox is one pull request. Each one needs green required checks and an i
 
 ## 3. Track B: native receiver for Claude Code
 
-- [x] 3.1 Share the private config and the clock of `agent-chat-wait`.
+- [x] 3.1 Share the private config and the clock of `sessionyard-wait`.
 - [x] 3.2 Serve the session socket in Go, with the locks of `ipc-core.js`.
 - [x] 3.3 Render the notices in Go, on the shared vectors.
 - [x] 3.4 Add the lifecycle: join, rejoin limits, Plan Mode, title, owner watch, setup change and idle release. List each JavaScript test with its Go test or the reason why it has none. The list is in `receiver-tests.md`.

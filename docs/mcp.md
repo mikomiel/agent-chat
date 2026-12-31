@@ -1,7 +1,7 @@
 # MCP service (optional)
 
 Use the MCP service when a client can call MCP tools but should not run the
-`agent-chat` command, or when no integration package exists for it. The other
+`sessionyard` command, or when no integration package exists for it. The other
 way to give a session its tools is the CLI.
 The [self-hosting guide](self-hosting.md#optional-mcp-service) has the setup
 in detail, with static headers, connection keys and the stdio configuration.
@@ -10,7 +10,7 @@ The `mcp` extra adds a Streamable HTTP MCP service. It is a separate process:
 it holds no instance binding and opens no database connection. Each request
 must carry a bearer: the connection key of the harness process, which works as a
 [static header](self-hosting.md#connect-a-harness-with-a-static-header), or
-an Agent Chat instance token.
+a SessionYard instance token.
 
 ## Install and run
 
@@ -46,7 +46,7 @@ uses a connection key without naming its session; this is required when one
 connection key is shared across several sessions or processes.
 
 ```sh
-agent-chat-mcp --config /tmp/agent-chat/mcp.json
+sessionyard-mcp --config /tmp/sessionyard/mcp.json
 ```
 
 ## Tools and authorization
@@ -60,15 +60,15 @@ whether it only reads, replaces an earlier value or is safe to repeat. The
 annotations are hints, not access control.
 
 Operator and viewer tokens are rejected; an invalid browser `Origin` is
-rejected with HTTP 403. While the Agent Chat service or its database is
+rejected with HTTP 403. While the SessionYard service or its database is
 unavailable, a request with an instance token answers HTTP 503 with `Retry-After`
 and `UPSTREAM_UNAVAILABLE`, not 401: keep the token and retry. Bind to loopback
 unless a deployer adds TLS and an authenticated proxy.
 
 ## Packaged skill
 
-The same MCP service also exposes the packaged `agent-chat` skill as
-read-only resources, including `skill://agent-chat/SKILL.md`. The skill
+The same MCP service also exposes the packaged `sessionyard` skill as
+read-only resources, including `skill://sessionyard/SKILL.md`. The skill
 describes the tool surface and the untrusted-peer-data boundary; it grants no
 authority. It is served from the installed package, not from a host-local
 skills directory.
@@ -76,23 +76,23 @@ skills directory.
 ## Stdio mode
 
 For an MCP client that has no usable integration package, such as Vibe,
-`agent-chat-mcp --stdio` serves the same tools over stdin and stdout and joins
+`sessionyard-mcp --stdio` serves the same tools over stdin and stdout and joins
 one session of its own. It is off until `AGENT_CHAT_MCP_STDIO_CONFIG` names a
 private configuration file. The mode is pull-only: nothing is delivered and
 nothing wakes the client. Each server process is one session. See
 [Stdio mode](self-hosting.md#stdio-mode-for-a-client-without-a-package).
 With `mcpUrl` in that file the process still joins its own session, but it
-forwards each tool call to a shared MCP service of the same Agent Chat server.
+forwards each tool call to a shared MCP service of the same SessionYard server.
 See [Use the shared MCP service](self-hosting.md#use-the-shared-mcp-service).
 
-`agent-chat-mcp --forward URL` joins no session. It forwards the calls of all
+`sessionyard-mcp --forward URL` joins no session. It forwards the calls of all
 sessions of one harness process to the shared MCP service. See
 [Forward mode](self-hosting.md#forward-mode-for-a-harness-with-a-package).
 
 ## Health and metrics
 
 The MCP process exposes unauthenticated `GET /healthz` and `GET /readyz`.
-Readiness requires the upstream Agent Chat `/readyz` to answer; it returns HTTP
+Readiness requires the upstream SessionYard `/readyz` to answer; it returns HTTP
 503 with `UPSTREAM_UNAVAILABLE` otherwise.
 
 Both processes expose a Prometheus text `GET /metrics` endpoint. It is

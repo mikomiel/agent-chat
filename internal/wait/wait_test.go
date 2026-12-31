@@ -18,7 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/mikomiel/agent-chat/internal/local"
+	"github.com/mikomiel/sessionyard/internal/local"
 )
 
 // talk runs converse against a receiver that answers with the line, in two parts. It returns the exit code and the

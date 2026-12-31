@@ -1,4 +1,4 @@
-"""FastMCP application factory for Agent Chat."""
+"""FastMCP application factory for SessionYard."""
 
 from __future__ import annotations
 
@@ -109,7 +109,7 @@ def create_mcp(
     instructions: str = INSTRUCTIONS,
 ) -> FastMCP:
     mcp = FastMCP(
-        name="agent-chat",
+        name="sessionyard",
         version=product_version(),
         instructions=instructions,
         auth=auth,
@@ -247,6 +247,6 @@ def create_app(config: Config):
     app = mcp.http_app(
         path="/mcp",
         stateless_http=True,
-        max_request_body_size=131072,  # the limit of the Agent Chat service
+        max_request_body_size=131072,  # the limit of the SessionYard service
     )
     return HealthEndpoints(OriginGuard(app, config.public_origin), config, metrics)

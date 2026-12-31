@@ -1,4 +1,4 @@
-"""The coordination commands of the real `agent-chat` entrypoint against the real service."""
+"""The coordination commands of the real `sessionyard` entrypoint against the real service."""
 
 import json
 import os
@@ -41,7 +41,7 @@ def cli(tmp_path, process_api, credentials):
 
     def run(*args, body=b""):
         result = subprocess.run(
-            [str(Path(sys.executable).with_name("agent-chat")), *args],
+            [str(Path(sys.executable).with_name("sessionyard")), *args],
             input=body,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

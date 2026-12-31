@@ -66,7 +66,7 @@ The latch name must hold the same process start time and config identity as `lib
 
 ## Decision 3: Commands, selection and fallback
 
-**Command.** `agent-chat-session antigravity-receiver <native session id> <owner pid>`. A second command leaves `receiver` of Claude Code unchanged.
+**Command.** `sessionyard-session antigravity-receiver <native session id> <owner pid>`. A second command leaves `receiver` of Claude Code unchanged.
 
 **Selection.** `startReceiver` in `lib/hook.js:154-161` takes the rules of `claude-code/lib/hook.js`:
 
@@ -84,13 +84,13 @@ A hook keeps a receiver that runs, of either kind. A probe does not show that th
 
 ## Decision 4: The idle mode
 
-**Copy.** The receiver copies its own executable to `<temp>/agent-chat-<token>/agent-chat-session` with mode 0700. The directory, token, lock and socket rules of `lib/wake.js` do not change. It keeps an existing copy that is a regular file of the user with mode 0700, one link and the same bytes. Otherwise it writes a new file and renames it into place. A new file at each receiver start would give each running waiter its own copy of the program, and a temp directory can be in memory.
+**Copy.** The receiver copies its own executable to `<temp>/agent-chat-<token>/sessionyard-session` with mode 0700. The directory, token, lock and socket rules of `lib/wake.js` do not change. It keeps an existing copy that is a regular file of the user with mode 0700, one link and the same bytes. Otherwise it writes a new file and renames it into place. A new file at each receiver start would give each running waiter its own copy of the program, and a temp directory can be in memory.
 
 **Never run the copy outside the sandbox.** A sandboxed command can write to the temp directory, so it can replace the copy between a check and a start. No process outside the sandbox runs or reads the copy as code: not the receiver, not the hook, and not with `probe`. The hook probes only the program in the package directory.
 
 **A temp directory that runs no program.** The receiver reads the mount flags of the directory (`statfs`, `ST_NOEXEC`). When programs cannot run there, or the call fails, it copies `scripts/wait.js` from the package and asks for the Node command of today. This does not detect a sandbox that refuses the program.
 
-**Start.** The model runs `'<dir>/agent-chat-session' idle '<dir>/<id>.sock'`. The other words of the request stay as in `lib/channel.js:10-17`: `run_command`, `IsDaemon` true, no `BypassSandbox`.
+**Start.** The model runs `'<dir>/sessionyard-session' idle '<dir>/<id>.sock'`. The other words of the request stay as in `lib/channel.js:10-17`: `run_command`, `IsDaemon` true, no `BypassSandbox`.
 
 **Work.** `idle` runs before the program disables core dumps or opens another file, and it holds no credential. It reads no config and no variable of the product. It uses one processor. It connects, sends the empty frame, and waits for the wake word. After that word it prints the fixed text of `scripts/wait.js` and exits 0. After any other end of the connection, or a failed connect, it tries again after 1 second, without a longer wait (#531).
 
@@ -104,17 +104,17 @@ The waiter protocol does not change, so either waiter works with either receiver
 
 The Node waiter reaches the socket from the sandbox without an approval (README, live check with Antigravity CLI 1.6.3). That a native program runs there was unknown until this check. It passed on 2026-12-31. Task 2.1 in `tasks.md` has the results.
 
-The program of the repository has no `idle` command yet. The check uses a throwaway `cmd/agent-chat-session` that has only `idle` and `probe`. It is not for merge.
+The program of the repository has no `idle` command yet. The check uses a throwaway `cmd/sessionyard-session` that has only `idle` and `probe`. It is not for merge.
 
-1. Outside Antigravity: `d=$(mktemp -d "${TMPDIR:-/tmp}/agent-chat-check.XXXXXX")`, then `CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "$d/agent-chat-session" ./cmd/agent-chat-session` in the throwaway tree.
+1. Outside Antigravity: `d=$(mktemp -d "${TMPDIR:-/tmp}/sessionyard-check.XXXXXX")`, then `CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "$d/sessionyard-session" ./cmd/sessionyard-session` in the throwaway tree.
 2. Start a listener that sends the wake word 60 seconds after the frame:
    `node -e 'require("net").createServer(c => c.once("data", () => setTimeout(() => c.end("\"wake\"\n"), 60000))).listen(process.argv[1])' "$d/check.sock"`
-3. In an Antigravity session with the terminal sandbox on, ask the model to run `'<d>/agent-chat-session' probe` with `run_command`, and then `'<d>/agent-chat-session' idle '<d>/check.sock'` with `IsDaemon` true and `WaitMsBeforeAsync` 500. Neither call sets `BypassSandbox`.
+3. In an Antigravity session with the terminal sandbox on, ask the model to run `'<d>/sessionyard-session' probe` with `run_command`, and then `'<d>/sessionyard-session' idle '<d>/check.sock'` with `IsDaemon` true and `WaitMsBeforeAsync` 500. Neither call sets `BypassSandbox`.
 
 It passes only when all of these hold:
 
 - No approval prompt appears for either call.
-- `probe` prints `agent-chat-session` and exits 0.
+- `probe` prints `sessionyard-session` and exits 0.
 - The waiter stays after the turn ends. At the wake word it prints its text and exits 0, and Antigravity starts a turn.
 - After a closed terminal, and in a second run after `/exit`, no waiter process is left.
 
@@ -147,7 +147,7 @@ The native receiver holds the host token and the instance token in one process, 
 
 ## Rejected alternatives
 
-- **A second program for the waiter:** more bytes to ship and review, and #531 decided on one program. `agent-chat-wait` also reads the config and the state directory, which the sandbox does not show.
+- **A second program for the waiter:** more bytes to ship and review, and #531 decided on one program. `sessionyard-wait` also reads the config and the state directory, which the sandbox does not show.
 - **Run the program from the plugin directory:** the sandbox does not show it.
 - **A hard link to the program:** needs the plugin and the temp directory on one file system.
 - **Keep `scripts/wait.js` with the native receiver:** one Node process stays for each idle session.

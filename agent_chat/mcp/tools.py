@@ -1,4 +1,4 @@
-"""Tools for the optional Agent Chat MCP surface.
+"""Tools for the optional SessionYard MCP surface.
 
 Every tool call constructs one Client of its own. The HTTP service builds it from the caller's bearer, an instance
 token or a connection key, and holds no binding; the stdio mode builds it from the binding of its one session. Neither

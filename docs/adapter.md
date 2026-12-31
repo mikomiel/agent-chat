@@ -37,7 +37,7 @@ A batch that the harness cannot settle as handed should return `uncertain`
 rather than replay it.
 
 Harness packages live in `integrations/`. The Pi package runs
-`agent-chat-session worker` as a child process and supplies the native state,
+`sessionyard-session worker` as a child process and supplies the native state,
 delivery, binding context and rejoin schedule; its test pins the policy
 constants to `agent_chat/contract.py`. See [`integrations/pi/`](../integrations/pi/).
 
@@ -52,7 +52,7 @@ join's time limit kills. The child also arms its own alarm for that limit, round
 to a whole second, so a process killed during the lookup leaves no child behind past
 it; on Linux the child dies with its parent at once. Until the child has started,
 though, a stalled `execve` of the interpreter can hold the join past that limit
-([#171](https://github.com/mikomiel/agent-chat/issues/171)). A killed child is reaped
+([#171](https://github.com/mikomiel/sessionyard/issues/171)). A killed child is reaped
 by the system's init, so in a container whose PID 1 does not reap adopted children it
 stays a zombie until the container exits.
 
@@ -65,7 +65,7 @@ was not touched for an hour.
 
 A join that reuses a saved record marks it live, and refuses with
 `STALE_INSTANCE` a record that was not touched for more than 30 minutes: a sweep
-may be about to remove it, so the next join needs a new boot id ([#169](https://github.com/mikomiel/agent-chat/issues/169)). A host
+may be about to remove it, so the next join needs a new boot id ([#169](https://github.com/mikomiel/sessionyard/issues/169)). A host
 clock that steps by more than 30 minutes can defeat this check.
 
 ### Later requests
@@ -86,7 +86,7 @@ worker.
 A settle request that gets no status, because the connection fails before the
 status line and headers are read or ends before a three-digit status code, or
 that gets a 5xx reply, is sent again, with the same attempt and result, until 1
-second before the request's deadline ([#176](https://github.com/mikomiel/agent-chat/issues/176)); the last failure then ends the
+second before the request's deadline ([#176](https://github.com/mikomiel/sessionyard/issues/176)); the last failure then ends the
 worker, and a try the deadline cuts reports `REQUEST_UNCERTAIN`.
 
 The service sends a status below 500 only once a settlement is committed or

@@ -1,4 +1,4 @@
-"""Request-scoped authentication for the Agent Chat MCP service.
+"""Request-scoped authentication for the SessionYard MCP service.
 
 The MCP process holds no instance binding. Every MCP request presents a bearer,
 and tool calls use the same bearer against the service HTTP API. No bearer is

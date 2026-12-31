@@ -13,7 +13,7 @@ import (
 const (
 	idleRetry = time.Second // below reconnectTime of the receiver
 	wakeWord  = "\"wake\"\n"
-	wokenText = "Agent Chat: a message is waiting. The native adapter adds it to this turn. If this turn shows no Agent Chat message, end your turn.\n"
+	wokenText = "SessionYard: a message is waiting. The native adapter adds it to this turn. If this turn shows no SessionYard message, end your turn.\n"
 )
 
 // idle returns only after a wake. An end without a message would start a turn for nothing, so everything else is tried again

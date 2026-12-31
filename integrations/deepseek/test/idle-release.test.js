@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createAgentChat } from "../extensions/agent-chat.js"
+import { createAgentChat } from "../extensions/sessionyard.js"
 import { createDelivery } from "../lib/delivery.js"
 import { createLifecycle } from "../lib/lifecycle.js"
 
@@ -19,7 +19,7 @@ const message = {
 // `tick(ms)` moves the clocks and runs the 30 s heartbeat tick once, then one poll tick. Worker n joins as boot n. `worker(n)` may
 // replace its `ready`, or hold its close back with `holdClose` until `workers[n - 1].release()`.
 async function session(t, { config = { idleReleaseSeconds: 600 }, answer = () => ({}), worker = () => ({}) } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "agent-chat-idle-"))
+  const dir = mkdtempSync(join(tmpdir(), "sessionyard-idle-"))
   const file = join(dir, "chat.json")
   writeFileSync(file, JSON.stringify({
     chatEnabled: true, directory: dir, serverOrigin: "https://chat.example", hostToken: "synthetic-host-token", python: "/usr/bin/python3", ...config,

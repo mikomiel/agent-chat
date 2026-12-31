@@ -169,9 +169,9 @@ test("a session joins, receives in a turn and by queued wake, ignores a delegate
     const started = await hook(f.env, "session-start", { ...common, hook_event_name: "SessionStart", source: "startup" })
     assert.equal(started.code, 0)
     const output = JSON.parse(started.stdout)
-    assert.match(output.systemMessage, /^Agent Chat: joined as /)
+    assert.match(output.systemMessage, /^SessionYard: joined as /)
     assert.equal(output.hookSpecificOutput.hookEventName, "SessionStart")
-    assert.match(output.hookSpecificOutput.additionalContext, /Agent Chat is available to this session/)
+    assert.match(output.hookSpecificOutput.additionalContext, /SessionYard is available to this session/)
     assert.match(output.hookSpecificOutput.additionalContext, /"native_session_id":"e2e-session-1"/)
     assert.match(output.hookSpecificOutput.additionalContext, /"harness":"codex"/)
     assert.equal(output.hookSpecificOutput.additionalContext.includes("synthetic-host-token"), false)
@@ -196,7 +196,7 @@ test("a session joins, receives in a turn and by queued wake, ignores a delegate
     assert.equal(delivered.hookSpecificOutput.hookEventName, "UserPromptSubmit")
     assert.ok(delivered.hookSpecificOutput.additionalContext.startsWith(CHAT_PREFIX))
     assert.match(delivered.hookSpecificOutput.additionalContext, /"history_after":"4321"/)
-    assert.equal(delivered.hookSpecificOutput.additionalContext.includes("Agent Chat is available"), false, "the binding is announced once")
+    assert.equal(delivered.hookSpecificOutput.additionalContext.includes("SessionYard is available"), false, "the binding is announced once")
     await f.until(() => f.ops("settle").length === 1, "the settle after the first delivery")
     assert.deepEqual(f.ops("settle")[0].result, { outcome: "handed", reason: null })
 
@@ -395,7 +395,7 @@ test("a start with another connection key replaces the receiver, and only digest
   const start = async key => {
     const result = await hook({ ...f.env, AGENT_CHAT_CONNECTION_KEY: key }, "session-start", { session_id: SESSION, permission_mode: "default", hook_event_name: "SessionStart", source: "resume" })
     const output = JSON.parse(result.stdout)
-    assert.match(output.hookSpecificOutput.additionalContext, /Agent Chat is available to this session/)
+    assert.match(output.hookSpecificOutput.additionalContext, /SessionYard is available to this session/)
     assert.equal(`${result.stdout}${result.stderr}`.includes(key), false)
     return output.systemMessage
   }
@@ -439,7 +439,7 @@ test("a changed config replaces the receiver at the next hook, and an unchanged 
       origins.push(`https://${name}.example`)
       change(origins.at(-1))
       const result = await run(name, event)
-      assert.match(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, /Agent Chat is available to this session/, name)
+      assert.match(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, /SessionYard is available to this session/, name)
       assert.equal(`${result.stdout}${result.stderr}`.includes("synthetic-host-token"), false)
       assert.deepEqual(f.ops("join").map(entry => entry.origin), origins)
       assert.equal(f.ops("stdin-closed").length, origins.length - 1, "the old instance ended")

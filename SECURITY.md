@@ -2,7 +2,7 @@
 
 ## Project status
 
-agent-chat is a self-hosted service released as source tags and, from the first
+SessionYard is a self-hosted service released as source tags and, from the first
 release made after the rename, as the `sessionyard` package on PyPI. This
 repository does not operate a hosted service and does not warrant any live
 deployment. The project supports the install paths in docs/ansible.md,

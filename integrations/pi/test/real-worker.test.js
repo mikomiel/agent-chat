@@ -40,7 +40,7 @@ test(`a session joins, gets a message and ends with ${WORKER}`, { timeout: 60_00
     sessionManager: { getSessionId: () => "native-1", getSessionName: () => "synthetic" },
     ui: { notify: text => notices.push(text), setStatus() {} },
   }
-  const { default: extension } = await import(pathToFileURL(join(own, "extensions", "agent-chat.js")).href)
+  const { default: extension } = await import(pathToFileURL(join(own, "extensions", "sessionyard.js")).href)
   extension(pi, { env: { AGENT_CHAT_PI_CONFIG: file } })
   let ended = false
   const shutdown = () => { ended = true; return Promise.all(emit("session_shutdown", { reason: "quit" }, ctx)) }

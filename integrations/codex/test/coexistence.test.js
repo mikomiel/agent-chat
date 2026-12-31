@@ -237,7 +237,7 @@ async function idleSession(ids, on = () => {}) {
   })
   const receiver = createReceiver({
     python: "/usr/bin/python3", directory: "/tmp/agent-chat-state", serverOrigin: "https://chat.example",
-    hostToken: "synthetic-host-token", appServer: "unix:///tmp/agent-chat-app-server.sock",
+    hostToken: "synthetic-host-token", appServer: "unix:///tmp/sessionyard-app-server.sock",
   }, { sessionId: THREAD, ownerPid: 4242 }, {
     startProcess,
     openThread: opts => createThread({ ...opts, open: native.open, sleep: ms => new Promise(resolve => clock.setTimeoutImpl(resolve, ms)) }),

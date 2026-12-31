@@ -1,4 +1,4 @@
-"""Where the Agent Chat suite finds PostgreSQL server binaries on a Debian host.
+"""Where the SessionYard suite finds PostgreSQL server binaries on a Debian host.
 
 Debian's `postgresql-<N>` package keeps `initdb` and `postgres` in
 `/usr/lib/postgresql/<N>/bin`, which is not on PATH. `postgres_cluster` falls

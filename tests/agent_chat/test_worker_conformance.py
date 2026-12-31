@@ -50,7 +50,7 @@ def worker_cmd() -> list[str]:
         return shlex.split(override)
     host = os.uname()
     native = ROOT / "integrations/claude-code/lib/native"
-    program = native / f"agent-chat-session-{host.sysname}-{host.machine}"
+    program = native / f"sessionyard-session-{host.sysname}-{host.machine}"
     # A failure, not a skip: a run without the program would test no worker and still be green.
     assert program.is_file(), "build the worker first: python3 scripts/check_release_artifacts.py --build-native"
     return [str(program), "worker"]

@@ -53,7 +53,7 @@ def build_openapi() -> dict:
         if kept:
             paths[path] = kept
     error_response = {
-        "description": "Stable Agent Chat refusal envelope",
+        "description": "Stable SessionYard refusal envelope",
         "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}},
     }
     object_schema = {"type": "object", "additionalProperties": True}
@@ -387,7 +387,7 @@ def build_openapi() -> dict:
     components.setdefault("securitySchemes", {})["bearerAuth"] = {
         "type": "http",
         "scheme": "bearer",
-        "bearerFormat": "Agent Chat instance or credential token, or a connection key",
+        "bearerFormat": "SessionYard instance or credential token, or a connection key",
     }
     schemas["Error"] = {
         "type": "object",
@@ -404,6 +404,6 @@ def build_openapi() -> dict:
         },
     }
     spec["paths"] = paths
-    spec["info"]["title"] = "Agent Chat client and agent API"
+    spec["info"]["title"] = "SessionYard client and agent API"
     spec["info"]["version"] = CONTRACT_VERSION
     return spec

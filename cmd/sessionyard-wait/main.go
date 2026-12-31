@@ -1,13 +1,13 @@
 //go:build linux
 
-// agent-chat-wait does what `node scripts/hook.js wait` does in the Claude Code package, with a fraction of its memory.
+// sessionyard-wait does what `node scripts/hook.js wait` does in the Claude Code package, with a fraction of its memory.
 package main
 
 import (
 	"os"
 
-	"github.com/mikomiel/agent-chat/internal/local"
-	"github.com/mikomiel/agent-chat/internal/wait"
+	"github.com/mikomiel/sessionyard/internal/local"
+	"github.com/mikomiel/sessionyard/internal/wait"
 )
 
 func main() {
@@ -16,7 +16,7 @@ func main() {
 		if err := local.ForbidDump(); err != nil {
 			os.Exit(1)
 		}
-		if _, err := os.Stdout.WriteString("agent-chat-wait\n"); err != nil {
+		if _, err := os.Stdout.WriteString("sessionyard-wait\n"); err != nil {
 			os.Exit(1)
 		}
 		return

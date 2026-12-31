@@ -5,5 +5,5 @@
 // short preview. A UTF-8 byte count is never smaller than the character count, so a byte bound keeps every output
 // under that cap by construction; nothing here relies on the overflow file. The receiver subtracts the bytes of its
 // own prefix (an announcement, then CHAT_PREFIX) from this limit to get the notice bound.
-export const CHAT_PREFIX = "Agent Chat message(s) delivered by the native adapter.\n"
+export const CHAT_PREFIX = "SessionYard message(s) delivered by the native adapter.\n"
 export const MAX_OUTPUT_BYTES = 10_000

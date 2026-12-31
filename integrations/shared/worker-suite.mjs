@@ -20,7 +20,7 @@ const config = {
   hostToken: "synthetic-host-token",
   enabled: true,
 }
-const PROGRAM = "/synthetic/agent-chat-session"
+const PROGRAM = "/synthetic/sessionyard-session"
 const identity = { nativeSessionId: "native-1", bootId: "boot-1" }
 const BEAT = { state: { native_state: "idle", stopped: false, plan_mode: false } }
 const reply = (id, result) => `${JSON.stringify({ id, result })}\n`
@@ -128,7 +128,7 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
 
   it("the join frame names the config file on macOS only, where the worker checks its access list", async () => {
     const file = "/tmp/synthetic/chat.json"
-    const record = Object.defineProperty({ ...config }, Symbol.for("agent-chat.configFile"), { value: file })
+    const record = Object.defineProperty({ ...config }, Symbol.for("sessionyard.configFile"), { value: file })
     const joinFrame = (platform, from) => {
       const { child, frames } = fakeChild()
       startWorker(from, identity, { spawnImpl: () => child, platform }).ready.catch(() => {})
@@ -377,7 +377,7 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
 function runNativeTests(it, label, joinedRecord) {
   // As the pack step names it, from uname itself: the package asks Node.
   const uname = option => execFileSync("uname", [option], { encoding: "utf8" }).trim()
-  const NAME = `agent-chat-session-${uname("-s")}-${uname("-m")}`
+  const NAME = `sessionyard-session-${uname("-s")}-${uname("-m")}`
   const SCRIPT = "#!/nonexistent/interpreter\n" // a program that the operating system refuses to start
 
   // `spawnImpl` answers the start of the program.
@@ -419,14 +419,14 @@ function runNativeTests(it, label, joinedRecord) {
     ["the program is a link", { arrange: program => { renameSync(program, `${program}.real`); symlinkSync(`${program}.real`, program) } }],
     ["the program is a directory", { arrange: program => { rmSync(program); mkdirSync(program) } }],
     ["the program has no execute permission", { mode: 0o644 }],
-    ["only the program of another machine exists", { name: `agent-chat-session-${uname("-s")}-other` }],
-    ["only the program of another system exists", { name: `agent-chat-session-Other-${uname("-m")}` }],
+    ["only the program of another machine exists", { name: `sessionyard-session-${uname("-s")}-other` }],
+    ["only the program of another system exists", { name: `sessionyard-session-Other-${uname("-m")}` }],
   ]) {
     it(`there is no worker when ${name}`, async t => {
       const f = await installed(t, { ...setup, spawnImpl: () => assert.fail("nothing starts") })
       assert.throws(f.start, error => {
         assert.deepEqual([error.code, error.operation], ["CHAT_WORKER_UNAVAILABLE", "join"])
-        assert.equal(f.describeFailure(error), "join:CHAT_WORKER_UNAVAILABLE, lib/native has no usable agent-chat-session program for this system")
+        assert.equal(f.describeFailure(error), "join:CHAT_WORKER_UNAVAILABLE, lib/native has no usable sessionyard-session program for this system")
         return true
       })
       assert.deepEqual(f.calls, [])

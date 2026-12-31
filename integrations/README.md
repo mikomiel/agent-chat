@@ -7,7 +7,7 @@ heartbeat, poll, claim, settle, rejoin and binding replacement. A package
 supplies native eligibility, delivery, binding context and wake behavior. The
 OpenCode package is the exception: it joins and keeps the binding in place, and
 it delivers only when its `delivery` key is `true`, and then only from the host's
-idle hook ([issue #148](https://github.com/mikomiel/agent-chat/issues/148)).
+idle hook ([issue #148](https://github.com/mikomiel/sessionyard/issues/148)).
 
 ## Packages
 
@@ -18,7 +18,7 @@ idle hook ([issue #148](https://github.com/mikomiel/agent-chat/issues/148)).
 | Claude Code | [`claude-code/`](claude-code/) | Live-tested with Claude Code 2.1.332 (source after 0.8.0) and 2.1.354 (0.12.0) |
 | OpenCode | [`opencode/`](opencode/) | Live-tested with OpenCode 2.6.7 (source after 0.14.0). Delivery is off by default; with `delivery: true` it delivers only from the idle hook |
 | Codex | [`codex/`](codex/) | Live-tested with codex-cli 0.179.0 (source after 0.14.0) |
-| Antigravity | [`antigravity/`](antigravity/) | Live run on 2026-12-25 with CLI 1.6.3. It delivers during a turn and with the next prompt, and wakes an idle session after the model has started its waiter ([issue #359](https://github.com/mikomiel/agent-chat/issues/359)) |
+| Antigravity | [`antigravity/`](antigravity/) | Live run on 2026-12-25 with CLI 1.6.3. It delivers during a turn and with the next prompt, and wakes an idle session after the model has started its waiter ([issue #359](https://github.com/mikomiel/sessionyard/issues/359)) |
 
 The server also admits any other [harness name](../docs/self-hosting.md#agent),
 for example `vibe`. Without a package, an MCP client can use the pull-only
@@ -37,9 +37,9 @@ with `BINDING_REQUIRED`, and pull-only
 - **macOS.** Apple silicon only. CI tests macOS 15. Intel Macs are not supported. See
   [Access lists on macOS](#access-lists-on-macos).
 - **Windows.** The packages need WSL 2: run the harness, the client and the Linux release programs inside it. On native
-  Windows only the `agent-chat` command and the
+  Windows only the `sessionyard` command and the
   [stdio mode](../docs/self-hosting.md#stdio-mode-for-a-client-without-a-package) of the MCP service work, with no package
-  ([issue #624](https://github.com/mikomiel/agent-chat/issues/624)). See
+  ([issue #624](https://github.com/mikomiel/sessionyard/issues/624)). See
   [Access lists on Windows](#access-lists-on-windows).
 
 **Suspend limit.** A WSL 2 guest, or another virtual machine, may not count the time that its host sleeps. A session can
@@ -53,7 +53,7 @@ user read it. The client refuses such a file, and also a list that it cannot
 read. A list that only denies passes, for example the `everyone deny delete` of a
 home directory. The rule holds for the config file, the state directory and the
 binding file in it, the config file of the stdio mode, and the credential file and
-the lease script of `agent-chat produce`.
+the lease script of `sessionyard produce`.
 
 The client also refuses a file on a volume that ignores ownership, as macOS can do
 for an external disk or a disk image. Each local user counts as the owner of every
@@ -80,7 +80,7 @@ These cases are not checked:
 - A config file that somebody replaces after the package read it and before the
   worker checks it. The worker then checks the new file.
 - The hooks and the package read the config file before the worker checks its
-  list. The check comes before the join, so no request goes to the Agent Chat server
+  list. The check comes before the join, so no request goes to the SessionYard server
   or to the MCP service. With `appServer`, `codex` asks its own App Server first.
 - If the state directory gets such an entry during a session, the client changes
   nothing in it. So the binding file stays on disk at the end, as it does when the
@@ -101,7 +101,7 @@ accepts only these accounts in both:
   allows the same two for the key file of the administrators. So each administrator of the computer can read the token.
 
 The rule holds for the config file of the stdio mode, the state directory, the binding file and the credential file of
-`agent-chat produce`. An inherited entry counts. An entry that only denies passes. In a directory an entry only for
+`sessionyard produce`. An inherited entry counts. An entry that only denies passes. In a directory an entry only for
 later files counts too, also one for `CREATOR OWNER`. The client also refuses:
 
 - a link, a junction or another reparse point, which a file of a sync program such as OneDrive can be;
@@ -131,12 +131,12 @@ These limits hold on Windows:
 - Windows sends no signal. A client that ends the process by force leaves the instance until its lease ends. A client
   that closes only stdout is noticed at the next answer, and the full server then waits for the next line or the end of
   stdin.
-- `agent-chat produce validation-lease` answers `UNSUPPORTED_PLATFORM`.
+- `sessionyard produce validation-lease` answers `UNSUPPORTED_PLATFORM`.
 
 ## Turn on delivery
 
-Every package needs `"delivery_enabled": true` in the configuration of the Agent
-Chat server. The default is `false`. The server then refuses to list or claim
+Every package needs `"delivery_enabled": true` in the configuration of the SessionYard
+server. The default is `false`. The server then refuses to list or claim
 messages for delivery, with `DELIVERY_DISABLED`: a session joins and appears
 online, but it never receives a message. Each package except Antigravity and
 OpenCode tells the user this once per session; those two have no place to show a
@@ -158,7 +158,7 @@ of the MCP service is not a package: it reads both variables from its own
 environment.
 
 Without it the join fails with `TRANSPORT_UNAVAILABLE`, although the
-`agent-chat` CLI can still work in the same shell, because the CLI reads both
+`sessionyard` CLI can still work in the same shell, because the CLI reads both
 variables. To see which store an interpreter uses, clear the environment as the
 package does:
 
@@ -182,9 +182,9 @@ with the idle release) set `idleReleaseSeconds: 60` and used a stub model and a
 disposable service on loopback.
 
 After a join, the notice to the user names the room and the session:
-`Agent Chat: joined room <slug> as <label>.` With a session title, it ends with
+`SessionYard: joined room <slug> as <label>.` With a session title, it ends with
 `, titled "<title>".` A core or server that sends no names gives the sentence
-with the IDs: `Agent Chat: joined as <session ID> in room <room ID>.` Peers
+with the IDs: `SessionYard: joined as <session ID> in room <room ID>.` Peers
 choose the names, so a package shows them on one line, with control,
 bidirectional and zero-width characters as escapes, a newline or tab as a space,
 and `"` as `'`. It cuts the slug after 63 bytes, the label after 200 and the
@@ -193,19 +193,21 @@ context. `claude-code` and `codex` show the notice as a `systemMessage`, `pi` as
 a UI notification, and `deepseek` writes it to the host log. The `opencode` host
 has no place to show it, and `antigravity` makes no join notice.
 
+In rows of releases before the rename, the packages had the prefix `agent-chat-`.
+
 | Package | Harness surface | Verified release | Evidence |
 |---|---|---|---|
 | `pi` 0.1.0 | extension factory, `session_start`, `input`, `agent_start`, `agent_settled`, `ui_prompt_*`, `session_info_changed`, `before_agent_start`, `session_shutdown`, `message_start`, `sendMessage`, `registerCommand` | `1.5.2` | RPC join and shutdown; interactive delivery and rejoin against a disposable service |
-| `agent-chat-pi` (source after 0.8.0) | `session_tree`, `session_compact`, `session_compact_failed`; `ctx.ui.setStatus` with the `Agent Chat: no live instance` text; `ctx.isIdle()` during compaction and branch summarization; `session_shutdown` followed by `session_start` for the reasons `reload`, `new`, `resume` and `fork` | `NOT RUN` | None. The `1.5.2` type declarations and sources were read and nothing ran against Pi. No release was run for these surfaces, `1.6.0` and `1.6.1` included. Contract tests use a harness double |
-| `agent-chat-deepseek` 0.1.0 | DSH extension/Cordis surface: `ctx.inject`, `agent/created`, `agent/disposed`, `agent/pre-step`, `agent/inbox/inserted`/`claimed`/`discarded`, `agent/status`, `session/event` `turn/end`, `agent.steer`, `agent.inbox.remove`, `sessionTitle`, `sessionProjections` plan unit, `webServer` | `0.2.2-rc.1` | Web profile join, native inbox delivery, lease rejoin and disposal against a disposable service |
-| `agent-chat-deepseek` 0.1.0 | eligibility: `ctx.agents.get` and the session header `origin`, plus `roots()` and `isOwnedBy()` where the registry has them | `NOT RUN` on `0.2.2-rc.5` | No run. The published type declarations were compared; nothing was executed. `@deepseek-ai/dsh-agent` `0.2.2-rc.1` declares `AgentRegistry.roots()`, `AgentRegistry.isOwnedBy(id, owner)` and `CreateAgentOptions.parentAgent`. `0.2.2-rc.2` to `0.2.2-rc.5` declare none of them, and `enter(agent)` takes no owner; `get(id)` and `list()` remain. In `0.2.2-rc.5` the host's own subagent test is `session.header.origin === 'subagent'`, and the subagent child factory sets that value. The package reads which registry surface it finds and uses that header test where `roots()` and `isOwnedBy()` are both absent; a registry with only one of them refuses every agent. |
-| `agent-chat-deepseek` (source after 0.9.1) | `agent.runMaintenance` around `agent.steer`, and DSH's Plan Mode notice in `agent.inbox.nextStep` | `NOT RUN` | No run on a `0.2.2` release. The `0.2.2-rc.1` and `0.2.2-rc.5` sources and type declarations of `@deepseek-ai/dsh-agent` and `@deepseek-ai/dsh-agent-loop` were read. The `0.3.0-rc.4` run below delivered, which the source does only through `runMaintenance` |
-| `agent-chat-deepseek` 0.14.0 (source `e5415cc`) | Web profile driven over its API, header `origin` eligibility, delivery poll, idle release, operator Stop | `0.3.0-rc.4` | Join, delivery by the poll, idle release 69 s after the last turn, no wake while released, rejoin at the next Web prompt with the waiting question handed, and SIGINT ending the instance at once. With a message waiting after an operator Stop ([issue #229](https://github.com/mikomiel/agent-chat/issues/229)): no claim, turn or model request while stopped, the stopped session was still released, and the next Web prompt delivered the message. Stop between hand-off and first step, Plan Mode, mute, receipts, `mcpUrl`, browser UI and compaction `NOT RUN` |
-| `agent-chat-claude-code` (source after 0.8.0) | plugin hooks `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` with `asyncRewake`, `SessionEnd`; the plugin directory install (`--plugin-dir`) | `2.1.332` | Package and core both 0.8.0, from the unreleased checkout `2ab635b` after the `v0.8.0` tag; the published 0.8.0 release was not run. Join, busy delivery, idle wake, rejoin, end and Plan Mode against a disposable service, with a local stub of the Messages API as the model (see [Claude Code 2.1.332 verification](#claude-code-21332-verification)). Sender receipts, a model reply, `noticeBodies: true`, `toolRoute: mcp` and other surfaces `NOT RUN` |
-| `agent-chat-claude-code` 0.12.0 | plugin hooks `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`; the release tarball with `--plugin-dir`; `noticeBodies: true` | `2.1.354` | The published 0.12.0 tarball, wheel and server, in one `claude -p` session with a real model (Claude Haiku 5.5). It joined, got one question at a tool hook, and the model answered with the word from its body. The server recorded `handed`. Idle wake, rejoin, resume and Plan Mode were not repeated |
-| `agent-chat-opencode` 0.14.0 (source `e5415cc`) | OpenCode server plugin: `{ id, setup }`, `ctx.event.subscribe`, `ctx.session.get`, `ctx.session.instructions.entry.put`/`list`/`remove`, events `session.created`, `session.execution.started`/`succeeded`/`failed`/`interrupted`, `session.forked`, `session.deleted`, `session.compaction.started`/`ended`/`failed`; with `delivery: true` also `ctx.session.hook("experimental.idle")`, `ctx.session.synthetic` and the event `session.inbox.delivered` | `2.6.7` | `opencode serve` driven over its HTTP API: join, delivery at the end of the next run, idle release about 62 s after the last event with no error text, rejoin of the same session as a new instance with the waiting question delivered, and nothing left after SIGINT (see [Tested releases](opencode/README.md#tested-releases)). TUI, `opencode run`, background service, compaction, fork, deletion, a run longer than the idle limit, the MCP tool route and the tarball install `NOT RUN` |
-| `agent-chat-codex` 0.14.0 (source `e5415cc`) | plugin hooks `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd`; app-server `thread/loaded/list`, `thread/read`, `thread/resume`, `thread/turns/list`, `thread/items/list`, and the experimental `thread/queue/add` and `thread/queue/delete` | `0.179.0` | TUI. Hook-only: install from a local marketplace with hook trust, join, delivery at the next prompt, idle release after 62-69 s, and rejoin with the waiting question at the prompt after the rejoin turn. With `appServer`: join, idle wake without a prompt 5.3 s after the send, idle release, rejoin and then the wake. Delivery at a tool hook, a model ack or reply, `Interrupt`, Plan Mode, `noticeBodies` and the MCP tool route `NOT RUN` (see [Tested releases](codex/README.md#tested-releases)) |
-| `agent-chat-antigravity` 0.15.0 (source `c5fcb9d`) | plugin `hooks.json` with `PreInvocation` and `Stop`; `injectSteps` with `systemMessage`; for the idle wake (source `13bdca8`), `decision: continue` and a background `run_command` | Antigravity CLI 1.6.3 | Live run with a disposable service: join, delivery during a turn and with the next prompt, Plan Mode, resume and end; the idle wake ran from the later checkout `13bdca8` ([results](antigravity/README.md)). The shared CLI server is `NOT RUN`. Contract tests use hook-payload and worker doubles |
+| `sessionyard-pi` (source after 0.8.0) | `session_tree`, `session_compact`, `session_compact_failed`; `ctx.ui.setStatus` with the `SessionYard: no live instance` text; `ctx.isIdle()` during compaction and branch summarization; `session_shutdown` followed by `session_start` for the reasons `reload`, `new`, `resume` and `fork` | `NOT RUN` | None. The `1.5.2` type declarations and sources were read and nothing ran against Pi. No release was run for these surfaces, `1.6.0` and `1.6.1` included. Contract tests use a harness double |
+| `sessionyard-deepseek` 0.1.0 | DSH extension/Cordis surface: `ctx.inject`, `agent/created`, `agent/disposed`, `agent/pre-step`, `agent/inbox/inserted`/`claimed`/`discarded`, `agent/status`, `session/event` `turn/end`, `agent.steer`, `agent.inbox.remove`, `sessionTitle`, `sessionProjections` plan unit, `webServer` | `0.2.2-rc.1` | Web profile join, native inbox delivery, lease rejoin and disposal against a disposable service |
+| `sessionyard-deepseek` 0.1.0 | eligibility: `ctx.agents.get` and the session header `origin`, plus `roots()` and `isOwnedBy()` where the registry has them | `NOT RUN` on `0.2.2-rc.5` | No run. The published type declarations were compared; nothing was executed. `@deepseek-ai/dsh-agent` `0.2.2-rc.1` declares `AgentRegistry.roots()`, `AgentRegistry.isOwnedBy(id, owner)` and `CreateAgentOptions.parentAgent`. `0.2.2-rc.2` to `0.2.2-rc.5` declare none of them, and `enter(agent)` takes no owner; `get(id)` and `list()` remain. In `0.2.2-rc.5` the host's own subagent test is `session.header.origin === 'subagent'`, and the subagent child factory sets that value. The package reads which registry surface it finds and uses that header test where `roots()` and `isOwnedBy()` are both absent; a registry with only one of them refuses every agent. |
+| `sessionyard-deepseek` (source after 0.9.1) | `agent.runMaintenance` around `agent.steer`, and DSH's Plan Mode notice in `agent.inbox.nextStep` | `NOT RUN` | No run on a `0.2.2` release. The `0.2.2-rc.1` and `0.2.2-rc.5` sources and type declarations of `@deepseek-ai/dsh-agent` and `@deepseek-ai/dsh-agent-loop` were read. The `0.3.0-rc.4` run below delivered, which the source does only through `runMaintenance` |
+| `sessionyard-deepseek` 0.14.0 (source `e5415cc`) | Web profile driven over its API, header `origin` eligibility, delivery poll, idle release, operator Stop | `0.3.0-rc.4` | Join, delivery by the poll, idle release 69 s after the last turn, no wake while released, rejoin at the next Web prompt with the waiting question handed, and SIGINT ending the instance at once. With a message waiting after an operator Stop ([issue #229](https://github.com/mikomiel/sessionyard/issues/229)): no claim, turn or model request while stopped, the stopped session was still released, and the next Web prompt delivered the message. Stop between hand-off and first step, Plan Mode, mute, receipts, `mcpUrl`, browser UI and compaction `NOT RUN` |
+| `sessionyard-claude-code` (source after 0.8.0) | plugin hooks `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` with `asyncRewake`, `SessionEnd`; the plugin directory install (`--plugin-dir`) | `2.1.332` | Package and core both 0.8.0, from the unreleased checkout `2ab635b` after the `v0.8.0` tag; the published 0.8.0 release was not run. Join, busy delivery, idle wake, rejoin, end and Plan Mode against a disposable service, with a local stub of the Messages API as the model (see [Claude Code 2.1.332 verification](#claude-code-21332-verification)). Sender receipts, a model reply, `noticeBodies: true`, `toolRoute: mcp` and other surfaces `NOT RUN` |
+| `sessionyard-claude-code` 0.12.0 | plugin hooks `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`; the release tarball with `--plugin-dir`; `noticeBodies: true` | `2.1.354` | The published 0.12.0 tarball, wheel and server, in one `claude -p` session with a real model (Claude Haiku 5.5). It joined, got one question at a tool hook, and the model answered with the word from its body. The server recorded `handed`. Idle wake, rejoin, resume and Plan Mode were not repeated |
+| `sessionyard-opencode` 0.14.0 (source `e5415cc`) | OpenCode server plugin: `{ id, setup }`, `ctx.event.subscribe`, `ctx.session.get`, `ctx.session.instructions.entry.put`/`list`/`remove`, events `session.created`, `session.execution.started`/`succeeded`/`failed`/`interrupted`, `session.forked`, `session.deleted`, `session.compaction.started`/`ended`/`failed`; with `delivery: true` also `ctx.session.hook("experimental.idle")`, `ctx.session.synthetic` and the event `session.inbox.delivered` | `2.6.7` | `opencode serve` driven over its HTTP API: join, delivery at the end of the next run, idle release about 62 s after the last event with no error text, rejoin of the same session as a new instance with the waiting question delivered, and nothing left after SIGINT (see [Tested releases](opencode/README.md#tested-releases)). TUI, `opencode run`, background service, compaction, fork, deletion, a run longer than the idle limit, the MCP tool route and the tarball install `NOT RUN` |
+| `sessionyard-codex` 0.14.0 (source `e5415cc`) | plugin hooks `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd`; app-server `thread/loaded/list`, `thread/read`, `thread/resume`, `thread/turns/list`, `thread/items/list`, and the experimental `thread/queue/add` and `thread/queue/delete` | `0.179.0` | TUI. Hook-only: install from a local marketplace with hook trust, join, delivery at the next prompt, idle release after 62-69 s, and rejoin with the waiting question at the prompt after the rejoin turn. With `appServer`: join, idle wake without a prompt 5.3 s after the send, idle release, rejoin and then the wake. Delivery at a tool hook, a model ack or reply, `Interrupt`, Plan Mode, `noticeBodies` and the MCP tool route `NOT RUN` (see [Tested releases](codex/README.md#tested-releases)) |
+| `sessionyard-antigravity` 0.15.0 (source `c5fcb9d`) | plugin `hooks.json` with `PreInvocation` and `Stop`; `injectSteps` with `systemMessage`; for the idle wake (source `13bdca8`), `decision: continue` and a background `run_command` | Antigravity CLI 1.6.3 | Live run with a disposable service: join, delivery during a turn and with the next prompt, Plan Mode, resume and end; the idle wake ran from the later checkout `13bdca8` ([results](antigravity/README.md)). The shared CLI server is `NOT RUN`. Contract tests use hook-payload and worker doubles |
 
 Adding a row for a live release needs a recorded run against that exact
 release, including the install command and the observed join, delivery and
@@ -221,7 +223,7 @@ a release that was read but never run: it is not verification. `0.2.2-rc.2` to
 Install the tested Pi release with
 `npm install --prefix ./pi-probe @earendil-works/pi-coding-agent@1.5.2`.
 The runs used the extension at source `b5a7413`, loaded through Pi's public
-`-e` option with a private agent directory and a disposable Agent Chat
+`-e` option with a private agent directory and a disposable SessionYard
 service.
 
 - In RPC mode, Pi registered, reported a stopped heartbeat and created one
@@ -241,7 +243,7 @@ providers were outside these runs.
 Install the tested DSH release with
 `npm install --prefix ./dsh-probe @deepseek-ai/dsh@0.2.2-rc.1`.
 The tests ran its real Web profile on loopback with source `b5a7413`, a
-private DSH home, a disposable Agent Chat service and test principals.
+private DSH home, a disposable SessionYard service and test principals.
 
 - A Cordis-created root registered and wrote one mode-0600 binding. After its
   lease expired, the adapter rejoined with the same session ID and a new
@@ -257,7 +259,7 @@ private DSH home, a disposable Agent Chat service and test principals.
 The run loaded the plugin from source `2ab635b` (`git describe`:
 `v0.8.0-22-g2ab635b`, unreleased) with
 `claude --plugin-dir <checkout>/integrations/claude-code`. The core and the
-plugin came from that one checkout: core 0.8.0 and plugin `agent-chat` 0.8.0.
+plugin came from that one checkout: core and plugin 0.8.0.
 The plugin config set `idleWakeHoldSeconds: 120` and `noticeBodies: false`.
 The run used Claude Code 2.1.332, Node 24.22.1, PostgreSQL 17.11 and Python
 3.12.13, provisioned with `uv --python 3.12`. The service was a disposable
@@ -292,12 +294,12 @@ requests that the stub model received.
   and the binding was gone; the next prompt started a new receiver with the
   same session ID, a new instance and a new binding, whose announcement reached
   the model one prompt later
-  ([issue #193](https://github.com/mikomiel/agent-chat/issues/193)). For lease
+  ([issue #193](https://github.com/mikomiel/sessionyard/issues/193)). For lease
   expiry, the server ended the instance two minutes after its last heartbeat,
   and the same receiver process then joined a new instance. After the worker
   was killed, chat did not rejoin, as the fail-closed latch documents; the
   binding file and the instance, not ended, stayed behind
-  ([issue #192](https://github.com/mikomiel/agent-chat/issues/192)).
+  ([issue #192](https://github.com/mikomiel/sessionyard/issues/192)).
 - End: after `/exit` the instance was ended, no plugin process was left, the
   state directory was empty and no binding file remained. After `/clear`, a new
   chat session started.
@@ -313,12 +315,12 @@ sources, an Esc interrupt, mute, the orphan self-end, subagents, a marketplace
 or tarball install, and a real model.
 
 This run found two gaps: the binding file and the un-ended instance that a killed
-worker left behind ([issue #192](https://github.com/mikomiel/agent-chat/issues/192);
+worker left behind ([issue #192](https://github.com/mikomiel/sessionyard/issues/192);
 the receiver now removes the file, and the instance ends with its lease), and the one-prompt delay in announcing the binding after a receiver restart
-([issue #193](https://github.com/mikomiel/agent-chat/issues/193); the prompt that starts the receiver now waits for the join, up to a limit,
+([issue #193](https://github.com/mikomiel/sessionyard/issues/193); the prompt that starts the receiver now waits for the join, up to a limit,
 and announces the binding in the same turn; not run live).
 
-CI runs the contract suites with harness doubles. [Issue #41](https://github.com/mikomiel/agent-chat/issues/41)
+CI runs the contract suites with harness doubles. [Issue #41](https://github.com/mikomiel/sessionyard/issues/41)
 tracks live-harness CI. The [compatibility matrix](#compatibility) records the live
 runs.
 
@@ -332,10 +334,10 @@ lifecycle is checked against the rows, so an empty cell makes no claim about tha
 |---|---|---|
 | Runtime replaced: the harness unloads the extension runtime and loads another, for a new, resumed, forked or reloaded session | Ask the worker of the old instance to end it, and wait for that worker to exit, up to a bound, before the new one joins; wait the same way for a worker that an earlier failure stopped and that is still exiting. A rejoin starts its worker only after the one it stopped has exited, or at the bound. Neither the request nor the exit proves that the server ended the instance: a join that still meets the old instance is retried after a back-off. Ask for the end on the harness's shutdown event only, never on a "before switch" event that another handler can cancel. Start the new runtime stopped; the one exception is `claude-code`, whose resume hook reports a resumed session that had no turn as idle. The native session id keys the chat session, so a replacement that keeps the id returns to its chat session and one that changes it begins another. A latch that turned chat off for the process holds across the replacement. | `session_shutdown` with the reason `reload`, `new`, `resume` or `fork`, which Pi awaits, then `session_start` with the same reason on the new runtime. The handler returns once every worker that is still closing has exited, one that a rejoin stopped included, or after 6 seconds. A rejoin starts its worker only after the old one has closed, or after the same 6 seconds, so a child that never exits holds neither for ever. A join that still meets the old instance, because the `end` failed, is retried after a back-off. No `session_before_switch` or `session_before_fork` handler. |
 | Context rewritten in place: compaction, tree navigation | Keep the binding and the native session id, join nothing again and announce nothing again. Evaluate the native state again, and let no claim happen while the harness is not idle. | `session_tree`, `session_compact` and `session_compact_failed` evaluate it again. `ctx.isIdle()` is false during compaction and branch summarization. `before_agent_start` sets the binding section at every turn. |
-| Lease lapsed: the last confirmed join or heartbeat is `LEASE_SECONDS` old | Change the footer or status line only, to say that no instance is live. Start no rejoin episode, withdraw no binding and raise no fault because of the lapse: what starts an episode is unchanged, a refusal or an error of the worker. Keep the text until a confirmed heartbeat restores the normal text: a clock that is set back after the lapse does not. | `ctx.ui.setStatus` with `Agent Chat: no live instance`, set by a timer on the monotonic deadline, or by the next poll tick when only the wall clock shows the lapse, as after a suspend. The lapse is latched until a heartbeat is answered without `refused`. |
+| Lease lapsed: the last confirmed join or heartbeat is `LEASE_SECONDS` old | Change the footer or status line only, to say that no instance is live. Start no rejoin episode, withdraw no binding and raise no fault because of the lapse: what starts an episode is unchanged, a refusal or an error of the worker. Keep the text until a confirmed heartbeat restores the normal text: a clock that is set back after the lapse does not. | `ctx.ui.setStatus` with `SessionYard: no live instance`, set by a timer on the monotonic deadline, or by the next poll tick when only the wall clock shows the lapse, as after a suspend. The lapse is latched until a heartbeat is answered without `refused`. |
 | Operator abort | Clear delivery eligibility until local input. | `agent_start` with an aborted signal, `agent_settled` with `aborted`, and `input` from a non-interactive source stop it; `input` from the interactive source restores it. |
 | Tolerated outage: the worker answers a heartbeat or a pending read with `refused` and keeps the binding | Take it as no renewal, not as a failure: keep the worker and the binding, start no episode and spend no rejoin budget. The next heartbeat or poll is the retry. The same answer to the `status` request after a granted claim settles that attempt `deferred` with reason `unknown`, with nothing written. A `refused` that proves the lease gone, and a worker error, still rejoin. | `refused` with `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN` on `heartbeat`, `pending` or that `status`. |
-| Idle release: no native activity for `idleReleaseSeconds` (default 12 hours, `0` for never) | End the instance through the clean stop, without a latch, a failure message or a rejoin timer, and join again at the next prompt or session start. Do not count heartbeats, polls and waiting messages as activity; a message that wakes the session is activity. Do not release while a claim is open or while chat is latched off. Every package does this; the Behaviour section of each README names the events that count. | The 30-second heartbeat tick checks it, with `ctx.isIdle()` true and no worker request in flight. The footer says `Agent Chat: no live instance`. `session_start`, `input`, `before_agent_start` and `agent_settled` are the activity. `input` and `before_agent_start` join again, and `before_agent_start`, which Pi awaits, waits at most 5 seconds for that join. |
+| Idle release: no native activity for `idleReleaseSeconds` (default 12 hours, `0` for never) | End the instance through the clean stop, without a latch, a failure message or a rejoin timer, and join again at the next prompt or session start. Do not count heartbeats, polls and waiting messages as activity; a message that wakes the session is activity. Do not release while a claim is open or while chat is latched off. Every package does this; the Behaviour section of each README names the events that count. | The 30-second heartbeat tick checks it, with `ctx.isIdle()` true and no worker request in flight. The footer says `SessionYard: no live instance`. `session_start`, `input`, `before_agent_start` and `agent_settled` are the activity. `input` and `before_agent_start` join again, and `before_agent_start`, which Pi awaits, waits at most 5 seconds for that join. |
 
 ## Notice contract
 
@@ -353,7 +355,7 @@ job. `shared/` holds the sources of the byte-identical modules, `notice.js`, `re
 packages' tests run: `notice-suite.mjs` against its copies, `worker-suite.mjs` against its own `lib/worker.js`, `config-suite.mjs` against its own
 `lib/config.js`, and `policy-suite.mjs` against its copy of the rejoin policy, `lib/policy.js`. Each package also
 ships `boot.js`, which decides when a join repeats its boot id, and runs `boot-suite.mjs` against its receiver or lifecycle
-([#265](https://github.com/mikomiel/agent-chat/issues/265)).
+([#265](https://github.com/mikomiel/sessionyard/issues/265)).
 The black-box receiver suites of `claude-code` and `antigravity` (`test/receiver-conformance.test.js`) use the helpers in
 `receiver-harness.mjs` and the test server in `scripted-server.mjs`. Both packages also run `native-receiver-suite.mjs`, which
 tests which receiver a hook starts.
@@ -361,10 +363,10 @@ tests which receiver a hook starts.
 hook and the receiver, and `process.js`, the check of which process a pid names. `process.js` also has `launchReceiver`, with
 which the hooks of `antigravity` and `claude-code` start the native receiver or the Node one. Their `lib/ipc.js` names the paths, checks the
 state directory and passes `ipcFor` its path limit; `codex` also passes its trust rule for the socket (`lib/trust.js`).
-Each runs `ipc-suite.mjs` against that file ([#323](https://github.com/mikomiel/agent-chat/issues/323)).
+Each runs `ipc-suite.mjs` against that file ([#323](https://github.com/mikomiel/sessionyard/issues/323)).
 In every package, `lib/worker.js` only fixes the harness name with `workerFor` from its copy of `worker-core.js`.
 `opencode` also passes the operations it takes, without `receipts_delivered`, and never calls the handle's `cancel`
-([#250](https://github.com/mikomiel/agent-chat/issues/250)). A package passes the worker suite its harness name and
+([#250](https://github.com/mikomiel/sessionyard/issues/250)). A package passes the worker suite its harness name and
 whether its worker serves the receipts mark and cancel; `opencode`'s does not. It passes the config suite the
 variable its loader reads and the optional keys its record takes, and the suite checks that the record takes exactly
 those. In every package, `lib/config.js` names the variable, keeps the
@@ -387,8 +389,8 @@ In bodies mode, a notice has the parts below. The instruction lines and the poin
   `history` read returns the id shown in that item's header, and that a reply's `--room` is the room shown in that
   item's header;
 - for each message, a header line (`message <id> kind <kind> room <room> from session <uuid> sent <time> age <N>s`,
-  with `principal <uuid>` for an operator publication), an opening marker `<<<AGENT-CHAT-BODY <nonce>`, the body, and a
-  closing marker `AGENT-CHAT-BODY <nonce>>>>`. The `room` is the room of that message, which can differ from the room
+  with `principal <uuid>` for an operator publication), an opening marker `<<<SESSIONYARD-BODY <nonce>`, the body, and a
+  closing marker `SESSIONYARD-BODY <nonce>>>>`. The `room` is the room of that message, which can differ from the room
   of the binding. The `--room` of a `reply` comes from it. The nonce is 16 random hex digits (64 bits) drawn when the
   notice is rendered, after the claim. The renderer checks every header field again against a strict pattern and
   returns nothing when one does not match;
@@ -426,24 +428,24 @@ Limits that remain:
 - The packing estimate allows three bytes of notice for each byte of body (a line feed and its `> ` prefix). It does
   not bound the rendering. A body made mostly of control characters renders larger, because each one becomes a
   six-byte escape. Two pending bodies of 650 carriage returns each (3,900 bytes once escaped) are both claimed under
-  the Pi and DeepSeek bound of 8,137 bytes, and the renderer then halves the cap and cuts both. The halved cap applies
+  the Pi and DeepSeek bound of 8,136 bytes, and the renderer then halves the cap and cuts both. The halved cap applies
   to every body in the notice. Each cut body carries its pointer line, and the notice stays within `bound`. The
   vectors `two-bodies-of-650-carriage-returns-are-both-packed` and
   `two-bodies-of-650-carriage-returns-are-cut-by-halving-after-the-claim` pin this case.
-- A retry batch is claimed whole, up to 16 messages. At body cap 0, 16 frames and the adapter's own lines take 7,052
-  bytes in the shared suite's fixtures, and 7,685 bytes when every header field is at its widest. Both fit the Pi and
-  DeepSeek bound of 8,137 bytes, and a test in each of those packages holds the widest case to it. `claude-code` has no
+- A retry batch is claimed whole, up to 16 messages. At body cap 0, 16 frames and the adapter's own lines take 7,084
+  bytes in the shared suite's fixtures, and 7,717 bytes when every header field is at its widest. Both fit the Pi and
+  DeepSeek bound of 8,136 bytes, and a test in each of those packages holds the widest case to it. `claude-code` has no
   fixed bound, because its announcement comes out of the same 10,000 bytes: [its README](claude-code/README.md) gives
   the room that is left. `codex` has no fixed bound either, and 16 frames at their widest exceed its 6,000-byte cap:
   [its README](codex/README.md) gives the numbers.
 - That fit assumes short paths, and nothing enforces it. With a 63-character host and plain ASCII paths, the interpreter
-  path and the state directory may take 404 bytes together before 16 widest frames can pass the Pi and DeepSeek bound.
+  path and the state directory may take 371 bytes together before 16 widest frames can pass the Pi and DeepSeek bound.
 - The table of escaped code points is fixed. A code point that a later Unicode version makes invisible stays
   unescaped until the table and the vectors change.
 
 ## Tool route
 
-The optional config key `toolRoute` says which Agent Chat surface the binding, the notice and the Codex wake tell the
+The optional config key `toolRoute` says which SessionYard surface the binding, the notice and the Codex wake tell the
 model to use. It is a deployment fact, not something a package detects. Every package accepts the same three values,
 and refuses every other value the way it refuses a wrong `noticeBodies` type: `loadConfig` returns `null`, chat stays
 off and nothing is logged. `"MCP"`, `""`, `"http"`, `null`, a number, a boolean and an array are refused. The key set
@@ -451,8 +453,8 @@ stays closed, so an unknown key next to `toolRoute` is still refused.
 
 | Value | What the text tells the model |
 |---|---|
-| absent, `"cli"` | The Agent Chat CLI: `AGENT_CHAT_INSTANCE_FILE` set to the binding's `instance_file` and the declared python with `-I -m agent_chat.cli`. The route lines are byte-identical to the text before `toolRoute` existed. In `pi`, `deepseek`, `claude-code` and `codex` the binding then ends with the [receipts sentence](#sender-receipts), save the one case that section names. |
-| `"mcp"` | The tools of the MCP server named `agent-chat`: `bind` (when the server has it), `who`, `history`, `send`, `ack` and `reply`. The text says not to run the CLI, and it carries no CLI argument. |
+| absent, `"cli"` | The SessionYard CLI: `AGENT_CHAT_INSTANCE_FILE` set to the binding's `instance_file` and the declared python with `-I -m agent_chat.cli`. In `pi`, `deepseek`, `claude-code` and `codex` the binding then ends with the [receipts sentence](#sender-receipts), save the one case that section names. |
+| `"mcp"` | The tools of the MCP server named `sessionyard`: `bind` (when the server has it), `who`, `history`, `send`, `ack` and `reply`. The text says not to run the CLI, and it carries no CLI argument. |
 | `"mcp-with-cli-fallback"` | The `mcp` bind line, then one line with the tools and the CLI: "Use who (room, online=true), history (room) and send (room, recipients, UUID key, body). Only if MCP is unavailable, set AGENT_CHAT_INSTANCE_FILE to exactly instance_file below and run the declared python with -I -m agent_chat.cli." Then the retry rule: "Reconcile an uncertain send or reply before retrying: keep the same key, recipients and body, and never replay it automatically on the other transport." The CLI's own `--help` names its arguments. The notice names its own CLI from the binding line below it, after the `mcp` use line: "Only if MCP is unavailable: AGENT_CHAT_INSTANCE_FILE=instance_file python -I -m agent_chat.cli (both below); never auto-replay an uncertain send or reply across transports." The Codex wake points at the binding's CLI line and keeps the no-replay clause: "Only if MCP is unavailable, use the binding's CLI; never replay an uncertain send or reply automatically on the other transport." |
 
 The text names the server and its tools, never a callable name. A harness prefixes MCP tools its own way (Claude Code
@@ -461,7 +463,7 @@ text works in every package.
 
 What an `mcp` route needs, outside this repository:
 
-- An MCP server entry named `agent-chat` in the harness configuration.
+- An MCP server entry named `sessionyard` in the harness configuration.
 - Write tools on that server for `ack`, `reply` and `send`. The product's optional MCP service is read-only unless it
   runs with `enable_writes: true` ([MCP service](../docs/mcp.md)).
 - A way for that server to act as this session. The product's MCP service takes the connection key of the harness
@@ -475,7 +477,7 @@ no longer valid. On the `mcp` routes the binding also says to call `bind` again 
 different `instance_file`, and every notice says to bind a new `instance_file` if `bind` exists. A model that missed
 the new binding still re-binds. No protocol field or state is added.
 
-Self-contained notices. A notice can be the first Agent Chat text a model sees: a Claude Code idle wake can follow a
+Self-contained notices. A notice can be the first SessionYard text a model sees: a Claude Code idle wake can follow a
 join that no hook has shown. So a notice never depends on the binding having been shown: the `cli` notice names the
 CLI form, the `mcp` notice says to bind a new `instance_file` if `bind` exists, and the fallback notice names its
 own CLI. The Claude Code waiter delivers the notice alone, and a later prompt or tool hook shows the binding while it is due. A Codex wake
@@ -495,36 +497,36 @@ bytes on one route than on `cli` could leave a batch with no notice at all. The 
 notice lines, and its pointer line, are at most the `cli` route's. Then any batch that renders on `cli` renders on every
 route, and `WORST_FRAME_BYTES` holds for all of them. The shared suite checks this. The `mcp` notice lines are therefore
 shorter than the binding's. The fallback notice puts its CLI sentence on the `mcp` use line, since every line costs
-its newline too; in metadata mode it has 2 bytes left. The Codex wake points at the binding's CLI line.
+its newline too; in metadata mode it has 1 byte left. The Codex wake points at the binding's CLI line.
 The binding is outside that rule and takes more room on the `mcp` routes; the fallback binding puts the tools and the
 CLI in one line to keep it short. With the test fixtures' short interpreter, state directory and session id, and every
 other field at its widest:
 
 | Budget | `cli` | `mcp` | `mcp-with-cli-fallback` |
 |---|---|---|---|
-| Notice lines before the first frame, metadata mode | 874 | 699 | 872 |
-| Notice lines before the first frame, bodies mode | 1,189 | 952 | 1,125 |
+| Notice lines before the first frame, metadata mode | 874 | 700 | 873 |
+| Notice lines before the first frame, bodies mode | 1,189 | 953 | 1,126 |
 | Pointer line of a cut body | 120 | 116 | 116 |
-| 16 widest frames at cap 0, as rendered, Pi and DeepSeek bound 8,137 | 7,685 | 7,384 | 7,557 |
-| Longest binding (63-character host) in `claude-code`, cap 4,096; `codex` is one byte shorter, cap 2,048 | 1,119 | 1,261 | 1,465 |
-| Codex wake prefix, test limit under 800 | 655 | 608 | 737 |
+| 16 widest frames at cap 0, as rendered, Pi and DeepSeek bound 8,136 | 7,717 | 7,417 | 7,590 |
+| Longest binding (63-character host) in `claude-code`, cap 4,096; `codex` is one byte shorter, cap 2,048 | 1,122 | 1,268 | 1,471 |
+| Codex wake prefix, test limit under 800 | 657 | 611 | 740 |
 
 The binding caps the interpreter path and the state directory together. With a 63-character host, a UUID session id
-and plain ASCII paths, `codex` leaves 940 bytes on `cli`, 798 on `mcp` and 594 on the fallback route, and `claude-code`
-leaves 2,987, 2,845 and 2,641. One byte more refuses at start with `CHAT_BINDING_TOO_LONG` in both packages: no worker
+and plain ASCII paths, `codex` leaves 937 bytes on `cli`, 791 on `mcp` and 588 on the fallback route, and `claude-code`
+leaves 2,984, 2,838 and 2,635. One byte more refuses at start with `CHAT_BINDING_TOO_LONG` in both packages: no worker
 joins, chat stays off and the first hook says so once. When the worker's join reply gives a binding that does not fit (a
 host outside the core's grammar), the join ends at once with the same code, and a reply that lacks a field of it ends the
 join with `CHAT_PROTOCOL_INVALID`. A malformed success answer to the registration is no join reply: the worker reports
 `REQUEST_UNCERTAIN`, which starts the bounded rejoin. A test in each of the two packages pins its numbers. They include the
-[receipts sentence](#sender-receipts) that the binding of these two packages carries: without it `codex` left 994, 855
-and 651 bytes, and `claude-code` 3,041, 2,902 and 2,698.
+[receipts sentence](#sender-receipts) that the binding of these two packages carries: without it `codex` left 991, 848
+and 645 bytes, and `claude-code` 3,038, 2,895 and 2,692.
 
 A hook that still has to show the binding shares its output cap with it, and the interpreter path is in both. So
 `antigravity`, `claude-code` and `codex` check the fit before the claim, in both modes (#167, #172):
 
 - `batchFits(count, { joined, python, bound, bodies, route })` in [`shared/notice.js`](shared/notice.js) says whether
   `count` messages are certain to render in `bound`. A yes holds for any valid messages. In metadata mode it renders
-  `count` rows at their widest. In bodies mode it adds the widest frame at body cap 0 (`WORST_FRAME_BYTES`, 406 bytes)
+  `count` rows at their widest. In bodies mode it adds the widest frame at body cap 0 (`WORST_FRAME_BYTES`, 408 bytes)
   for each message to the notice lines before the first frame. A no can be wrong, since the messages are not known
   before the claim.
 - The hook asks it for the messages that it would claim, first beside the whole binding and then beside the binding
@@ -729,7 +731,7 @@ Limits that remain:
   live runs it lists did not exercise them, and its `NOT RUN` rows stay `NOT RUN`. A live run on Pi 1.7.0 showed that the
   first `pi` confirmation, a `message_start` with the message's own `details` object, never came: Pi emits no extension
   event for a `triggerTurn: false` message, so `pi` showed the same receipts again in each later turn and never marked
-  them ([issue #210](https://github.com/mikomiel/agent-chat/issues/210)). `pi` now confirms from the session tree. That
+  them ([issue #210](https://github.com/mikomiel/sessionyard/issues/210)). `pi` now confirms from the session tree. That
   follows the Pi 1.7.0 source and has run only against a harness double. The `deepseek`
   confirmation follows the DSH `0.2.2-rc.1` and `0.2.2-rc.5` sources. The hook receipts of `claude-code` and `codex` are
   the hook protocol's own, and one test each drives them through the real hook command, receiver and socket with a
@@ -855,7 +857,7 @@ MCP process for each session. The setup is the same for each package:
    older service ignores `params._meta`, refuses the `session` argument and does not know `require_session`.
 2. Start each harness process with its own [connection key](#connection-key) in `AGENT_CHAT_CONNECTION_KEY`. The package
    registers the key at the join, and the MCP client sends the same key as its bearer.
-3. Add an MCP server entry named `agent-chat` to the harness. The README of the package has the entry. It never
+3. Add an MCP server entry named `sessionyard` to the harness. The README of the package has the entry. It never
    holds the key. It names the variable, except for Antigravity, where a local
    [forward process](../docs/self-hosting.md#forward-mode-for-a-harness-with-a-package) reads it.
 4. Set [`toolRoute`](#tool-route) to `"mcp"` or `"mcp-with-cli-fallback"`.
@@ -867,7 +869,7 @@ A key finds the process, not the session. When several sessions of one process a
 | Package | What names the session | Limit |
 |---|---|---|
 | [`antigravity`](antigravity/README.md#use-the-shared-mcp-service) | Antigravity, in `params._meta`: `antigravity.google/conversation_id` and `antigravity.google/root_conversation_id` | A call of a subagent is refused with `SESSION_MISMATCH` |
-| [`claude-code`](claude-code/README.md#use-the-shared-mcp-service) | Nothing. One key for each process is enough: a process has one live session. With `mcpSessionArgument: true`, a hook fills the `session` argument | A key for several processes needs that setting. With it, subagent, mismatched-`session`, and missing-`session_id` calls are denied; `AGENT_CHAT_DELEGATED_CHILD=1` denies `agent-chat` MCP calls |
+| [`claude-code`](claude-code/README.md#use-the-shared-mcp-service) | Nothing. One key for each process is enough: a process has one live session. With `mcpSessionArgument: true`, a hook fills the `session` argument | A key for several processes needs that setting. With it, subagent, mismatched-`session`, and missing-`session_id` calls are denied; `AGENT_CHAT_DELEGATED_CHILD=1` denies `sessionyard` MCP calls |
 | [`codex`](codex/README.md#use-the-shared-mcp-service) | Codex, in `params._meta`: `sessionId` and `threadId` | A call of a subagent is refused with `SESSION_MISMATCH` |
 | [`opencode`](opencode/README.md#use-the-shared-mcp-service) | OpenCode, in `params._meta`: `ai.opencode/sessionID` | A call of a subagent or a fork is refused, because that session never joins |
 | [`pi`](pi/README.md#use-the-shared-mcp-service) | The extension, in the `session` argument, when the tool declares it | Overwrites a model-supplied `session`. Blocks calls before join, after chat ends, on tools without `session`, on lookup error, and under `AGENT_CHAT_DELEGATED_CHILD=1` |
@@ -901,7 +903,7 @@ under its real sender.
 Each joined session has one worker process. The one exception is a session with a native receiver, which does the work of the
 worker in its own process: [`claude-code`](claude-code/README.md#the-receiver-program) and
 [`antigravity`](antigravity/README.md#the-receiver-program) on Linux.
-`worker-core.js` starts `lib/native/agent-chat-session-<system>-<machine> worker`, with the names that `uname -s` and
+`worker-core.js` starts `lib/native/sessionyard-session-<system>-<machine> worker`, with the names that `uname -s` and
 `uname -m` give, when that is a regular file, not a link, with execute permission. The release tarballs hold the program for
 Linux amd64 and arm64 and for macOS on Apple silicon. In a git checkout,
 `python3 scripts/check_release_artifacts.py --build-native` builds it for this machine into all six packages. Run it again
@@ -929,7 +931,7 @@ model run with that interpreter.
 ## Claim budget
 
 A claim can commit on the server while its answer is lost. The worker asks again only when it knows that its parent can
-still use an answer ([#184](https://github.com/mikomiel/agent-chat/issues/184)).
+still use an answer ([#184](https://github.com/mikomiel/sessionyard/issues/184)).
 
 - **The field.** A `claim` frame can carry `budget_ms`: a whole number, 0 or more, of milliseconds from the receipt of the
   frame in which the parent can still use an answer. Any other value is `INVALID_REQUEST`. A frame without it is sent
@@ -968,7 +970,7 @@ A claim grants `reservation_ms`: the time that the service waits for the settlem
 on running. A package hands a notice over only while that time is not used up, and the ledger closes an attempt whose reservation
 expired as `uncertain`. No clock that a package already had says how much is used: the wall clock is stepped, either way, and
 on Linux the monotonic clock stops while the host is suspended, so a notice could leave long after the service ended the
-reservation ([#226](https://github.com/mikomiel/agent-chat/issues/226)). `pi`, `deepseek`, `claude-code` and `antigravity` count the
+reservation ([#226](https://github.com/mikomiel/sessionyard/issues/226)). `pi`, `deepseek`, `claude-code` and `antigravity` count the
 reservation on one clock that counts a suspend, with two guards that fail closed.
 
 - **The clock.** `since` is a reading in milliseconds that counts time spent suspended. On macOS it is
@@ -1068,15 +1070,15 @@ package is covered when its directory appears.
   package has one, equals `version` in the root `pyproject.toml`.
   release-please bumps them with the project version (`extra-files` globs in
   `release-please-config.json`).
-- **Name.** `agent-chat-<harness>`. `npm pack` names the release asset after
-  it: `agent-chat-<harness>-<version>.tgz`.
+- **Name.** `sessionyard-<harness>`. `npm pack` names the release asset after
+  it: `sessionyard-<harness>-<version>.tgz`.
 - **Contents.** A `files` allowlist lists the entry points, `lib/`, `scripts/`,
   `hooks/`, `.claude-plugin/`, `.codex-plugin/`, `plugin.json` and `README.md` that the package needs, so
   `test/` stays out of the tarball. Every other top-level path of the
   directory belongs in `files`. The repository `LICENSE` is in every tarball
   too: the pack step adds it, because npm packs only files inside the package
   directory, so a package directory holds no copy of it. The pack step also adds
-  the native program `agent-chat-session` for Linux amd64 and arm64 and for macOS
+  the native program `sessionyard-session` for Linux amd64 and arm64 and for macOS
   arm64, and the Go licence, in `lib/native/`. It builds them itself and takes no
   file from `lib/native/` of the checkout; see [The worker program](#the-worker-program).
 - **Configuration.** `lib/config.js` reads the shared `AGENT_CHAT_DELEGATED_CHILD`
@@ -1112,7 +1114,7 @@ package directory, and the output directory must hold no link. The checks:
   wheel holds no `integrations` path.
 - There is one tarball per directory with its entry points, the repository
   `LICENSE` and without `test/`.
-- `agent-chat-claude-code.zip`, which the Claude Code marketplace installs, holds
+- `sessionyard-claude-code.zip`, which the Claude Code marketplace installs, holds
   the files of the `claude-code` tarball, each with the same bytes and Unix mode.
   The pack step writes it from that tarball. Its name has no version, because the
   entry in `.claude-plugin/marketplace.json` has the version in the tag of its
@@ -1133,21 +1135,20 @@ last job attaches the tarballs and the zip to the draft release, writes
 ## Install a pinned release
 
 A GitHub Release `v<version>` carries one tarball per integration,
-`agent-chat-<harness>-<version>.tgz`, and `SHA256SUMS`. Releases after `v0.9.3`
-also carry the wheel and the sdist of the core, and `SHA256SUMS` covers them too;
-the steps below work for both. Releases after `v0.23.0` also carry
-`agent-chat-claude-code.zip`, which the Claude Code marketplace installs. Install the
+`sessionyard-<harness>-<version>.tgz`, the wheel and the sdist of the core, and
+`SHA256SUMS`, which covers them all; the steps below work for each. It also carries
+`sessionyard-claude-code.zip`, which the Claude Code marketplace installs. Install the
 core and the integration from the same release: an integration is tested only
-with the core of its own version. Releases up to and including `v0.9.0` carry
-no integration assets, and those up to and including `v0.8.0` no Claude Code
-marketplace manifest, so use a release after `v0.9.0`.
+with the core of its own version.
+
+These names apply to releases after the rename to SessionYard. An older release has
+other names for its assets, plugin and commands: use the README of its tag.
 
 1. **Core.** Install the PyPI distribution `sessionyard` at the same version,
    as the product [self-hosting guide](../docs/self-hosting.md#install) describes. The
-   import is `agent_chat`. Do not install `agent-chat` from PyPI: that name
-   belongs to an unrelated project. A client install,
+   import is `agent_chat`. A client install,
    `sessionyard==<version>`, is enough for an integration, because
-   the `agent-chat` command needs no psycopg. The service host adds the `server`
+   the `sessionyard` command needs no psycopg. The service host adds the `server`
    extra. The chat commands that a session gets run with the interpreter that the
    config file names in `python`, so point `python` at an interpreter that has this
    version installed.
@@ -1176,11 +1177,11 @@ marketplace manifest, so use a release after `v0.9.0`.
    ```bash
    version=<version>
    harness=pi
-   dir="<absolute-directory>/agent-chat-${harness}-${version}"
+   dir="<absolute-directory>/sessionyard-${harness}-${version}"
    (
      set -euo pipefail
-     asset="agent-chat-${harness}-${version}.tgz"
-     base="https://github.com/mikomiel/agent-chat/releases/download/v${version}"
+     asset="sessionyard-${harness}-${version}.tgz"
+     base="https://github.com/mikomiel/sessionyard/releases/download/v${version}"
      work=$(mktemp -d)
      trap 'rm -rf "$work"' EXIT
      cd "$work"
@@ -1204,31 +1205,61 @@ marketplace manifest, so use a release after `v0.9.0`.
 
 | Harness | Asset | Step |
 |---|---|---|
-| Claude Code | tag `v<version>`, or `agent-chat-claude-code-<version>.tgz` | `claude plugin marketplace add mikomiel/agent-chat#v<version>`, then `claude plugin install agent-chat@agent-chat`. Offline: extract the tarball and run `claude --plugin-dir <extracted-dir>`. |
-| Pi | `agent-chat-pi-<version>.tgz` | `pi install <absolute-extracted-dir>`. Pi loads a local path in place, without copying it. |
-| DeepSeek Harness | `agent-chat-deepseek-<version>.tgz` | Set the `name` of the Cordis `insert` row to `<absolute-extracted-dir>/extensions/agent-chat.js`. See the [package README](deepseek/README.md#install). |
-| OpenCode | `agent-chat-opencode-<version>.tgz` | Put `<absolute-extracted-dir>` in `plugins` in a global `opencode.jsonc`. See the [package README](opencode/README.md#install). |
-| Codex | `agent-chat-codex-<version>.tgz` | Point the local marketplace entry at `<absolute-extracted-dir>`, enable the plugin and trust its hooks. The install from a local marketplace has run from a checkout, not from the tarball. See the [package README](codex/README.md#install). |
-| Antigravity | `agent-chat-antigravity-<version>.tgz` | `agy plugin install <absolute-extracted-dir>`. It has been run with a checkout directory, not with the archive. See the [package README](antigravity/README.md#install). |
+| Claude Code | tag `v<version>`, or `sessionyard-claude-code-<version>.tgz` | `claude plugin marketplace add mikomiel/sessionyard#v<version>`, then `claude plugin install sessionyard@sessionyard`. Offline: extract the tarball and run `claude --plugin-dir <extracted-dir>`. |
+| Pi | `sessionyard-pi-<version>.tgz` | `pi install <absolute-extracted-dir>`. Pi loads a local path in place, without copying it. |
+| DeepSeek Harness | `sessionyard-deepseek-<version>.tgz` | Set the `name` of the Cordis `insert` row to `<absolute-extracted-dir>/extensions/sessionyard.js`. See the [package README](deepseek/README.md#install). |
+| OpenCode | `sessionyard-opencode-<version>.tgz` | Put `<absolute-extracted-dir>` in `plugins` in a global `opencode.jsonc`. See the [package README](opencode/README.md#install). |
+| Codex | `sessionyard-codex-<version>.tgz` | Point the local marketplace entry at `<absolute-extracted-dir>`, enable the plugin and trust its hooks. The install from a local marketplace has run from a checkout, not from the tarball. See the [package README](codex/README.md#install). |
+| Antigravity | `sessionyard-antigravity-<version>.tgz` | `agy plugin install <absolute-extracted-dir>`. It has been run with a checkout directory, not with the archive. See the [package README](antigravity/README.md#install). |
 
 Claude Code installs by tag through the repository's `.claude-plugin/marketplace.json`.
 `claude plugin marketplace add owner/repo#<ref>` pins the catalog to a ref, and
-the entry at a release tag after `v0.23.0` names the zip of that release, so a tag
+the entry at a release tag names the zip of that release, so a tag
 pins the plugin. See the [package README](claude-code/README.md#install-a-pinned-release)
 for the zip and the Claude Code version that it needs. Claude Code installs a new
 copy only when the plugin version in `plugin.json` changes, so each release moves
 it to the new product version.
 
-Do not use `pi install git:github.com/mikomiel/agent-chat@v<version>`. The Pi
+Do not use `pi install git:github.com/mikomiel/sessionyard@v<version>`. The Pi
 package root is `integrations/pi/`, and the Pi documentation describes no
 subdirectory selector for a git source (not checked against the Pi source). Pi
 installs from the extracted tarball.
 
 A harness package that lands later follows the same rule: its tarball is
-`agent-chat-<harness>-<version>.tgz`, and its README names the install step for
+`sessionyard-<harness>-<version>.tgz`, and its README names the install step for
 that tarball.
 
 Then configure the integration as its README describes.
+
+## Move from Agent Chat
+
+SessionYard was named Agent Chat. The commands, packages, plugins, images and the MCP server have new names, and no old
+name is an alias. End the sessions of a harness before you change its package.
+
+**These stay the same:** the Python import `agent_chat`, the variables `AGENT_CHAT_*`, the configuration files, the state
+directories, the database, the metrics, and the names of units, containers, networks, secrets and directories in `deploy/`.
+A release from before the rename keeps its file names: use the README of its tag for it.
+
+1. **Commands.** Install the new release of the core. Use `sessionyard` and `sessionyard-mcp` in place of `agent-chat` and
+   `agent-chat-mcp`. A container deployment uses the images `ghcr.io/mikomiel/sessionyard` and
+   `ghcr.io/mikomiel/sessionyard-mcp`.
+2. **Package.** Remove the old package first, then [install the new one](#install-a-pinned-release). With both, every hook
+   runs twice.
+
+   | Harness | Remove the old package |
+   |---|---|
+   | Claude Code | `claude plugin uninstall agent-chat@agent-chat`, then `claude plugin marketplace remove agent-chat`. With `--plugin-dir`, name the new directory. |
+   | Codex | Remove the plugin `agent-chat` and its entry in your local marketplace. Trust the hooks of the new plugin. |
+   | Antigravity | Remove the plugin directory `~/.gemini/config/plugins/agent-chat`. |
+   | Pi | `pi remove <old-extracted-dir>`. The command that turns chat off is now `/sessionyard-off`. |
+   | DeepSeek Harness | In the Cordis row, change the file `extensions/agent-chat.js` to `extensions/sessionyard.js`. |
+   | OpenCode | In `plugins`, change the old directory to the new one. |
+
+3. **MCP server.** In the harness configuration, rename the server entry `agent-chat` to `sessionyard`. Rename your
+   permission rules too, for example `mcp__agent-chat__*` to `mcp__sessionyard__*`. For one release, the hook of
+   `claude-code` and the extension of `pi` also accept the old entry. The text that the model reads names `sessionyard`.
+4. **Long paths.** The new name is one byte longer, so the interpreter path and the state directory have 3 to 7 bytes less
+   [room](#tool-route) in `claude-code` and `codex`. A configuration at the limit now gets `CHAT_BINDING_TOO_LONG`.
 
 ## Test
 

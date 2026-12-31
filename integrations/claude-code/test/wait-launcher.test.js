@@ -9,11 +9,11 @@ import { fileURLToPath } from "node:url"
 // scripts/wait.sh in a private copy of the package layout. A small script stands in for the native waiter and
 // another for hook.js; each reports the process that it runs in, so no Go toolchain is needed.
 const LAUNCHER = fileURLToPath(new URL("../scripts/wait.sh", import.meta.url))
-const NAME = `agent-chat-wait-${["-s", "-m"].map(flag => execFileSync("uname", [flag], { encoding: "utf8" }).trim()).join("-")}`
+const NAME = `sessionyard-wait-${["-s", "-m"].map(flag => execFileSync("uname", [flag], { encoding: "utf8" }).trim()).join("-")}`
 const PAYLOAD = '{"session_id":"synthetic"}'
 
 const native = `#!/bin/sh
-if [ "$1" = probe ]; then echo agent-chat-wait; exit 0; fi
+if [ "$1" = probe ]; then echo sessionyard-wait; exit 0; fi
 read -r input
 echo "native pid=$$ ppid=$PPID args=$# trace=$GOTRACEBACK procs=$GOMAXPROCS core=$(ulimit -c) input=$input"
 echo notice >&2
@@ -34,7 +34,7 @@ const CASES = [
   { name: "a text file", install: program("not a program\n"), runs: "node" },
   { name: "an empty file", install: program(""), runs: "node" },
   { name: "a damaged binary", install: program("\x7fELF\0\0\0\0"), runs: "node" },
-  { name: "a wrong answer to the probe", install: program(native.replace("echo agent-chat-wait", "echo something-else")), runs: "node" },
+  { name: "a wrong answer to the probe", install: program(native.replace("echo sessionyard-wait", "echo something-else")), runs: "node" },
   { name: "the switch off", install: program(native), env: { AGENT_CHAT_NATIVE_WAIT: "0" }, runs: "node" },
 ]
 

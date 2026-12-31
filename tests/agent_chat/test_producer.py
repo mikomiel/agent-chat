@@ -207,7 +207,7 @@ def test_collect_executes_verified_inode_after_swap(tmp_path, monkeypatch):
 
 def invoke(monkeypatch, capsys, credential, lease_script, *arguments):
     monkeypatch.setattr(sys, "argv", [
-        "agent-chat", "produce", "validation-lease", "--credential-file", str(credential),
+        "sessionyard", "produce", "validation-lease", "--credential-file", str(credential),
         "--lease-script", str(lease_script), *arguments,
     ])
     # This binding must not be consulted by a producer command.
@@ -325,7 +325,7 @@ def test_cli_rejects_unsafe_credentials_without_running_script_or_sending(tmp_pa
 
 def produce_state(monkeypatch, capsys, credential, stdin, *arguments):
     monkeypatch.setattr(sys, "argv", [
-        "agent-chat", "produce", "state", "--credential-file", str(credential), *arguments,
+        "sessionyard", "produce", "state", "--credential-file", str(credential), *arguments,
     ])
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin)) if isinstance(stdin, bytes) else stdin)
     result = cli.main()
@@ -380,15 +380,15 @@ def test_lease_flags_stay_required_for_validation_lease_and_refused_for_state(tm
     for flag in ("--lease-script", "--lock-file"):
         code, output = produce_state(monkeypatch, capsys, absent, b"", flag, str(tmp_path / "lease"))
         assert (code, output["error"]["hint"]) == (2, "--lease-script and --lock-file apply only to validation-lease")
-    monkeypatch.setattr(sys, "argv", ["agent-chat", "produce", "validation-lease", "--credential-file", str(absent)])
+    monkeypatch.setattr(sys, "argv", ["sessionyard", "produce", "validation-lease", "--credential-file", str(absent)])
     assert cli.main() == 2
     assert json.loads(capsys.readouterr().out) == {"error": {
         "code": "INVALID_ARGUMENTS",
-        "hint": "missing required arguments: --lease-script; see `agent-chat produce --help`",
+        "hint": "missing required arguments: --lease-script; see `sessionyard produce --help`",
     }}
     # The flags may still precede the producer name.
     monkeypatch.setattr(sys, "argv", [
-        "agent-chat", "produce", "--credential-file", str(absent), "--lease-script", str(absent), "validation-lease",
+        "sessionyard", "produce", "--credential-file", str(absent), "--lease-script", str(absent), "validation-lease",
     ])
     assert cli.main() == 1
     assert json.loads(capsys.readouterr().out) == {"error": {"code": "PRODUCER_CREDENTIAL_UNSAFE"}}

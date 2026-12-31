@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mikomiel/agent-chat/internal/local"
+	"github.com/mikomiel/sessionyard/internal/local"
 )
 
 // This file, hooks.go, deliver.go, waiter.go and pass.go are integrations/claude-code/lib/receiver.js. This one has the state

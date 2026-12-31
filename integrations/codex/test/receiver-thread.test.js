@@ -46,7 +46,7 @@ test("a delegated thread never joins: the thread is checked before the worker st
   assert.equal(r.receiver.state(), "offline")
   const hook = await r.op({ op: "start", wait_ms: 5000 })
   assert.deepEqual(hook.sent, [{
-    disabled: true, message: "Agent Chat stopped (CHAT_CHILD_THREAD); the Codex session is unchanged.",
+    disabled: true, message: "SessionYard stopped (CHAT_CHILD_THREAD); the Codex session is unchanged.",
   }])
   assert.deepEqual((await r.op(turn())).sent, [{ disabled: true }])
 })
@@ -348,7 +348,7 @@ test("a rejoin binds again: a thread that has become a child ends chat the way t
   assert.equal(r.worker.bootIds.length, 1, "no new worker")
   assert.equal(r.receiver.state(), "offline")
   assert.deepEqual((await r.op(turn())).sent, [{
-    disabled: true, message: "Agent Chat stopped (CHAT_CHILD_THREAD); the Codex session is unchanged.",
+    disabled: true, message: "SessionYard stopped (CHAT_CHILD_THREAD); the Codex session is unchanged.",
   }])
   await r.clock.advance(120_000)
   assert.equal(binds(), 2, "chat stays off: nothing looks again")
@@ -416,7 +416,7 @@ test("a heartbeat tick that was reading when its worker was retired sends nothin
   assert.notEqual(r.receiver.state(), "offline", "and the rejoin completes")
   assert.equal(r.worker.ops("heartbeat").length, heartbeats + 1, "with the replacement's own first heartbeat, and no other")
   assert.equal(r.worker.state.busy, 0)
-  assert.match((await r.op(turn())).sent[0].context, /Agent Chat is available/)
+  assert.match((await r.op(turn())).sent[0].context, /SessionYard is available/)
 })
 
 // The real thread against a fake app-server: the thread is still in the loaded list when the rejoin asks, but its read

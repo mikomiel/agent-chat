@@ -138,7 +138,7 @@
   "Brak obserwacji stanu.": "No state observations.",
   "Bez klucza wątku": "Without a thread key",
   "Pokaż wątek": "Show thread",
-  "Wyświetlono pierwsze wpisy; reszta wymaga agent-chat state.": "Only the first entries are shown; the rest requires agent-chat state.",
+  "Wyświetlono pierwsze wpisy; reszta wymaga sessionyard state.": "Only the first entries are shown; the rest requires sessionyard state.",
   "Stan zasobów niedostępny.": "Resource state unavailable.",
   "Brak wiadomości w tym wątku.": "No messages in this thread.",
   "Klucz: ": "Key: ",

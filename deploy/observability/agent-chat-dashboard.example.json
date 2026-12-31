@@ -1,5 +1,5 @@
 {
-  "title": "Agent Chat",
+  "title": "SessionYard",
   "schemaVersion": 39,
   "time": {"from": "now-24h", "to": "now"},
   "templating": {"list": [{"name": "datasource", "label": "Data source", "type": "datasource", "query": "prometheus"}]},

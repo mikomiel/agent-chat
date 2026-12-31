@@ -14,7 +14,7 @@ import { ownerAlive, processStartTime } from "./process.js"
 const WAITER = new URL("../scripts/wait.js", import.meta.url)
 // The waiter of this receiver, and the program that the native receiver puts here. A sandboxed command can write to the
 // directory, so nothing outside the sandbox runs a file of it, and this receiver only removes that program.
-const WAITERS = new Set(["wait.js", "agent-chat-session"])
+const WAITERS = new Set(["wait.js", "sessionyard-session"])
 const TOKEN_RE = /^[0-9a-f]{12}$/
 const MAX_SYMLINK_HOPS = 8
 const MAX_TOKEN_BYTES = 32n

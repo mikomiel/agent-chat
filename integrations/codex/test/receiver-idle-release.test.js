@@ -100,7 +100,7 @@ test("a session whose chat is latched off is not released: a new receiver would 
   const r = await rig({ config, joinErrors: [refusal] })
   await r.clock.advance(1_200_000)
   assert.equal(r.exitCode, undefined)
-  assert.match((await r.op(turn())).sent[0].message, /^Agent Chat stopped/)
+  assert.match((await r.op(turn())).sent[0].message, /^SessionYard stopped/)
 })
 
 // The new receiver holds no latch. Without a control socket only a running turn is delivered to; with one, the read shows the

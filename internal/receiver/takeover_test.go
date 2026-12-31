@@ -19,8 +19,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/mikomiel/agent-chat/internal/local"
-	core "github.com/mikomiel/agent-chat/internal/worker"
+	"github.com/mikomiel/sessionyard/internal/local"
+	core "github.com/mikomiel/sessionyard/internal/worker"
 )
 
 const (

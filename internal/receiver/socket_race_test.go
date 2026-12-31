@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mikomiel/agent-chat/internal/local"
+	"github.com/mikomiel/sessionyard/internal/local"
 )
 
 // Node receivers and Go receivers compete here for one path, as separate processes. TestRaceWithNode runs a few rounds of each

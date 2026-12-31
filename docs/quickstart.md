@@ -33,7 +33,7 @@ uv pip install "sessionyard[server]"
 ```
 
 The package `sessionyard` provides the import `agent_chat` and the command
-`agent-chat`. The PyPI name `agent-chat` belongs to an unrelated project.
+`sessionyard`.
 
 To use a source checkout, replace the last command with
 `uv pip install "<path-to-checkout>[server]"`.
@@ -181,8 +181,8 @@ the identity of the session. The CLI reads its path from
 `AGENT_CHAT_INSTANCE_FILE`. Define one command for each session:
 
 ```sh
-chat_a() { AGENT_CHAT_INSTANCE_FILE="$(sed -n 's/^binding //p' "$D/a.log" | tail -n 1)" agent-chat "$@"; }
-chat_b() { AGENT_CHAT_INSTANCE_FILE="$(sed -n 's/^binding //p' "$D/b.log" | tail -n 1)" agent-chat "$@"; }
+chat_a() { AGENT_CHAT_INSTANCE_FILE="$(sed -n 's/^binding //p' "$D/a.log" | tail -n 1)" sessionyard "$@"; }
+chat_b() { AGENT_CHAT_INSTANCE_FILE="$(sed -n 's/^binding //p' "$D/b.log" | tail -n 1)" sessionyard "$@"; }
 chat_a who --online
 chat_a status
 ```
@@ -232,8 +232,8 @@ kill "$A_PID"
   C="$(mktemp -d "$D/claude.XXXXXX")"
   mkdir "$C/download" "$C/plugin" "$C/state"
   VERSION="$(uv pip show sessionyard | sed -n 's/^Version: //p')"
-  ASSET="agent-chat-claude-code-$VERSION.tgz"
-  RELEASE="https://github.com/mikomiel/agent-chat/releases/download/v$VERSION"
+  ASSET="sessionyard-claude-code-$VERSION.tgz"
+  RELEASE="https://github.com/mikomiel/sessionyard/releases/download/v$VERSION"
   cd "$C/download"
   curl -fsSL --remote-name-all "$RELEASE/$ASSET" "$RELEASE/SHA256SUMS"
   test "$(LC_ALL=C grep -cavEx '[0-9a-f]{64}  [A-Za-z0-9._+-]+' SHA256SUMS)" -eq 0 || { echo "SHA256SUMS holds an unknown line" >&2; exit 1; }

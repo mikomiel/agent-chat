@@ -12,7 +12,7 @@ import { createDelivery, inboxIDOf } from "../lib/delivery.js"
 import { EVENT_TYPES } from "../lib/manager.js"
 import { loadConfig } from "../lib/config.js"
 import { batchFits, renderNotice } from "../lib/notice.js"
-import { BINDING_KEY, CHAT_PREFIX, CHAT_SOURCE, MAX_CONTEXT_BYTES, NOTICE_BOUND } from "../lib/channel.js"
+import { BINDING_KEY, CHAT_PREFIX, MAX_CONTEXT_BYTES, NOTICE_BOUND } from "../lib/channel.js"
 
 // The idle delivery and the idle release, end to end below the plugin: a real owner, manager, lifecycle and binding context, over a host double
 // that records every way in which input could reach a session, and a worker double that rejects an overlapping request as
@@ -254,7 +254,7 @@ function assertNoClaim(h, why) {
 }
 
 function withConfig(value) {
-  const dir = mkdtempSync(pathJoin(tmpdir(), "agent-chat-config-"))
+  const dir = mkdtempSync(pathJoin(tmpdir(), "sessionyard-config-"))
   const file = pathJoin(dir, "chat.json")
   writeFileSync(file, JSON.stringify(value))
   chmodSync(file, 0o600)
@@ -422,7 +422,7 @@ test("the hook admits one steer input with resume false and a msg_ id, and never
   assert.equal(input.sessionID, "ses_a")
   assert.equal(input.id, inboxIDOf(attemptID(1)))
   assert.match(input.id, /^msg_[0-9a-f]{32}$/)
-  assert.deepEqual(input.metadata, { source: CHAT_SOURCE })
+  assert.deepEqual(input.metadata, { source: "agent-chat" }) // the stored value, written out
   assert.deepEqual(h.host.calls.prompt, [])
   assert.deepEqual(h.host.calls.wait, [])
 })
@@ -437,7 +437,7 @@ test("the admitted text is the delivery line and the shared renderer's notice, i
     const notice = renderNotice(JOINED, BASE.python, [MESSAGE], { bound: NOTICE_BOUND, route: toolRoute })
     assert.equal(input.text, CHAT_PREFIX + notice, `${toolRoute}`)
     assert.ok(Buffer.byteLength(input.text, "utf8") <= MAX_CONTEXT_BYTES)
-    assert.ok(input.text.startsWith("Agent Chat message(s) delivered by the native adapter.\n"))
+    assert.ok(input.text.startsWith("SessionYard message(s) delivered by the native adapter.\n"))
     assert.ok(input.text.includes(MESSAGE.id))
   }
 })

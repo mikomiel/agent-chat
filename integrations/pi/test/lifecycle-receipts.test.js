@@ -1370,7 +1370,7 @@ test("a stop that returns the state to the confirmed one while a receipts read i
   assert.deepEqual(s.cancels, [], "nothing has asked for it to end")
   s.emit("agent_settled", { aborted: true }) // the stop: the state is the one that the worker holds
   await flush()
-  assert.equal(s.statuses.at(-1), "Agent Chat: stopped (type to resume)", "the footer shows the stop")
+  assert.equal(s.statuses.at(-1), "SessionYard: stopped (type to resume)", "the footer shows the stop")
   assert.deepEqual(s.cancels, [], "no heartbeat is due, so nothing ends the request in flight")
   s.workers[0].endHeld() // the request ends as it would of itself, and not by a cancel
   await flight
@@ -1480,15 +1480,15 @@ for (const op of ["receipts", "pending", "heartbeat"]) {
 
     wall += 120_000 // the host sleeps for two minutes: the monotonic clock stands still
     const tick = s.tick()
-    assert.equal(s.statuses.at(-1), "Agent Chat: no live instance", "rendered at once, with the request still in flight")
+    assert.equal(s.statuses.at(-1), "SessionYard: no live instance", "rendered at once, with the request still in flight")
     delete s.server.gates[op] // what is asked next is answered
     release?.()
     await Promise.all([flight, tick])
-    assert.equal(s.statuses.at(-1), "Agent Chat: no live instance", "nothing that was asked before the resume renews the lease")
+    assert.equal(s.statuses.at(-1), "SessionYard: no live instance", "nothing that was asked before the resume renews the lease")
     assert.equal(s.workers.length, 1, "no episode")
     assert.deepEqual(s.rejoins(), [])
 
     await s.lifecycle.heartbeat() // the first heartbeat after the resume
-    assert.equal(s.statuses.at(-1), "Agent Chat: busy", "a confirmed heartbeat restores the text")
+    assert.equal(s.statuses.at(-1), "SessionYard: busy", "a confirmed heartbeat restores the text")
   })
 }

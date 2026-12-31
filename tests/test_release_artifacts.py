@@ -131,7 +131,7 @@ def test_release_please_bumps_the_uv_lock_and_the_integration_manifests() -> Non
 @pytest.mark.parametrize("package", PACKAGES, ids=lambda path: path.name)
 def test_every_directory_is_a_package_at_the_product_version(package: Path) -> None:
     manifest = read_json(package / "package.json")
-    assert manifest["name"] == f"agent-chat-{package.name}", "npm pack names the release asset after the package name"
+    assert manifest["name"] == f"sessionyard-{package.name}", "npm pack names the release asset after the package name"
     assert manifest["version"] == PROJECT_VERSION
     assert manifest["private"] is True, "publishing to npm is a separate decision"
     assert manifest["engines"]["node"].startswith(">=")
@@ -192,9 +192,10 @@ def test_each_package_reads_the_shared_opt_out_and_one_documented_config_variabl
 @pytest.mark.parametrize("package", PACKAGES, ids=lambda path: path.name)
 def test_each_package_readme_names_its_release_asset_and_points_at_the_install_steps(package: Path) -> None:
     readme = package_readme(package)
-    assert f"agent-chat-{package.name}-<version>.tgz" in readme
+    assert f"sessionyard-{package.name}-<version>.tgz" in readme
     # An absolute link: the tarball ships only the package README.
-    assert "https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#install-a-pinned-release" in readme
+    guide = "https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md"
+    assert f"{guide}#install-a-pinned-release" in readme
 
 
 class RenderedTargets(HTMLParser):
@@ -358,7 +359,7 @@ def test_a_claude_plugin_is_at_the_package_version_and_listed_in_the_marketplace
     # file, and a published release of the repository is immutable.
     assert entry["source"] == {
         "source": "archive",
-        "url": f"https://github.com/mikomiel/agent-chat/releases/download/v{PROJECT_VERSION}/{asset}",
+        "url": f"https://github.com/mikomiel/sessionyard/releases/download/v{PROJECT_VERSION}/{asset}",
     }
     # plugin.json wins when both set a version, and `claude plugin validate` warns.
     assert "version" not in entry
@@ -387,7 +388,7 @@ def test_a_root_plugin_manifest_is_at_the_package_version_and_bumped_by_release_
 
 def test_the_marketplace_is_a_valid_catalog_of_release_archives() -> None:
     marketplace = read_json(ROOT / ".claude-plugin" / "marketplace.json")
-    assert marketplace["name"] == "agent-chat"
+    assert marketplace["name"] == "sessionyard"
     assert marketplace["owner"]["name"]
     names = [entry["name"] for entry in marketplace["plugins"]]
     assert names and len(names) == len(set(names))
@@ -455,7 +456,7 @@ def tracked_files(harness: str) -> list[str]:
 
 
 def tarball_members(harness: str, version: str = VERSION) -> dict[str, str]:
-    package = {"name": f"agent-chat-{harness}", "version": version, "main": "./lib/config.js"}
+    package = {"name": f"sessionyard-{harness}", "version": version, "main": "./lib/config.js"}
     return {
         "package/package.json": json.dumps(package),
         "package/README.md": "readme",
@@ -520,14 +521,14 @@ def test_the_source_only_directory_holds_no_package(name: str) -> None:
 def test_a_directory_without_a_tarball_fails(release: tuple[Path, Path, list[str]]) -> None:
     _, dist, _ = release
     (dist / script.tarball_name("beta", VERSION)).unlink()
-    assert any("no tarball agent-chat-beta-1.2.3.tgz" in error for error in problems(release))
+    assert any("no tarball sessionyard-beta-1.2.3.tgz" in error for error in problems(release))
 
 
 def test_a_new_package_directory_must_be_packed(release: tuple[Path, Path, list[str]]) -> None:
     root, _, _ = release
     (root / "integrations" / "gamma").mkdir()
     (root / "integrations" / "gamma" / "package.json").write_text("{}", encoding="utf-8")
-    assert any("no tarball agent-chat-gamma-1.2.3.tgz" in error for error in problems(release))
+    assert any("no tarball sessionyard-gamma-1.2.3.tgz" in error for error in problems(release))
 
 
 def test_a_directory_without_package_json_fails(release: tuple[Path, Path, list[str]]) -> None:
@@ -540,7 +541,7 @@ def test_a_tarball_of_a_removed_package_fails(release: tuple[Path, Path, list[st
     _, dist, _ = release
     write_tarball(dist / script.tarball_name("gone", VERSION), tarball_members("gone"))
     write_sums(dist)
-    assert any("unexpected tarball agent-chat-gone-1.2.3.tgz" in error for error in problems(release))
+    assert any("unexpected tarball sessionyard-gone-1.2.3.tgz" in error for error in problems(release))
 
 
 def test_a_tarball_at_another_version_fails(release: tuple[Path, Path, list[str]]) -> None:
@@ -570,10 +571,10 @@ def test_a_tarball_that_drops_a_tracked_file_fails(release: tuple[Path, Path, li
 
 
 Entry = tuple[tarfile.TarInfo, bytes]
-X86, ARM = "lib/native/agent-chat-session-Linux-x86_64", "lib/native/agent-chat-session-Linux-aarch64"
-MAC = "lib/native/agent-chat-session-Darwin-arm64"
-WAIT_X86, WAIT_ARM = "lib/native/agent-chat-wait-Linux-x86_64", "lib/native/agent-chat-wait-Linux-aarch64"
-WAIT_MAC = "lib/native/agent-chat-wait-Darwin-arm64"
+X86, ARM = "lib/native/sessionyard-session-Linux-x86_64", "lib/native/sessionyard-session-Linux-aarch64"
+MAC = "lib/native/sessionyard-session-Darwin-arm64"
+WAIT_X86, WAIT_ARM = "lib/native/sessionyard-wait-Linux-x86_64", "lib/native/sessionyard-wait-Linux-aarch64"
+WAIT_MAC = "lib/native/sessionyard-wait-Darwin-arm64"
 GO_LICENSE = "lib/native/LICENSE-Go"
 NATIVE = {X86: 0o755, ARM: 0o755, MAC: 0o755, GO_LICENSE: 0o644}
 CLAUDE_NATIVE = {**NATIVE, WAIT_X86: 0o755, WAIT_ARM: 0o755}
@@ -904,7 +905,7 @@ def test_a_tarball_whose_package_json_is_not_an_object_fails_cleanly(release: tu
 def test_an_odd_pi_field_in_package_json_does_not_crash_the_entry_point_check(
     release: tuple[Path, Path, list[str]],
 ) -> None:
-    package = {"name": "agent-chat-alpha", "version": VERSION, "main": "./lib/config.js", "pi": "not an object"}
+    package = {"name": "sessionyard-alpha", "version": VERSION, "main": "./lib/config.js", "pi": "not an object"}
     encoded = json.dumps(package)
     (release[0] / "integrations" / "alpha" / "package.json").write_text(encoded, encoding="utf-8")
     entries = [entry for entry in alpha_entries() if entry[0].name != "package/package.json"]
@@ -943,7 +944,7 @@ def test_every_tarball_ships_the_repository_license(release: tuple[Path, Path, l
 def test_the_sums_must_match_the_tarballs(release: tuple[Path, Path, list[str]]) -> None:
     _, dist, _ = release
     (dist / script.tarball_name("alpha", VERSION)).write_bytes(b"changed")
-    assert any("wrong digest for agent-chat-alpha-1.2.3.tgz" in error for error in problems(release))
+    assert any("wrong digest for sessionyard-alpha-1.2.3.tgz" in error for error in problems(release))
     (dist / script.SUMS).unlink()
     assert any(f"no {script.SUMS}" in error for error in problems(release))
 
@@ -1147,7 +1148,7 @@ def test_hardened_sdist_wheel_tarball_and_dist_checks(release: tuple[Path, Path,
     for needle in (
         "duplicate member", "is not a regular file", "unexpected e.pth", "unexpected agent_chat/conftest.py",
         "unexpected tests/i.py", "metadata declares other 9.9.9", "missing SQL migrations",
-        "missing agent_chat/skills/agent-chat/SKILL.md", "missing agent_chat/web/index.html",
+        "missing agent_chat/skills/sessionyard/SKILL.md", "missing agent_chat/web/index.html",
     ):
         assert any(needle in e for e in errs), (needle, errs)
 
@@ -1230,7 +1231,7 @@ log = pathlib.Path(os.environ["FAKE_NPM_LOG"]) / (staged.name + ".log")
 log.write_text("\\n".join(seen) + "\\n=== LICENSE\\n" + (staged / "LICENSE").read_text())
 native = sorted((staged / "lib" / "native").glob("*"))
 log.with_suffix(".native").write_text("".join(path.read_text() for path in native))
-with tarfile.open(dist / f"agent-chat-{{staged.name}}-1.2.3.tgz", "w:gz") as tarball:
+with tarfile.open(dist / f"sessionyard-{{staged.name}}-1.2.3.tgz", "w:gz") as tarball:
     for path in sorted(staged.rglob("*")):
         if path.is_file():
             tarball.add(path, arcname="package/" + path.relative_to(staged).as_posix())
@@ -1277,7 +1278,7 @@ def test_pack_stages_each_directory_with_the_license_and_leaves_the_source_alone
         assert license_text == LICENSE_TEXT
         assert not (repository / "integrations" / harness / "LICENSE").exists(), "the source tree is never written"
     sums = (dist / script.SUMS).read_text(encoding="utf-8").splitlines()
-    assert [line.split("  ")[1] for line in sums] == ["agent-chat-alpha-1.2.3.tgz", "agent-chat-beta-1.2.3.tgz"]
+    assert [line.split("  ")[1] for line in sums] == ["sessionyard-alpha-1.2.3.tgz", "sessionyard-beta-1.2.3.tgz"]
     assert script.check_sums(dist, {path.name: path for path in dist.glob("*.tgz")}) == []
 
 
@@ -1333,11 +1334,11 @@ def test_pack_builds_each_program_once_and_copies_it_into_the_staged_copies_only
     assert sorted(fake_go.read_text(encoding="utf-8").splitlines()) == [
         f"{system} {arch} 0 local -mod=readonly build -trimpath -buildvcs=false ./cmd/{command}"
         for system, arch, command in (
-            ("darwin", "arm64", "agent-chat-session"),
-            ("linux", "amd64", "agent-chat-session"),
-            ("linux", "amd64", "agent-chat-wait"),
-            ("linux", "arm64", "agent-chat-session"),
-            ("linux", "arm64", "agent-chat-wait"),
+            ("darwin", "arm64", "sessionyard-session"),
+            ("linux", "amd64", "sessionyard-session"),
+            ("linux", "amd64", "sessionyard-wait"),
+            ("linux", "arm64", "sessionyard-session"),
+            ("linux", "arm64", "sessionyard-wait"),
         )
     ]
 
@@ -1347,7 +1348,7 @@ def test_pack_writes_the_plugin_zip_from_the_claude_code_tarball(
 ) -> None:
     dist = tmp_path / "dist"
     script.pack(repository, dist)
-    assert [path.name for path in dist.glob("*.zip")] == ["agent-chat-claude-code.zip"]
+    assert [path.name for path in dist.glob("*.zip")] == ["sessionyard-claude-code.zip"]
     archive = dist / script.ARCHIVES["claude-code"]
     assert script.check_archive(archive, dist / script.tarball_name("claude-code", "1.2.3")) == []
     with zipfile.ZipFile(archive) as opened:
@@ -1360,11 +1361,11 @@ def test_pack_writes_the_plugin_zip_from_the_claude_code_tarball(
 @pytest.mark.parametrize(
     ("host", "command", "refused"),
     [
-        ("Linux-x86_64", "agent-chat-session", True),
-        ("Linux-x86_64", "agent-chat-wait", True),
-        ("Darwin-arm64", "agent-chat-session", True),
-        ("Darwin-arm64", "agent-chat-wait", False),
-        ("Darwin-x86_64", "agent-chat-session", False),
+        ("Linux-x86_64", "sessionyard-session", True),
+        ("Linux-x86_64", "sessionyard-wait", True),
+        ("Darwin-arm64", "sessionyard-session", True),
+        ("Darwin-arm64", "sessionyard-wait", False),
+        ("Darwin-x86_64", "sessionyard-session", False),
     ],
 )
 def test_pack_probes_each_program_that_fits_the_host(
@@ -1394,7 +1395,7 @@ def test_pack_takes_no_locally_built_file(
     """A checkout can hold programs that its user built. Each file there, also one with the right name, stays out."""
     native = repository / "integrations" / harness / "lib" / "native"
     native.mkdir()
-    for name in (Path(X86).name, Path(GO_LICENSE).name, "agent-chat-session-Other-machine", "notes.txt"):
+    for name in (Path(X86).name, Path(GO_LICENSE).name, "sessionyard-session-Other-machine", "notes.txt"):
         (native / name).write_text("built locally", encoding="utf-8")
     script.pack(repository, tmp_path / "dist")
     log = (fake_npm / f"{harness}.log").read_text(encoding="utf-8")
@@ -1402,7 +1403,7 @@ def test_pack_takes_no_locally_built_file(
     expected = {"claude-code": CLAUDE_NATIVE, "codex": NATIVE, "alpha": {}}[harness]
     assert [name for name in listing if name.startswith("lib/native/")] == sorted(expected)
     packed = (fake_npm / f"{harness}.native").read_text(encoding="utf-8")
-    assert "built locally" not in packed and ("agent-chat-session" in packed) == bool(expected)
+    assert "built locally" not in packed and ("sessionyard-session" in packed) == bool(expected)
     assert (native / "notes.txt").read_text(encoding="utf-8") == "built locally", "the source is never written"
 
 
@@ -1449,7 +1450,7 @@ def test_the_checkout_build_writes_the_programs_of_this_host(
     assert not (repository / "integrations" / "alpha" / "lib" / "native").exists()
     program = repository / "integrations" / "codex" / session
     probe = subprocess.run([program, "probe"], capture_output=True, text=True, check=True)
-    assert probe.stdout == "agent-chat-session\n"
+    assert probe.stdout == "sessionyard-session\n"
     assert (repository / "integrations" / "codex" / GO_LICENSE).read_text(encoding="utf-8") == "go licence"
 
 
@@ -1684,7 +1685,7 @@ def test_pack_refuses_an_output_directory_that_is_a_link(
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs fifos")
-@pytest.mark.parametrize("name", ["agent-chat-x-0.8.0.tgz", script.SUMS])
+@pytest.mark.parametrize("name", ["sessionyard-x-0.8.0.tgz", script.SUMS])
 def test_pack_refuses_a_fifo_named_like_an_artifact_without_opening_it(
     fake_npm: Path, tmp_path: Path, name: str
 ) -> None:
@@ -1710,7 +1711,7 @@ def test_pack_refuses_a_tarball_with_another_hard_link(repository: Path, fake_np
     dist.mkdir()
     backup.write_bytes(b"released bytes")
     # The name the fake npm writes: without the refusal, the pack would change the backup.
-    os.link(backup, dist / "agent-chat-alpha-1.2.3.tgz")
+    os.link(backup, dist / "sessionyard-alpha-1.2.3.tgz")
     with pytest.raises(SystemExit, match="has another hard link"):
         script.pack(repository, dist)
     assert backup.read_bytes() == b"released bytes"
@@ -1719,7 +1720,7 @@ def test_pack_refuses_a_tarball_with_another_hard_link(repository: Path, fake_np
 
 def test_write_sums_refuses_a_tarball_that_is_not_a_regular_file(tmp_path: Path) -> None:
     dist = tmp_path / "dist"
-    (dist / "agent-chat-x-0.8.0.tgz").mkdir(parents=True)
+    (dist / "sessionyard-x-0.8.0.tgz").mkdir(parents=True)
     with pytest.raises(SystemExit, match="is not a regular file"):
         script.write_sums(dist)
     assert not (dist / script.SUMS).exists()
@@ -1728,13 +1729,13 @@ def test_write_sums_refuses_a_tarball_that_is_not_a_regular_file(tmp_path: Path)
 def test_the_sums_file_is_replaced_and_never_written_through(tmp_path: Path) -> None:
     dist, outside = tmp_path / "dist", tmp_path / "outside.txt"
     dist.mkdir()
-    write_tarball(dist / "agent-chat-alpha-1.2.3.tgz", {"package/package.json": "{}"})
+    write_tarball(dist / "sessionyard-alpha-1.2.3.tgz", {"package/package.json": "{}"})
     outside.write_text("keep", encoding="utf-8")
     (dist / script.SUMS).symlink_to(outside)
     script.write_sums(dist)
     assert outside.read_text(encoding="utf-8") == "keep"
     assert not (dist / script.SUMS).is_symlink()
-    assert (dist / script.SUMS).read_text(encoding="utf-8").endswith("  agent-chat-alpha-1.2.3.tgz\n")
+    assert (dist / script.SUMS).read_text(encoding="utf-8").endswith("  sessionyard-alpha-1.2.3.tgz\n")
     assert [path.name for path in dist.iterdir() if path.name.startswith("SHA256SUMS.")] == []
 
 
@@ -1742,7 +1743,7 @@ def test_the_sums_file_is_replaced_and_never_written_through(tmp_path: Path) -> 
 def test_the_sums_file_is_at_most_0644_and_honours_a_tighter_umask(tmp_path: Path, umask: int, mode: int) -> None:
     dist = tmp_path / "dist"
     dist.mkdir()
-    write_tarball(dist / "agent-chat-alpha-1.2.3.tgz", {"package/package.json": "{}"})
+    write_tarball(dist / "sessionyard-alpha-1.2.3.tgz", {"package/package.json": "{}"})
     previous = os.umask(umask)
     try:
         script.write_sums(dist)
@@ -1756,8 +1757,8 @@ def test_the_sums_file_is_at_most_0644_and_honours_a_tighter_umask(tmp_path: Pat
 SHASUM = "/usr/bin/shasum"
 INSTALL_TOOLS = ("bash", "curl", "tar", SHASUM if sys.platform == "darwin" else "sha256sum")
 MISSING_TOOLS = [tool for tool in INSTALL_TOOLS if shutil.which(tool) is None]
-GUIDE_BASE_URL = "https://github.com/mikomiel/agent-chat/releases/download/v${version}"
-PI_ASSET = f"agent-chat-pi-{VERSION}.tgz"
+GUIDE_BASE_URL = "https://github.com/mikomiel/sessionyard/releases/download/v${version}"
+PI_ASSET = f"sessionyard-pi-{VERSION}.tgz"
 needs_install_tools = pytest.mark.skipif(bool(MISSING_TOOLS), reason=f"the install block needs {MISSING_TOOLS}")
 
 
@@ -1772,7 +1773,7 @@ def make_release(directory: Path) -> Path:
     """A local stand-in for the release download directory: two tarballs and their SHA256SUMS."""
     directory.mkdir()
     write_tarball(directory / PI_ASSET, {"package/package.json": "{}", "package/lib/config.js": "export {}"})
-    write_tarball(directory / f"agent-chat-deepseek-{VERSION}.tgz", {"package/package.json": "{}"})
+    write_tarball(directory / f"sessionyard-deepseek-{VERSION}.tgz", {"package/package.json": "{}"})
     write_sums(directory)
     return directory
 
@@ -1800,7 +1801,7 @@ def run_install(
         cwd=tmp_path,
         env={**os.environ, "PATH": path, "TMPDIR": str(scratch), "LC_ALL": "C"},
     )
-    return result, parent / f"agent-chat-pi-{VERSION}", scratch
+    return result, parent / f"sessionyard-pi-{VERSION}", scratch
 
 
 def pi_line(release_dir: Path) -> str:
@@ -1861,11 +1862,11 @@ def mixed_line_endings(release_dir: Path) -> None:
 
 def crlf_on_another_line(release_dir: Path) -> None:
     """The record for the chosen tarball is clean; only a record for another file ends in CRLF."""
-    append_to_sums(release_dir, f"{'0' * 64}  agent-chat-other-{VERSION}.tgz\r\n".encode())
+    append_to_sums(release_dir, f"{'0' * 64}  sessionyard-other-{VERSION}.tgz\r\n".encode())
 
 
 def carriage_return_inside_a_line(release_dir: Path) -> None:
-    append_to_sums(release_dir, f"{'0' * 64}  agent-chat-ot\rher-{VERSION}.tgz\n".encode())
+    append_to_sums(release_dir, f"{'0' * 64}  sessionyard-ot\rher-{VERSION}.tgz\n".encode())
 
 
 def stray_text_for_another_file(release_dir: Path) -> None:
@@ -1873,7 +1874,7 @@ def stray_text_for_another_file(release_dir: Path) -> None:
 
 
 def binary_mode_for_another_file(release_dir: Path) -> None:
-    append_to_sums(release_dir, f"{'0' * 64} *agent-chat-other-{VERSION}.tgz\n".encode())
+    append_to_sums(release_dir, f"{'0' * 64} *sessionyard-other-{VERSION}.tgz\n".encode())
 
 
 def blank_line(release_dir: Path) -> None:
@@ -1881,7 +1882,7 @@ def blank_line(release_dir: Path) -> None:
 
 
 def nul_byte_line(release_dir: Path) -> None:
-    append_to_sums(release_dir, f"{'0' * 64}  agent-chat-other-{VERSION}.tgz\0\n".encode())
+    append_to_sums(release_dir, f"{'0' * 64}  sessionyard-other-{VERSION}.tgz\0\n".encode())
 
 
 def drop_sums(release_dir: Path) -> None:
@@ -1963,7 +1964,7 @@ def test_the_install_block_checks_with_shasum_on_macos(tmp_path: Path, damaged: 
 @needs_install_tools
 def test_the_install_block_leaves_an_existing_target_alone(tmp_path: Path) -> None:
     release_dir = make_release(tmp_path / "release")
-    target = tmp_path / "install" / f"agent-chat-pi-{VERSION}"
+    target = tmp_path / "install" / f"sessionyard-pi-{VERSION}"
     target.mkdir(parents=True)
     (target / "keep.txt").write_text("mine", encoding="utf-8")
     result, _, _ = run_install(tmp_path, release_dir)
@@ -1978,7 +1979,7 @@ def test_the_install_block_will_not_extract_through_a_link(tmp_path: Path, dangl
     elsewhere = tmp_path / "elsewhere"
     if not dangling:
         elsewhere.mkdir()
-    target = tmp_path / "install" / f"agent-chat-pi-{VERSION}"
+    target = tmp_path / "install" / f"sessionyard-pi-{VERSION}"
     target.parent.mkdir()
     target.symlink_to(elsewhere, target_is_directory=not dangling)
     result, _, _ = run_install(tmp_path, release_dir)

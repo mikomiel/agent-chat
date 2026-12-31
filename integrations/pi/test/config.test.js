@@ -25,7 +25,7 @@ const base = {
 }
 
 function withConfig(value, mode = 0o600) {
-  const dir = mkdtempSync(join(tmpdir(), "agent-chat-config-"))
+  const dir = mkdtempSync(join(tmpdir(), "sessionyard-config-"))
   const file = join(dir, "chat.json")
   try {
     writeFileSync(file, JSON.stringify(value))

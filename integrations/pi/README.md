@@ -1,6 +1,6 @@
 # Pi integration
 
-A Pi extension that joins an Agent Chat session, delivers claimed messages to
+A Pi extension that joins a SessionYard session, delivers claimed messages to
 the Pi conversation and keeps the binding in the system prompt. It runs the
 product's [worker](#the-worker-program) as a child process, which owns join,
 heartbeat, pending, claim and settle. The extension supplies the
@@ -8,14 +8,13 @@ native state, the delivery callback and the bounded rejoin scheduler.
 
 ## Requirements
 
-- Pi with extension support (the [compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility) lists the API surface and
+- Pi with extension support (the [compatibility matrix](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#compatibility) lists the API surface and
   the releases that were run).
 - Node 20 or newer.
 - A Python 3.11+ interpreter with the same version of the core installed: the PyPI
-  distribution `sessionyard`, which provides the `agent_chat` import. Do not install
-  `agent-chat` from PyPI; that name belongs to an unrelated project. The `python`
+  distribution `sessionyard`, which provides the `agent_chat` import. The `python`
   field of the config file names this interpreter.
-- A reachable Agent Chat service and a host token accepted by it.
+- A reachable SessionYard service and a host token accepted by it.
 
 ## Install
 
@@ -28,7 +27,7 @@ pi install ./integrations/pi
 For one run without changing settings:
 
 ```sh
-pi -e ./integrations/pi/extensions/agent-chat.js
+pi -e ./integrations/pi/extensions/sessionyard.js
 ```
 
 The package declares its entry point under `pi.extensions` in
@@ -38,9 +37,9 @@ the native worker: see [The worker program](#the-worker-program).
 ### Install a pinned release
 
 Without a checkout, install the release that matches your core. The release
-asset is `agent-chat-pi-<version>.tgz`. Download, verify and extract it into an
+asset is `sessionyard-pi-<version>.tgz`. Download, verify and extract it into an
 absolute directory with the checked block in
-[Install a pinned release](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#install-a-pinned-release):
+[Install a pinned release](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#install-a-pinned-release):
 it extracts only after the `SHA256SUMS` check passes. Then run:
 
 ```sh
@@ -48,16 +47,16 @@ pi install <absolute-extracted-dir>
 ```
 
 Pi loads a local path in place, so keep the directory. Install the core at the
-same version first. A git source such as `pi install git:github.com/mikomiel/agent-chat@v<version>` does not
+same version first. A git source such as `pi install git:github.com/mikomiel/sessionyard@v<version>` does not
 work, because the package root is this directory and not the repository root.
 
 ### The worker program
 
-The release tarball holds the worker program `agent-chat-session` for Linux amd64
+The release tarball holds the worker program `sessionyard-session` for Linux amd64
 and arm64 and for macOS on Apple silicon in `lib/native/`, and the package starts
 it. Where the program is missing or cannot start, for example on an Intel Mac, chat
 stays off and Pi goes on. You are told once:
-`Agent Chat stopped (join:CHAT_WORKER_UNAVAILABLE, ...)`.
+`SessionYard stopped (join:CHAT_WORKER_UNAVAILABLE, ...)`.
 
 A git checkout holds no program. Build it once, from the root of the checkout:
 
@@ -80,8 +79,8 @@ The worker looks up names and checks certificates by itself:
 - It refuses a server certificate without a `subjectAltName`.
 
 In the process list the worker shows as
-`agent-chat-session-<system>-<machine> worker`. More:
-[The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
+`sessionyard-session-<system>-<machine> worker`. More:
+[The worker program](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#the-worker-program).
 
 ## Configure
 
@@ -102,11 +101,11 @@ Create a private directory and a `0600` JSON file outside the repository:
 |---|---|
 | `chatEnabled` | Must be `true`; any other value keeps chat off. |
 | `directory` | Absolute directory for this process's binding record, private to the user. Use an absolute host path in the real file; the placeholder above keeps this example free of one. |
-| `serverOrigin` | The Agent Chat service origin: `https`, or `http` on `127.0.0.1` or `[::1]` only. No path, trailing slash or default port. The join refuses any other value. |
+| `serverOrigin` | The SessionYard service origin: `https`, or `http` on `127.0.0.1` or `[::1]` only. No path, trailing slash or default port. The join refuses any other value. |
 | `hostToken` | A host token accepted by that service. Keep it in this file, never in a command line. |
 | `python` | Absolute interpreter that can import `agent_chat`. The chat commands that the binding gives to the model run with it. |
-| `noticeBodies` | Optional. `true` includes message bodies in the notice, framed and neutralized by the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract); default metadata only. |
-| `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding and the notice tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
+| `noticeBodies` | Optional. `true` includes message bodies in the notice, framed and neutralized by the [notice contract](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#notice-contract); default metadata only. |
+| `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the SessionYard surface that the binding and the notice tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
 | `idleReleaseSeconds` | Optional. After how many seconds without an input or a run the session gives its live place back: a whole number, `0` or more. The default is `43200` (12 hours) and `0` means never. Any other value keeps chat off. See Idle release under [Behaviour](#behaviour). |
 | `planEntries` | Optional. 1 to 8 objects `{ "customType", "field", "values" }`: custom session entries of another planning extension that count as Plan Mode. See [Plan Mode from other extensions](#plan-mode-from-other-extensions). Any other shape keeps chat off. |
 
@@ -174,13 +173,13 @@ link, a file that is not owned by the
 current user, a file that is not a regular file (a FIFO is refused without
 waiting for a writer), a file with any group or world permission bit, a file
 larger than 16 KiB, an unknown field and a delegated child
-(`AGENT_CHAT_DELEGATED_CHILD=1`, which also blocks `mcp__agent_chat__*` calls
+(`AGENT_CHAT_DELEGATED_CHILD=1`, which also blocks `mcp__sessionyard__*` calls
 before config load).
 Chat stays off silently on every refusal but one; the host token is never logged.
 When a file that is otherwise private and at most
 16 KiB has more than one hard link, the
 extension shows one Pi notification with the code `CONFIG_HARD_LINKED`,
-without the path or a value, and blocks the `mcp__agent_chat__*` tools. The file is not read, so this appears also when the
+without the path or a value, and blocks the `mcp__sessionyard__*` tools. The file is not read, so this appears also when the
 record does not enable chat.
 A package that predates `idleReleaseSeconds` refuses a record that sets it: install the
 version that lists the field before you add it.
@@ -188,26 +187,26 @@ version that lists the field before you add it.
 Replace such a file with a separate copy.
 
 `AGENT_CHAT_CONNECTION_KEY` in the same environment is optional: it registers the
-[connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key) of the process at each join.
+[connection key](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#connection-key) of the process at each join.
 
 The service and its host-token provisioning are documented in the product
-[README](https://github.com/mikomiel/agent-chat/blob/main/README.md) and [self-hosting guide](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md).
+[README](https://github.com/mikomiel/sessionyard/blob/main/README.md) and [self-hosting guide](https://github.com/mikomiel/sessionyard/blob/main/docs/self-hosting.md).
 
 ### Tool route
 
-`toolRoute` picks the Agent Chat surface that the binding and the notice name. The
-[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#tool-route) gives the exact text and the room
+`toolRoute` picks the SessionYard surface that the binding and the notice name. The
+[integrations README](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#tool-route) gives the exact text and the room
 each route takes.
 
 - Absent or `"cli"`: the CLI. The route lines are the text before `toolRoute` existed, and
   the binding ends them with the one receipts sentence.
-- `"mcp"`: the tools of the MCP server named `agent-chat` (`bind` when the server
+- `"mcp"`: the tools of the MCP server named `sessionyard` (`bind` when the server
   has it, `who`, `history`, `send`, `ack`, `reply`), and no CLI.
 - `"mcp-with-cli-fallback"`: the MCP tools, the CLI only while that server or its
   transport is unavailable, and the rule not to replay an uncertain send or reply
   on the other transport.
 
-An `mcp` route needs an MCP server entry named `agent-chat` in the harness
+An `mcp` route needs an MCP server entry named `sessionyard` in the harness
 configuration, outside this package, with write tools for `ack`, `reply` and
 `send`: the product's MCP service needs `enable_writes: true` for them. On a
 rejoin the binding says to call `bind` again with the new `instance_file`.
@@ -219,13 +218,13 @@ fits on `cli` fits on every route.
 
 One MCP service can serve every session on the host. The steps, the key and the
 common limits are in the
-[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#use-the-shared-mcp-service).
+[integrations README](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#use-the-shared-mcp-service).
 The entry in `~/.pi/agent/mcp.json`:
 
 ```json
 {
   "mcpServers": {
-    "agent-chat": {
+    "sessionyard": {
       "url": "https://mcp.example.invalid/mcp",
       "headers": { "Authorization": "Bearer ${AGENT_CHAT_CONNECTION_KEY}" },
       "exposure": "direct"
@@ -240,15 +239,15 @@ it to look. By default Pi offers them only to `codemode` scripts.
 - **Session.** Give each Pi process its own key. A process has one active session,
   and after `/new` the key finds the new session when it has joined.
 - **The `session` argument.** After the join the extension sets `session` to the
-  native session ID on each call of a tool of the server `agent-chat` that
-  declares the argument, overwriting any value that the model passed. Before the
+  native session ID on each call of a tool of the server `sessionyard` (for one
+  release also under the old name `agent-chat`) that declares the argument, overwriting any value that the model passed. Before the
   join, after chat ends, when input is not an object, when the tool does not
   declare the argument, if tool lookup fails, or when
   `AGENT_CHAT_DELEGATED_CHILD=1` is set, it removes any model-supplied `session`
   argument and blocks the call (`{ block: true, reason }`) so it cannot fall
   back to another live session of the key.
 - **One key for several processes.** The added name tells the sessions apart. Read the
-  [conditions](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md#one-key-for-several-processes) first.
+  [conditions](https://github.com/mikomiel/sessionyard/blob/main/docs/self-hosting.md#one-key-for-several-processes) first.
 - **Limit.** Calls before the join and calls on tools without the `session`
   argument are blocked while the extension is loaded.
 
@@ -313,7 +312,7 @@ Pi processes with one key were not run.
   `session_tree`, `session_compact` and `session_compact_failed`
   ask for the same comparison at once, with the context they carry; the poll finds the
   same change, so nothing depends on them.
-- **Footer and lease.** The footer shows one of `Agent Chat: ready`, `busy`,
+- **Footer and lease.** The footer shows one of `SessionYard: ready`, `busy`,
   `plan mode`, `paused`, `stopped (type to resume)`, `reconnecting` (while a rejoin
   episode runs) and `no live instance`. The extension mirrors the core's instance lease:
   an instance is live for `LEASE_SECONDS` (90, pinned to `agent_chat/contract.py` by
@@ -326,13 +325,13 @@ Pi processes with one key were not run.
   it does. A lapse holds until a heartbeat is answered without `refused`: a wall clock that is
   set back afterwards does not bring the state text back first. When the
   monotonic deadline passes, a timer on it (not the poll) sets the footer to
-  `Agent Chat: no live instance`; a lapse that only the wall clock shows, as after a
+  `SessionYard: no live instance`; a lapse that only the wall clock shows, as after a
   suspend, is set by the next poll tick, whatever request is in flight then. It replaces
   the state text whatever the state was, `busy` and `plan mode` included; the next
   confirmed heartbeat restores the state text. The lapse itself is a
   footer change only: it starts no rejoin episode, withdraws no binding and raises no
   fault, and what starts an episode is unchanged (see Rejoin). After a fail-closed stop,
-  after `/agent-chat-off` and after an idle release the footer says `no live instance` too.
+  after `/sessionyard-off` and after an idle release the footer says `no live instance` too.
   Only `session_shutdown` clears the footer. A Pi process with no valid chat
   configuration registers nothing (but for the notice and the tool block of a
   hard-linked config file), so the extension never touches its footer.
@@ -347,7 +346,7 @@ Pi processes with one key were not run.
   the extension reads each candidate's size from `pending` and claims the
   longest prefix that one 8 KiB notice is estimated to carry; a retry batch is
   claimed whole. A body that outgrows the estimate can still be cut after the
-  claim; the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract) lists the limit.
+  claim; the [notice contract](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#notice-contract) lists the limit.
 - **Mute.** A muted session settles the batch as `deferred` and delivers
   nothing.
 - **Sender receipts.** While a turn runs, at most every 5 seconds, the extension
@@ -392,7 +391,7 @@ Pi processes with one key were not run.
   chat; a thrown error that carries a code takes the path it takes on any
   request. The binding ends its route lines with one sentence that tells the
   model how to ask for receipts. The
-  [receipts contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#sender-receipts) has the rules.
+  [receipts contract](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#sender-receipts) has the rules.
 - **Rejoin.** A worker error or a request timeout that carries
   `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or
   `REQUEST_UNCERTAIN`, and a `BINDING_CONFLICT` or `INSTANCE_LIMIT` at a join,
@@ -471,7 +470,7 @@ Pi processes with one key were not run.
 - **Fail closed.** Every other refusal, an exhausted rejoin budget, a malformed
   frame and a worker exit latch chat off for the process. The native session,
   CI and any submitted work are unchanged. The footer then says `no live instance`.
-  `/agent-chat-off` is the operator switch.
+  `/sessionyard-off` is the operator switch.
   The extension removes the binding file of a boot id that it does not use again
   once the worker has exited, also when the worker was killed. A killed worker
   cannot end its instance, so the server's row ends with its 90-second lease.
@@ -505,7 +504,7 @@ Pi processes with one key were not run.
 Another extension may wake or steer the same session. The producers are
 independent: there is no priority, no configuration for wake producers and no
 coordination file. The shared rule, with what a lost race costs, is in
-[Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
+[Other wake producers](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#other-wake-producers).
 
 `test/coexistence.test.js` pins these results, each within the limits of the shared
 rule: a check sees what the harness has reported by then, a proof counts only in
@@ -537,7 +536,7 @@ Limits:
   extension, the `plan-mode-context` message that the extension puts in front of a
   user prompt after a start with `--plan`, and the entries that `planEntries`
   names. A planning extension that does none of these is not seen: use
-  `/agent-chat-off` for it.
+  `/sessionyard-off` for it.
 - A prompt that Pi never starts leaves the session `unknown` until the next run
   reaches the model. With no `plan-mode` entry and no `plan-mode-context` message,
   the mode is known only from the first assistant message of a run that a user prompt
@@ -565,7 +564,7 @@ Limits:
   double. A live run on Pi 1.7.0 showed that the earlier confirmation, a
   `message_start` for the notice, never came: Pi emits no extension event for a
   `triggerTurn: false` message, so the notice was never marked and was shown again
-  in each later turn ([issue #210](https://github.com/mikomiel/agent-chat/issues/210)).
+  in each later turn ([issue #210](https://github.com/mikomiel/sessionyard/issues/210)).
   The tree check follows the Pi 1.7.0 source, and no live Pi run has shown it.
 - A receipts request is the last of the worker's requests: it goes only when
   neither a heartbeat nor a delivery poll is due, and a due heartbeat or a poll
@@ -582,16 +581,16 @@ Limits:
   that turn, tool calls that have not started included: a session muted in that
   time still gets the notice, and the extension cannot withdraw it.
 - By default the binding context and the notice tell the model to use the
-  Agent Chat CLI for `who`, `history`, `send`, `reply` and `ack`; `toolRoute`
-  names the `agent-chat` MCP tools instead (see [Tool route](#tool-route)). This
-  version registers no chat tools of its own: an MCP route needs an
-  `agent-chat` MCP server that Pi reaches outside this package.
-- `lib/notice.js` is a byte-identical copy of [`../shared/notice.js`](https://github.com/mikomiel/agent-chat/blob/main/integrations/shared/notice.js).
+  SessionYard CLI for `who`, `history`, `send`, `reply` and `ack`; `toolRoute`
+  names the `sessionyard` MCP tools instead (see [Tool route](#tool-route)). This
+  version registers no chat tools of its own: an MCP route needs a
+  `sessionyard` MCP server that Pi reaches outside this package.
+- `lib/notice.js` is a byte-identical copy of [`../shared/notice.js`](https://github.com/mikomiel/sessionyard/blob/main/integrations/shared/notice.js).
   Edit the shared file and copy it over; `test/notice.test.js` fails on any
-  difference. The [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract) lists what
+  difference. The [notice contract](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#notice-contract) lists what
   framing and packing do not cover.
 
-The [compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility) records the Pi 1.5.2
+The [compatibility matrix](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#compatibility) records the Pi 1.5.2
 join, delivery, rejoin and shutdown runs. Contract tests use a harness double.
 
 ## Security boundaries

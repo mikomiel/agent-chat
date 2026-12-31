@@ -1,11 +1,11 @@
 import { loadConfig, PI_CHAT_CONFIG_ENV } from "../lib/config.js"
 import { linkRefusal } from "../lib/config-core.js"
-import { createAgentChat, MCP_TOOL_PREFIX } from "../lib/lifecycle.js"
+import { createAgentChat, isChatTool } from "../lib/lifecycle.js"
 
 // Without a joined session no call may name one: under a shared key it could be another live session.
 function blockMcpTools(pi, reason) {
   pi.on("tool_call", event => {
-    if (typeof event?.toolName !== "string" || !event.toolName.startsWith(MCP_TOOL_PREFIX)) return undefined
+    if (!isChatTool(event?.toolName)) return undefined
     if (event.input !== null && typeof event.input === "object" && !Array.isArray(event.input)) {
       try { delete event.input.session } catch { /* blocking below prevents misuse */ }
     }
@@ -18,7 +18,7 @@ function blockMcpTools(pi, reason) {
 export default function agentChatExtension(pi, options = {}) {
   const env = options.env ?? process.env
   if (env.AGENT_CHAT_DELEGATED_CHILD === "1") {
-    blockMcpTools(pi, "Delegated child sessions cannot call agent-chat MCP tools.")
+    blockMcpTools(pi, "Delegated child sessions cannot call sessionyard MCP tools.")
     return
   }
   const config = options.config ?? loadConfig(env)

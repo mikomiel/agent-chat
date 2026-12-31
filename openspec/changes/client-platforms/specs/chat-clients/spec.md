@@ -4,11 +4,11 @@
 On native Windows the `--forward` mode MUST start. With `--stdio` the service MUST NOT read the configuration file or send a request, because it cannot check there that the file is private: it MUST exit with 2 and print one line with `UNSUPPORTED_PLATFORM`.
 
 #### Scenario: Stdio mode on Windows
-- **WHEN** `agent-chat-mcp --stdio` starts on native Windows
+- **WHEN** `sessionyard-mcp --stdio` starts on native Windows
 - **THEN** it exits with 2 after one line that names `UNSUPPORTED_PLATFORM` and no path, with no traceback
 
 #### Scenario: Forward mode on Windows
-- **WHEN** `agent-chat-mcp --forward` starts on native Windows with a usable URL
+- **WHEN** `sessionyard-mcp --forward` starts on native Windows with a usable URL
 - **THEN** the handshake succeeds, and the process exits with 0 at the end of stdin
 
 ## MODIFIED Requirements

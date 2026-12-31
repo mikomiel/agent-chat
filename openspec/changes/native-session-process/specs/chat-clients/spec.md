@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The native worker answers the worker protocol
-`agent-chat-session worker` MUST take one request frame at a time on stdin and answer each on stdout. Its answers, its HTTP requests, its binding record and its time limits MUST be those that the worker conformance suite expects. It MUST end its instance when stdin closes and on SIGTERM.
+`sessionyard-session worker` MUST take one request frame at a time on stdin and answer each on stdout. Its answers, its HTTP requests, its binding record and its time limits MUST be those that the worker conformance suite expects. It MUST end its instance when stdin closes and on SIGTERM.
 
 #### Scenario: Conformance suite
 - **WHEN** the worker conformance suite runs against the program of a packed tarball
@@ -35,7 +35,7 @@ The native worker MUST open one connection for each HTTP request and close it af
 - **THEN** no request goes to the new address
 
 ### Requirement: A package selects the native worker by its file
-A package MUST start `agent-chat-session worker` when `lib/native/` holds the program with the exact name for this system and machine, as a regular file with execute permission. Otherwise it MUST start no worker, report `CHAT_WORKER_UNAVAILABLE` and turn chat off, and the harness MUST go on. It MUST NOT run a probe for this selection.
+A package MUST start `sessionyard-session worker` when `lib/native/` holds the program with the exact name for this system and machine, as a regular file with execute permission. Otherwise it MUST start no worker, report `CHAT_WORKER_UNAVAILABLE` and turn chat off, and the harness MUST go on. It MUST NOT run a probe for this selection.
 
 #### Scenario: Program present
 - **WHEN** a session joins on a system for which the package has the program
@@ -58,7 +58,7 @@ A package MUST NOT start a second worker for a join, also when the operating sys
 - **THEN** no other worker starts for that join, and the package handles it as a worker that failed
 
 ### Requirement: The package tarballs carry the native session program
-Each package tarball of a release MUST carry `agent-chat-session` for each supported system and machine in `lib/native/`, as a static program with mode 0755, together with the licence of Go. Linux on amd64 and arm64 and macOS on arm64 MUST be supported. The release check MUST refuse a tarball without one of them.
+Each package tarball of a release MUST carry `sessionyard-session` for each supported system and machine in `lib/native/`, as a static program with mode 0755, together with the licence of Go. Linux on amd64 and arm64 and macOS on arm64 MUST be supported. The release check MUST refuse a tarball without one of them.
 
 #### Scenario: Program missing or with a wrong mode
 - **WHEN** a tarball lacks a program, or holds one without mode 0755
@@ -114,7 +114,7 @@ The stdio mode MUST send its lifecycle requests without a worker process. A hear
 - **THEN** no process of the mode is left, and the 90-second lease ends the instance
 
 ### Requirement: `claude-code` selects the native receiver by a probe
-When a hook of `claude-code` starts a receiver, it MUST start `agent-chat-session receiver` only when the program for this system and machine answers its probe with exactly its name within 1 second and `AGENT_CHAT_NATIVE_RECEIVER` is not `0`. Otherwise it MUST start the Node receiver. Both MUST use the same socket, lock and frame formats.
+When a hook of `claude-code` starts a receiver, it MUST start `sessionyard-session receiver` only when the program for this system and machine answers its probe with exactly its name within 1 second and `AGENT_CHAT_NATIVE_RECEIVER` is not `0`. Otherwise it MUST start the Node receiver. Both MUST use the same socket, lock and frame formats.
 
 #### Scenario: Good probe
 - **WHEN** the first prompt of a session starts a receiver and the program answers its probe
@@ -130,14 +130,14 @@ When a hook of `claude-code` starts a receiver, it MUST start `agent-chat-sessio
 - **THEN** each new receiver is the Node receiver
 
 ### Requirement: The native receiver of `claude-code` is for Linux only
-The native receiver is for Linux only. On every other system the hook MUST start the Node receiver without a probe, and that receiver MUST select its worker as every package does. `agent-chat-session receiver` MUST exit with an error, before it reads the config or sends a request, on a system on which it has no clock that counts the time of a suspend.
+The native receiver is for Linux only. On every other system the hook MUST start the Node receiver without a probe, and that receiver MUST select its worker as every package does. `sessionyard-session receiver` MUST exit with an error, before it reads the config or sends a request, on a system on which it has no clock that counts the time of a suspend.
 
 #### Scenario: Session on macOS
 - **WHEN** a hook starts a receiver on macOS on Apple silicon and the package has the program
 - **THEN** the hook runs no probe, one Node receiver starts, and it starts the native worker
 
 #### Scenario: Receiver without its clock
-- **WHEN** `agent-chat-session receiver` starts on macOS
+- **WHEN** `sessionyard-session receiver` starts on macOS
 - **THEN** it exits with an error at once, sends no request and writes no file
 
 ### Requirement: The native receiver behaves as the Node receiver does
@@ -296,7 +296,7 @@ An opt-in stdio mode in `agent_chat.mcp` MUST run one instance through `agent_ch
 The native worker MUST contain only the Go standard library and code of this repository. It MUST apply the same rules to a value in a request frame as the server's request models do, except that it accepts a message or receipt ID only as a UUID with or without its hyphens. The server stays the authority for validation.
 
 #### Scenario: Modules of the native program
-- **WHEN** the build lists the modules in `agent-chat-session`
+- **WHEN** the build lists the modules in `sessionyard-session`
 - **THEN** it names no module other than this repository
 
 #### Scenario: A value that the server refuses

@@ -312,7 +312,7 @@ def _answer(session: Session, request: dict[str, Any]) -> dict[str, Any]:
         return {"result": {
             "protocolVersion": requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[-1],
             "capabilities": {"tools": {}, "resources": {}},
-            "serverInfo": {"name": "agent-chat", "version": product_version()},
+            "serverInfo": {"name": "sessionyard", "version": product_version()},
             "instructions": session.instructions,
         }}
     if method == "ping":
@@ -397,4 +397,4 @@ def serve(session: Session, stop: Callable[[], None]) -> None:
                 continue
             # A notification has no `id`, and the service keeps no state that one could change.
             if isinstance(request, dict) and "id" in request and "method" in request:
-                Thread(target=answer, args=(request,), name="agent-chat-call", daemon=True).start()
+                Thread(target=answer, args=(request,), name="sessionyard-call", daemon=True).start()

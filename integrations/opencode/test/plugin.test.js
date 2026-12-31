@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import plugin, { createPlugin } from "../plugin/agent-chat.js"
+import plugin, { createPlugin } from "../plugin/sessionyard.js"
 import { createRegistry, globalRegistry } from "../lib/owner.js"
 import { EVENT_TYPES } from "../lib/manager.js"
 import { BINDING_KEY } from "../lib/channel.js"
@@ -29,7 +29,7 @@ const joined = {
 const UNKNOWN = { native_state: "unknown", stopped: true, plan_mode: false }
 
 function configFile(value = base) {
-  const dir = mkdtempSync(join(tmpdir(), "agent-chat-opencode-"))
+  const dir = mkdtempSync(join(tmpdir(), "sessionyard-opencode-"))
   const file = join(dir, "chat.json")
   writeFileSync(file, JSON.stringify(value))
   chmodSync(file, 0o600)

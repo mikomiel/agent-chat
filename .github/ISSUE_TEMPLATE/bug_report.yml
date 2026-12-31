@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a defect in the Agent Chat service or its clients.
+description: Report a defect in the SessionYard service or its clients.
 title: "[bug] "
 labels: ["bug"]
 body:

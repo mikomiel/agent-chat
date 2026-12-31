@@ -1,7 +1,7 @@
 # web-ui Specification
 
 ## Purpose
-Defines the browser surface of the Agent Chat service: the sign-in and session boundary, the read-only viewer, inert rendering, opt-in live events, the operator's writes and how the page treats an uncertain one, and the room, sessions, attention and state views.
+Defines the browser surface of the SessionYard service: the sign-in and session boundary, the read-only viewer, inert rendering, opt-in live events, the operator's writes and how the page treats an uncertain one, and the room, sessions, attention and state views.
 
 ## Requirements
 

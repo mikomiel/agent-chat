@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { chmodSync, linkSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { classifyChatEligibility, createAgentChat, isChatEligibleAgent, isSubagentChild } from "../extensions/agent-chat.js"
+import { classifyChatEligibility, createAgentChat, isChatEligibleAgent, isSubagentChild } from "../extensions/sessionyard.js"
 import { connectMcp } from "../lib/mcp.js"
 
 const config = {
@@ -16,7 +16,7 @@ const config = {
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
 function configFile(extra = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "agent-chat-plugin-"))
+  const dir = mkdtempSync(join(tmpdir(), "sessionyard-plugin-"))
   const file = join(dir, "chat.json")
   writeFileSync(file, JSON.stringify({ ...config, ...extra }))
   chmodSync(file, 0o600)
@@ -141,7 +141,7 @@ test("a config file with a second hard link logs one warning and registers nothi
     createAgentChat({ env })(ctx)
     assert.deepEqual(logs, [{
       level: "warn",
-      message: "agent-chat: " + "Agent Chat is off (CONFIG_HARD_LINKED): the config file has more than one hard link. Use a separate copy of the file.",
+      message: "sessionyard: " + "SessionYard is off (CONFIG_HARD_LINKED): the config file has more than one hard link. Use a separate copy of the file.",
     }])
     assert.equal(logs[0].message.includes(dir) || logs[0].message.includes(config.hostToken), false)
     assert.equal(injected.length, 0)
@@ -540,7 +540,7 @@ test("the registered line names the registry surface the plugin found", () => {
       assert.equal(typeof injected[0].callback(webCtx), "function", label)
       const line = logs.find(entry => entry.message.includes("registered"))
       assert.equal(line?.level, "info", label)
-      assert.equal(line.message, `agent-chat: registered (Web profile, opt-in, eligibility=${mode})`, label)
+      assert.equal(line.message, `sessionyard: registered (Web profile, opt-in, eligibility=${mode})`, label)
     }
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
@@ -586,7 +586,7 @@ test("with mcpUrl each root agent gets an MCP client that names its own session,
   assert.deepEqual(clients.map(row => [row.id, row.config.headers["Agent-Chat-Native-Session"]]),
     [["native-1", "native-1"], ["native 2/ż", "native%202%2F%C5%BC"]])
   assert.deepEqual(clients[0].config, {
-    serverName: "agent-chat",
+    serverName: "sessionyard",
     transport: "streamable-http",
     url: "https://mcp.example.invalid/mcp",
     headers: { Authorization: `Bearer ${connectionKey}`, "Agent-Chat-Native-Session": "native-1" },

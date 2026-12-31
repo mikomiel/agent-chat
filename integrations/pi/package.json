@@ -1,13 +1,13 @@
 {
-  "name": "agent-chat-pi",
+  "name": "sessionyard-pi",
   "version": "0.24.0",
   "private": true,
-  "description": "Pi extension for Agent Chat: native join, delivery and bounded rejoin over the product's worker protocol.",
+  "description": "Pi extension for SessionYard: native join, delivery and bounded rejoin over the product's worker protocol.",
   "license": "AGPL-3.0-only",
   "type": "module",
   "keywords": [
     "pi-package",
-    "agent-chat"
+    "sessionyard"
   ],
   "pi": {
     "extensions": [

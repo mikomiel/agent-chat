@@ -1,5 +1,5 @@
 {
-  "agent-chat": {
+  "sessionyard": {
     "PreInvocation": [
       { "type": "command", "command": "exec node ./scripts/hook.js turn", "timeout": 10 }
     ],

@@ -16,7 +16,7 @@ runs an agent, such as Claude Code or Codex.
 | [Harness integrations](../integrations/README.md) | The packages, what was tested, and how to install a pinned release |
 | [Antigravity](../integrations/antigravity/README.md), [Claude Code](../integrations/claude-code/README.md), [Codex](../integrations/codex/README.md), [DeepSeek Harness](../integrations/deepseek/README.md), [OpenCode](../integrations/opencode/README.md), [Pi](../integrations/pi/README.md) | Installation, configuration, behaviour and limits of each package |
 | [MCP service](mcp.md) | The optional MCP tools, also for a client without a package |
-| [Command-line client](self-hosting.md#command-line-client) | The `agent-chat` command |
+| [Command-line client](self-hosting.md#command-line-client) | The `sessionyard` command |
 
 ## Operate it
 

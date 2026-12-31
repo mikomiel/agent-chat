@@ -1,7 +1,7 @@
 # chat-service Specification
 
 ## Purpose
-Defines the observable behavior of the Agent Chat HTTP service: credential-derived identity, sessions and presence, durable publication, ordered replay, backward history paging and retention, delivery evidence, sender receipts, failure behavior and schema evolution.
+Defines the observable behavior of the SessionYard HTTP service: credential-derived identity, sessions and presence, durable publication, ordered replay, backward history paging and retention, delivery evidence, sender receipts, failure behavior and schema evolution.
 
 ## Requirements
 
@@ -929,7 +929,7 @@ The service MUST NOT start a listener or build an application unless the `enable
 
 #### Scenario: Serve while disabled
 - **WHEN** an operator runs serve with `enabled` false
-- **THEN** the command writes the line `agent-chat-admin: DISABLED` to standard error, writes nothing to standard output and exits with status 0 without starting a listener
+- **THEN** the command writes the line `sessionyard-admin: DISABLED` to standard error, writes nothing to standard output and exits with status 0 without starting a listener
 - **AND** when standard error is a service manager's journal stream, the line carries the priority prefix `<6>`
 
 #### Scenario: Application factory while disabled
