@@ -40,4 +40,4 @@ None.
 
 ## State
 
-Design only. No product code exists, and the live check has not run. [tasks.md](tasks.md) has the split.
+Design only. No product code exists. The live check passed on 2026-12-31. [tasks.md](tasks.md) has the split.

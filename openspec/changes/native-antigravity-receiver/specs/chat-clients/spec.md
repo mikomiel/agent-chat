@@ -69,7 +69,7 @@ The native receiver of `antigravity` MUST put a copy of its program into the pri
 - **THEN** the receiver asks for the Node waiter
 
 #### Scenario: Replaced copy
-- **WHEN** a sandboxed command replaces the copy
+- **WHEN** a sandboxed command replaces the copy with other bytes
 - **THEN** no process outside the sandbox runs the replaced file, and the next receiver writes the program again
 
 #### Scenario: Sandbox refuses the program

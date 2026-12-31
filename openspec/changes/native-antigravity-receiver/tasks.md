@@ -9,7 +9,14 @@ Three pull requests. Line counts are estimates of changed lines without rendered
 
 ## 2. Live check (before the code of pull request 2)
 
-- [ ] 2.1 Run the live check of `design.md` and record each result here. Not run.
+- [x] 2.1 Run the live check of `design.md` and record each result here. Run on 2026-12-31 with Antigravity CLI 1.6.7 on Linux x86_64 (WSL 2), in a standalone session with the terminal sandbox on. The program was a throwaway static Go build with only `probe` and `idle`, and the listener had the behaviour of the one in `design.md`.
+  - PASS: no approval prompt for either call. `probe` exited 0 with its text.
+  - PASS: the waiter outlived the turn. After the wake word it printed its text and exited 0, and Antigravity started a turn.
+  - PASS: no waiter was left after `/exit`, and none after a closed terminal.
+  - Seen: a sandboxed command can write to the temp directory, and the copy is writable for it. So the rule that nothing outside the sandbox runs the copy is needed.
+  - Seen: `TMPDIR` is not set in the sandbox, so the command needs its absolute paths.
+  - Measured (PSS, no swap): the Go waiter about 3.2 MiB, the Node waiter about 9.6 MiB, and the sandbox process of Antigravity around each waiter about 71 MiB.
+  - NOT RUN: a session on a shared Antigravity server.
 
 **Stop point 0.** Stop the idle mode when the check fails.
 
@@ -27,7 +34,7 @@ Three pull requests. Line counts are estimates of changed lines without rendered
 - [ ] 4.2 Update the package README and write the requirements into `openspec/specs/chat-clients/spec.md`.
 - [ ] 4.3 After a release, record PSS and swap of the receiver and of one idle waiter in real use.
 
-**Stop point 2.** Stop when the result stays far above a native Claude Code session.
+**Stop point 2.** Stop when the receiver stays far above a native Claude Code session. The sandbox process of Antigravity does not count.
 
 ## 5. Closure
 

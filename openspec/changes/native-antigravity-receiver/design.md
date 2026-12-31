@@ -72,7 +72,7 @@ The latch name must hold the same process start time and config identity as `lib
 
 - Linux only, `AGENT_CHAT_NATIVE_RECEIVER` not `0`, and `nativeWorker()` gives a path.
 - `probe` answers exactly within 1 second, inside the start lock.
-- The probe and the program get the environment of `receiverEnv` and `GOMAXPROCS=1`.
+- The probe and the program get the config path, the digest of the connection key, an absolute `TMPDIR` and `GOMAXPROCS=1`. That is `receiverEnv` without `AGENT_CHAT_NATIVE_WORKER`, which goes away with the Python worker.
 - After a bad probe, or when the system cannot start the program, Node follows once. It tries the same program as its worker, so chat goes off when the program is really broken. After a native start, no Node receiver follows.
 
 The probe runs inside the turn hook limit. The time of the connect and the start already comes off the reply wait (`lib/hook.js:92-93`).
@@ -85,7 +85,7 @@ A hook keeps a receiver that runs, of either kind. A probe does not show that th
 
 **Copy.** The receiver copies its own executable to `<temp>/agent-chat-<token>/agent-chat-session` with mode 0700. The directory, token, lock and socket rules of `lib/wake.js` do not change. It keeps an existing copy that is a regular file of the user with mode 0700, one link and the same bytes. Otherwise it writes a new file and renames it into place. A new file at each receiver start would give each running waiter its own copy of the program, and a temp directory can be in memory.
 
-**Never run the copy outside the sandbox.** A sandboxed command may be able to write to the temp directory, so it could replace the copy between a check and a start. No process outside the sandbox runs or reads the copy as code: not the receiver, not the hook, and not with `probe`. The hook probes only the program in the package directory.
+**Never run the copy outside the sandbox.** A sandboxed command can write to the temp directory, so it can replace the copy between a check and a start. No process outside the sandbox runs or reads the copy as code: not the receiver, not the hook, and not with `probe`. The hook probes only the program in the package directory.
 
 **A temp directory that runs no program.** The receiver reads the mount flags of the directory (`statfs`, `ST_NOEXEC`). When programs cannot run there, or the call fails, it copies `scripts/wait.js` from the package and asks for the Node command of today. This does not detect a sandbox that refuses the program.
 
@@ -101,11 +101,11 @@ The waiter protocol does not change, so either waiter works with either receiver
 
 ## Before the code: one live check
 
-The Node waiter reaches the socket from the sandbox without an approval (README, live check with Antigravity CLI 1.6.3). That a native program runs there is **unknown**.
+The Node waiter reaches the socket from the sandbox without an approval (README, live check with Antigravity CLI 1.6.3). That a native program runs there was unknown until this check. It passed on 2026-12-31. Task 2.1 in `tasks.md` has the results.
 
-The check uses a throwaway build that has only the `idle` mode and `probe`. It is not for merge.
+The program of the repository has no `idle` command yet. The check uses a throwaway `cmd/agent-chat-session` that has only `idle` and `probe`. It is not for merge.
 
-1. Outside Antigravity: `d=$(mktemp -d "${TMPDIR:-/tmp}/agent-chat-check.XXXXXX")`, then `CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "$d/agent-chat-session" ./cmd/agent-chat-session`.
+1. Outside Antigravity: `d=$(mktemp -d "${TMPDIR:-/tmp}/agent-chat-check.XXXXXX")`, then `CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "$d/agent-chat-session" ./cmd/agent-chat-session` in the throwaway tree.
 2. Start a listener that sends the wake word 60 seconds after the frame:
    `node -e 'require("net").createServer(c => c.once("data", () => setTimeout(() => c.end("\"wake\"\n"), 60000))).listen(process.argv[1])' "$d/check.sock"`
 3. In an Antigravity session with the terminal sandbox on, ask the model to run `'<d>/agent-chat-session' probe` with `run_command`, and then `'<d>/agent-chat-session' idle '<d>/check.sock'` with `IsDaemon` true and `WaitMsBeforeAsync` 500. Neither call sets `BypassSandbox`.
@@ -154,9 +154,9 @@ The native receiver holds the host token and the instance token in one process, 
 
 ## Risks and limits
 
-- A native waiter does not remove the process that the sandbox starts around a background command. Its memory cost is reported in #531 and was not checked here.
+- A native waiter does not remove the process that the sandbox starts around a background command. It took about 71 MiB (PSS) in the live check, for the Go waiter and for the Node waiter. So the Go waiter saves about 6 MiB of about 80.
 - The copy adds about 6.5 MB to the temp directory for each state directory.
-- Whether a sandboxed command can write to the temp directory is unknown. If it can, it can replace the copy, as it can replace `wait.js` today. The replaced file then runs only where the model runs it: in the sandbox.
+- A sandboxed command can write to the temp directory, so it can replace the copy, as it can replace `wait.js` today. The replaced file then runs only where the model runs it: in the sandbox.
 - The shared Antigravity server was never tested live.
 - A switch back to Node leaves a killed native instance to its lease, up to 90 seconds.
 
@@ -164,7 +164,7 @@ The native receiver holds the host token and the instance token in one process, 
 
 0. **The live check fails:** do not build the idle mode. The maintainer decides whether the receiver still moves to Go with the Node waiter.
 1. **Pull request 2:** stop when parity needs behaviour that the Node receiver does not have.
-2. **After the switch and a measurement:** stop when a session stays far above the about 7 MiB of a native Claude Code session.
+2. **After the switch and a measurement:** stop when the receiver stays far above the about 7 MiB of a native Claude Code session. The sandbox process around a waiter does not count, because no waiter can remove it.
 
 ## Migration and rollback
 
@@ -172,7 +172,6 @@ Each pull request can be reverted alone. A user goes back with `AGENT_CHAT_NATIV
 
 ## Open Questions
 
-- Does the sandbox run the program, and does it end the waiter at `/exit`? The live check answers both.
-- How much memory do the two waiters take? Not measured.
+- Does the same hold for a session on a shared Antigravity server? The live check used a standalone session.
 - Does every documented install keep the executable mode of the program? Issue #350 shows installed sessions with the native worker. The install from a release archive has not been run (README).
 - Which result counts as "far above" at stop point 2?
