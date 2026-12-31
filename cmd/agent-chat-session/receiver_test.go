@@ -318,6 +318,69 @@ func TestReceiverAfterDeath(t *testing.T) {
 	}
 }
 
+// Two hooks can each start a receiver. The one that does not get the socket reaches no server: its join would end or meet the
+// instance of the other one.
+func TestReceiverThatLosesTheSocket(t *testing.T) {
+	for _, found := range []string{"a live receiver", "a dead socket"} {
+		t.Run(found, func(t *testing.T) {
+			t.Parallel()
+			c := startChat(t)
+			h := newHome(t, c)
+			first := h.start()
+			want := []string{"sessions 0"}
+			c.until(t, want...)
+			contenders := []*exec.Cmd{first}
+			if found == "a dead socket" {
+				h.kill(first, syscall.SIGKILL)
+				contenders = []*exec.Cmd{h.start()}
+				want = append(want, "end 0", "sessions 1")
+			}
+			contenders = append(contenders, h.start())
+			exits := make(chan int, 2) // the index of each contender that has ended
+			for n, command := range contenders {
+				go func() {
+					command.Wait()
+					exits <- n
+				}()
+			}
+			left := 2
+			t.Cleanup(func() { // before that of start, which must not wait a second time
+				for _, command := range contenders {
+					command.Process.Kill()
+				}
+				for ; left > 0; left-- {
+					<-exits
+				}
+			})
+			next := func() (n int) {
+				t.Helper()
+				select {
+				case n = <-exits:
+					left--
+				case <-time.After(soon):
+					t.Fatal("no receiver ended")
+				}
+				return n
+			}
+			loser := next()
+			if code := contenders[loser].ProcessState.ExitCode(); code != 1 {
+				t.Errorf("the loser ended with the code %d", code)
+			}
+			c.until(t, want...)
+			winner := contenders[1-loser]
+			h.wantBoot(winner, c, len(c.seats)-1)
+			if err := winner.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			if code := contenders[next()].ProcessState.ExitCode(); code != 0 {
+				t.Errorf("the winner ended with the code %d", code)
+			}
+			c.until(t, append(want, fmt.Sprint("end ", len(want)/2))...)
+			h.wantNames()
+		})
+	}
+}
+
 func TestReceiverWithoutServer(t *testing.T) {
 	t.Parallel()
 	c := startChat(t)

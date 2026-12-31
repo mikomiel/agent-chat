@@ -6,7 +6,7 @@ Each checkbox is one pull request. Each one needs green required checks and an i
 
 - [x] 1.1 Merge this change.
 - [x] 1.2 Compare whole frames, request bodies and headers in the worker conformance suite.
-- [ ] 1.3 Add conformance cases for signals, stalled receipts, a repeated claim after the end of stdin, settle faults, deadlines and unsafe or stale records.
+- [x] 1.3 Add conformance cases for signals, stalled receipts, a repeated claim after the end of stdin, settle faults, deadlines and unsafe or stale records.
 - [x] 1.4 Add a black-box suite for the Claude Code receiver that passes with the Node receiver. Its server refuses a second live boot identifier. Include a killed receiver and a missing socket path with a live owner.
 - [x] 1.5 Run the stdio mode without a worker process, and update its requirements. Test a 10-second server outage, stdin closed during a stalled heartbeat, and SIGKILL.
 
@@ -36,7 +36,7 @@ Each checkbox is one pull request. Each one needs green required checks and an i
 - [x] 3.1 Share the private config and the clock of `agent-chat-wait`.
 - [x] 3.2 Serve the session socket in Go, with the locks of `ipc-core.js`.
 - [x] 3.3 Render the notices in Go, on the shared vectors.
-- [ ] 3.4 Add the lifecycle: join, rejoin limits, Plan Mode, title, owner watch, setup change and idle release. List each JavaScript test with its Go test or the reason why it has none.
+- [x] 3.4 Add the lifecycle: join, rejoin limits, Plan Mode, title, owner watch, setup change and idle release. List each JavaScript test with its Go test or the reason why it has none. The list is in `receiver-tests.md`.
 - [x] 3.5 Add delivery and wake, with mute, retries and a suspended host.
 - [x] 3.6 Add the sender receipts.
 - [x] 3.7 Add the worker in the process, the pointer, the takeover, the signals and the operation limit. Needs 2.4.
