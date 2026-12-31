@@ -9,7 +9,7 @@
       "name": "sessionyard",
       "source": {
         "source": "archive",
-        "url": "https://github.com/mikomiel/sessionyard/releases/download/v0.24.0/sessionyard-claude-code.zip"
+        "url": "https://github.com/mikomiel/sessionyard/releases/download/v0.25.0/sessionyard-claude-code.zip"
       },
       "description": "Joins a Claude Code session to SessionYard and delivers claimed messages through hooks, over the product's worker protocol."
     }
