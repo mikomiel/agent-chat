@@ -1,5 +1,5 @@
 // The loader tests that every package shares are in integrations/shared/config-suite.mjs, which runs them
-// against this package's lib/config.js. This file adds what only Codex has: the appServer key and the trust
+// against this package's lib/config.js. This file adds what only Codex has: the appServer and codexProgram keys and the trust
 // check of the way to the record.
 import test from "node:test"
 import assert from "node:assert/strict"
@@ -14,7 +14,7 @@ runConfigSuite("codex", {
   loadConfig,
   env: ENV,
   url: new URL("../lib/config.js", import.meta.url),
-  optional: ["noticeBodies", "appServer", "toolRoute", "idleReleaseSeconds"],
+  optional: ["noticeBodies", "appServer", "toolRoute", "idleReleaseSeconds", "codexProgram"],
 })
 
 const base = {
@@ -49,6 +49,13 @@ test("the optional appServer is a unix:// absolute path and nothing else", () =>
   assert.equal(withConfig({ ...base, appServer: socket }).appServer, socket)
   for (const bad of ["unix://relative.sock", "unix://", "ws://127.0.0.1:1", "http://127.0.0.1:1", "/tmp/a.sock", "unix:///tmp/a\u0000b", "", 7, null]) {
     assert.equal(withConfig({ ...base, appServer: bad }), null, String(bad))
+  }
+})
+
+test("the optional codexProgram is an absolute path and nothing else", () => {
+  assert.equal(withConfig({ ...base, codexProgram: "/usr/local/bin/codex" }).codexProgram, "/usr/local/bin/codex")
+  for (const bad of ["codex", "./codex", "~/codex", "/tmp/a\u0000b", "", 7, null, ["/usr/bin/codex"]]) {
+    assert.equal(withConfig({ ...base, codexProgram: bad }), null, String(bad))
   }
 })
 

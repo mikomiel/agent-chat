@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { Readable } from "node:stream"
 import { ownerOf, receiverEnv, runHook } from "../lib/hook.js"
+import { QUEUE_WAKE_TEXT } from "../lib/channel.js"
 import { loadConfig } from "../lib/config.js"
 import { setupHash } from "../lib/ipc.js"
 import { MAX_OUTPUT_BYTES } from "../lib/channel.js"
@@ -548,4 +549,24 @@ test("receiverEnv forwards only the config and the key digest", () => {
   const env = { ...config, HOME: "/root", AGENT_CHAT_CONNECTION_KEY: "synthetic", SYNTHETIC_CREDENTIAL: "synthetic" }
   assert.deepEqual(receiverEnv(env, null), config)
   assert.deepEqual(receiverEnv(env, "digest-1"), { ...config, AGENT_CHAT_CONNECTION_KEY_DIGEST: "digest-1" })
+})
+
+test("receiverEnv adds what codex needs only when the queue wake is configured", () => {
+  const config = { AGENT_CHAT_CODEX_CONFIG: "/etc/agent-chat/codex.json" }
+  const env = { ...config, HOME: "/tmp/user-home", CODEX_HOME: "/tmp/user-home/.codex", PATH: "/usr/bin", SYNTHETIC_CREDENTIAL: "synthetic" }
+  const program = { codexProgram: "/usr/local/bin/codex" }
+  assert.deepEqual(receiverEnv(env, null, program), { ...config, HOME: "/tmp/user-home", CODEX_HOME: "/tmp/user-home/.codex" })
+  assert.deepEqual(receiverEnv({ ...config, HOME: "/tmp/user-home" }, null, program), { ...config, HOME: "/tmp/user-home" })
+  assert.deepEqual(receiverEnv(env, null, { ...program, appServer: "unix:///tmp/a.sock" }), config, "the app-server route wins")
+  assert.deepEqual(receiverEnv(env, null, {}), config)
+})
+
+test("the prompt of a queued wake is marked in the turn request, and no other prompt is", async () => {
+  const request = async (name, event, prompt) => (await run(name, { ...base, hook_event_name: event, prompt }, { reply: { context: null } })).calls[0]
+  assert.equal((await request("prompt", "UserPromptSubmit", QUEUE_WAKE_TEXT)).queued_wake, true)
+  assert.equal((await request("prompt", "UserPromptSubmit", `${QUEUE_WAKE_TEXT}\n`)).queued_wake, true)
+  for (const prompt of ["go", `please explain: ${QUEUE_WAKE_TEXT}`, undefined, 7]) {
+    assert.equal("queued_wake" in await request("prompt", "UserPromptSubmit", prompt), false, String(prompt))
+  }
+  assert.equal("queued_wake" in await request("tool", "PostToolUse", QUEUE_WAKE_TEXT), false)
 })
