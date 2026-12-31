@@ -75,6 +75,7 @@ const run = (program, args, options) => new Promise(resolve => {
 // `trust` is for tests: the file-system seams of trust.js.
 export function createQueueWake({ program, sessionId, mark, cwd, env, ms = COMMAND_MS, trust = {} }) {
   const ids = `${mark}.ids`
+  const drop = () => { try { rmSync(mark, { force: true }) } catch { /* the mark stays, and no wake follows it */ } }
   return {
     stored: () => existsSync(mark),
     // The message ids that were pending at the newest wake of this session, also one of an earlier receiver.
@@ -88,15 +89,14 @@ export function createQueueWake({ program, sessionId, mark, cwd, env, ms = COMMA
     // session file at `transcript` does not give the mode. `pending` is what `seen` answers from now on.
     send(transcript, pending = []) {
       const path = THREAD_ID.test(sessionId) && sessionMode(transcript) === "default" ? trustedProgram(program, trust) : null
-      if (path === null || existsSync(mark)) return null // a refused wake leaves the ids of the stored one
-      try {
-        writeFileSync(ids, JSON.stringify(pending), { mode: 0o600 })
-        writeFileSync(mark, "", { flag: "wx", mode: 0o600 })
-      } catch { return null }
+      if (path === null) return null
+      try { writeFileSync(mark, "", { flag: "wx", mode: 0o600 }) } catch { return null }
+      try { writeFileSync(ids, JSON.stringify(pending), { mode: 0o600 }) } catch {
+        drop() // no command has run
+        return null
+      }
       return run(path, ["queue", "--thread", sessionId, "--message", QUEUE_WAKE_TEXT], { cwd, env, timeout: ms })
     },
-    ran() {
-      try { rmSync(mark, { force: true }) } catch { /* the mark stays, and no wake follows it */ }
-    },
+    ran: drop,
   }
 }

@@ -94,6 +94,16 @@ test("one stored wake: the mark refuses a second command, also for a new receive
   } finally { w.cleanup() }
 })
 
+test("no command and no mark when the ids of the wake cannot be kept", () => {
+  const w = world()
+  try {
+    mkdirSync(`${w.mark}.ids`)
+    assert.equal(w.open().send(w.rollout, ["a"]), null)
+    assert.equal(existsSync(w.mark), false)
+    assert.equal(w.calls().length, 0)
+  } finally { w.cleanup() }
+})
+
 test("a command that fails or runs out of time keeps the mark", async () => {
   for (const [body, extra] of [["process.exit(1)", {}], [`process.on("SIGTERM", () => {}); setTimeout(() => process.exit(0), 20_000)`, { ms: 3_000 }]]) {
     const w = world(body)
