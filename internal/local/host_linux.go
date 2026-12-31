@@ -35,3 +35,12 @@ func ForbidDump() error {
 	}
 	return nil
 }
+
+// RunsPrograms reports that the file system of a directory permits to run a program from it.
+func RunsPrograms(directory string) bool {
+	var stat syscall.Statfs_t
+	return syscall.Statfs(directory, &stat) == nil && stat.Flags&syscall.MS_NOEXEC == 0 // statfs uses the bits of mount
+}
+
+// changeTime is when the file or its metadata last changed, in nanoseconds.
+func changeTime(stat *syscall.Stat_t) int64 { return stat.Ctim.Nano() }

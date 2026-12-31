@@ -108,6 +108,14 @@ The second one starts the program itself and needs PostgreSQL:
 AGENT_CHAT_TEST_SESSION=/tmp/agent-chat-session uv run python -m pytest -q tests/agent_chat/test_receiver_e2e.py
 ```
 
+`agent-chat-session antigravity-receiver` is the native form of `integrations/antigravity/scripts/receiver.js`, and
+`agent-chat-session idle` the one of its `scripts/wait.js`. No hook selects them yet. This test starts the receiver, and CI
+runs it in the job `build` too:
+
+```sh
+(cd integrations/antigravity && AGENT_CHAT_TEST_SESSION=/tmp/agent-chat-session node --test test/receiver-conformance.test.js)
+```
+
 Before a push, also run the secret scan. Use Gitleaks 8.30.1 or the version
 that the pinned merge-guard release uses. Without `pipefail`, a failed `git log` gives
 an empty text, and the scan passes.
@@ -149,7 +157,7 @@ additional checks: a missing, skipped or neutral result is tolerated, while a
 reported failure, cancellation or timeout refuses the merge
 (`additional_check_not_green`). `build` builds and verifies the Python
 distribution and the integration packages, runs the packed program as the worker
-and as the receiver of `claude-code`, and builds both container
+and as the receiver of `claude-code` and `antigravity`, and builds both container
 images for `amd64`, without a push;
 `checks` already runs the suite on the primary interpreter, and the jobs for the
 other versions are extra compatibility signals that leave out the tests with the

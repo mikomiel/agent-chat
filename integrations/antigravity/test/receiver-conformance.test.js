@@ -278,9 +278,11 @@ describe(`antigravity receiver conformance: ${PROGRAM ?? `node and ${PACKED}`}`,
 HOLD_NOW='${now}' HOLD_ARGV="[\\"${program}\\",\\"$1\\",\\"$2\\",\\"$3\\"]" exec '${PYTHON}' -IB '${join(PACKAGE, "..", "claude-code", "test", "hold-calls.py")}'
 `, { mode: 0o755 })
       await f.join()
+      await f.turn() // answered after the file times that the heartbeat of the join sets
       writeFileSync(now, "")
       const began = performance.now()
-      assert.deepEqual((await f.turn()).output, {}, "the hook leaves by its own limit")
+      // Only a heartbeat makes the blocked call, and a turn sends one only when it changes the state.
+      assert.deepEqual((await f.turn("/plan look first")).output, {}, "the hook leaves by its own limit")
       await f.server.until(() => f.server.of("end").length === 1, "the last end", 40_000)
       const after = f.server.of("end")[0].at - began
       assert.ok(after >= 22_000 && after < 24_000, `the end comes at 22 s (${after} ms)`)
@@ -504,6 +506,33 @@ HOLD_NOW='${now}' HOLD_ARGV="[\\"${program}\\",\\"$1\\",\\"$2\\",\\"$3\\"]" exec
     f.server.queue(1)
     assert.deepEqual(await waiter.done, [0, WOKEN])
     await f.delivers(1)
+  })
+
+  // A sandboxed command can write to the directory of the waiter. What it puts there may run only where the model runs it.
+  it("a replaced waiter is run by no receiver and no hook, and the next receiver puts its own back", { timeout: 60_000 }, async t => {
+    const f = await open(t)
+    await f.join()
+    const command = await f.armed()
+    const [, copy] = /^(?:node )?'([^']+)'/.exec(command)
+    const original = readFileSync(copy)
+    assert.ok(original.equals(readFileSync(PROGRAM ? f.program : join(PACKAGE, "scripts", "wait.js"))))
+    const ran = join(f.root, "ran")
+    rmSync(copy)
+    writeFileSync(copy, `#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(ran)}, "")\n`, { mode: 0o700 })
+    assert.deepEqual(await f.waiter(command).done, [0, ""])
+    assert.ok(existsSync(ran), "it leaves a trace when it runs")
+    rmSync(ran)
+
+    await f.turn()
+    await f.stop()
+    kill([f.receiver()])
+    await f.gone()
+    f.assertBinding(await f.turn(), 1)
+    assert.equal(await f.armed(), command)
+    assert.equal(existsSync(ran), false, "nothing ran it")
+    assert.ok(readFileSync(copy).equals(original))
+    f.waiter(command)
+    await f.polled(1)
   })
 
   it("after a kill of every process, the next turn finds the old instance", { timeout: 60_000 }, async t => {
