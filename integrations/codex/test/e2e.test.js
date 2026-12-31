@@ -452,6 +452,7 @@ test("a changed config replaces the receiver at the next hook, and an unchanged 
 
 // A stand-in for the codex program: it records what it was started with, beside itself, and stores nothing.
 const codexSource = `#!${process.execPath}
+delete process.env.__CF_USER_TEXT_ENCODING // macOS adds it to every process
 require("node:fs").appendFileSync(__filename + ".log", JSON.stringify({ argv: process.argv.slice(2), env: process.env }) + "\\n")
 `
 
