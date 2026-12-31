@@ -576,7 +576,7 @@ class _WindowsBound:
 
     def __init__(self, args: argparse.Namespace) -> None:
         self._args = args  # not a copy of the key: a one-step reply derives its key later
-        self.publishing = False
+        self._publishing = False
         self._lock = threading.Lock()
         self._timer = threading.Timer(CLI_REQUEST_SECONDS, self._end)
         self._timer.daemon = True
@@ -586,14 +586,18 @@ class _WindowsBound:
         with self._lock:  # held until the process is gone, so the main thread cannot print a second result
             if self._timer.finished.is_set():
                 return  # the command ended first
-            code = "REQUEST_UNCERTAIN" if self.publishing else "CLI_INTERRUPTED"
+            code = "REQUEST_UNCERTAIN" if self._publishing else "CLI_INTERRUPTED"
             output: dict[str, Any] = {"error": {"code": code}}
             key = getattr(self._args, "key", None)
             if key is not None:
                 output["idempotency_key"] = str(key)
             with suppress(OSError, ValueError):
                 print(json.dumps(output), flush=True)
-            os._exit(4 if self.publishing else 1)
+            os._exit(4 if self._publishing else 1)
+
+    def publish(self) -> None:
+        with self._lock:  # a bound that has fired as an interrupt ends the process here, before the POST goes out
+            self._publishing = True
 
     def stop(self) -> None:
         with self._lock:
@@ -625,9 +629,11 @@ class _AlarmBoundClient(Client):
         if not self._addresses:
             # The alarm was armed earlier, so it always ends the lookup before this deadline does.
             self._addresses = resolve_origin(self._origin, deadline=time.monotonic() + CLI_REQUEST_SECONDS)
-        if self.bound is not None and method == "POST":
-            self.bound.publishing = True
         return super().request(method, path, payload, key, invalid=invalid, refused=refused, headers=headers)
+
+    def _submitting(self) -> None:
+        if self.bound is not None:
+            self.bound.publish()
 
 
 def main() -> int:

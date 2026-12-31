@@ -6,6 +6,7 @@ before, so the bound itself is tested there too.
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -19,13 +20,14 @@ from agent_chat.instance_file import prepare_instance
 from .test_cli import SYSTEM, QuietHandler, protocol_server
 
 _BOUND = """
-import os, signal, sys
+import os, signal, ssl, sys
 from pathlib import Path
 from agent_chat import cli
 if os.name != "nt":
     record = cli.read_instance(Path(os.environ["AGENT_CHAT_INSTANCE_FILE"]))
     cli.read_instance = lambda _path: record
     del signal.SIGALRM, signal.setitimer
+    ssl.SSLContext._windows_cert_stores = ()  # this Python cannot read them
     sys.platform = "win32"
 cli.CLI_REQUEST_SECONDS = float(sys.argv.pop(1))
 raise SystemExit(cli.main())
@@ -82,6 +84,15 @@ def test_a_publication_without_an_answer_is_uncertain_and_a_read_is_not(command)
         read = command(origin, "status", body=b"")
     assert sent == (4, {"error": {"code": "REQUEST_UNCERTAIN"}, "idempotency_key": key})
     assert read == (1, {"error": {"code": "CLI_INTERRUPTED"}})
+
+
+def test_a_publication_that_never_got_a_connection_is_not_uncertain(command):
+    """Fails on 274160c: the POST counted as sent before its TLS handshake."""
+    key = str(uuid4())
+    with socket.create_server(("127.0.0.1", 0)) as silent:  # the system accepts, and nobody answers the handshake
+        origin = f"https://127.0.0.1:{silent.getsockname()[1]}"
+        sent = command(origin, "send", "--room", str(uuid4()), "--key", key, body=b"synthetic")
+    assert sent == (1, {"error": {"code": "CLI_INTERRUPTED"}, "idempotency_key": key})
 
 
 def test_a_one_step_reply_without_an_answer_prints_the_key_that_it_sent(command):

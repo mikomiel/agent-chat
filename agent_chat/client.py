@@ -532,6 +532,9 @@ class Client:
         value."""
         return redact_value(result, (self._token, *self._hidden))
 
+    def _submitting(self) -> None:
+        """Called on the open connection, directly before a POST goes out: now it can be stored."""
+
     def request(
         self,
         method: str,
@@ -612,6 +615,8 @@ class Client:
             if left is not None and left < self._submit_seconds:
                 raise ChatError("CLI_INTERRUPTED")
             submitted = method == "POST"
+            if submitted:
+                self._submitting()
             connection.request(method, path, body=body, headers=headers)
             left = check()
             if left is not None and connection.sock is not None:
