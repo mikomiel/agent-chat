@@ -47,4 +47,4 @@ None.
 
 ## State
 
-`planned`. No code of this change exists on `main`. The branch `proto/go-session` is a reference and is not for merge.
+In progress: [tasks.md](tasks.md) says which parts are done. The branch `proto/go-session` is a reference and is not for merge.

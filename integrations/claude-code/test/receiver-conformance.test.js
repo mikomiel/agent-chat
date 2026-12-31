@@ -2,7 +2,7 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { chmodSync, closeSync, cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync, unlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, closeSync, cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, truncateSync, unlinkSync, writeFileSync } from "node:fs"
 import { machine, tmpdir, type } from "node:os"
 import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -18,7 +18,10 @@ import { HOST_TOKEN, PEER, ROOM, SESSION, sha256, startServer, uuid } from "../.
 // By default the receiver is lib/receiver.js with the Python worker of this repository. AGENT_CHAT_TEST_SESSION=<program> or
 // AGENT_CHAT_TEST_WORKER=<program> gives each session a copy of the package with that program in lib/native, as a release has
 // it. The hook then selects the native receiver, or with TEST_WORKER the Node receiver with the native worker. RECEIVER is the
-// only place that says where the receivers differ; a native worker is one child, as the Python worker is. Linux only: the processes are found in /proc. A missing python3 is a failure, not a skip.
+// only place that says where the receivers differ; a native worker is one child, as the Python worker is. The processes are
+// found in /proc on Linux and with ps elsewhere, where the hook selects the Node receiver without a variable. A missing
+// python3 is a failure, not a skip.
+const LINUX = process.platform === "linux"
 const PROGRAM = process.env.AGENT_CHAT_TEST_SESSION
 const WORKER = PROGRAM ? undefined : process.env.AGENT_CHAT_TEST_WORKER
 const PACKED = PROGRAM ?? WORKER
@@ -42,19 +45,22 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 // One session with its own state directory and server. `tag` is in the command line of its receiver and of its worker, so
 // /proc shows exactly the processes of this session: the receiver is detached, so no handle of it exists here.
 async function open(t, extra = {}, { broken = false } = {}) {
-  const root = mkdtempSync(join(tmpdir(), "acf-"))
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "acf-"))) // the package resolves its directory, and /tmp is a link on macOS
   const tag = basename(root)
   const session = `conformance-${tag}`
   const state = join(root, "s")
   const hooks = new Set()
   const outputs = []
 
-  const processes = () => readdirSync("/proc").filter(name => /^\d+$/.test(name)).flatMap(name => {
-    try {
-      const argv = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0")
-      return argv.some(value => value.includes(tag)) ? [{ pid: Number(name), receiver: argv.includes(session), native: argv[1] === "receiver" }] : []
-    } catch { return [] } // it ended meanwhile
-  })
+  const commands = () => {
+    // No path here has a space, so the words of ps are the arguments.
+    if (!LINUX) return execFileSync("ps", ["-axww", "-o", "pid=,args="], { encoding: "utf8" }).trim().split("\n").map(line => line.trim().split(/\s+/))
+    return readdirSync("/proc").filter(name => /^\d+$/.test(name)).flatMap(name => {
+      try { return [[name, ...readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0")]] } catch { return [] } // it ended meanwhile
+    })
+  }
+  const processes = () => commands().filter(([, ...argv]) => argv.some(value => value.includes(tag)))
+    .map(([pid, ...argv]) => ({ pid: Number(pid), receiver: argv.includes(session), native: argv[1] === "receiver" }))
   // No event reports the end of a process or the removal of a file here, so these two are polled.
   async function eventually(done, what, ms = LIMIT_MS) {
     for (const end = performance.now() + ms; !done(); await sleep(20)) if (performance.now() > end) assert.fail(`timed out waiting for ${what}`)
@@ -98,7 +104,7 @@ sys.path.insert(0, ${JSON.stringify(REPOSITORY)}); runpy.run_module(sys.argv[3],
   const f = {
     server, state, root, session, python, program, outputs, processes, configure, eventually,
     // A checkout can hold the program, so the default run names Python, which also means Node.
-    env: { AGENT_CHAT_CLAUDE_CONFIG: file, ...(PROGRAM ? {} : WORKER ? { AGENT_CHAT_NATIVE_RECEIVER: "0" } : { AGENT_CHAT_NATIVE_WORKER: "0" }) },
+    env: { AGENT_CHAT_CLAUDE_CONFIG: file, ...(PROGRAM ? {} : !WORKER ? { AGENT_CHAT_NATIVE_WORKER: "0" } : LINUX ? { AGENT_CHAT_NATIVE_RECEIVER: "0" } : {}) },
     socket: paths(state, session).socket,
     records: () => readdirSync(state).filter(name => name.endsWith(".json")),
     // The one receiver of this session.
@@ -148,7 +154,7 @@ const lifecycle = server => server.log.filter(({ op, code }) => ["register", "en
 const conflicts = server => server.of("register").filter(({ code }) => code === "BINDING_CONFLICT")
 const notice = n => new RegExp(`"history_after":"${1000 + n}"`)
 
-describe(`claude receiver conformance: ${PROGRAM ?? (WORKER ? `node and ${WORKER}` : "node and python")}`, { concurrency: 4 }, () => {
+describe(`claude receiver conformance: ${PROGRAM ?? (WORKER ? `node and ${WORKER}` : "node and python")}`, { concurrency: 4, skip: PROGRAM && !LINUX && "the native receiver is for Linux only" }, () => {
   // The longest case goes first, so that it does not extend the run.
   it("an operation that does not return is given up after 22 seconds", { timeout: 60_000 }, async t => {
     if (RECEIVER.native) {
@@ -385,7 +391,7 @@ HOLD_NOW='${now}' HOLD_ARGV="[\\"${program}\\",\\"$1\\",\\"$2\\",\\"$3\\"]" exec
     assert.deepEqual(conflicts(f.server), [])
   })
 
-  it("no token or connection key is in an argument, an environment, an output or another file", { timeout: 60_000 }, async t => {
+  it("no token or connection key is in an argument, an environment, an output or another file", { timeout: 60_000, skip: !LINUX && "only /proc shows the environment of another process" }, async t => {
     const f = await open(t, { noticeBodies: true })
     f.env.AGENT_CHAT_CONNECTION_KEY = CONNECTION_KEY
     const seen = new Map()

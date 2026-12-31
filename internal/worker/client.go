@@ -89,7 +89,7 @@ type client struct {
 	host      string // without brackets; TLS verifies this name
 	authority string // the Host header
 	addresses []netip.AddrPort
-	roots     *x509.CertPool // nil: those of the system, which Go reads once in a process
+	roots     *x509.CertPool // nil: those of the system, which Go reads once in a process on Linux
 }
 
 // resolveOrigin looks the host up once, before ctx ends. This is the resolver of Go, which reads the hosts file and

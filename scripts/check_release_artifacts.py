@@ -2,6 +2,7 @@
 """Pack and verify the release artifacts: the Python distribution and one tarball per integration.
 
     check_release_artifacts.py [--pack] [--integrations-only] <dist-dir>
+    check_release_artifacts.py --build-native
 
 ``<dist-dir>`` holds what a release ships. ``uv build`` puts the sdist and the
 wheel there. ``--pack`` first runs ``npm pack`` on every ``integrations/*/``
@@ -19,10 +20,17 @@ it and a ``*.tgz`` or ``SHA256SUMS`` there that is not a regular file (checked
 with ``lstat`` before anything in it is read, so a fifo cannot block it). It
 creates the copied ``LICENSE`` exclusively and replaces ``SHA256SUMS`` instead
 of writing through it, so no write can reach a file outside the directories it
-names. It also builds the native programs for Linux amd64 and arm64 with ``go``,
-each once, and runs ``probe`` on those that fit the build host. Into every copy
-it puts the programs that ``NATIVE_PROGRAMS`` names for the package, and the
-licence of the Go distribution.
+names. It also builds the native programs for Linux amd64 and arm64 and for macOS
+arm64 with ``go``, each once, and runs ``probe`` on those that fit the build host.
+Into every copy it puts the programs that ``NATIVE_PROGRAMS`` names for the
+package, and the licence of the Go distribution. ``lib/native`` of the checkout is
+never copied, so no program that somebody built there can get into a tarball.
+
+``--build-native`` is for a start from a checkout and makes no release artifact. It
+builds the programs of this host into ``lib/native`` of each package of the
+checkout, where git ignores them. It replaces each file with a rename, because a
+running process can still use the old one, and it refuses a link or special file
+in ``integrations/`` before it builds. Run it again after an update of the checkout.
 
 The checks:
 
@@ -107,24 +115,35 @@ GO_LICENSE = f"{NATIVE_DIRECTORY}/LICENSE-Go"
 
 
 class Program(NamedTuple):
-    """One native program: its directory under ``cmd/``, its path in a package and its ``GOARCH``."""
+    """One native program: its directory under ``cmd/``, its host, and the ``GOOS`` and ``GOARCH`` of that host."""
 
     command: str
-    path: str
+    host: str
+    system: str
     arch: str
 
+    @property
+    def path(self) -> str:
+        """Its path in a package."""
+        return f"{NATIVE_DIRECTORY}/{self.command}-{self.host}"
 
-def linux_programs(command: str) -> tuple[Program, ...]:
-    """A command for each supported Linux machine. The file name ends in `uname -s`-`uname -m`."""
-    machines = {"x86_64": "amd64", "aarch64": "arm64"}
-    return tuple(Program(command, f"{NATIVE_DIRECTORY}/{command}-Linux-{m}", arch) for m, arch in machines.items())
+
+def programs_for(command: str, *systems: str) -> tuple[Program, ...]:
+    """A command for each supported machine of these systems."""
+    # A host is `uname -s`-`uname -m`. The packages look for exactly that name.
+    hosts = (("Linux-x86_64", "amd64"), ("Linux-aarch64", "arm64"), ("Darwin-arm64", "arm64"))
+    return tuple(
+        Program(command, host, system, arch)
+        for host, arch in hosts
+        if (system := host.split("-")[0].lower()) in systems
+    )
 
 
-SESSION = linux_programs("agent-chat-session")
+SESSION = programs_for("agent-chat-session", "linux", "darwin")
 # The native programs of each package.
 NATIVE_PROGRAMS = {
     "antigravity": SESSION,
-    "claude-code": (*SESSION, *linux_programs("agent-chat-wait")),
+    "claude-code": (*SESSION, *programs_for("agent-chat-wait", "linux")),
     "codex": SESSION,
     "deepseek": SESSION,
     "opencode": SESSION,
@@ -219,13 +238,19 @@ def refuse_special_files(directory: Path) -> None:
 def stage_package(directory: Path, scratch: Path, license_file: Path) -> Path:
     """Copy one package directory into ``scratch`` and add the repository ``LICENSE`` to the copy.
 
+    ``lib/native`` stays behind: only the pack step fills it in the copy.
     Nothing is followed or preserved: a link anywhere in the directory stops the pack before the
     copy, and the ``LICENSE`` is created exclusively (``O_CREAT | O_EXCL`` never opens an existing
     path or link), so a ``LICENSE`` that the directory already holds stops it too.
     """
     refuse_special_files(directory)
     staged = scratch / directory.name
-    shutil.copytree(directory, staged, ignore=shutil.ignore_patterns("node_modules"))
+    native = directory / NATIVE_DIRECTORY
+
+    def left_out(current: str, names: list[str]) -> set[str]:
+        return {name for name in names if name == "node_modules" or Path(current, name) == native}
+
+    shutil.copytree(directory, staged, ignore=left_out)
     try:
         with (staged / LICENSE).open("xb") as handle:
             handle.write(license_file.read_bytes())
@@ -234,28 +259,43 @@ def stage_package(directory: Path, scratch: Path, license_file: Path) -> Path:
     return staged
 
 
+def this_host() -> str:
+    return f"{platform.system()}-{platform.machine()}"
+
+
 def build_programs(root: Path, programs: set[Program], output: Path) -> None:
     """Build each program once into ``output``, add the Go licence, and probe the programs of this host."""
     go = shutil.which("go")
     if go is None:
         raise SystemExit("go is not on PATH; it is needed to build the native programs")
     (output / NATIVE_DIRECTORY).mkdir(parents=True)
-    fixed = {"CGO_ENABLED": "0", "GOTOOLCHAIN": "local", "GOFLAGS": "-mod=readonly", "GOOS": "linux"}
+    fixed = {"CGO_ENABLED": "0", "GOTOOLCHAIN": "local", "GOFLAGS": "-mod=readonly"}
     environment = {**os.environ, **fixed}
-    goroot = subprocess.run(
-        [go, "env", "GOROOT"], cwd=root, env=environment, capture_output=True, text=True, check=True, timeout=60
-    ).stdout.strip()
-    (output / GO_LICENSE).write_bytes((Path(goroot) / LICENSE).read_bytes())
-    host = f"-{platform.system()}-{platform.machine()}"
-    for command, path, arch in sorted(programs):
+    asked = subprocess.run(
+        [go, "env", "GOROOT"], cwd=root, env=environment, capture_output=True, text=True, check=False, timeout=60
+    )
+    if asked.returncode != 0:
+        raise SystemExit(f"go cannot build the native programs: {asked.stderr.strip()}")
+    (output / GO_LICENSE).write_bytes((Path(asked.stdout.strip()) / LICENSE).read_bytes())
+    for wanted in sorted(programs):
+        command, path = wanted.command, wanted.path
         program = output / path
         # -trimpath and -buildvcs=false keep the bytes independent of the checkout path and the git state.
         build = [go, "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", str(program)]
-        subprocess.run(
-            [*build, f"./cmd/{command}"], cwd=root, env={**environment, "GOARCH": arch}, check=True, timeout=600
+        target = {"GOOS": wanted.system, "GOARCH": wanted.arch}
+        built = subprocess.run(
+            [*build, f"./cmd/{command}"],
+            cwd=root,
+            env={**environment, **target},
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+            timeout=600,
         )
+        if built.returncode != 0:  # for example a Go that is older than the version in go.mod
+            raise SystemExit(f"go cannot build the native programs: {built.stderr.strip()}")
         program.chmod(0o755)
-        if path.endswith(host):
+        if wanted.host == this_host():
             probe = subprocess.run([str(program), "probe"], capture_output=True, text=True, check=False, timeout=60)
             if probe.returncode != 0 or probe.stdout != f"{command}\n":
                 raise SystemExit(f"{path} probe returned {probe.returncode} and {probe.stdout!r}, not {command!r}")
@@ -265,6 +305,52 @@ def require_regular(path: Path) -> None:
     """Stop unless ``path`` is a regular file. ``lstat`` never opens it, so a fifo cannot block this."""
     if not stat.S_ISREG(os.lstat(path).st_mode):
         raise SystemExit(f"{path} is not a regular file")
+
+
+def replace_file(source: Path, target: Path, mode: int) -> None:
+    """Put a copy of ``source`` at ``target`` with a rename. A process that runs the old file keeps it."""
+    descriptor, name = tempfile.mkstemp(dir=target.parent, prefix=".new-")
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(source.read_bytes())
+        os.chmod(name, mode)
+        os.replace(name, target)
+    except BaseException:
+        os.unlink(name)
+        raise
+
+
+def build_checkout(root: Path) -> list[Path]:
+    """Build the programs of this host into ``lib/native`` of each package, and return their paths."""
+    host = this_host()
+    native = {
+        directory: [program for program in NATIVE_PROGRAMS.get(directory.name, ()) if program.host == host]
+        for directory in package_directories(root)
+    }
+    wanted = {program for own in native.values() for program in own}
+    if not wanted:
+        supported = sorted({program.host for own in NATIVE_PROGRAMS.values() for program in own})
+        raise SystemExit(f"there is no native program for {host}, only for {', '.join(supported)}")
+    # Everything in the way is found before anything is built or written.
+    refuse_special_files(root / INTEGRATIONS)
+    for directory, own in native.items():
+        target = directory / NATIVE_DIRECTORY
+        if target.exists() and not target.is_dir():
+            raise SystemExit(f"{target} is not a directory")
+        for path in (GO_LICENSE, *(program.path for program in own)):
+            if (directory / path).exists():
+                require_regular(directory / path)
+    written: list[Path] = []
+    with tempfile.TemporaryDirectory(prefix="agent-chat-native-") as built:
+        build_programs(root, wanted, Path(built))
+        for directory, own in native.items():
+            if own:
+                (directory / NATIVE_DIRECTORY).mkdir(parents=True, exist_ok=True)
+                replace_file(Path(built, GO_LICENSE), directory / GO_LICENSE, 0o644)
+            for program in own:
+                replace_file(Path(built, program.path), directory / program.path, 0o755)
+                written.append(directory / program.path)
+    return written
 
 
 def refuse_unsafe_artifacts(dist: Path) -> None:
@@ -317,9 +403,6 @@ def pack(root: Path, dist: Path) -> None:
     refuse_unsafe_artifacts(dist)
     directories = package_directories(root)
     native = {directory.name: NATIVE_PROGRAMS.get(directory.name, ()) for directory in directories}
-    for directory in directories:
-        if os.path.lexists(directory / NATIVE_DIRECTORY):
-            raise SystemExit(f"{directory / NATIVE_DIRECTORY} exists; only the pack step fills that directory")
     with (
         tempfile.TemporaryDirectory(prefix="agent-chat-pack-") as scratch,
         tempfile.TemporaryDirectory(prefix="agent-chat-native-") as built,
@@ -821,7 +904,7 @@ def check_sums(dist: Path, found: dict[str, Path]) -> list[str]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("dist_dir", type=Path, help="directory that holds the release artifacts")
+    parser.add_argument("dist_dir", type=Path, nargs="?", help="directory that holds the release artifacts")
     parser.add_argument(
         "--pack", action="store_true", help="run npm pack on every integrations/*/ into dist_dir first"
     )
@@ -830,7 +913,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="dist_dir holds only the tarballs: skip the sdist and wheel checks",
     )
+    parser.add_argument(
+        "--build-native",
+        action="store_true",
+        help="build the native programs of this host into the packages of this checkout, and do nothing else",
+    )
     args = parser.parse_args(argv)
+    if args.build_native:
+        if args.dist_dir is not None or args.pack or args.integrations_only:
+            parser.error("--build-native takes no other argument")
+        for path in build_checkout(ROOT):
+            print(f"built {path.relative_to(ROOT)}")
+        return 0
+    if args.dist_dir is None:
+        parser.error("dist_dir is required")
     dist: Path = args.dist_dir
     if args.pack:
         pack(ROOT, dist)

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -426,6 +427,9 @@ func TestSweepPages(t *testing.T) {
 
 // A file name need not be UTF-8, and one that ends a page must not send the next sweep back to the start.
 func TestSweepGoesOnAfterANameThatIsNotUTF8(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("the file system of macOS takes only names in UTF-8")
+	}
 	directory := privateDirectory(t)
 	for n := range sweepNames - 1 {
 		put(t, filepath.Join(directory, fmt.Sprintf("%08x%s.json", n, boot[8:])), "{}", 0o600, 0)

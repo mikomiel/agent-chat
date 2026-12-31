@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package wait is the idle-wake hook of the Claude Code package: it holds a connection to the session's receiver while
 // the session is idle, and wakes the model with the notice that the receiver sends. It must behave like the `wait` command
 // in integrations/claude-code/lib/hook.js.

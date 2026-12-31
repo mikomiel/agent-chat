@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -202,6 +203,9 @@ func newHome(t *testing.T, c *chat) home {
 // start runs a receiver whose owner is this test.
 func (h home) start() *exec.Cmd {
 	h.t.Helper()
+	if runtime.GOOS != "linux" {
+		h.t.Skip("the native receiver is for Linux only")
+	}
 	command, stdout, stderr := program(h.t, nil, "receiver", native, fmt.Sprint(os.Getpid()))
 	command.Env = append(command.Env, "AGENT_CHAT_CLAUDE_CONFIG="+h.config)
 	if err := command.Start(); err != nil {

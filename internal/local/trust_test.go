@@ -6,8 +6,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
+	"unicode/utf8"
 )
 
 // shortDirectory exists because the path of t.TempDir can exceed the limit of a socket path.
@@ -125,17 +127,22 @@ func TestStateDirectoryCountsLinks(t *testing.T) {
 
 // Node cannot tell U+FFFD from a name that is not UTF-8.
 func TestStateDirectoryRefusesReplacementCharacter(t *testing.T) {
-	root, _ := tree(t)
 	for _, name := range []string{"\ufffd", "\xff"} {
-		directory := filepath.Join(root, name)
-		do(t, os.Mkdir(directory, 0o700), os.Symlink(name, filepath.Join(root, "to"+name)))
-		link := filepath.Join(root, "link"+strconv.Itoa(len(name)))
-		do(t, os.Mkdir(filepath.Join(directory, "s"), 0o700), os.Symlink(name, link))
-		for _, spelled := range []string{directory, link + "/s"} {
-			if got, err := StateDirectory(spelled); !errors.Is(err, errUntrusted) {
-				t.Errorf("%q: got %q, %v", spelled, got, err)
+		t.Run(strconv.QuoteToASCII(name), func(t *testing.T) {
+			if runtime.GOOS == "darwin" && !utf8.ValidString(name) {
+				t.Skip("the file system of macOS takes only names in UTF-8")
 			}
-		}
+			root, _ := tree(t)
+			directory := filepath.Join(root, name)
+			do(t, os.Mkdir(directory, 0o700), os.Symlink(name, filepath.Join(root, "to"+name)))
+			link := filepath.Join(root, "link")
+			do(t, os.Mkdir(filepath.Join(directory, "s"), 0o700), os.Symlink(name, link))
+			for _, spelled := range []string{directory, link + "/s"} {
+				if got, err := StateDirectory(spelled); !errors.Is(err, errUntrusted) {
+					t.Errorf("%q: got %q, %v", spelled, got, err)
+				}
+			}
+		})
 	}
 }
 

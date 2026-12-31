@@ -77,7 +77,9 @@ set `AGENT_CHAT_TEST_WAIT=/path/to/agent-chat-wait-Linux-x86_64` and run
 
 `agent-chat-session worker` is the native form of `agent_chat.instance_worker`.
 Each release tarball contains the program, and the package starts it
-([The worker program](integrations/README.md#the-worker-program)). To run the worker tests against a compiled program, set `AGENT_CHAT_WORKER_CMD`:
+([The worker program](integrations/README.md#the-worker-program)).
+`python3 scripts/check_release_artifacts.py --build-native` puts the programs for this
+machine into the packages of the checkout. To run the worker tests against a compiled program, set `AGENT_CHAT_WORKER_CMD`:
 
 ```sh
 CGO_ENABLED=0 go build -o /tmp/agent-chat-session ./cmd/agent-chat-session
@@ -144,8 +146,8 @@ uv run python -m pytest -q tests/test_deploy.py
 | `dependency-review` | The change does not add a dependency with a known vulnerability. |
 | `integrations` | The contract tests of the six integration packages passed on the runner's Node. |
 
-`build`, `checks-python-3.11`, `checks-python-3.13`, `checks-python-3.14` and
-`go` also run on pull requests. They are not required contexts, but they are
+`build`, `checks-python-3.11`, `checks-python-3.13`, `checks-python-3.14`, `go`
+and `macos` also run on pull requests. They are not required contexts, but they are
 additional checks: a missing, skipped or neutral result is tolerated, while a
 reported failure, cancellation or timeout refuses the merge
 (`additional_check_not_green`). `build` builds and verifies the Python
@@ -155,7 +157,10 @@ images for `amd64`, without a push;
 `checks` already runs the suite on the primary interpreter, and the jobs for the
 other versions are extra compatibility signals that leave out the tests with the
 `browser` marker. `go` checks `go.mod` `1.27.5` tidy, verify, `gofmt`, `vet`,
-race tests and Linux cross-builds (`amd64`/`arm64`). Making any of them a
+race tests and Linux cross-builds (`amd64`/`arm64`). `macos` runs the Go tests, the
+worker conformance suite and two packages with the native worker on Apple silicon.
+The native receiver and the waiter are for Linux only: the tests of the receiver skip
+there, and Go leaves the packages of the waiter out. Making any of them a
 required context is a maintainer decision.
 
 ## Pull requests
