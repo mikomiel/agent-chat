@@ -548,12 +548,14 @@ test("the registered line names the registry surface the plugin found", () => {
 // Issue #345: with `mcpUrl` each root agent gets its own MCP client. The double follows DSH 0.3.0-rc.4: `agent.ctx.plugin`
 // returns a fiber that can be awaited and disposed, and `ctx.loader.import` resolves a package as a composition row does.
 const connectionKey = `ack_${"k".repeat(43)}`
-async function mcpSession({ mcpUrl = "https://mcp.example.invalid/mcp", key = connectionKey, load = async () => "client" } = {}) {
+async function mcpSession({
+  mcpUrl = "https://mcp.example.invalid/mcp", key = connectionKey, load = async () => "client", platform = "linux",
+} = {}) {
   const { dir, file } = configFile(mcpUrl === null ? {} : { mcpUrl })
   const loaded = parts()
   const { ctx, injected, logs } = roots()
   const env = { AGENT_CHAT_DEEPSEEK_CONFIG: file, AGENT_CHAT_CONNECTION_KEY: key }
-  createAgentChat({ env, loadParts: async () => ({ ...await loaded.loadParts(), connectMcp }) })(ctx)
+  createAgentChat({ env, platform, loadParts: async () => ({ ...await loaded.loadParts(), connectMcp }) })(ctx)
   const { webCtx, fire, agents } = fakeWebCtx("rc.2+")
   const imports = []
   webCtx.get = name => (name === "loader" ? { import: name => { imports.push(name); return load() } } : undefined)
@@ -619,4 +621,20 @@ test("an MCP client that cannot be registered leaves chat on, and an agent that 
   release("client")
   await flush()
   assert.deepEqual(late.clients, [])
+})
+
+test("on macOS the MCP client waits for the first join, which is when the worker has accepted the config file", async () => {
+  const { add, clients, imports, loaded, unload } = await mcpSession({ platform: "darwin" })
+  await add("native-1")
+  assert.deepEqual([loaded.starts.length, clients, imports], [1, [], []], "a join that never succeeds sends the key nowhere")
+  const { onJoined } = loaded.created[0].options
+  onJoined()
+  onJoined() // a later join of the same agent
+  for (let index = 0; index < 5; index += 1) await flush()
+  assert.deepEqual(clients.map(row => [row.id, row.config.url]), [["native-1", "https://mcp.example.invalid/mcp"]])
+  unload()
+  assert.deepEqual(clients.map(row => row.disposed), [1])
+  onJoined()
+  await flush()
+  assert.equal(clients.length, 1, "an ended agent gets no client")
 })

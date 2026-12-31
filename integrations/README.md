@@ -77,7 +77,8 @@ These cases are not checked:
 - A config file that somebody replaces after the package read it and before the
   worker checks it. The worker then checks the new file.
 - The hooks and the package read the config file before the worker checks its
-  list. The check comes before the join, so no request is sent.
+  list. The check comes before the join, so no request goes to the Agent Chat server
+  or to the MCP service. With `appServer`, `codex` asks its own App Server first.
 - If the state directory gets such an entry during a session, the client changes
   nothing in it. So the binding file stays on disk at the end, as it does when the
   mode of the directory is wrong.

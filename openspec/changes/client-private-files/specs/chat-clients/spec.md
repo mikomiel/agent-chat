@@ -65,6 +65,10 @@ On macOS a package MUST give the path of the config file that it opened as `conf
 - **THEN** the join fails with `CONFIG_FILE_UNSAFE`, and there is no binding record and no request
 - **AND** the package does not join again by itself
 
+#### Scenario: MCP client of a package
+- **WHEN** the config file of `deepseek` names `mcpUrl` on macOS
+- **THEN** the package sends the connection key to that URL only after a join, so never when the worker refuses the file
+
 #### Scenario: Path missing
 - **WHEN** a `join` frame on macOS has no `config_file`
 - **THEN** the join fails with `CONFIG_FILE_UNSAFE`
