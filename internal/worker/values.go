@@ -1,5 +1,5 @@
-// Package worker is the native lifecycle worker of one joined session. It must give the same answers as
-// agent_chat.instance_worker and refuse the same values.
+// Package worker is the lifecycle worker of one joined session: it answers the frames of a package on stdin and sends the
+// requests of the session.
 package worker
 
 import (

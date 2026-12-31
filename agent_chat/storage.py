@@ -46,8 +46,8 @@ LEGACY_DIGESTS: dict[int, frozenset[str]] = {
 
 
 #: Seconds a claim deadline keeps free below the session's lock limit, and the lock limit itself, are owned by
-#: `agent_chat.contract` and imported by `storage.py`, `client.py`, `instance_worker.py`, and `mcp/thin.py` so the
-#: server admission budget (`LOCK_TIMEOUT_MS / 1000 - REQUEST_MARGIN_SECONDS`) and client step stay coupled.
+#: `agent_chat.contract` and imported by `storage.py`, `client.py` and `mcp/thin.py`, so the server admission budget
+#: (`LOCK_TIMEOUT_MS / 1000 - REQUEST_MARGIN_SECONDS`) and client step stay coupled.
 #: tests/agent_chat/test_request_deadline.py pins the production budget.
 STATEMENT_TIMEOUT_MS = 5000
 #: Client-side connect and TCP retransmission timeouts, plus margin above `statement_timeout` for client-side waits.

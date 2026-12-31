@@ -4,17 +4,16 @@ import { spawn } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { fileURLToPath } from "node:url"
 import { connect, paths } from "../lib/ipc.js"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "../lib/channel.js"
+import { packageWithWorker } from "../../shared/package-copy.mjs"
 
 // Issue #164: another plugin's hooks run for the same events, and another asyncRewake hook can wake the same session. The
 // producers are independent: they share no protocol and have no priority. These tests run the real hook commands and the
-// real detached receiver beside a foreign hook process. Only the product's Python worker is replaced. The double keeps the
+// real detached receiver beside a foreign hook process. Only the product's worker program is replaced. The double keeps the
 // ledger's rule (agent_chat/deliveries.py): a batch is offered again only after `failed` or `deferred`, until three of its
 // attempts count (a `busy`, `plan`, `stopped` or `muted` deferral does not), never after `handed` or `uncertain`, and never
 // while an attempt is open. It writes down every request that breaks the rule. The ledger's backoff is not modelled.
-const HOOK = fileURLToPath(new URL("../scripts/hook.js", import.meta.url))
 const ROOM = "33333333-3333-4333-8333-333333333333"
 const HANDED = { outcome: "handed", reason: null }
 const QUIET = { code: 0, stdout: "", stderr: "" }
@@ -87,6 +86,9 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
 }).on("close", () => process.exit(0))
 `
 
+const PACKAGE = packageWithWorker("claude-code", workerSource)
+const HOOK = join(PACKAGE, "scripts", "hook.js")
+
 const row = (id, body = "synthetic body") => ({
   id, kind: "question", room_id: ROOM, history_after: "101", body, body_truncated: false,
   sender_session_id: "66666666-6666-4666-8666-666666666666", sender_principal_id: "77777777-7777-4777-8777-777777777777",
@@ -121,15 +123,12 @@ async function session(t, name, extra = {}) {
   const state = join(root, "s")
   mkdirSync(state, { mode: 0o700 })
   chmodSync(state, 0o700)
-  const python = join(root, "worker")
-  writeFileSync(python, workerSource)
-  chmodSync(python, 0o755)
   const file = join(root, "chat.json")
   writeFileSync(file, JSON.stringify({
-    chatEnabled: true, directory: state, serverOrigin: "https://chat.example", hostToken: "synthetic-host-token", python, ...extra,
+    chatEnabled: true, directory: state, serverOrigin: "https://chat.example", hostToken: "synthetic-host-token", python: "/usr/bin/python3", ...extra,
   }))
   chmodSync(file, 0o600)
-  const env = { AGENT_CHAT_CLAUDE_CONFIG: file, AGENT_CHAT_NATIVE_WORKER: "0" }
+  const env = { AGENT_CHAT_CLAUDE_CONFIG: file, AGENT_CHAT_NATIVE_RECEIVER: "0" }
   const logFile = join(state, "worker.log")
   const held = join(state, "hold-claim")
   const entries = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [])

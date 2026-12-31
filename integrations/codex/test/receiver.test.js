@@ -355,6 +355,7 @@ function realWorkers(t) {
   t.after(() => { globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout })
   const children = []
   const start = (workerConfig, identity) => startWorker(workerConfig, identity, {
+    program: "/synthetic/agent-chat-session",
     spawnImpl: () => {
       const child = Object.assign(new EventEmitter(), { pid: 4242 })
       child.stdin = new PassThrough()
@@ -418,7 +419,7 @@ test("a spawn that makes no pipes latches chat off, and the receiver's end settl
   child.stdout = null
   child.kill = () => {}
   const spawnImpl = () => { process.nextTick(() => child.emit("error", Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" }))); return child }
-  const r = await rig({ start: (workerConfig, identity) => startWorker(workerConfig, identity, { spawnImpl }) })
+  const r = await rig({ start: (workerConfig, identity) => startWorker(workerConfig, identity, { spawnImpl, program: "/synthetic/agent-chat-session" }) })
   assert.equal(r.receiver.state(), "offline")
   const first = await r.op({ op: "start", wait_ms: 5000 })
   assert.deepEqual(first.sent, [{

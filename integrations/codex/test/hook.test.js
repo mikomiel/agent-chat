@@ -543,10 +543,9 @@ test("a state directory behind a link whose real directory others can change kee
   }
 })
 
-test("receiverEnv forwards only the config, the key digest and AGENT_CHAT_NATIVE_WORKER", () => {
+test("receiverEnv forwards only the config and the key digest", () => {
   const config = { AGENT_CHAT_CODEX_CONFIG: "/etc/agent-chat/codex.json" }
   const env = { ...config, HOME: "/root", AGENT_CHAT_CONNECTION_KEY: "synthetic", SYNTHETIC_CREDENTIAL: "synthetic" }
   assert.deepEqual(receiverEnv(env, null), config)
-  assert.deepEqual(receiverEnv({ ...env, AGENT_CHAT_NATIVE_WORKER: "0" }, "digest-1"),
-    { ...config, AGENT_CHAT_CONNECTION_KEY_DIGEST: "digest-1", AGENT_CHAT_NATIVE_WORKER: "0" })
+  assert.deepEqual(receiverEnv(env, "digest-1"), { ...config, AGENT_CHAT_CONNECTION_KEY_DIGEST: "digest-1" })
 })

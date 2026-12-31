@@ -12,7 +12,6 @@ from __future__ import annotations
 import gc
 import http.client
 import json
-import os
 import signal
 import socket
 import ssl
@@ -443,7 +442,7 @@ def test_a_dripping_header_or_framing_cannot_outlast_the_deadline(opening: bytes
 
 
 class _Cancelled(Exception):
-    """What the handlers in the next tests raise: stands for the worker's `Interrupted`."""
+    """What the handlers in the next tests raise: stands for the KeyboardInterrupt of the default SIGINT handler."""
 
 
 def _timer_signalling_in_start(
@@ -466,60 +465,9 @@ def _timer_signalling_in_start(
 
 @pytest.mark.skipif(not hasattr(signal, "pthread_sigmask"), reason="no POSIX signal masks")
 def test_a_raising_signal_handler_never_runs_inside_the_watchdog_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Review 6065344121 (P2): the worker's receipts cancel raises from its handler, and a raise inside `Thread.start`,
-    # in its wait on an internal condition, is not safe. A signal mask blocks only the thread that sets it. The kernel
-    # gives a signal that is aimed at the process to any other thread that does not block it, and the interpreter then
-    # runs the handler on the main thread wherever that is, the start included. So the handler asks first
-    # (`defer_signal`), and the watchdog runs it again once the start is over and cancels its timer as the exception
-    # leaves. `sink` is the other thread: the outcome does not depend on the runner having one, as pytest-xdist does.
-    deferred: list[int] = []  # each call that was asked to wait
-    ran: list[bool] = []  # each call that did the handler's work: was it inside the start?
-    started: list[threading.Timer] = []
-    phase = {"in_start": False}
-
-    def handler(signum: int, _frame: Any) -> None:
-        if client_module.defer_signal(signum):
-            deferred.append(signum)
-            return
-        ran.append(phase["in_start"])
-        raise _Cancelled
-
-    def signal_inside_the_start() -> None:
-        os.kill(os.getpid(), signal.SIGUSR1)
-        # `kill` returns before `sink` has taken the signal, and the interpreter runs the handler on this thread
-        # between two statements. Wait for that here, so the signal always lands inside the start. Bounded: a signal
-        # that never comes fails the test, it does not hang it.
-        give_up = time.monotonic() + 5
-        while not (deferred or ran) and time.monotonic() < give_up:
-            time.sleep(0.005)
-        assert deferred or ran, "the signal never reached the handler"
-
-    release = threading.Event()
-    sink = threading.Thread(target=release.wait, daemon=True)
-    sink.start()
-    previous = signal.signal(signal.SIGUSR1, handler)
-    try:
-        monkeypatch.setattr(
-            client_module.threading, "Timer", _timer_signalling_in_start(started, phase, signal_inside_the_start)
-        )
-        with socket.socket() as transport, pytest.raises(_Cancelled):
-            client_module._DeadlineWatchdog(time.monotonic() + 30, transport)
-    finally:
-        signal.signal(signal.SIGUSR1, previous)
-        release.set()
-        sink.join(timeout=5)
-    assert ran == [False]  # the handler did its work once, and after the start
-    assert deferred == [signal.SIGUSR1]  # and it had been asked to wait once, inside it
-    assert len(started) == 1
-    started[0].join(timeout=5)
-    assert not started[0].is_alive()  # cancelled: it ended long before its 30 s interval
-
-
-@pytest.mark.skipif(not hasattr(signal, "pthread_sigmask"), reason="no POSIX signal masks")
-def test_a_handler_that_does_not_defer_waits_for_the_signal_mask(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The other guard, for a handler that never calls `defer_signal`, as the default SIGINT handler does not. The
-    # signal is aimed at the main thread itself, which blocks it while the timer starts, so it waits there whatever
-    # other threads the runner has, and the handler runs when the mask is lifted, after the start.
+    # A raise inside `Thread.start`, in its wait on an internal condition, is not safe. The signal is aimed at the main
+    # thread itself, which blocks it while the timer starts, so it waits there whatever other threads the runner has,
+    # and the handler runs when the mask is lifted, after the start.
     ran: list[bool] = []
     started: list[threading.Timer] = []
     phase = {"in_start": False}
@@ -545,55 +493,6 @@ def test_a_handler_that_does_not_defer_waits_for_the_signal_mask(monkeypatch: py
     assert len(started) == 1
     started[0].join(timeout=5)
     assert not started[0].is_alive()  # cancelled: it ended long before its 30 s interval
-
-
-@pytest.mark.skipif(not hasattr(signal, "SIGUSR2"), reason="no POSIX signals")
-def test_every_deferred_handler_runs_once_even_when_an_earlier_one_raises() -> None:
-    # The worker's cancel raises, and its SIGTERM handler records that it came before it raises too. A cancel that
-    # raised first must not hide the SIGTERM behind it: that would answer `refused` and serve on after a stop.
-    worked: list[int] = []
-
-    class First(Exception):
-        pass
-
-    class Second(Exception):
-        pass
-
-    def raising(error: type[Exception]) -> Callable[[int, Any], None]:
-        def handler(signum: int, _frame: Any) -> None:
-            if client_module.defer_signal(signum):
-                return
-            worked.append(signum)
-            raise error
-
-        return handler
-
-    previous = [signal.signal(signal.SIGUSR1, raising(First)), signal.signal(signal.SIGUSR2, raising(Second))]
-    try:
-        with pytest.raises(First):  # the first exception leaves, the second is dropped
-            with client_module._deferring_signals():
-                signal.raise_signal(signal.SIGUSR1)
-                signal.raise_signal(signal.SIGUSR2)
-                signal.raise_signal(signal.SIGUSR1)  # the same signal again: recorded once, as the kernel would
-                assert worked == []  # none of them did its work inside the block
-        assert worked == [signal.SIGUSR1, signal.SIGUSR2]
-        assert client_module.defer_signal(signal.SIGUSR1) is False  # and nothing is deferred once it is over
-    finally:
-        signal.signal(signal.SIGUSR1, previous[0])
-        signal.signal(signal.SIGUSR2, previous[1])
-
-
-def test_nothing_is_deferred_off_the_main_thread() -> None:
-    answers: list[bool] = []
-
-    def other_thread() -> None:
-        with client_module._deferring_signals():
-            answers.append(client_module.defer_signal(signal.SIGINT))  # a handler never runs here: nothing to hold
-
-    thread = threading.Thread(target=other_thread)
-    thread.start()
-    thread.join(timeout=5)
-    assert answers == [False]
 
 
 class _JsonHandler(BaseHTTPRequestHandler):
@@ -637,7 +536,7 @@ def tls_port(tls_cert: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> It
 def test_a_request_releases_its_socket_and_tls_context_without_the_collector(
     case: str, tls_port: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A worker with little other work rarely runs the cyclic collector, so a cycle keeps one TLS context per request.
+    # A process with little other work rarely runs the cyclic collector, so a cycle keeps one TLS context per request.
     kept: list[weakref.ref[Any]] = []
     make, connect = http.client.HTTPSConnection.__init__, http.client.HTTPSConnection.connect
 
@@ -649,14 +548,13 @@ def test_a_request_releases_its_socket_and_tls_context_without_the_collector(
         connect(self)
         kept.append(weakref.ref(self.sock))
 
-    def handler(signum: int, _frame: Any) -> None:
-        if not client_module.defer_signal(signum):
-            raise _Cancelled
+    def handler(_signum: int, _frame: Any) -> None:
+        raise _Cancelled
 
     monkeypatch.setattr(http.client.HTTPSConnection, "__init__", recorded_make)
     monkeypatch.setattr(http.client.HTTPSConnection, "connect", recorded_connect)
     if case == "signal-in-start":
-        timer = _timer_signalling_in_start([], {}, lambda: signal.raise_signal(signal.SIGINT))
+        timer = _timer_signalling_in_start([], {}, lambda: signal.pthread_kill(threading.get_ident(), signal.SIGINT))
         monkeypatch.setattr(client_module.threading, "Timer", timer)
     previous = signal.signal(signal.SIGINT, handler)
     collecting = gc.isenabled()

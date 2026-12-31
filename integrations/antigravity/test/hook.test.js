@@ -240,7 +240,7 @@ test("the time limit covers a payload that never ends", async () => {
   assert.deepEqual(written, NOTHING)
 })
 
-test("receiverEnv forwards only config, optional key digest, AGENT_CHAT_NATIVE_WORKER, and absolute TMPDIR", () => {
+test("receiverEnv forwards only config, optional key digest and absolute TMPDIR", () => {
   const baseEnv = {
     AGENT_CHAT_ANTIGRAVITY_CONFIG: "/etc/agent-chat/antigravity.package.json",
     HOME: "/root",
@@ -255,8 +255,7 @@ test("receiverEnv forwards only config, optional key digest, AGENT_CHAT_NATIVE_W
   assert.deepEqual(receiverEnv({ ...baseEnv, TMPDIR: "relative/tmp" }, null), {
     AGENT_CHAT_ANTIGRAVITY_CONFIG: "/etc/agent-chat/antigravity.package.json",
   })
-  assert.deepEqual(receiverEnv({ ...baseEnv, TMPDIR: undefined, AGENT_CHAT_NATIVE_WORKER: "0" }, null), {
+  assert.deepEqual(receiverEnv({ ...baseEnv, TMPDIR: undefined }, null), {
     AGENT_CHAT_ANTIGRAVITY_CONFIG: "/etc/agent-chat/antigravity.package.json",
-    AGENT_CHAT_NATIVE_WORKER: "0",
   })
 })

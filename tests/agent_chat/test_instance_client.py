@@ -5,7 +5,6 @@ import os
 import socket
 import struct
 import subprocess
-import sys
 import time
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -17,9 +16,10 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from agent_chat import instance_client, instance_file, instance_worker
+from agent_chat import instance_client, instance_file
 from agent_chat.instance_file import InstanceSecret, prepare_instance, read_instance
 from agent_chat.models import ChatError, DeliveryClaim, DeliveryResult, Heartbeat, ReceiptDelivery
+from tests.agent_chat.test_worker_conformance import worker_cmd
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -516,7 +516,7 @@ def test_a_live_worker_ends_on_a_malformed_200_but_rides_out_a_lost_connection(
         "host_token": credentials.agent, "harness": "pi",
     }
     with subprocess.Popen(
-        [sys.executable, "-m", "agent_chat.instance_worker"],
+        worker_cmd(),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT, env={},
     ) as process:
         try:
@@ -543,10 +543,9 @@ def test_a_live_worker_ends_on_a_malformed_200_but_rides_out_a_lost_connection(
     assert db.execute("SELECT ended_at FROM agent_chat.instances").fetchone()["ended_at"] is not None
 
 
-# #176: the worker sends a settlement again only when the request got no status, or a 5xx. Each test below runs the
-# worker's settle through the real client and server, with the faulted reply set before it, and counts the POSTs that
-# the server saw. `tests/agent_chat/test_instance_worker.py` tests the loop itself against a scripted client.
-SETTLEMENT = {"outcome": "handed", "reason": None}
+# #176: a caller may send a settlement again only when the request got no status, or a 5xx: `unanswered` says so. Each
+# test below sends one settlement through the real client and server, with the faulted reply set before it.
+SETTLEMENT = DeliveryResult(outcome="handed", reason=None)
 
 
 def _open_attempt(peer, process_api, credentials, send):
@@ -566,10 +565,6 @@ def _open_attempt(peer, process_api, credentials, send):
     return joined, grant["attempt"]["id"]
 
 
-def _settle_frame(attempt, result=SETTLEMENT):
-    return {"id": 1, "op": "settle", "attempt": attempt, "result": result}
-
-
 def _settle_posts(peer):
     return [call for call in peer.state.calls if call["path"].endswith("/result")]
 
@@ -582,7 +577,7 @@ def test_a_chat_error_is_answered_unless_the_client_marks_it_unanswered():
 @pytest.mark.parametrize("shape", ["unpinned", "unpinned_with_deadline", "pinned_with_deadline"])
 def test_a_connection_that_is_refused_is_unanswered(shape):
     # The three ways the client connects: with the standard library's own connect, with a name that a child resolves
-    # before a deadline, and to the addresses of a join before a deadline, which is how the worker's settle connects.
+    # before a deadline, and to the addresses of a join before a deadline.
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -602,7 +597,7 @@ def test_a_connection_that_is_refused_is_unanswered(shape):
 @pytest.mark.parametrize(
     "mode", ["unavailable", "drop", "bad_gateway", "partial_status", "reset_in_headers"]
 )
-def test_the_worker_sends_a_settle_again_when_it_got_no_status_or_a_5xx(
+def test_a_settle_with_no_status_or_a_5xx_is_unanswered_and_can_be_sent_again(
     peer, process_api, credentials, send, db, mode
 ):
     # A 503 with the service's envelope, a connection lost before any reply, a proxy's 502, a status line cut short
@@ -610,10 +605,14 @@ def test_the_worker_sends_a_settle_again_when_it_got_no_status_or_a_5xx(
     # the second POST gets the recorded result.
     joined, attempt = _open_attempt(peer, process_api, credentials, send)
     peer.state.mode = mode
-    assert instance_worker._delivery(joined, _settle_frame(attempt)) == {"attempt_id": attempt, **SETTLEMENT}
+    with pytest.raises(ChatError) as caught:
+        instance_client.settle(joined, UUID(attempt), SETTLEMENT)
+    assert caught.value.unanswered is True
+    recorded = {"outcome": "handed", "reason": None}
+    assert instance_client.settle(joined, UUID(attempt), SETTLEMENT) == {"attempt_id": attempt, **recorded}
     assert len(_settle_posts(peer)) == 2
     stored = db.execute("SELECT outcome, reason FROM agent_chat.delivery_attempts WHERE id = %s", (attempt,))
-    assert stored.fetchone() == SETTLEMENT
+    assert stored.fetchone() == recorded
 
 
 @pytest.mark.parametrize("delivery_enabled", [True])
@@ -636,7 +635,7 @@ def test_the_worker_sends_a_settle_again_when_it_got_no_status_or_a_5xx(
         "redirect_header_cut",
     ],
 )
-def test_the_worker_does_not_send_a_settle_again_after_a_status_that_is_not_5xx(
+def test_a_settle_after_a_status_that_is_not_5xx_is_answered(
     peer, process_api, credentials, send, mode
 ):
     # A redirect, a proxy's HTML 403, a 4xx with a code this client does not know, a 200 that names another attempt,
@@ -644,11 +643,11 @@ def test_the_worker_does_not_send_a_settle_again_after_a_status_that_is_not_5xx(
     # HTTP), and replies cut after their status was read: in the body, by a reset, in chunked framing, and by an end
     # inside the headers, which http.client reads as their end (also for redirects). The client gives each the code
     # of a request that may have been sent, but the service sends a status below 500 only once the request is
-    # committed or refused, so the error ends the worker after one POST.
+    # committed or refused, so the request is answered.
     joined, attempt = _open_attempt(peer, process_api, credentials, send)
     peer.state.mode = mode
     with pytest.raises(ChatError) as caught:
-        instance_worker._delivery(joined, _settle_frame(attempt))
+        instance_client.settle(joined, UUID(attempt), SETTLEMENT)
     assert caught.value.code == "REQUEST_UNCERTAIN" and caught.value.unanswered is False
     assert len(_settle_posts(peer)) == 1
 
@@ -664,14 +663,16 @@ def test_a_get_is_refused_at_a_redirect_whose_body_never_completes(peer, operati
 
 
 @pytest.mark.parametrize("delivery_enabled", [True])
-def test_the_worker_answers_a_settle_that_the_server_refused_as_refused_and_sends_it_once(
+def test_a_settle_that_the_server_refused_is_answered(
     peer, process_api, credentials, send
 ):
     joined, attempt = _open_attempt(peer, process_api, credentials, send)
     instance_client.settle(joined, UUID(attempt), DeliveryResult(outcome="deferred", reason="busy"))
     peer.state.calls.clear()
     # Another outcome for a settled attempt is the ledger's definite refusal, DELIVERY_CLOSED.
-    assert instance_worker._delivery(joined, _settle_frame(attempt)) == {"refused": "DELIVERY_CLOSED"}
+    with pytest.raises(ChatError, match="^DELIVERY_CLOSED$") as caught:
+        instance_client.settle(joined, UUID(attempt), SETTLEMENT)
+    assert caught.value.unanswered is False
     assert len(_settle_posts(peer)) == 1
 
 

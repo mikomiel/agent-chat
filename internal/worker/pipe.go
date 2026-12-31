@@ -26,8 +26,7 @@ const (
 	markTime     = 100 * time.Millisecond
 )
 
-// Run serves one parent on stdin and stdout, as `python -I -m agent_chat.instance_worker` does, and returns the exit
-// code. It writes nothing else.
+// Run serves one parent on stdin and stdout and returns the exit code. It writes nothing else.
 func Run() int {
 	signal.Ignore(syscall.SIGPIPE) // a write to a parent that left is an error, and must not skip the end request
 	// A parent that leaves closes the pipe or sends SIGTERM. SIGINT ends the worker too, but says nothing about the parent.

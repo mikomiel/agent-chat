@@ -1817,7 +1817,7 @@ test("wire order: a wake poll that queues behind a read the worker has not yet e
 })
 
 // Issue #183, with the package's real lib/worker.js in front of a double of the core's worker process. The doubles above
-// replace lib/worker.js whole, so they cannot show what its cancel does. This one does what agent_chat/instance_worker.py
+// replace lib/worker.js whole, so they cannot show what its cancel does. This one does what the worker program
 // does with the cancel signal, on the test clock. It reads a frame as soon as it is idle, unless `hold` keeps the next frame
 // unread until `release()`. A receipts request is open from its read to its answer: SIGUSR1 then answers it
 // `refused: CLI_INTERRUPTED`, and without one it is refused at the 2 s receipt deadline. Anywhere else the signal is
@@ -1930,7 +1930,8 @@ test("a prompt that cancels a mark retry before the worker read it still claims:
   core.server.mark = () => ({ refused: "SERVICE_UNAVAILABLE" }) // every mark is refused, after the deadline a stall takes
   const receiver = createReceiver(baseConfig, { sessionId: "session-1", ownerPid: 4242 }, {
     startProcess: (config, identity) => startWorker(config, identity, {
-      spawnImpl: () => core.child, setIntervalImpl: clock.setIntervalImpl, clearIntervalImpl: clock.clearIntervalImpl,
+      program: "/synthetic/agent-chat-session", spawnImpl: () => core.child,
+      setIntervalImpl: clock.setIntervalImpl, clearIntervalImpl: clock.clearIntervalImpl,
     }),
     now: clock.now, wall: clock.now, random: () => 0.5,
     setTimeoutImpl: clock.setTimeoutImpl, clearTimeoutImpl: clock.clearTimeoutImpl,

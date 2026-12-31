@@ -1,6 +1,6 @@
 """Request models and limits shared by the server, the CLI and the storage boundary.
 
-What the instance worker needs too is in `contract.py`, which loads no pydantic, and is re-exported here.
+What a client process needs too is in `contract.py`, which loads no pydantic, and is re-exported here.
 """
 
 import json
