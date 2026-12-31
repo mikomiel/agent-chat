@@ -349,7 +349,7 @@ func (r *reply) read(from *bufio.Reader) error {
 		case name == "transfer-encoding":
 			chunked = strings.EqualFold(value, "chunked")
 		case name == "content-length":
-			number, err := strconv.ParseInt(value, 10, 64) // http.client takes a negative one as no length, too
+			number, err := strconv.ParseInt(value, 10, 64) // http.client, too, takes any other value as no length
 			if number >= 0 && (err == nil || errors.Is(err, strconv.ErrRange)) {
 				length, framed = number, true
 			}

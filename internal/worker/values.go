@@ -93,7 +93,7 @@ func parseUUID(text string) (string, bool) {
 }
 
 // parseFrameUUID takes a boot identifier, a claim key or an attempt from a request frame. Like the request models of the
-// server, it also takes the hyphenated form in braces and as a URN. A message or a receipt ID has parseUUID.
+// server, it also takes the hyphenated form in braces and as a URN, but not 32 digits there. A message or a receipt ID has parseUUID.
 func parseFrameUUID(text string) (string, bool) {
 	inner, special := strings.CutPrefix(text, "urn:uuid:")
 	if !special && strings.HasPrefix(text, "{") && strings.HasSuffix(text, "}") {
