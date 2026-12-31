@@ -8,7 +8,7 @@ import os
 import sys
 
 from ..contract import ChatError
-from . import CALL_LOG
+from . import CALL_LOG, stdio
 from .stdio import CONFIG_VARIABLE, ForwardSession, serve
 
 KEY_VARIABLE = "AGENT_CHAT_CONNECTION_KEY"
@@ -36,6 +36,13 @@ def main(argv: list[str] | None = None) -> int:
     CALL_LOG.addHandler(handler)
     CALL_LOG.setLevel(logging.INFO)
     if args.stdio:
+        # The mode reads a private file, and no check for one exists on Windows yet.
+        if stdio.WINDOWS:
+            print(
+                "agent-chat-mcp: UNSUPPORTED_PLATFORM: --stdio is not supported on Windows yet, because it cannot "
+                "check that its configuration file is private; run it in WSL 2", file=sys.stderr,
+            )
+            return 2
         serve()
         return 0
     if args.forward is not None:

@@ -16,6 +16,9 @@ from uuid import UUID, uuid4
 
 import pytest
 
+if os.name == "nt":
+    pytest.skip("the join and the binding record need POSIX (#623)", allow_module_level=True)
+
 from agent_chat import instance_client, instance_file
 from agent_chat.instance_file import InstanceSecret, prepare_instance, read_instance
 from agent_chat.models import ChatError, DeliveryClaim, DeliveryResult, Heartbeat, ReceiptDelivery

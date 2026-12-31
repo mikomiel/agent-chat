@@ -18,8 +18,8 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
-from contextlib import suppress
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager, suppress
 from threading import Lock, Thread
 from typing import Any, TypeGuard
 from urllib.parse import quote, urlsplit
@@ -35,6 +35,7 @@ from . import (
     log_call,
     product_version,
     registered_tool_names,
+    stdio,
 )
 from .stdio import ForwardSession, StdioSession
 
@@ -283,8 +284,13 @@ def _tools(session: Session, request_id: Any) -> dict[str, Any]:
     except (_NoAnswer, KeyError) as error:
         if isinstance(error, _NoAnswer) and error.code is not None:
             return {"error": {"code": -32000, "message": error.code}}
+        # The child gets no variable, so no key. A Windows process needs this one to open a socket.
+        kept = ("SYSTEMROOT",) if stdio.WINDOWS else ()
+        env: dict[str, str] = {name: os.environ[name] for name in kept if name in os.environ}
+        # A Windows child that inherits a stdin pipe can hang while this process reads from it, so it gets none.
         listed = subprocess.run(
-            [sys.executable, "-I", "-c", LIST_TOOLS], env={}, capture_output=True, timeout=ANSWER_SECONDS, check=True
+            [sys.executable, "-I", "-c", LIST_TOOLS], stdin=subprocess.DEVNULL, env=env, capture_output=True,
+            timeout=ANSWER_SECONDS, check=True,
         )
         tools = json.loads(listed.stdout)
     tools = [tool for tool in tools if _offered(session, tool["name"])]
@@ -323,14 +329,32 @@ def _answer(session: Session, request: dict[str, Any]) -> dict[str, Any]:
     return {"error": {"code": -32601, "message": "Method not found"}}
 
 
-def _lines(stdin_fd: int, wake_fd: int) -> Iterator[bytearray]:
+@contextmanager
+def _signal_wake() -> Generator[int | None]:
+    """A descriptor that each signal makes readable; None on Windows, where `select` takes no such descriptor."""
+    if stdio.WINDOWS:
+        yield None
+        return
+    wake_read, wake_write = os.pipe()
+    os.set_blocking(wake_read, False)
+    os.set_blocking(wake_write, False)
+    previous = signal.set_wakeup_fd(wake_write, warn_on_full_buffer=False)
+    try:
+        yield wake_read
+    finally:
+        signal.set_wakeup_fd(previous)
+        os.close(wake_read)
+        os.close(wake_write)
+
+
+def _lines(stdin_fd: int, wake_fd: int | None) -> Iterator[bytearray]:
     """The lines of stdin until it closes, also an unterminated last one.
 
     A signal for another thread does not interrupt a read, so this waits for `wake_fd` too: its Python handler runs
-    only when the main thread leaves the wait."""
+    only when the main thread leaves the wait. Without `wake_fd` it is a plain blocking read."""
     buffer = bytearray()
     while True:
-        if wake_fd in select.select([stdin_fd, wake_fd], [], [])[0]:
+        if wake_fd is not None and wake_fd in select.select([stdin_fd, wake_fd], [], [])[0]:
             with suppress(BlockingIOError):
                 os.read(wake_fd, 64)
             continue
@@ -365,12 +389,8 @@ def serve(session: Session, stop: Callable[[], None]) -> None:
         except OSError:
             stop()
 
-    wake_read, wake_write = os.pipe()
-    os.set_blocking(wake_read, False)
-    os.set_blocking(wake_write, False)
-    previous = signal.set_wakeup_fd(wake_write, warn_on_full_buffer=False)
-    try:
-        for line in _lines(sys.stdin.buffer.fileno(), wake_read):
+    with _signal_wake() as wake_fd:
+        for line in _lines(sys.stdin.buffer.fileno(), wake_fd):
             try:
                 request = json.loads(line)
             except ValueError:
@@ -378,7 +398,3 @@ def serve(session: Session, stop: Callable[[], None]) -> None:
             # A notification has no `id`, and the service keeps no state that one could change.
             if isinstance(request, dict) and "id" in request and "method" in request:
                 Thread(target=answer, args=(request,), name="agent-chat-call", daemon=True).start()
-    finally:
-        signal.set_wakeup_fd(previous)
-        os.close(wake_read)
-        os.close(wake_write)

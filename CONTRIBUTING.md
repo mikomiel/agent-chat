@@ -143,8 +143,8 @@ uv run python -m pytest -q tests/test_deploy.py
 | `dependency-review` | The change does not add a dependency with a known vulnerability. |
 | `integrations` | The contract tests of the six integration packages passed on the runner's Node. |
 
-`build`, `checks-python-3.11`, `checks-python-3.13`, `checks-python-3.14`, `go`
-and `macos` also run on pull requests. They are not required contexts, but they are
+`build`, `checks-python-3.11`, `checks-python-3.13`, `checks-python-3.14`, `go`,
+`macos` and `windows` also run on pull requests. They are not required contexts, but they are
 additional checks: a missing, skipped or neutral result is tolerated, while a
 reported failure, cancellation or timeout refuses the merge
 (`additional_check_not_green`). `build` builds and verifies the Python
@@ -155,10 +155,12 @@ images for `amd64`, without a push;
 other versions are extra compatibility signals that leave out the tests with the
 `browser` marker. `go` checks `go.mod` `1.27.5` tidy, verify, `gofmt`, `vet`,
 race tests and Linux cross-builds (`amd64`/`arm64`). `macos` runs the Go tests, the
-worker conformance suite and two packages with the worker program on Apple silicon.
+worker conformance suite, the client Python tests and the six integration packages
+with the worker program on Apple silicon.
 The native receiver and the waiter are for Linux only: the tests of the receiver skip
-there, and Go leaves the packages of the waiter out. Making any of them a
-required context is a maintainer decision.
+there, and Go leaves the packages of the waiter out. `windows` runs the client Python
+tests that need neither POSIX nor PostgreSQL; native Windows is not supported yet.
+Making any of them a required context is a maintainer decision.
 
 ## Pull requests
 

@@ -1206,6 +1206,7 @@ raise SystemExit(cli.main())
 """
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux keeps the accept queue of listen(0) full")
 def test_the_alarm_ends_the_command_and_does_not_start_the_next_address(tmp_path):
     directory = tmp_path / "binding"
     directory.mkdir(mode=0o700)

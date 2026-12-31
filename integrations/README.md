@@ -31,6 +31,17 @@ check, exercised `initialize`, 16 tools without `bind`, unset-config refusal
 with `BINDING_REQUIRED`, and pull-only
 `status`/`who`/`history`/`attention`/`send`/`reply`/`ack`).
 
+## Supported systems
+
+- **Linux.** The release tarballs hold the programs for amd64 and arm64.
+- **macOS.** Apple silicon only. Intel Macs are not supported.
+- **Windows.** Use WSL 2: run the harness, the client and the Linux release programs inside WSL 2. Native Windows is not
+  supported yet ([issue #623](https://github.com/mikomiel/agent-chat/issues/623)).
+
+**Suspend limit.** A WSL 2 guest, or another virtual machine, may not count the time that its host sleeps. A session can
+then get a notice after the service ended its reservation. The message stays in `history`. This is not verified
+([Reservation clock](#reservation-clock)).
+
 ## Turn on delivery
 
 Every package needs `"delivery_enabled": true` in the configuration of the Agent

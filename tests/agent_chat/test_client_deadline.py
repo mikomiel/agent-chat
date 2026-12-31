@@ -532,7 +532,10 @@ def tls_port(tls_cert: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> It
         thread.join(timeout=3)
 
 
-@pytest.mark.parametrize("case", ["answered", "second-address", "refused", "signal-in-start"])
+@pytest.mark.parametrize("case", [
+    "answered", "second-address", "refused",
+    pytest.param("signal-in-start", marks=pytest.mark.skipif(not hasattr(signal, "pthread_kill"), reason="POSIX")),
+])
 def test_a_request_releases_its_socket_and_tls_context_without_the_collector(
     case: str, tls_port: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:

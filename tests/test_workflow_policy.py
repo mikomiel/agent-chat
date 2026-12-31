@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from fnmatch import fnmatch
 from pathlib import Path
 
 import pytest
@@ -589,11 +590,14 @@ def test_another_reusable_workflow_reference_is_refused(uses: str) -> None:
     assert not reusable_workflow_is_allowed(uses)
 
 
-def test_ci_integrations_job_covers_every_package() -> None:
+@pytest.mark.parametrize(("name", "condition"), [
+    ("integrations", None), ("macos", "needs.path-filter.outputs.build == 'true'"),
+])
+def test_ci_integrations_job_covers_every_package(name: str, condition: str | None) -> None:
     packages = {path.parent.name for path in (ROOT / "integrations").glob("*/package.json")}
     assert packages
-    job = workflow("ci.yml")["jobs"]["integrations"]
-    assert job.get("if") is None
+    job = workflow("ci.yml")["jobs"][name]
+    assert job.get("if") == condition
     covered: set[str] = set()
     for step in job["steps"]:
         working_dir = step.get("working-directory")
@@ -602,7 +606,7 @@ def test_ci_integrations_job_covers_every_package() -> None:
             assert working_dir.startswith("integrations/"), working_dir
             covered.add(working_dir.removeprefix("integrations/"))
     assert covered == packages, (
-        f"integrations job mismatch: missing={sorted(packages - covered)} extra={sorted(covered - packages)}"
+        f"{name} job mismatch: missing={sorted(packages - covered)} extra={sorted(covered - packages)}"
     )
 
 
@@ -611,7 +615,7 @@ def test_ci_tests_the_native_worker_on_apple_silicon() -> None:
     job = workflow("ci.yml")["jobs"]["macos"]
     assert job["runs-on"] == "macos-15", "this label is arm64; the labels for Intel end in -intel"
     assert (job["needs"], job["if"]) == ("path-filter", "needs.path-filter.outputs.build == 'true'")
-    assert job["timeout-minutes"] <= 20
+    assert job["timeout-minutes"] <= 30
     checkout = job["steps"][0]
     assert checkout["uses"].startswith("actions/checkout@")
     assert checkout["with"]["persist-credentials"] is False
@@ -623,13 +627,51 @@ def test_ci_tests_the_native_worker_on_apple_silicon() -> None:
         "go vet ./...",
         "go test -v ./...",
         "tests/agent_chat/test_worker_conformance.py",
-        "node --test test/receiver-conformance.test.js",
-        "node --test test/real-worker.test.js",
     ):
         assert command in runs
     program = "integrations/codex/lib/native/agent-chat-session-Darwin-arm64"
     assert job["env"]["AGENT_CHAT_TEST_WORKER"] == "${{ github.workspace }}/" + program
     assert 'AGENT_CHAT_WORKER_CMD="$AGENT_CHAT_TEST_WORKER worker"' in runs
+
+
+@pytest.mark.parametrize("name", ["macos", "windows"])
+def test_ci_runs_the_client_tests_on_macos_and_windows(name: str) -> None:
+    job = workflow("ci.yml")["jobs"][name]
+    assert (job["needs"], job["if"]) == ("path-filter", "needs.path-filter.outputs.build == 'true'")
+    assert job["timeout-minutes"] <= 30 and "permissions" not in job and "secrets" not in str(job)
+    assert job["steps"][0]["with"]["persist-credentials"] is False
+    for step in job["steps"]:
+        assert "if" not in step and "continue-on-error" not in step, step
+    (run,) = [step["run"] for step in job["steps"] if step.get("name") == "Test the client layers"]
+    assert " -rs " in run  # the job prints why it skipped a test
+    patterns = [word for word in run.split() if word.startswith("tests/")]
+    tests = {path.relative_to(ROOT).as_posix() for pattern in patterns for path in ROOT.glob(pattern)}
+    for layer in ("cli", "client", "instance_client", "instance_file", "config_file", "adapter", "mcp_stdio"):
+        assert f"tests/agent_chat/test_{layer}.py" in tests, layer
+    # A change of one of these files alone must start the job.
+    (step,) = [step for step in workflow("ci.yml")["jobs"]["path-filter"]["steps"] if step.get("id") == "filter"]
+    for pattern in [*patterns, "tests/agent_chat/conftest.py"]:
+        assert f"{pattern}|" in step["run"] or f"{pattern})" in step["run"], pattern
+
+
+def test_a_change_of_a_helper_of_the_client_tests_starts_their_jobs() -> None:
+    run = workflow("ci.yml")["jobs"]["windows"]["steps"][-1]["run"]
+    found = {ROOT / "tests/agent_chat/conftest.py"}
+    found.update(path for word in run.split() if word.startswith("tests/") for path in ROOT.glob(word))
+    pending = list(found)
+    used_by = re.compile(r'''(?:from (?:\.|tests\.agent_chat\.)(\w+) import|with_name\("(\w+)\.py"\))''')
+    while pending:  # each module of the directory that one of these imports or starts
+        path = pending.pop()
+        for names in used_by.findall(path.read_text()):
+            used = path.with_name(f"{''.join(names)}.py")
+            if used not in found:
+                found.add(used)
+                pending.append(used)
+    (step,) = [step for step in workflow("ci.yml")["jobs"]["path-filter"]["steps"] if step.get("id") == "filter"]
+    cases = re.findall(r"^ *(tests/\S+)\)\n *python=true\n *build=true$", step["run"], re.MULTILINE)
+    patterns = [pattern for case in cases for pattern in case.split("|")]
+    names = sorted(path.relative_to(ROOT).as_posix() for path in found)
+    assert [name for name in names if not any(fnmatch(name, pattern) for pattern in patterns)] == []
 
 
 def test_every_action_reference_is_sha_pinned() -> None:
@@ -867,6 +909,9 @@ def test_ci_builds_each_image_that_a_release_publishes() -> None:
         ("tests/agent_chat/test_worker_e2e.py", {"python"}),
         ("Dockerfile", {"python", "build"}),
         (".dockerignore", {"python", "build"}),
+        ("tests/agent_chat/test_mcp_stdio.py", {"python", "build"}),
+        ("tests/agent_chat/conftest.py", {"python", "build"}),
+        ("tests/agent_chat/test_mcp.py", {"python", "build"}),
     ],
 )
 def test_path_filter_runs_go_for_the_sources_that_go_tests_read(tmp_path: Path, changed: str, jobs: set[str]) -> None:
