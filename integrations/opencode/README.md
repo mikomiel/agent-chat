@@ -39,8 +39,9 @@ the host's `experimental.idle` hook. See [Delivery](#delivery) ([issue
   later retry uses a new boot id, which can leave another stray registration
   under the wrong harness, until the retry window closes.
 - Node built-ins only inside the plugin: `node:child_process`, `node:crypto`,
-  `node:fs` and `node:path`. The plugin runtime of OpenCode 2.6.7 ran the plugin
-  with them. The package tests need Node 20 or newer.
+  `node:fs`, `node:os`, `node:path` and `node:url`. The plugin runtime of OpenCode
+  2.6.7 ran the plugin with the first three and `node:path`, and loads the worker
+  module, which needs all six. The package tests need Node 20 or newer.
 
 ## Install
 
