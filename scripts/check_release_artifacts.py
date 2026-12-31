@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack and verify the release artifacts: the Python distribution and one tarball per integration.
+"""Pack and verify the release artifacts: the Python distribution, one tarball per integration and the plugin zip.
 
     check_release_artifacts.py [--pack] [--integrations-only] <dist-dir>
     check_release_artifacts.py --build-native
@@ -25,6 +25,12 @@ arm64 with ``go``, each once, and runs ``probe`` on those that fit the build hos
 Into every copy it puts the programs that ``NATIVE_PROGRAMS`` names for the
 package, and the licence of the Go distribution. ``lib/native`` of the checkout is
 never copied, so no program that somebody built there can get into a tarball.
+
+For each package in ``ARCHIVES`` it also writes a zip from the tarball of that
+package. The Claude Code marketplace installs the plugin from that release asset,
+because an install from git has no native program. Claude Code reads the file mode
+from the Unix attributes of a zip entry. ``SHA256SUMS`` of this step lists only the
+tarballs; the release writes its own over all its files.
 
 ``--build-native`` is for a start from a checkout and makes no release artifact. It
 builds the programs of this host into ``lib/native`` of each package of the
@@ -53,6 +59,8 @@ The checks:
   entry point, the repository ``LICENSE`` byte for byte, every tracked file of
   its directory except ``test/``, the native programs of the package with mode
   0755, ``lib/native/LICENSE-Go``, and nothing else;
+* each zip of ``ARCHIVES`` holds the files of its tarball and nothing else, each
+  once, with the same bytes and, as a Unix entry, the same mode;
 * each tarball member is a regular file or a directory (not a link, device or
   fifo), has a canonical path under ``package/`` (no ``.``, ``..`` or empty
   segment, no backslash, no leading slash, no trailing slash on a file, at most
@@ -62,9 +70,8 @@ The checks:
   trailing slashes of a directory name before a check can see them.
 
 ``--integrations-only`` skips the sdist and wheel checks, for a directory that
-holds only tarballs. The script reads archive member names, the ``package.json``
-member and the ``LICENSE`` member of each tarball, and the raw header names. It
-never extracts an archive.
+holds only tarballs and the plugin zip. The script reads archive member names and
+contents and the raw header names. It never extracts an archive.
 Exit status 0 means every check passed.
 """
 
@@ -73,6 +80,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import hashlib
+import io
 import json
 import os
 import platform
@@ -109,6 +117,14 @@ SUMS_LINE = re.compile(r"(?P<digest>[0-9a-f]{64})  (?P<name>[A-Za-z0-9._+-]+)")
 BLOCK = 512
 # Member types after which tarfile reads no data block: link, symlink, device, directory, fifo.
 HEADER_ONLY = (b"1", b"2", b"3", b"4", b"5", b"6")
+# The packages that the Claude Code marketplace installs from a zip of the release, with the name of that asset.
+# The name holds no version: the URL in .claude-plugin/marketplace.json has it in the tag, and the json updater of
+# release-please replaces the first version inside a string and keeps the rest of the string.
+ARCHIVES = {"claude-code": "agent-chat-claude-code.zip"}
+# One time for every zip entry, so that one tarball gives one zip. A zip cannot hold an earlier one.
+ZIP_TIME = (1980, 1, 1, 0, 0, 0)
+# The "made by" system of a zip entry whose attributes hold a Unix mode.
+ZIP_UNIX = 3
 # What the pack step adds to a package: its native programs and the licence of the Go standard library in them.
 NATIVE_DIRECTORY = "lib/native"
 GO_LICENSE = f"{NATIVE_DIRECTORY}/LICENSE-Go"
@@ -354,7 +370,7 @@ def build_checkout(root: Path) -> list[Path]:
 
 
 def refuse_unsafe_artifacts(dist: Path) -> None:
-    """Stop unless ``dist`` holds no link and every ``*.tgz`` and ``SHA256SUMS`` is a regular file.
+    """Stop unless ``dist`` holds no link and every ``*.tgz``, ``*.zip`` and ``SHA256SUMS`` is a regular file.
 
     npm pack overwrites an existing tarball in place, so a tarball with a second hard link is
     refused too: repacking would silently change the other copy. ``SHA256SUMS`` is replaced, never
@@ -363,7 +379,7 @@ def refuse_unsafe_artifacts(dist: Path) -> None:
     for child in dist.iterdir():
         if child.is_symlink():
             raise SystemExit(f"{child} is a link; npm pack and the sums file would write through it")
-        if child.name.endswith(".tgz") or child.name == SUMS:
+        if child.name.endswith((".tgz", ".zip")) or child.name == SUMS:
             require_regular(child)
         if child.name.endswith(".tgz") and os.lstat(child).st_nlink > 1:
             raise SystemExit(f"{child} has another hard link; npm pack would overwrite that copy too")
@@ -388,8 +404,38 @@ def write_sums(dist: Path) -> None:
     os.replace(handle.name, dist / SUMS)
 
 
+def tarball_files(tarball: Path) -> dict[str, tuple[int, bytes]]:
+    """The regular files of a tarball: the name to the type with the mode, and the bytes."""
+    files: dict[str, tuple[int, bytes]] = {}
+    with tarfile.open(tarball, "r:gz") as archive:
+        for member in archive.getmembers():
+            if member.isreg() and (handle := archive.extractfile(member)) is not None:
+                files[member.name] = (stat.S_IFREG | (member.mode & 0o7777), handle.read())
+    return files
+
+
+def write_archive(tarball: Path, archive: Path) -> None:
+    """Write the zip of a package from its tarball, so both hold the same files, and replace ``archive``.
+
+    Each entry is a Unix entry with the mode of the file: without it Claude Code installs a program that
+    cannot run. The names are sorted and the time is fixed.
+    """
+    content = io.BytesIO()
+    with zipfile.ZipFile(content, "w") as target:
+        for name, (mode, data) in sorted(tarball_files(tarball).items()):
+            info = zipfile.ZipInfo(name, date_time=ZIP_TIME)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.create_system = ZIP_UNIX
+            info.external_attr = mode << 16
+            target.writestr(info, data)
+    with tempfile.NamedTemporaryFile(dir=archive.parent, prefix=f"{archive.name}.", delete=False) as handle:
+        handle.write(content.getvalue())
+    os.chmod(handle.name, allowed(0o644))
+    os.replace(handle.name, archive)
+
+
 def pack(root: Path, dist: Path) -> None:
-    """Run ``npm pack`` on every package directory, then write ``SHA256SUMS`` over the tarballs.
+    """Run ``npm pack`` on every package directory, write the zips and ``SHA256SUMS`` over the tarballs.
 
     npm packs only files inside the package directory, and the one ``LICENSE`` lives at the
     repository root. Each directory is therefore packed from a scratch copy that also holds that
@@ -425,6 +471,8 @@ def pack(root: Path, dist: Path) -> None:
                 check=True,
                 timeout=120,
             )
+    for harness in sorted(ARCHIVES.keys() & native.keys()):
+        write_archive(dist / tarball_name(harness, project_version(root)), dist / ARCHIVES[harness])
     write_sums(dist)
 
 
@@ -824,6 +872,31 @@ def check_tarball(
     return errors
 
 
+def check_archive(archive: Path, tarball: Path) -> list[str]:
+    """The zip holds the files of its tarball and nothing else, with their bytes and their Unix modes."""
+    try:
+        wanted = tarball_files(tarball)
+        with zipfile.ZipFile(archive) as opened:
+            entries = [
+                (info.filename, info.external_attr >> 16 if info.create_system == ZIP_UNIX else 0, opened.read(info))
+                for info in opened.infolist()
+            ]
+    except UNREADABLE as error:
+        return [f"{archive.name}: cannot compare it with {tarball.name}: {error}"]
+    found = {name: (mode, data) for name, mode, data in entries}
+    names = [name for name, _, _ in entries]
+    errors = [f"{archive.name}: duplicate member {name}" for name in sorted(found) if names.count(name) > 1]
+    errors.extend(f"{archive.name}: missing {name}" for name in sorted(wanted.keys() - found.keys()))
+    errors.extend(f"{archive.name}: unexpected {name}" for name in sorted(found.keys() - wanted.keys()))
+    for name in sorted(wanted.keys() & found.keys()):
+        (mode, data), (found_mode, found_data) = wanted[name], found[name]
+        if found_mode != mode:
+            errors.append(f"{archive.name}: {name} has the Unix mode {found_mode:o}, not {mode:o}")
+        if found_data != data:
+            errors.append(f"{archive.name}: {name} differs from {tarball.name}")
+    return errors
+
+
 def check_tarballs(root: Path, dist: Path, version: str, tracked: Sequence[str]) -> list[str]:
     errors: list[str] = []
     harnesses: list[str] = []
@@ -850,6 +923,12 @@ def check_tarballs(root: Path, dist: Path, version: str, tracked: Sequence[str])
             h = expected[name]
             errors.extend(check_tarball(found[name], h, version, tracked, license_text, root / INTEGRATIONS / h))
     errors.extend(check_sums(dist, found))
+    for harness in sorted(ARCHIVES.keys() & set(harnesses)):
+        archive = dist / ARCHIVES[harness]
+        if not regular_file(archive):
+            errors.append(f"{dist}: no archive {archive.name}")
+        elif (tarball := found.get(tarball_name(harness, version))) is not None:
+            errors.extend(check_archive(archive, tarball))
     return errors
 
 
@@ -861,7 +940,7 @@ def check_dist_entries(dist: Path, *, integrations_only: bool) -> list[str]:
             errors.append(f"{dist}: {name} is a link, not a regular file")
         elif not regular_file(child):
             errors.append(f"{dist}: unexpected non-file entry {name}")
-        elif name == SUMS or name.endswith(".tgz"):
+        elif name == SUMS or name.endswith(".tgz") or name in ARCHIVES.values():
             continue
         elif not integrations_only and (
             name.endswith((".whl", ".tar.gz")) or (name == ".gitignore" and child.read_bytes() in (b"*", b"*\n"))
@@ -916,7 +995,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--integrations-only",
         action="store_true",
-        help="dist_dir holds only the tarballs: skip the sdist and wheel checks",
+        help="dist_dir holds only the tarballs and the plugin zip: skip the sdist and wheel checks",
     )
     parser.add_argument(
         "--build-native",

@@ -59,6 +59,17 @@ claude plugin marketplace add mikomiel/agent-chat#v<version>
 claude plugin install agent-chat@agent-chat
 ```
 
+After v0.23.0, the entry of a release names the asset
+`agent-chat-claude-code.zip` of that release. Claude Code downloads it over
+HTTPS from GitHub and needs version 2.1.224 or later for this. The zip holds the
+files of the release tarball, native programs included. The entry has no
+`sha256`, because the zip is built from the tag that holds the entry, so Claude
+Code checks no digest. A published release of this repository is immutable, and
+its `SHA256SUMS` and build attestation also cover the zip. A marketplace that you
+add without a tag, or from a checkout, installs a published release too, not the
+code of that directory; use `--plugin-dir` to run a checkout. The tags up to
+v0.23.0 install the plugin from git, without the native programs.
+
 Offline, use the release asset `agent-chat-claude-code-<version>.tgz`: download,
 verify and extract it with the checked block in
 [Install a pinned release](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#install-a-pinned-release)
@@ -67,10 +78,10 @@ verify and extract it with the checked block in
 the plugin version in `plugin.json` changes, and that version moves with each
 release. Install the core at the same version first.
 
-The release tarball also contains the native programs in `lib/native/`:
-`agent-chat-session` for Linux amd64 and arm64 and for macOS on Apple silicon, and
-`agent-chat-wait` for Linux only. A marketplace install does not contain them, and
-a git checkout only after its build command. See
+The release tarball and the marketplace zip also contain the native programs in
+`lib/native/`: `agent-chat-session` for Linux amd64 and arm64 and for macOS on
+Apple silicon, and `agent-chat-wait` for Linux only. A git checkout holds them
+only after its build command. See
 [The idle-wake waiter](#the-idle-wake-waiter),
 [The receiver program](#the-receiver-program) and
 [The worker program](#the-worker-program).
@@ -80,9 +91,8 @@ a git checkout only after its build command. See
 The `Stop` waiter is one of two programs. Both do the same work.
 
 - **Native.** `scripts/wait.sh` starts `agent-chat-wait` from `lib/native/`, for
-  Linux amd64 and arm64 only. The release tarball carries it, and
-  [the build command](#the-worker-program) puts it into a checkout. A marketplace
-  install does not have it.
+  Linux amd64 and arm64 only. The release tarball and the marketplace zip carry
+  it, and [the build command](#the-worker-program) puts it into a checkout.
 - **Node.** `wait.sh` starts `node scripts/hook.js wait` when the program is
   missing, is for another system or does not answer its probe.
 
@@ -160,12 +170,13 @@ cases:
 
 ### The worker program
 
-This is the worker that the Node receiver starts. The release tarball holds the
-native worker `agent-chat-session` for Linux amd64 and arm64 and for macOS on Apple
-silicon in `lib/native/`, and the package starts it. Wherever the program is missing
-or not executable, for example in a marketplace install or on an Intel Mac, the
-package starts the Python worker `agent_chat.instance_worker` with the configured
-`python`. Both do the same work. `python` stays required, also with the native
+This is the worker that the Node receiver starts. The release tarball and the
+marketplace zip hold the native worker `agent-chat-session` for Linux amd64 and
+arm64 and for macOS on Apple silicon in `lib/native/`, and the package starts it.
+Wherever the program is missing or not executable, for example in a checkout
+without the build command or on an Intel Mac, the package starts the Python
+worker `agent_chat.instance_worker` with the configured `python`. Both do the same
+work. `python` stays required, also with the native
 receiver: the config must name it, and the chat commands that the binding gives to
 the model run with it.
 

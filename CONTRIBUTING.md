@@ -237,8 +237,9 @@ A merged `feat`, `fix` or `perf` commit on `main` makes
 [release-please](https://github.com/googleapis/release-please) open or update one
 release pull request. It bumps `pyproject.toml`, `uv.lock`,
 `.release-please-manifest.json` and `CHANGELOG.md`. It also moves every `integrations/*/package.json`, plugin manifest,
-`deploy/.env.example`, `deploy/trial/compose.yaml`, and
-`deploy/podman/*.container` to the new version (`extra-files` in
+`deploy/.env.example`, `deploy/trial/compose.yaml`,
+`deploy/podman/*.container` and the download URL in
+`.claude-plugin/marketplace.json` to the new version (`extra-files` in
 `release-please-config.json`), because each harness package and deployment
 manifest tracks the product version. Below 1.0 a breaking change raises the
 minor version.
@@ -252,6 +253,11 @@ sensitive path, so the automation never merges it. Then:
    `ghcr.io/mikomiel/agent-chat` and `ghcr.io/mikomiel/agent-chat-mcp`, and then
    uploads `sessionyard` to PyPI.
 3. The last job attaches the files and `SHA256SUMS` to the draft and publishes it.
+
+The Claude Code marketplace on `main` downloads the zip of the release that it
+names. From the merge of the release pull request until the release is public,
+that URL does not exist and an install from `main` fails. A failed release keeps
+this state, so finish it or release the next version.
 
 Never tag by hand and never move a tag. Nothing is published to npm. A release
 publishes the images; a deployment stays a separate decision. For refusals,

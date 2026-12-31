@@ -15,6 +15,7 @@ release workflow runs it.
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import io
 import json
@@ -115,6 +116,7 @@ def test_release_please_bumps_the_uv_lock_and_the_integration_manifests() -> Non
             "path": "uv.lock",
             "jsonpath": "$.package[?(@.name.value=='sessionyard')].version",
         },
+        {"type": "json", "path": ".claude-plugin/marketplace.json", "jsonpath": "$.plugins[0].source.url"},
         {"type": "json", "path": "integrations/*/package.json", "glob": True, "jsonpath": "$.version"},
         {"type": "json", "path": "integrations/*/.claude-plugin/plugin.json", "glob": True, "jsonpath": "$.version"},
         {"type": "json", "path": "integrations/*/.codex-plugin/plugin.json", "glob": True, "jsonpath": "$.version"},
@@ -350,7 +352,13 @@ def test_a_claude_plugin_is_at_the_package_version_and_listed_in_the_marketplace
     assert covered(f"integrations/{package.name}/.claude-plugin/plugin.json")
     marketplace = read_json(ROOT / ".claude-plugin" / "marketplace.json")
     (entry,) = [item for item in marketplace["plugins"] if item["name"] == plugin["name"]]
-    assert (ROOT / entry["source"]).resolve() == package.resolve()
+    asset = script.ARCHIVES[package.name]
+    # The asset of the release of this version. No checksum: the archive is built from the tag that holds this
+    # file, and a published release of the repository is immutable.
+    assert entry["source"] == {
+        "source": "archive",
+        "url": f"https://github.com/mikomiel/agent-chat/releases/download/v{PROJECT_VERSION}/{asset}",
+    }
     # plugin.json wins when both set a version, and `claude plugin validate` warns.
     assert "version" not in entry
 
@@ -376,16 +384,16 @@ def test_a_root_plugin_manifest_is_at_the_package_version_and_bumped_by_release_
     assert covered(f"integrations/{package.name}/plugin.json")
 
 
-def test_the_marketplace_is_a_valid_catalog_of_relative_plugin_sources() -> None:
+def test_the_marketplace_is_a_valid_catalog_of_release_archives() -> None:
     marketplace = read_json(ROOT / ".claude-plugin" / "marketplace.json")
     assert marketplace["name"] == "agent-chat"
     assert marketplace["owner"]["name"]
     names = [entry["name"] for entry in marketplace["plugins"]]
     assert names and len(names) == len(set(names))
-    for entry in marketplace["plugins"]:
-        assert entry["source"].startswith("./") and ".." not in entry["source"].split("/")
-        manifest = ROOT / entry["source"] / ".claude-plugin" / "plugin.json"
-        assert read_json(manifest)["name"] == entry["name"]
+    archived = [read_json(INTEGRATIONS / harness / ".claude-plugin" / "plugin.json") for harness in script.ARCHIVES]
+    assert sorted(names) == sorted(manifest["name"] for manifest in archived)
+    # release-please rewrites the version of the first entry only, so a second one needs its own extra-files row.
+    assert len(names) == 1
 
 
 def test_release_please_leaves_a_draft_and_its_tag() -> None:
@@ -636,8 +644,110 @@ def test_each_tarball_holds_exactly_the_native_programs_of_its_package(
         info.mode = mode
         entries.append((info, data))
     write_alpha(release, entries, harness=harness)
+    if harness in script.ARCHIVES:
+        dist = release[1]
+        script.write_archive(dist / script.tarball_name(harness, VERSION), dist / script.ARCHIVES[harness])
     errors = problems(release)
     assert errors == [] if expected is None else [error.partition(": ")[2] for error in errors] == [expected], errors
+
+
+def claude_archive(release: tuple[Path, Path, list[str]]) -> Path:
+    """Add the claude-code package with its programs, its tarball and its zip to the release."""
+    root, dist, tracked = release
+    write_source_package(root, "claude-code")
+    tracked.extend(tracked_files("claude-code"))
+    entries = [regular(name, text) for name, text in tarball_members("claude-code").items()]
+    for name, mode in CLAUDE_NATIVE.items():
+        info, data = regular(f"package/{name}", "x")
+        info.mode = mode
+        entries.append((info, data))
+    write_alpha(release, entries, harness="claude-code")
+    archive = dist / script.ARCHIVES["claude-code"]
+    script.write_archive(dist / script.tarball_name("claude-code", VERSION), archive)
+    return archive
+
+
+def test_the_plugin_zip_holds_the_files_of_its_tarball_with_unix_modes(release: tuple[Path, Path, list[str]]) -> None:
+    archive = claude_archive(release)
+    assert problems(release) == []
+    with zipfile.ZipFile(archive) as opened:
+        entries = {info.filename: info for info in opened.infolist()}
+    assert {info.create_system for info in entries.values()} == {3}
+    assert entries[f"package/{X86}"].external_attr >> 16 == 0o100755
+    assert entries["package/package.json"].external_attr >> 16 == 0o100644
+    first = archive.read_bytes()
+    script.write_archive(release[1] / script.tarball_name("claude-code", VERSION), archive)
+    assert archive.read_bytes() == first, "one tarball gives one zip"
+
+
+def lose_the_mode(info: zipfile.ZipInfo, data: bytes) -> list[tuple[zipfile.ZipInfo, bytes]]:
+    info.create_system = 0
+    return [(info, data)]
+
+
+def clear_the_execute_bit(info: zipfile.ZipInfo, data: bytes) -> list[tuple[zipfile.ZipInfo, bytes]]:
+    info.external_attr = 0o100644 << 16
+    return [(info, data)]
+
+
+def change_the_bytes(info: zipfile.ZipInfo, data: bytes) -> list[tuple[zipfile.ZipInfo, bytes]]:
+    return [(info, data + b"!")]
+
+
+def drop(info: zipfile.ZipInfo, data: bytes) -> list[tuple[zipfile.ZipInfo, bytes]]:
+    return []
+
+
+def add_a_file(info: zipfile.ZipInfo, data: bytes) -> list[tuple[zipfile.ZipInfo, bytes]]:
+    return [(info, data), (zipfile.ZipInfo("package/extra.js"), b"x")]
+
+
+def repeat(info: zipfile.ZipInfo, data: bytes) -> list[tuple[zipfile.ZipInfo, bytes]]:
+    # A copy, because writestr records the offset of an entry in the object that it gets.
+    return [(info, data), (copy.copy(info), data)]
+
+
+@pytest.mark.filterwarnings("ignore:Duplicate name")
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        pytest.param(lose_the_mode, f"package/{X86} has the Unix mode 0, not 100755", id="not-a-unix-entry"),
+        pytest.param(clear_the_execute_bit, f"package/{X86} has the Unix mode 100644, not 100755", id="mode"),
+        pytest.param(change_the_bytes, f"package/{X86} differs from", id="bytes"),
+        pytest.param(drop, f"missing package/{X86}", id="missing"),
+        pytest.param(add_a_file, "unexpected package/extra.js", id="extra"),
+        pytest.param(repeat, f"duplicate member package/{X86}", id="duplicate"),
+    ],
+)
+def test_a_plugin_zip_that_differs_from_its_tarball_fails(
+    release: tuple[Path, Path, list[str]], change, expected: str
+) -> None:
+    archive = claude_archive(release)
+    with zipfile.ZipFile(archive) as opened:
+        entries = [(info, opened.read(info)) for info in opened.infolist()]
+    with zipfile.ZipFile(archive, "w") as rewritten:
+        for info, data in entries:
+            for new_info, new_data in change(info, data) if info.filename == f"package/{X86}" else [(info, data)]:
+                rewritten.writestr(new_info, new_data)
+    errors = problems(release)
+    assert len(errors) == 1 and expected in errors[0], errors
+
+
+def test_a_release_without_the_plugin_zip_or_with_a_broken_one_fails(release: tuple[Path, Path, list[str]]) -> None:
+    archive = claude_archive(release)
+    archive.write_bytes(b"not a zip")
+    assert [error.partition(": ")[2].partition(": ")[0] for error in problems(release)] == [
+        f"cannot compare it with {script.tarball_name('claude-code', VERSION)}"
+    ]
+    archive.unlink()
+    assert [error.partition(": ")[2] for error in problems(release)] == [f"no archive {archive.name}"]
+
+
+def test_only_the_named_zip_belongs_in_the_output_directory(tmp_path: Path) -> None:
+    (tmp_path / script.ARCHIVES["claude-code"]).write_bytes(b"x")
+    assert script.check_dist_entries(tmp_path, integrations_only=True) == []
+    (tmp_path / "other.zip").write_bytes(b"x")
+    assert script.check_dist_entries(tmp_path, integrations_only=True) == [f"{tmp_path}: unexpected file other.zip"]
 
 
 def alpha_entries() -> list[Entry]:
@@ -1110,7 +1220,7 @@ def test_a_missing_or_doubled_distribution_fails(tmp_path: Path) -> None:
 # Packing, against a stand-in for npm that records what it was asked to pack.
 
 FAKE_NPM = """#!{python}
-import os, pathlib, sys
+import os, pathlib, sys, tarfile
 assert "--ignore-scripts" in sys.argv, sys.argv
 staged = pathlib.Path(sys.argv[sys.argv.index("--ignore-scripts") + 1])
 dist = pathlib.Path(sys.argv[sys.argv.index("--pack-destination") + 1])
@@ -1119,7 +1229,10 @@ log = pathlib.Path(os.environ["FAKE_NPM_LOG"]) / (staged.name + ".log")
 log.write_text("\\n".join(seen) + "\\n=== LICENSE\\n" + (staged / "LICENSE").read_text())
 native = sorted((staged / "lib" / "native").glob("*"))
 log.with_suffix(".native").write_text("".join(path.read_text() for path in native))
-(dist / f"agent-chat-{{staged.name}}-1.2.3.tgz").write_bytes(b"tarball of " + staged.name.encode())
+with tarfile.open(dist / f"agent-chat-{{staged.name}}-1.2.3.tgz", "w:gz") as tarball:
+    for path in sorted(staged.rglob("*")):
+        if path.is_file():
+            tarball.add(path, arcname="package/" + path.relative_to(staged).as_posix())
 """
 
 
@@ -1141,6 +1254,7 @@ def repository(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     (root / "LICENSE").parent.mkdir()
     (root / "LICENSE").write_text(LICENSE_TEXT, encoding="utf-8")
+    (root / "pyproject.toml").write_text('[project]\nname = "sessionyard"\nversion = "1.2.3"\n', encoding="utf-8")
     for harness in HARNESSES:
         (root / "integrations" / harness / "lib").mkdir(parents=True)
         (root / "integrations" / harness / "package.json").write_text("{}", encoding="utf-8")
@@ -1225,6 +1339,21 @@ def test_pack_builds_each_program_once_and_copies_it_into_the_staged_copies_only
             ("linux", "arm64", "agent-chat-wait"),
         )
     ]
+
+
+def test_pack_writes_the_plugin_zip_from_the_claude_code_tarball(
+    repository: Path, fake_go: Path, fake_npm: Path, tmp_path: Path
+) -> None:
+    dist = tmp_path / "dist"
+    script.pack(repository, dist)
+    assert [path.name for path in dist.glob("*.zip")] == ["agent-chat-claude-code.zip"]
+    archive = dist / script.ARCHIVES["claude-code"]
+    assert script.check_archive(archive, dist / script.tarball_name("claude-code", "1.2.3")) == []
+    with zipfile.ZipFile(archive) as opened:
+        modes = {info.filename: info.external_attr >> 16 for info in opened.infolist()}
+    assert {name for name, mode in modes.items() if mode & 0o111} == {
+        f"package/{name}" for name in CLAUDE_NATIVE if name != GO_LICENSE
+    }
 
 
 @pytest.mark.parametrize(

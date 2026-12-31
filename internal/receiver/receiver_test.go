@@ -56,6 +56,7 @@ type rig struct {
 	fail      error                             // of each heartbeat
 	hold      <-chan struct{}                   // holds each heartbeat
 	late      time.Duration                     // from the end of a worker that failed to its error
+	running   chan struct{}                     // the first worker seems to run until this is closed, also after its end
 	dead      map[int]bool                      // the processes that do not run
 	startedAt map[int]string
 	skew      time.Duration // of the wall clock
@@ -104,6 +105,7 @@ type doubleWorker struct {
 	stopped sync.Once
 	end     sync.Once
 	ended   chan struct{}
+	seen    <-chan struct{} // what closed returns
 }
 
 // die is the end of the worker, by a stop or by itself.
@@ -296,7 +298,12 @@ func (w *doubleWorker) stop() {
 	w.die()
 }
 
-func (w *doubleWorker) closed() <-chan struct{} { return w.ended }
+func (w *doubleWorker) closed() <-chan struct{} {
+	if w.seen != nil {
+		return w.seen
+	}
+	return w.ended
+}
 
 // newRig starts a receiver in a bubble of synctest, after prepare. The end of the test ends it, and fails if a goroutine stays.
 func newRig(t *testing.T, change func(*settings), prepare func(*rig)) *rig {
@@ -313,8 +320,14 @@ func newRig(t *testing.T, change func(*settings), prepare func(*rig)) *rig {
 	}
 	h := newHost()
 	h.start = func(bootID string) (worker, error) {
-		r.set(func() { r.boots = append(r.boots, bootID) })
-		return &doubleWorker{r: r, id: bootID, ended: make(chan struct{})}, nil
+		w := &doubleWorker{r: r, id: bootID, ended: make(chan struct{})}
+		r.set(func() {
+			r.boots = append(r.boots, bootID)
+			if r.running != nil && len(r.boots) == 1 {
+				w.seen = r.running
+			}
+		})
+		return w, nil
 	}
 	h.wall = func() time.Time {
 		r.mu.Lock()

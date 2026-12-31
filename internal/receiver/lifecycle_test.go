@@ -90,11 +90,13 @@ func TestJoinConflict(t *testing.T) {
 		r.want(2, 1)
 		r.op(plainStart).binding(1)
 	})
-	synctest.Test(t, func(t *testing.T) { // after a join it is not the previous lease
-		r := newRig(t, nil, func(r *rig) { r.refuse = "BINDING_CONFLICT" })
-		r.wantReply(plainStart, stopped("heartbeat:BINDING_CONFLICT"))
-		r.want(1, 1)
-	})
+	for _, code := range []string{"BINDING_CONFLICT", "INSTANCE_LIMIT"} { // after a join it is not the previous lease, or a full server
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t, nil, func(r *rig) { r.refuse = code })
+			r.wantReply(plainStart, stopped("heartbeat:"+code))
+			r.want(1, 1)
+		})
+	}
 }
 
 func TestNoFreePlace(t *testing.T) {
@@ -113,6 +115,19 @@ func TestNoFreePlace(t *testing.T) {
 		r.advance(heartbeatEvery + firstDelay)
 		r.want(4, 4)
 		r.wantReply(plainTurn, told) // a new wait
+	})
+}
+
+// Another failure in the same wait does not remove the notice before a hook shows it.
+func TestNoFreePlaceIsToldAfterAnotherFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, nil, func(r *rig) {
+			r.joinErrs = []error{refusedJoin("INSTANCE_LIMIT"), refusedJoin("TRANSPORT_UNAVAILABLE")}
+		})
+		r.advance(firstDelay)
+		r.want(2, 2)
+		r.wantReply(plainStart, `{"context":null,"message":"`+instanceLimitNotice+`"}`)
+		r.wantReply(plainStart, silent)
 	})
 }
 
@@ -1078,6 +1093,175 @@ func TestBootIdentifiers(t *testing.T) {
 			t.Run(fmt.Sprint(c.code, c.file, late), func(t *testing.T) { bootTest(t, late) })
 		}
 	}
+}
+
+const siblingFile = "sibling.json" // the binding file of another session in the same directory
+
+// bindingRig is a rig whose workers write their binding files, next to that of a sibling.
+func bindingRig(t *testing.T, dir string, prepare func(*rig)) *rig {
+	write(t, filepath.Join(dir, siblingFile), "{}")
+	return newRig(t, func(s *settings) { s.directory = dir }, func(r *rig) {
+		r.joinGate = func(n int) <-chan struct{} {
+			write(t, filepath.Join(dir, r.boots[n-1]+".json"), "{}")
+			return nil
+		}
+		if prepare != nil {
+			prepare(r)
+		}
+	})
+}
+
+// wantFiles checks the binding files: those of these identifiers and that of the sibling.
+func wantFiles(t *testing.T, dir string, bootIDs ...string) {
+	t.Helper()
+	names := []string{siblingFile}
+	for _, id := range bootIDs {
+		names = append(names, id+".json")
+	}
+	slices.Sort(names)
+	wantNames(t, dir, names...)
+}
+
+// The back-off can be over while the worker of the failed join still runs.
+func TestRetryWaitsForTheWorker(t *testing.T) {
+	for _, ends := range []bool{false, true} {
+		t.Run(fmt.Sprintf("session ends %v", ends), func(t *testing.T) {
+			dir := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				running := make(chan struct{})
+				r := bindingRig(t, dir, func(r *rig) {
+					r.joinErrs, r.running = []error{refusedJoin("REQUEST_UNCERTAIN")}, running
+				})
+				first := r.bootAt(0)
+				r.advance(firstDelay)
+				r.want(1, 1)
+				if ends {
+					r.wantReply(`{"op":"end"}`, ok)
+					r.wantEnded(false)
+				}
+				wantFiles(t, dir, first)
+				close(running)
+				synctest.Wait()
+				r.wantEnded(ends)
+				if ends {
+					r.want(1, 1)         // nothing joins for a session that is gone
+					r.locked(r.stopLive) // a worker that is wrong here would block the end of the test
+					wantFiles(t, dir)
+					return
+				}
+				r.want(2, 1)
+				if second := r.bootAt(1); second != first {
+					t.Errorf("the second join has the identifier %s after %s", second, first)
+				}
+				wantFiles(t, dir, first)
+			})
+		})
+	}
+}
+
+// The file has an instance token, so it does not stay for the rest of the session.
+func TestEndOfEpisodeDropsTheBindingFile(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		r := bindingRig(t, dir, func(r *rig) { r.joinErrs = []error{refusedJoin("REQUEST_UNCERTAIN")} })
+		wantFiles(t, dir, r.bootAt(0))
+		r.set(func() { r.skew = rejoinEpisode })
+		r.advance(firstDelay)
+		r.want(1, 1)
+		r.wantState("offline")
+		wantFiles(t, dir)
+		r.wantReply(plainTurn, stopped("REJOIN_WINDOW"))
+	})
+}
+
+// The second join adopts the registration of the first one. After that its identifier is confirmed, and used up.
+func TestAdoptedIdentifierIsNotRepeated(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		r := bindingRig(t, dir, func(r *rig) { r.joinErrs = []error{refusedJoin("REQUEST_UNCERTAIN")} })
+		r.advance(firstDelay)
+		r.want(2, 1)
+		adopted := r.bootAt(1)
+		if adopted != r.bootAt(0) {
+			t.Fatal("the second join did not repeat the identifier")
+		}
+		r.set(func() { r.fail = &workerError{operation: "heartbeat", code: "REQUEST_UNCERTAIN"} })
+		r.advance(heartbeatEvery)
+		r.want(2, 2)
+		wantFiles(t, dir)
+		r.set(func() { r.fail = nil })
+		r.advance(firstDelay)
+		r.want(3, 2)
+		if r.bootAt(2) == adopted {
+			t.Error("the identifier of an ended instance was used again")
+		}
+		wantFiles(t, dir, r.bootAt(2))
+	})
+}
+
+// Each end of an instance or of a join removes its own binding file only.
+func TestBindingFileOfAnotherSessionStays(t *testing.T) {
+	for name, c := range map[string]struct {
+		joinErrs []error
+		end      func(r *rig, file string)
+	}{
+		"refused join": {[]error{refusedJoin("UNAUTHENTICATED")}, func(*rig, string) {}},
+		"worker that ends by itself": {nil, func(r *rig, _ string) {
+			var w worker
+			r.locked(func() { w = r.live })
+			w.(*doubleWorker).die()
+			synctest.Wait()
+		}},
+		"session end": {nil, func(r *rig, _ string) { r.wantReply(`{"op":"end"}`, ok) }},
+		"session end during the back-off": {[]error{refusedJoin("REQUEST_UNCERTAIN")}, func(r *rig, _ string) {
+			r.wantReply(`{"op":"end"}`, ok)
+			r.advance(firstDelay)
+			r.want(1, 1)
+		}},
+		"file that was replaced by a link": {
+			[]error{refusedJoin("REQUEST_UNCERTAIN"), refusedJoin("BINDING_FILE_UNSAFE")},
+			func(r *rig, file string) {
+				r.set(func() { r.joinGate = nil })
+				if err := errors.Join(os.Remove(file), os.Symlink(siblingFile, file)); err != nil {
+					r.t.Fatal(err)
+				}
+				r.advance(firstDelay)
+				r.want(2, 2)
+				r.wantState("offline")
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				r := bindingRig(t, dir, func(r *rig) { r.joinErrs = c.joinErrs })
+				c.end(r, filepath.Join(dir, r.bootAt(0)+".json"))
+				wantFiles(t, dir)
+			})
+		})
+	}
+}
+
+// A caller that does not wait for ready gets a new identifier, and the worker that runs keeps its file.
+func TestStartWhileTheWorkerRuns(t *testing.T) {
+	dir := t.TempDir()
+	b := newBoot(dir)
+	start := func() *bootAttempt {
+		attempt, _, err := b.start(func(string) (worker, error) { return nil, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return attempt
+	}
+	first := start()
+	write(t, filepath.Join(dir, first.id+".json"), "{}")
+	b.failed("REQUEST_UNCERTAIN")
+	if second := start(); second.id == first.id {
+		t.Error("two workers have one identifier")
+	}
+	wantNames(t, dir, first.id+".json")
+	b.ended(first)
+	wantNames(t, dir) // the identifier was given up
 }
 
 func TestDropOfBindingFile(t *testing.T) {
