@@ -33,9 +33,14 @@ class Interrupted(TimeoutError):
     """
 
 
+#: On Windows the clock and the end of a wait can each be a tick of about 16 ms off, so a wait until the deadline can
+#: end shortly before it by the clock. That is the deadline, not a failure of the peer.
+_CLOCK_SLACK = 0.05 if sys.platform == "win32" else 0.0
+
+
 def _time_left(deadline: float) -> float:
     left = deadline - time.monotonic()
-    if left <= 0:
+    if left <= _CLOCK_SLACK:
         raise ChatError("CLI_INTERRUPTED")
     return left
 
@@ -682,7 +687,7 @@ class Client:
             # not a peer or protocol fault.
             if watchdog is not None and watchdog.expired:
                 raise ChatError("CLI_INTERRUPTED") from None
-            if self._deadline is not None and time.monotonic() >= self._deadline:
+            if self._deadline is not None and time.monotonic() >= self._deadline - _CLOCK_SLACK:
                 raise ChatError("CLI_INTERRUPTED") from None
             # A complete 2xx whose body breaks the protocol is not an outage. A caller that tolerates
             # outages names it `invalid`; every other caller keeps the classification below.
