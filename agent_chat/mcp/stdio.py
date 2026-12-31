@@ -366,7 +366,8 @@ def serve(session: StdioSession | ForwardSession | None = None) -> None:
         # another thread waits for the hang-up, on its own descriptor: the transport points fd 1 at stderr while it
         # serves.
         wire = select.poll()
-        # POLLERR and POLLHUP need no mask on Linux. macOS watches a descriptor only for an event of its mask.
+        # POLLERR and POLLHUP need no mask on Linux. macOS watches a descriptor only for an event of its mask, and
+        # POLLHUP alone is enough there: test_mcp_stdio.py closes only stdout, and the CI job `macos` runs it.
         wire.register(os.dup(sys.stdout.fileno()), select.POLLHUP)
         # The kernel can give a signal to any thread. The handler above needs the main thread, which a signal for
         # another thread does not wake. So the same thread stops the process at the wake-up byte of a signal, too.
