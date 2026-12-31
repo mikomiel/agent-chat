@@ -50,8 +50,8 @@ func exactMode(info fs.FileInfo, mode fs.FileMode) bool {
 
 // openDirectory holds the private directory open, so that no later name can resolve elsewhere.
 func openDirectory(path string) (*os.Root, error) {
-	// With a trailing slash, lstat follows a link.
-	for len(path) > 1 && (strings.HasSuffix(path, "/") || strings.HasSuffix(path, "/.")) {
+	// With a trailing slash, lstat follows a link. "//" is a root of its own, as in plainPath.
+	for len(path) > 1 && path != "//" && (strings.HasSuffix(path, "/") || strings.HasSuffix(path, "/.")) {
 		path = strings.TrimSuffix(strings.TrimSuffix(path, "."), "/")
 	}
 	link, err := os.Lstat(path)
