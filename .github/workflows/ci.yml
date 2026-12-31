@@ -85,6 +85,11 @@ jobs:
                     python=true
                     build=true
                     ;;
+                  # `macos` and `windows` run the client tests, which import or start the helper modules.
+                  tests/agent_chat/conftest.py|tests/agent_chat/test_cli*.py|tests/agent_chat/test_client*.py|tests/agent_chat/test_instance_client*.py|tests/agent_chat/test_instance_file.py|tests/agent_chat/test_config_file.py|tests/agent_chat/test_adapter.py|tests/agent_chat/test_mcp_stdio.py|tests/agent_chat/test_mcp.py|tests/agent_chat/test_admin.py|tests/agent_chat/test_ui.py|tests/agent_chat/http_server_fixture.py|tests/agent_chat/postgres_binaries.py)
+                    python=true
+                    build=true
+                    ;;
                   tests/*|scripts/*|deploy/*|ruff.toml|docs/openapi.json)
                     python=true
                     ;;
@@ -421,12 +426,13 @@ jobs:
 
   # The only job that runs the program for macOS. The native receiver and the waiter are for Linux only. The tests of the
   # receiver skip themselves here and name the reason. Go leaves the packages of the waiter out by their build constraint.
+  # It also runs the client layers: their Python tests and the tests of each integration package.
   macos:
     name: macos
     needs: path-filter
     if: needs.path-filter.outputs.build == 'true'
     runs-on: macos-15 # Apple silicon
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       CGO_ENABLED: '0' # as in the release
       # The default is a long path below /var/folders, and a socket path has at most 103 bytes.
@@ -458,10 +464,68 @@ jobs:
           uv sync --frozen
           AGENT_CHAT_WORKER_CMD="$AGENT_CHAT_TEST_WORKER worker" \
             uv run python -m pytest -q -n 3 -rs tests/agent_chat/test_worker_conformance.py
-      - name: Run two packages with it
+      - name: Install PostgreSQL server binaries
+        # The client tests start a disposable cluster from them, as `checks` does.
         run: |
-          (cd integrations/pi && node --test test/real-worker.test.js)
-          (cd integrations/claude-code && node --test test/receiver-conformance.test.js)
+          brew install postgresql@16
+          echo "PG_TEST_BIN_DIR=$(brew --prefix postgresql@16)/bin" >> "$GITHUB_ENV"
+      - name: Test the client layers
+        # -rs prints each skipped test's reason.
+        run: >-
+          uv run python -m pytest -q -n 3 -rs tests/agent_chat/test_cli*.py tests/agent_chat/test_client*.py
+          tests/agent_chat/test_instance_client*.py tests/agent_chat/test_instance_file.py
+          tests/agent_chat/test_config_file.py tests/agent_chat/test_adapter.py tests/agent_chat/test_mcp_stdio.py
+      - name: Test the Pi integration with it
+        working-directory: integrations/pi
+        timeout-minutes: 5
+        run: node --test
+      - name: Test the DeepSeek integration with it
+        working-directory: integrations/deepseek
+        timeout-minutes: 5
+        run: node --test
+      - name: Test the Claude Code integration with it
+        working-directory: integrations/claude-code
+        timeout-minutes: 5
+        run: node --test
+      - name: Test the OpenCode integration with it
+        working-directory: integrations/opencode
+        timeout-minutes: 5
+        run: node --test
+      - name: Test the Codex integration with it
+        working-directory: integrations/codex
+        timeout-minutes: 5
+        run: node --test
+      - name: Test the Antigravity integration with it
+        working-directory: integrations/antigravity
+        timeout-minutes: 5
+        run: node --test
+
+  # Native Windows is not supported yet (#623). This job runs the client tests that need neither POSIX nor PostgreSQL;
+  # each other test skips itself and names the reason.
+  windows:
+    name: windows
+    needs: path-filter
+    if: needs.path-filter.outputs.build == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11' # the oldest supported
+      - name: Install pinned uv
+        run: python -m pip install --disable-pip-version-check uv==0.14.0
+      - name: Sync the locked environment
+        run: uv sync --frozen
+      - name: Test the client layers
+        shell: bash # it expands the file patterns
+        run: >-
+          uv run python -m pytest -q -rs tests/agent_chat/test_cli*.py tests/agent_chat/test_client*.py
+          tests/agent_chat/test_instance_client*.py tests/agent_chat/test_instance_file.py
+          tests/agent_chat/test_config_file.py tests/agent_chat/test_adapter.py tests/agent_chat/test_mcp_stdio.py
 
   # The scan of the tree, the whole history and the commit messages. On a pull request it reads
   # .gitleaks.toml from the base commit, so the pull request cannot change the rules of its own scan.

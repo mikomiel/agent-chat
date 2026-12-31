@@ -8,6 +8,8 @@ With `mcpUrl` in its file the process serves no tool itself: `thin` forwards the
 under a connection key that lives in this process only. So this module imports neither FastMCP nor pydantic.
 
 `ForwardSession` is the other user of `thin`: it joins nothing, and each call names its own session.
+
+Windows has no `poll`, and `select` takes only sockets there, so `serve` and `thin` use neither on it.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ import signal
 import stat
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from threading import Event, Thread
@@ -41,6 +43,7 @@ from . import INSTRUCTIONS, PULL_INSTRUCTIONS
 if TYPE_CHECKING:
     from ..models import Heartbeat
 
+WINDOWS = os.name == "nt"
 CONFIG_VARIABLE = "AGENT_CHAT_MCP_STDIO_CONFIG"
 MAX_CONFIG_BYTES = 16 * 1024
 # The limit of one `end` request, and how long this process waits for its own clean end. It leaves two of the
@@ -330,6 +333,20 @@ class ForwardSession:
         pass
 
 
+def _watch(wire: select.poll, hung_up: Callable[[], None]) -> None:
+    """Call `hung_up` at the first input, error or hang-up that a descriptor of `wire` reports.
+
+    Any other answer, such as POLLNVAL for a device on macOS, says nothing about the client and comes again at every
+    call. Its descriptor leaves `wire` and the wait goes on, because it also wakes for a signal.
+    """
+    while True:
+        for descriptor, event in wire.poll():
+            if event & (select.POLLIN | select.POLLERR | select.POLLHUP):
+                hung_up()
+                return
+            wire.unregister(descriptor)
+
+
 def serve(session: StdioSession | ForwardSession | None = None) -> None:
     """Serve MCP on stdin and stdout until the client closes either or a signal comes, then end the session.
 
@@ -341,24 +358,25 @@ def serve(session: StdioSession | ForwardSession | None = None) -> None:
         session.close()
         os._exit(0)
 
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
-    # A failed write cannot end the process while stdin is open, because the thread that reads stdin holds it. So
-    # another thread waits for the hang-up, on its own descriptor: the transport points fd 1 at stderr while it serves.
-    wire = select.poll()
-    wire.register(os.dup(sys.stdout.fileno()), 0)
-    # The kernel can give a signal to any thread. The handler above needs the main thread, which a signal for another
-    # thread does not wake. So the same thread stops the process at the wake-up byte of a signal, too.
-    wake_read, wake_write = os.pipe()
-    os.set_blocking(wake_write, False)
-    signal.set_wakeup_fd(wake_write, warn_on_full_buffer=False)
-    wire.register(wake_read, select.POLLIN)
-
-    def stop_at_hang_up() -> None:
-        if any(event & (select.POLLIN | select.POLLERR | select.POLLHUP) for _fd, event in wire.poll()):
-            stop(0, None)
-
-    Thread(target=stop_at_hang_up, name="agent-chat-hang-up", daemon=True).start()
+    # On Windows stdin is read until EOF and a failed write ends the process. There is no other watch there.
+    if not WINDOWS:
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        # A failed write cannot end the process while stdin is open, because the thread that reads stdin holds it. So
+        # another thread waits for the hang-up, on its own descriptor: the transport points fd 1 at stderr while it
+        # serves.
+        wire = select.poll()
+        # POLLERR and POLLHUP need no mask on Linux. macOS watches a descriptor only for an event of its mask, and
+        # POLLHUP alone is enough: poll_nocancel in XNU (bsd/kern/sys_generic.c) registers EVFILT_READ for it.
+        # test_mcp_stdio.py closes only stdout, and the CI job `macos` runs that test.
+        wire.register(os.dup(sys.stdout.fileno()), select.POLLHUP)
+        # The kernel can give a signal to any thread. The handler above needs the main thread, which a signal for
+        # another thread does not wake. So the same thread stops the process at the wake-up byte of a signal, too.
+        wake_read, wake_write = os.pipe()
+        os.set_blocking(wake_write, False)
+        signal.set_wakeup_fd(wake_write, warn_on_full_buffer=False)
+        wire.register(wake_read, select.POLLIN)
+        Thread(target=_watch, args=(wire, lambda: stop(0, None)), name="agent-chat-hang-up", daemon=True).start()
     if session.service is not None:
         from . import thin
 

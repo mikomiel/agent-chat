@@ -15,7 +15,13 @@ Read [AGENTS.md](../AGENTS.md) and [SECURITY.md](../SECURITY.md) first.
 
 ## Prerequisites
 
-- Linux and Python 3.11 or newer.
+- Linux and Python 3.11 or newer. On Windows use WSL 2, and run the harness,
+  the client and the Linux release programs inside it. Native Windows is not
+  supported yet
+  ([issue #623](https://github.com/mikomiel/agent-chat/issues/623)). A client on
+  macOS needs Apple silicon; Intel Macs are not supported. Suspend limit: a
+  WSL 2 guest may not count the time that its host sleeps (not verified; see
+  [supported systems](../integrations/README.md#supported-systems)).
 - [uv](https://docs.astral.sh/uv/) for the Python environment.
 - PostgreSQL server binaries and a database. The product does not create the
   database or its role. Keep the database close to the service: a delivery

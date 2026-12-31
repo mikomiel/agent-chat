@@ -15,10 +15,12 @@ const NAME = `agent-chat-session-${uname("-s")}-${uname("-m")}`
 const KEY = "synthetic-connection-key"
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
-const record = who => `require("node:fs").appendFileSync("starts", JSON.stringify({ who: ${JSON.stringify(who)}, pid: process.pid, args: process.argv.slice(2), cwd: process.cwd(), env: process.env }) + "\\n")\n`
+// macOS adds a variable of its own to every process, so both doubles leave it out.
+const record = who => `delete process.env.__CF_USER_TEXT_ENCODING; require("node:fs").appendFileSync("starts", JSON.stringify({ who: ${JSON.stringify(who)}, pid: process.pid, args: process.argv.slice(2), cwd: process.cwd(), env: process.env }) + "\\n")\n`
 // The native double. `probe` is what it does when it is asked for its name, after it has written down that it was asked.
 const double = (probe, start = "") => `#!${process.execPath}
 if (process.argv[2] === "probe") {
+  delete process.env.__CF_USER_TEXT_ENCODING
   require("node:fs").appendFileSync("probes", JSON.stringify({ pid: process.pid, args: process.argv.slice(2), cwd: process.cwd(), env: process.env }) + "\\n")
   ${probe}
 } else {

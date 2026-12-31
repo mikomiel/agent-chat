@@ -152,10 +152,9 @@ def test_stalled_dns_is_interrupted_and_reaped(
     monkeypatch.setattr(socket, "getaddrinfo", stalled)
     children = resolver_process("import time; time.sleep(1.2)")
     hostname = "agent-chat" if scheme == "http" else "chat.example.test"
-    client = Client(
-        f"{scheme}://{hostname}:{port}", BINDING_VALUE, deadline=time.monotonic() + 0.3, allow_service_http=True
-    )
     started = time.monotonic()
+    deadline = started + 0.3
+    client = Client(f"{scheme}://{hostname}:{port}", BINDING_VALUE, deadline=deadline, allow_service_http=True)
 
     with pytest.raises(ChatError) as error:
         client.request("GET", "/v1/rooms")
@@ -164,6 +163,9 @@ def test_stalled_dns_is_interrupted_and_reaped(
     assert len(children) == 1
     assert children[0].poll() is not None
 
+    # A wait can end one step of a coarse clock early (about 16 ms on Windows). Time is then left for a child.
+    while time.monotonic() < deadline:
+        time.sleep(0.001)
     for method in ("GET", "POST"):
         with pytest.raises(ChatError) as error:
             client.request(method, "/v1/rooms")
@@ -532,7 +534,10 @@ def tls_port(tls_cert: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> It
         thread.join(timeout=3)
 
 
-@pytest.mark.parametrize("case", ["answered", "second-address", "refused", "signal-in-start"])
+@pytest.mark.parametrize("case", [
+    "answered", "second-address", "refused",
+    pytest.param("signal-in-start", marks=pytest.mark.skipif(not hasattr(signal, "pthread_kill"), reason="POSIX")),
+])
 def test_a_request_releases_its_socket_and_tls_context_without_the_collector(
     case: str, tls_port: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -10,6 +10,7 @@ import ctypes
 import json
 import os
 import secrets
+import select
 import signal
 import socket
 import subprocess
@@ -40,6 +41,11 @@ from .test_admin import ensure
 from .test_mcp import join, serve_mcp
 
 HOST_TOKEN = "a" * 64
+LINUX = sys.platform.startswith("linux")
+#: `--stdio` is refused on Windows, and it reads a private file with POSIX calls.
+NEEDS_STDIO = pytest.mark.skipif(os.name == "nt", reason="--stdio needs POSIX file checks (#623)")
+#: What every child needs of this environment: without SYSTEMROOT a Windows process opens no socket.
+BASE_ENVIRONMENT = {name: os.environ[name] for name in ("SYSTEMROOT",) if name in os.environ}
 #: The server with a heartbeat every 0.2 seconds, and a name lookup that never answers.
 FAST = ("-c", """
 import sys
@@ -58,7 +64,12 @@ sys.exit(__main__.main())
 
 @pytest.fixture
 def record(tmp_path):
-    """A valid configuration. Its origin has no listener: a test that joins sets the origin of its service."""
+    """A valid configuration. Its origin has no listener: a test that joins sets the origin of its service.
+
+    Each test of it needs `--stdio` or its file checks, so it skips on Windows.
+    """
+    if os.name == "nt":
+        pytest.skip(NEEDS_STDIO.kwargs["reason"])
     directory = tmp_path / "bindings"
     directory.mkdir(mode=0o700)
     return {
@@ -106,8 +117,8 @@ class Server:
         with log.open("wb") as errors:
             self.process = subprocess.Popen(
                 [sys.executable, *program, *arguments], text=True, stderr=errors,
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                env=environment,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8",
+                env={**BASE_ENVIRONMENT, **environment},
             )
         self.initialized = self.ask("initialize", protocolVersion="2025-06-18", capabilities={},
                  clientInfo={"name": "synthetic", "version": "0"})
@@ -164,7 +175,8 @@ def test_one_session_joins_pulls_answers_and_ends_when_stdin_closes(
     with serve(write(tmp_path, {**served_record, "writes": True}), tmp_path) as server:
         assert "Nothing is delivered to this session" in server.initialized["instructions"]
         status = server.joined()
-        assert processes(server.process.pid) == [server.process.pid]  # the joined session has no child
+        if LINUX:
+            assert processes(server.process.pid) == [server.process.pid]  # the joined session has no child
         assert status["pending"] == 0 and status["native_state"] == "unknown"
         assert {tool["name"] for tool in server.ask("tools/list")["tools"]} == READ_TOOL_NAMES | WRITE_TOOL_NAMES
         (binding,) = directory.iterdir()
@@ -224,6 +236,97 @@ def test_a_client_that_hangs_up_ends_the_session_without_a_traceback(served_reco
     assert "Traceback" not in log and "BrokenPipeError" not in log
     assert not list(Path(served_record["directory"]).iterdir())
     assert db.execute("SELECT ended_at FROM agent_chat.instances").fetchone()["ended_at"] is not None
+
+
+#: The poll of macOS. XNU registers a filter only for an event of the mask, so a mask of 0 reports no hang-up.
+XNU_POLL = ("-c", """
+import select, sys
+real = select.poll
+class Poll:
+    def __init__(self):
+        self._poll = real()
+    def register(self, descriptor, events):
+        if events:
+            self._poll.register(descriptor, events)
+    def unregister(self, descriptor):
+        self._poll.unregister(descriptor)
+    def poll(self):
+        return self._poll.poll()
+select.poll = Poll
+from agent_chat.mcp import __main__
+sys.exit(__main__.main())
+""")
+#: The server takes its Windows branch and can use no `select`, no signal function and no `set_blocking`.
+AS_WINDOWS = ("-c", """
+import os, sys
+from agent_chat.mcp import __main__, stdio, thin
+stdio.WINDOWS = True
+stdio.select = thin.select = stdio.signal = thin.signal = None
+if hasattr(os, "set_blocking"):
+    del os.set_blocking
+sys.exit(__main__.main())
+""")
+#: On Windows the program runs as it is; on another system it runs as `AS_WINDOWS`.
+WINDOWS_PROGRAM = ("-m", "agent_chat.mcp") if os.name == "nt" else AS_WINDOWS
+UNREACHABLE = "http://127.0.0.1:1/mcp"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no poll: a closed stdout is seen at the next write")
+@pytest.mark.parametrize("program", [("-m", "agent_chat.mcp"), XNU_POLL], ids=["this-system", "xnu-poll"])
+def test_a_client_that_closes_only_stdout_and_sends_nothing_ends_the_session(tmp_path, program):
+    with serve(None, tmp_path, arguments=("--forward", UNREACHABLE), program=program) as server:
+        server.process.stdout.close()
+        assert server.process.wait(timeout=15) == 0
+    assert "Traceback" not in server.log.read_text()
+
+
+@pytest.mark.skipif(not hasattr(select, "poll"), reason="Windows has no poll")
+def test_the_hang_up_watcher_outlives_an_event_that_it_does_not_handle():
+    wake_read, wake_write = os.pipe()
+    wire = select.poll()
+    # A number that is not open answers POLLNVAL, as a device can on macOS.
+    wire.register(2**30, select.POLLHUP)
+    wire.register(wake_read, select.POLLIN)
+    hung_up = Event()
+    watcher = Thread(target=stdio._watch, args=(wire, hung_up.set), daemon=True)
+    try:
+        watcher.start()
+        assert not hung_up.wait(0.3) and watcher.is_alive()
+        os.write(wake_write, b"\0")
+        assert hung_up.wait(5)
+        watcher.join(5)
+        assert not watcher.is_alive()
+    finally:
+        os.close(wake_read)
+        os.close(wake_write)
+
+
+@pytest.mark.parametrize("closed", ["stdin", "stdout"])
+def test_the_forward_mode_on_windows_ends_at_eof_or_at_a_failed_write(tmp_path, closed):
+    with serve(None, tmp_path, arguments=("--forward", UNREACHABLE), program=WINDOWS_PROGRAM) as server:
+        assert server.initialized["instructions"] == INSTRUCTIONS
+        assert {tool["name"] for tool in server.ask("tools/list")["tools"]} == READ_TOOL_NAMES | WRITE_TOOL_NAMES
+        assert server.call("status")["error"]["code"] == "INTEGRATION_DISABLED"
+        if closed == "stdin":
+            server.process.stdin.close()
+        else:
+            server.process.stdout.close()
+            server.send({"jsonrpc": "2.0", "id": 99, "method": "ping", "params": {}})  # its answer has no reader
+        assert server.process.wait(timeout=15) == 0
+    assert "Traceback" not in server.log.read_text()
+
+
+def test_the_stdio_mode_on_windows_is_refused_with_one_message(tmp_path):
+    """No check for a private file exists there yet, so the mode reads no file."""
+    environment = {**BASE_ENVIRONMENT, stdio.CONFIG_VARIABLE: str(write(tmp_path, {}))}
+    refused = subprocess.run(
+        [sys.executable, *WINDOWS_PROGRAM, "--stdio"], env=environment, input="", capture_output=True, text=True,
+        timeout=20,
+    )
+    assert refused.returncode == 2 and refused.stdout == ""
+    (line,) = refused.stderr.splitlines()
+    assert line.startswith("agent-chat-mcp: UNSUPPORTED_PLATFORM: --stdio ")
+    assert str(tmp_path) not in line
 
 
 def test_a_custom_harness_name_is_provisioned_and_joins_a_session(record, tmp_path, process_api, database, db):
@@ -318,6 +421,7 @@ def test_a_stop_during_a_stalled_heartbeat_ends_the_process_and_sends_one_end(
     assert not list(Path(record["directory"]).iterdir())
 
 
+@pytest.mark.skipif(not LINUX, reason="reads the process tree from /proc")
 def test_sigkill_during_a_stalled_heartbeat_leaves_no_process(record, tmp_path):
     with stalling_service() as service:
         config = write(tmp_path, {**record, "serverOrigin": service.origin})
@@ -329,13 +433,15 @@ def test_sigkill_during_a_stalled_heartbeat_leaves_no_process(record, tmp_path):
             until(lambda: all(map(gone, pids)), 2)
 
 
-@pytest.mark.parametrize("signum", [signal.SIGKILL, signal.SIGTERM])
-def test_a_signal_during_the_name_lookup_leaves_no_process(record, tmp_path, signum):
+@pytest.mark.skipif(not LINUX, reason="reads the process tree from /proc")
+@pytest.mark.parametrize("name", ["SIGKILL", "SIGTERM"])  # Windows has no SIGKILL to name at collection
+def test_a_signal_during_the_name_lookup_leaves_no_process(record, tmp_path, name):
     """The lookup child is bound to the thread that started it, which here is not the main thread."""
     config = write(tmp_path, {**record, "serverOrigin": "https://chat.example.invalid"})
     with serve(config, tmp_path, program=FAST) as server:
         _, child = until(lambda: len(pids := processes(server.process.pid)) == 2 and pids)
         before = time.monotonic()
+        signum = getattr(signal, name)
         server.process.send_signal(signum)
         assert server.process.wait(timeout=15) == (0 if signum == signal.SIGTERM else -signum)
         until(lambda: gone(child), 2)
@@ -365,8 +471,9 @@ def test_the_connection_key_stays_in_memory_and_a_call_names_only_this_session(
             (key,) = set(bearers)
             stored = db.execute("SELECT connection_key_hash FROM agent_chat.instances").fetchone()
             assert key.startswith("ack_") and stored["connection_key_hash"] == sha256(key.encode()).hexdigest()
-            pids = processes(server.process.pid)
-            assert pids == [server.process.pid]
+            # What a command line, an environment and the loaded files hold is read from /proc.
+            pids = processes(server.process.pid) if LINUX else []
+            assert not LINUX or pids == [server.process.pid]
             exposed = b"".join(Path(f"/proc/{p}/{name}").read_bytes() for p in pids for name in ("cmdline", "environ"))
             exposed += b"".join(path.read_bytes() for path in tmp_path.rglob("*") if path.is_file())
             assert key.encode() not in exposed and key not in server.output + server.log.read_text()
@@ -557,7 +664,7 @@ def test_a_disabled_session_with_a_shared_service_stays_thin_and_sends_nothing(r
         service.setblocking(False)
         url = f"http://127.0.0.1:{service.getsockname()[1]}/mcp"
         with serve(write(tmp_path, {**record, "chatEnabled": False, "mcpUrl": url}), tmp_path) as server:
-            assert "pydantic" not in Path(f"/proc/{server.process.pid}/maps").read_text()
+            assert not LINUX or "pydantic" not in Path(f"/proc/{server.process.pid}/maps").read_text()
             assert server.call("status")["error"]["code"] == "INTEGRATION_DISABLED"
             assert {tool["name"] for tool in server.ask("tools/list")["tools"]} == READ_TOOL_NAMES
             assert "error" in server.request("resources/list", {})
@@ -607,7 +714,7 @@ def test_one_forward_process_serves_each_session_of_its_key(process_api, credent
             assert "[REDACTED]" in json.dumps(call("history", "native-one"))
         with serve_mcp(process_api, port=port):  # the service's own setting decides about writes
             assert {tool["name"] for tool in server.ask("tools/list")["tools"]} == READ_TOOL_NAMES
-        assert "pydantic" not in Path(f"/proc/{server.process.pid}/maps").read_text()
+        assert not LINUX or "pydantic" not in Path(f"/proc/{server.process.pid}/maps").read_text()
         server.process.stdin.close()
         assert server.process.wait(timeout=15) == 0
     assert key not in server.output + server.log.read_text()
@@ -624,6 +731,7 @@ def test_a_forward_process_without_a_usable_key_lists_its_tools_and_sends_nothin
             service.accept()
 
 
+@pytest.mark.skipif(not LINUX, reason="needs tgkill and /proc")
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
 @pytest.mark.parametrize("mode", ["mcpUrl", "forward"])
 def test_a_signal_that_does_not_interrupt_the_read_ends_the_thin_client(record, tmp_path, mode, signum):
@@ -647,6 +755,7 @@ def test_a_signal_that_does_not_interrupt_the_read_ends_the_thin_client(record, 
         assert server.process.wait(timeout=10) == 0
 
 
+@pytest.mark.skipif(not LINUX, reason="needs tgkill and /proc")
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
 def test_a_signal_for_another_thread_ends_the_full_server(record, tmp_path, signum):
     """The signal sets the handler's flag, and the event loop of the main thread sleeps on."""
@@ -659,6 +768,7 @@ def test_a_signal_for_another_thread_ends_the_full_server(record, tmp_path, sign
         assert server.process.wait(timeout=10) == 0
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows select takes no pipe")
 def test_the_thin_client_reads_whole_lines_from_its_descriptor():
     stdin, client = os.pipe()
     wake, signals = os.pipe()
@@ -684,7 +794,8 @@ def test_the_thin_client_reads_whole_lines_from_its_descriptor():
 @pytest.mark.parametrize("url", ["http://mcp.example.invalid/mcp", "https://mcp.example.invalid/mcp?key=1"])
 def test_a_forward_url_that_is_not_usable_is_refused_without_its_value(url):
     refused = subprocess.run(
-        [sys.executable, "-m", "agent_chat.mcp", "--forward", url], env={}, capture_output=True, text=True, timeout=20
+        [sys.executable, "-m", "agent_chat.mcp", "--forward", url], env=BASE_ENVIRONMENT, capture_output=True,
+        text=True, timeout=20,
     )
     assert refused.returncode == 2 and refused.stdout == ""
     assert refused.stderr.startswith("agent-chat-mcp: CONFIG_INVALID: ") and "example" not in refused.stderr
@@ -702,7 +813,9 @@ class Broken:
 app.create_mcp = lambda *_args, **_options: Broken()
 stdio.serve()
 """
-    return subprocess.run([sys.executable, "-c", source], env={}, capture_output=True, text=True, timeout=20)
+    return subprocess.run(
+        [sys.executable, "-c", source], env=BASE_ENVIRONMENT, capture_output=True, text=True, timeout=20
+    )
 
 
 def test_a_failed_write_ends_cleanly_and_another_error_stays_visible():
@@ -713,6 +826,7 @@ def test_a_failed_write_ends_cleanly_and_another_error_stays_visible():
     assert broken.returncode == 1 and "RuntimeError: synthetic fault" in broken.stderr
 
 
+@NEEDS_STDIO
 def test_without_the_variable_the_server_still_serves_and_names_the_missing_binding(tmp_path):
     with serve(None, tmp_path) as server:
         answer = server.ask("tools/call", name="status", arguments={})
@@ -745,6 +859,7 @@ def test_a_record_with_a_missing_extra_or_invalid_key_is_refused(record, tmp_pat
     assert refusal(stdio.StdioSession(str(write(tmp_path, changed)))) == "CONFIG_INVALID"
 
 
+@NEEDS_STDIO
 @pytest.mark.parametrize("content", [b"[]", b"{", b'{"hostToken": "\xff"}', b" " * (16 * 1024 + 1)])
 def test_a_file_that_is_not_one_small_utf_8_json_object_is_refused(tmp_path, no_session, content):
     assert refusal(stdio.StdioSession(str(write(tmp_path, content)))) == "CONFIG_INVALID"
@@ -865,6 +980,7 @@ def test_no_secret_of_the_join_that_the_service_reflects_reaches_a_tool_result(l
         }
 
 
+@NEEDS_STDIO
 def test_a_call_while_a_failed_instance_ends_reports_a_stale_instance(tmp_path):
     """The end removes the binding file first, and only after it does the owner thread publish the failure."""
     session = stdio.StdioSession(None)
@@ -901,6 +1017,7 @@ def test_a_failed_heartbeat_ends_its_instance_before_the_session_rejoins(fast_se
     assert rows[0]["ended_at"] is not None and rows[1]["ended_at"] is None and ends == [rows[0]["id"]]
 
 
+@NEEDS_STDIO
 @pytest.mark.parametrize("code", sorted(stdio.HEARTBEAT_OUTAGE))
 def test_a_heartbeat_outage_is_tolerated_until_the_confirmed_lease_can_have_ended(tmp_path, monkeypatch, code):
     operations, joined = stdio._SessionOperations(tmp_path), SimpleNamespace(binding=SimpleNamespace(boot_id=uuid4()))
@@ -1168,6 +1285,7 @@ def test_thin_handles_chunked_and_rejects_truncated_chunked_response():
         thread.join(timeout=5)
 
 
+@NEEDS_STDIO
 def test_mcp_and_stdio_config_refuse_symlink_fifo_and_hardlink(tmp_path):
     import threading
 

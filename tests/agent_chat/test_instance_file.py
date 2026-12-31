@@ -203,6 +203,7 @@ def test_sweep_cursor_persists_across_processes(tmp_path):
     assert not cursor.exists()
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS refuses a file name that is not UTF-8")
 def test_sweep_goes_on_after_a_page_that_ends_with_a_name_that_is_not_utf8(tmp_path):
     tmp_path.chmod(0o700)
     for i in range(instance_file.SWEEP_NAMES - 1):

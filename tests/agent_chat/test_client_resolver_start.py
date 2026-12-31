@@ -7,7 +7,6 @@ privilege. All values are synthetic and nothing is contacted.
 
 from __future__ import annotations
 
-import fcntl
 import os
 import signal
 import subprocess
@@ -17,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+fcntl = pytest.importorskip("fcntl", reason="file leases and vfork are Linux only")
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="file leases and vfork are Linux only")
 
 ROOT = Path(__file__).resolve().parents[2]

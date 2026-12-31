@@ -15,6 +15,7 @@ const turnContext = mode => ({ type: "turn_context", payload: { turn_id: "t", ..
 const applied = mode => ({ type: "event_msg", payload: { type: "thread_settings_applied", thread_settings: { collaboration_mode: { mode, settings: {} } } } })
 const lines = records => records.map(record => `${JSON.stringify(record)}\n`).join("")
 const fake = body => `#!${process.execPath}
+delete process.env.__CF_USER_TEXT_ENCODING // macOS adds it to every process
 const fs = require("node:fs")
 const chunks = []
 process.stdin.on("data", chunk => chunks.push(chunk))

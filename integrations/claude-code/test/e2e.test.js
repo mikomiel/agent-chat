@@ -33,7 +33,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
   const frame = JSON.parse(line)
   if (frame.op === "join") {
     dir = frame.directory
-    log({ op: "join", pid: process.pid, ppid: process.ppid, harness: frame.harness, native: frame.native_session_id, key: frame.connection_key_hash, origin: frame.server_origin, env: Object.keys(process.env) })
+    log({ op: "join", pid: process.pid, ppid: process.ppid, harness: frame.harness, native: frame.native_session_id, key: frame.connection_key_hash, origin: frame.server_origin, env: Object.keys(process.env).filter(name => name !== "__CF_USER_TEXT_ENCODING") })
     const slow = fs.existsSync(dir + "/slow-join") ? 1000 : 0
     return setTimeout(reply, slow, frame.id, {
       session_id: "11111111-1111-4111-8111-111111111111", instance_id: "22222222-2222-4222-8222-222222222222",
@@ -126,7 +126,7 @@ test("a session joins, receives in a turn and by wake, ignores a delegate and en
     const [joined] = ops("join")
     assert.equal(joined.harness, "claude")
     assert.equal(joined.native, SESSION)
-    assert.deepEqual(joined.env, [], "the worker runs with an empty environment")
+    assert.deepEqual(joined.env, [], "the worker runs with an empty environment; macOS adds a variable of its own")
     assert.ok(existsSync(socket), "the receiver serves a socket in the state directory")
     if (existsSync(`/proc/${joined.ppid}/environ`)) {
       const received = readFileSync(`/proc/${joined.ppid}/environ`, "utf8").split("\0").filter(Boolean)
