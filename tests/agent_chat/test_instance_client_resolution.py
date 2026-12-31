@@ -545,11 +545,11 @@ def test_an_unsafe_binding_directory_fails_before_any_lookup(
     def no_lookup(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("the join looked the host up before checking its binding directory")
 
-    monkeypatch.setattr(socket, "getaddrinfo", no_lookup)
-    monkeypatch.setattr(subprocess, "Popen", no_lookup)
     directory = tmp_path / "binding"
     directory.mkdir(mode=0o700)
-    open_to_others(directory)
+    open_to_others(directory)  # on Windows it starts a program
+    monkeypatch.setattr(socket, "getaddrinfo", no_lookup)
+    monkeypatch.setattr(subprocess, "Popen", no_lookup)
     with pytest.raises(ChatError) as error:
         instance_client.join_instance(
             directory,
