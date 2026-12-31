@@ -118,8 +118,8 @@ BLOCK = 512
 # Member types after which tarfile reads no data block: link, symlink, device, directory, fifo.
 HEADER_ONLY = (b"1", b"2", b"3", b"4", b"5", b"6")
 # The packages that the Claude Code marketplace installs from a zip of the release, with the name of that asset.
-# The name holds no version: the URL in .claude-plugin/marketplace.json has it in the tag, and release-please
-# rewrites only the first version in a string.
+# The name holds no version: the URL in .claude-plugin/marketplace.json has it in the tag, and the json updater of
+# release-please replaces the first version inside a string and keeps the rest of the string.
 ARCHIVES = {"claude-code": "agent-chat-claude-code.zip"}
 # One time for every zip entry, so that one tarball gives one zip. A zip cannot hold an earlier one.
 ZIP_TIME = (1980, 1, 1, 0, 0, 0)
