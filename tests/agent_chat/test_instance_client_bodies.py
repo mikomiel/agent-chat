@@ -1,12 +1,14 @@
 """The optional `bodies` mode of pending and claim against the real API and PostgreSQL (delivery enabled)."""
 
+import http.client
+import time
 from datetime import datetime
 from uuid import uuid4
 
 import pytest
 
 from agent_chat import instance_client
-from agent_chat.models import DeliveryClaim, Heartbeat
+from agent_chat.models import ChatError, DeliveryClaim, Heartbeat
 
 
 @pytest.fixture
@@ -65,3 +67,15 @@ def test_the_default_claim_whitelist_carries_no_body(joined, process_api, creden
     assert set(grant) == {"dispatch", "attempt_id", "reservation_ms", "messages"}
     assert set(grant["messages"][0]) == {"id", "room_id", "history_after", "kind"}
     assert "private body" not in str(grant)
+
+
+def test_a_claim_is_not_submitted_when_its_connection_left_too_little_time(joined, monkeypatch):
+    submitted = []
+    connect = http.client.HTTPConnection.connect
+    monkeypatch.setattr(http.client.HTTPConnection, "connect", lambda self: (time.sleep(0.3), connect(self))[1])
+    monkeypatch.setattr(http.client.HTTPConnection, "request", lambda *arguments, **_: submitted.append(arguments))
+    with pytest.raises(ChatError, match="^CLI_INTERRUPTED$"):
+        instance_client.claim(
+            joined, uuid4(), DeliveryClaim(messages=(uuid4(),)), deadline=time.monotonic() + 3.2, submit_seconds=3.0,
+        )
+    assert submitted == []

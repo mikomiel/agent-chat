@@ -50,8 +50,8 @@ var (
 // object is a decoded JSON object. The redactor takes no other type, so each result is built from decoded types.
 type object = map[string]any
 
-// worker runs the operations of one instance, one at a time. An error of an operation ends the worker, as it does in
-// agent_chat.instance_worker; a refusal that it survives is the result {"refused": code}.
+// worker runs the operations of one instance, one at a time. An error of an operation ends the worker; a
+// refusal that it survives is the result {"refused": code}.
 type worker struct {
 	parentLeft func() bool
 	cancels    cancels

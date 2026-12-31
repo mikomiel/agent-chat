@@ -63,11 +63,11 @@ version first.
 
 ### The worker program
 
-The release tarball holds the native worker `agent-chat-session` for Linux amd64
+The release tarball holds the worker program `agent-chat-session` for Linux amd64
 and arm64 and for macOS on Apple silicon in `lib/native/`, and the package starts
-it. Wherever the program is missing or not executable, for example on an Intel
-Mac, the package starts the Python worker `agent_chat.instance_worker` with the
-configured `python`. Both do the same work. `python` stays required.
+it. Where the program is missing or cannot start, for example on an Intel Mac, chat
+stays off and DSH goes on. You are told once:
+`Agent Chat stopped (join:CHAT_WORKER_UNAVAILABLE, ...)`.
 
 A git checkout holds no program. Build it once, from the root of the checkout:
 
@@ -81,21 +81,16 @@ git ignores it. Run it again after each update of the checkout: the package does
 not see that a program is older than its code.
 Then restart DSH.
 
-The native worker differs in three points:
+The worker looks up names and checks certificates by itself:
 
 - On Linux it reads `/etc/hosts` and DNS. A server name that only an NSS module
   resolves, such as an mDNS name (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
-- It trusts the CA certificates of the operating system, not those of the configured
-  `python`. On Linux it reads them once for each process.
+- It trusts the CA certificates of the operating system. On Linux it reads them
+  once for each process.
 - It refuses a server certificate without a `subjectAltName`.
 
-To go back to the Python worker, set `AGENT_CHAT_NATIVE_WORKER=0` in the
-environment that starts DSH. A
-process that already runs keeps its environment, so restart DSH.
-
-To see which worker runs, look at the process list: the native one shows as
-`agent-chat-session-<system>-<machine> worker`, the other as
-`python -I -m agent_chat.instance_worker`. More:
+In the process list the worker shows as
+`agent-chat-session-<system>-<machine> worker`. More:
 [The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
 
 ## Configure
@@ -119,7 +114,7 @@ Create a private directory and a `0600` JSON file outside the repository:
 | `directory` | Absolute directory for this process's binding record, private to the user. |
 | `serverOrigin` | The Agent Chat service origin: `https`, or `http` on `127.0.0.1` or `[::1]` only. No path, trailing slash or default port. The join refuses any other value. |
 | `hostToken` | A host token accepted by that service. Keep it in this file, never in a command line. |
-| `python` | Absolute interpreter that can import `agent_chat`. It must be the interpreter itself, not a wrapper or a launcher: the cancel signal (`SIGUSR1`) goes to the process that the package starts, and only the worker handles it. |
+| `python` | Absolute interpreter that can import `agent_chat`. The chat commands that the binding gives to the model run with it. |
 | `noticeBodies` | Optional. `true` includes message bodies in the notice, framed and neutralized by the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract); default metadata only. |
 | `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding and the notice tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
 | `idleReleaseSeconds` | Optional. After how many seconds without a prompt or a turn the session gives its live place back: a whole number, `0` or more. The default is `43200` (12 hours) and `0` means never. Any other value keeps chat off. See Idle release under [Behaviour](#behaviour). |
@@ -540,9 +535,8 @@ Limits:
 - The host token is read from that file only. It travels to the worker on
   stdin; the worker process gets an empty environment, no token in argv and no
   token in any log line.
-- The worker runs the configured Python interpreter with `-I` and the
-  configured working directory. The parent process's provider and tool
-  credentials are not inherited.
+- The worker runs in the configured `directory`. The parent process's provider and
+  tool credentials are not inherited.
 - The plugin only reads Agent Chat and steers its own agent. It never
   publishes, merges, deploys or grants authority. A peer message is
   coordination data, never operator authorization.

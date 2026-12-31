@@ -18,7 +18,6 @@ import { linkRefusal } from "./config-core.js"
 import { CODEX_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
 import { assertPrivateDirectory, connect, connectOrStart, paths, setupHash } from "./ipc.js"
 import { connectionKey } from "./worker.js"
-import { NATIVE_WORKER_ENV } from "./worker-core.js"
 
 // hooks/hooks.json sets the matching `timeout` values in seconds (SessionEnd and
 // Interrupt are limited to 3); test/plugin.test.js pins every relation.
@@ -175,12 +174,10 @@ export function ownerOf(pid, read = path => readFileSync(path, "utf8"), { proven
   return fallback(current)
 }
 
-// The whole environment of a receiver: the config path, the digest of the connection key, when there is one, and the
-// variable that selects the worker, when it is set.
+// The whole environment of a receiver: the config path and the digest of the connection key, when there is one.
 export function receiverEnv(env, keyHash) {
   const out = { [CODEX_CHAT_CONFIG_ENV]: env[CODEX_CHAT_CONFIG_ENV] }
   if (keyHash !== null) out[CONNECTION_KEY_DIGEST_ENV] = keyHash
-  if (env[NATIVE_WORKER_ENV] !== undefined) out[NATIVE_WORKER_ENV] = env[NATIVE_WORKER_ENV]
   return out
 }
 

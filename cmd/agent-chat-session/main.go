@@ -1,6 +1,6 @@
-// agent-chat-session runs the processes of one Agent Chat session. `worker` does what `python -I -m
-// agent_chat.instance_worker` does. `receiver` does what `node scripts/receiver.js` does in the Claude Code package, with the
-// worker in the same process.
+// agent-chat-session runs the processes of one Agent Chat session. `worker` answers the frames of one package
+// on stdin. `receiver` does what `node scripts/receiver.js` does in the Claude Code package, with the worker in the same
+// process.
 package main
 
 import (

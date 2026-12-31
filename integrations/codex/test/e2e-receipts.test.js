@@ -4,17 +4,16 @@ import { spawn } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { fileURLToPath } from "node:url"
 import { paths } from "../lib/ipc.js"
 import { MAX_OUTPUT_BYTES } from "../lib/channel.js"
 import { renderReceiptNotice } from "../lib/notice.js"
+import { packageWithWorker } from "../../shared/package-copy.mjs"
 
 // Sender receipts through the real hook command, the real detached receiver and a real socket (#130). Only the product's
-// Python worker is replaced: a small program that answers the receipts operations from a file and logs every request. It
+// worker program is replaced: a small program that answers the receipts operations from a file and logs every request. It
 // shows what the unit tests cannot: that the hook's own write receipt is the confirmation, and that the mark follows it
 // with exactly the ids the model was shown. The first poll waits one cadence from the receiver's start, so this test
 // waits for real. There is no app-server here: a notice never needs one, and never causes a wake.
-const HOOK = fileURLToPath(new URL("../scripts/hook.js", import.meta.url))
 const ROOM = "33333333-3333-4333-8333-333333333333"
 const SESSION = "e2e-receipts-1"
 const POLL_WAIT_MS = 5_600
@@ -50,6 +49,9 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
 }).on("close", () => { log({ op: "stdin-closed" }); process.exit(0) })
 `
 
+const PACKAGE = packageWithWorker("codex", workerSource)
+const HOOK = join(PACKAGE, "scripts", "hook.js")
+
 const rows = [1, 2].map(n => ({
   id: `00000000-0000-4000-8000-00000000100${n}`, message_id: `00000000-0000-4000-8000-00000000200${n}`, state: n === 1 ? "handed" : "acked",
   recipient_session_id: `00000000-0000-4000-8000-00000000300${n}`, recipient_harness: "claude", recipient_host: "synthetic-host",
@@ -78,16 +80,13 @@ test("a receipts notice reaches the model through the hook's own output, and is 
   const state = join(root, "s")
   mkdirSync(state, { mode: 0o700 })
   chmodSync(state, 0o700)
-  const python = join(root, "worker")
-  writeFileSync(python, workerSource)
-  chmodSync(python, 0o755)
   writeFileSync(join(state, "receipts.json"), JSON.stringify(rows))
   const file = join(root, "chat.json")
   writeFileSync(file, JSON.stringify({
-    chatEnabled: true, directory: state, serverOrigin: "https://chat.example", hostToken: "synthetic-host-token", python,
+    chatEnabled: true, directory: state, serverOrigin: "https://chat.example", hostToken: "synthetic-host-token", python: "/usr/bin/python3",
   }))
   chmodSync(file, 0o600)
-  const env = { AGENT_CHAT_CODEX_CONFIG: file, AGENT_CHAT_NATIVE_WORKER: "0" }
+  const env = { AGENT_CHAT_CODEX_CONFIG: file }
   const logFile = join(state, "worker.log")
   const entries = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [])
   const ops = name => entries().filter(entry => entry.op === name)

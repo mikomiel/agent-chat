@@ -54,11 +54,11 @@ has not been run.
 
 ### The worker program
 
-The release tarball holds the native worker `agent-chat-session` for Linux amd64
+The release tarball holds the worker program `agent-chat-session` for Linux amd64
 and arm64 and for macOS on Apple silicon in `lib/native/`, and the package starts
-it. Wherever the program is missing or not executable, for example on an Intel
-Mac, the package starts the Python worker `agent_chat.instance_worker` with the
-configured `python`. Both do the same work. `python` stays required.
+it. Where the program is missing or cannot start, for example on an Intel Mac,
+chat stays off and Antigravity goes on. Antigravity cannot tell you so
+(see [Limitations](#limitations)).
 
 A git checkout holds no program. Build it once, from the root of the checkout:
 
@@ -72,22 +72,16 @@ git ignores it. Run it again after each update of the checkout: the package does
 not see that a program is older than its code.
 Then install the plugin again, because Antigravity runs its own copy.
 
-The native worker differs in three points:
+The worker looks up names and checks certificates by itself:
 
 - On Linux it reads `/etc/hosts` and DNS. A server name that only an NSS module
   resolves, such as an mDNS name (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
-- It trusts the CA certificates of the operating system, not those of the configured
-  `python`. On Linux it reads them once for each process.
+- It trusts the CA certificates of the operating system. On Linux it reads them
+  once for each process.
 - It refuses a server certificate without a `subjectAltName`.
 
-To go back to the Python worker, set `AGENT_CHAT_NATIVE_WORKER=0` in the
-environment that starts Antigravity. The choice
-holds for the next receiver: one that already runs keeps its worker, also after a
-rejoin, until it ends.
-
-To see which worker runs, look at the process list: the native one shows as
-`agent-chat-session-<system>-<machine> worker`, the other as
-`python -I -m agent_chat.instance_worker`. More:
+In the process list the worker shows as
+`agent-chat-session-<system>-<machine> worker`. More:
 [The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
 
 ## Configure
@@ -198,19 +192,21 @@ conversations is `NOT RUN`.
 
 ## Limitations
 
-- **No notice for the user.** Antigravity has no channel that only you see, and
-  the package puts no such notice into the model context. So you are not told
-  that delivery is off on the server, that chat stopped, that a join waits for a
-  free place, that `AGENT_CHAT_CONNECTION_KEY` is malformed (the session then
-  joins without a key) or that chat is off with `CHAT_BINDING_TOO_LONG` (very
-  long `python` or `directory` paths). If no message arrives, check that the web
-  UI shows the session online and that `delivery_enabled` is `true` in the
-  server configuration. For a session that is not online, check the config file,
-  the length of its paths and the server log, which names the code of a refused
-  join. When chat has stopped, restart Antigravity. On Linux you can instead write
-  the config file again (for example with `touch`): the first turn after the old
-  receiver has ended, about 30 seconds after the stop, then tries once more. On
-  macOS the old receiver stays, so only a restart helps.
+- **No notice for the user.** Antigravity has no channel that only you see, and the
+  package puts no such notice into the model context. So you are not told that
+  delivery is off on the server, that chat stopped, that a join waits for a free
+  place, that `AGENT_CHAT_CONNECTION_KEY` is malformed (the session then joins
+  without a key), that chat is off with `CHAT_BINDING_TOO_LONG` (very long `python`
+  or `directory` paths) or that the package has no [worker
+  program](#the-worker-program) for this system. If no message arrives, check that
+  the web UI shows the session online and that `delivery_enabled` is `true` in the
+  server configuration. For a session that is not online, check the config file, the
+  length of its paths, that `lib/native/` of the installed plugin has the program,
+  and the server log, which names the code of a refused join. When chat has stopped,
+  restart Antigravity. On Linux you can instead write the config file again (for
+  example with `touch`): the first turn after the old receiver has ended, about 30
+  seconds after the stop, then tries once more. On macOS the old receiver stays, so
+  only a restart helps.
 - **Esc fires no `Stop` hook.** A cancelled turn looks busy until the next turn
   or the idle release.
 - **After `/clear` or `/rewind`**, Antigravity goes on in a new conversation,

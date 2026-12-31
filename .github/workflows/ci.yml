@@ -71,7 +71,7 @@ jobs:
                     build=true
                     ;;
                   # The tests of internal/worker compare its rules with these modules.
-                  agent_chat/contract.py|agent_chat/protocol.py|agent_chat/client.py|agent_chat/instance_client.py|agent_chat/instance_file.py|agent_chat/instance_worker.py)
+                  agent_chat/contract.py|agent_chat/protocol.py|agent_chat/client.py|agent_chat/instance_client.py|agent_chat/instance_file.py)
                     python=true
                     go=true
                     build=true
@@ -80,7 +80,7 @@ jobs:
                     python=true
                     build=true
                     ;;
-                  # `build` runs these tests against the native worker.
+                  # `build` runs these tests against the packed worker program.
                   tests/agent_chat/test_worker_conformance*.py)
                     python=true
                     build=true
@@ -137,6 +137,12 @@ jobs:
         # `uv sync --frozen` installs the lock as written, so a release that skipped the lock
         # would leave main stale while CI stayed green; this fails that release PR instead.
         run: uv lock --check
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the worker program that the tests start
+        run: python scripts/check_release_artifacts.py --build-native
       - name: Policy and migration invariants
         run: uv run python -m pytest -q tests/test_workflow_policy.py tests/test_shared_copies.py tests/test_estate_identifier_scan.py
       - name: Install pinned Playwright Chromium
@@ -180,6 +186,12 @@ jobs:
         run: python -m pip install --disable-pip-version-check uv==0.14.0
       - name: Sync the locked environment
         run: uv sync --frozen
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the worker program that the tests start
+        run: python scripts/check_release_artifacts.py --build-native
       - name: Policy and migration invariants
         run: uv run python -m pytest -q tests/test_workflow_policy.py tests/test_shared_copies.py tests/test_estate_identifier_scan.py
       - name: Install pinned Playwright Chromium
@@ -222,6 +234,12 @@ jobs:
         run: python -m pip install --disable-pip-version-check uv==0.14.0
       - name: Sync the locked environment
         run: uv sync --frozen
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the worker program that the tests start
+        run: python scripts/check_release_artifacts.py --build-native
       - name: Policy and migration invariants
         run: uv run python -m pytest -q tests/test_workflow_policy.py tests/test_shared_copies.py tests/test_estate_identifier_scan.py
       - name: Test
@@ -236,8 +254,13 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      # The runner image's Node 20 satisfies the package engine; no dependency
-      # install or third-party action is needed for the contract tests.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the worker program that the tests start
+        run: python3 scripts/check_release_artifacts.py --build-native
+      # The runner image's Node 20 satisfies the package engine; no dependency install is needed for the contract tests.
       - name: Test the Pi integration contract
         working-directory: integrations/pi
         run: node --test
@@ -345,7 +368,7 @@ jobs:
           tar -xzf "$GITHUB_WORKSPACE"/dist/agent-chat-claude-code-*.tgz -C "$RUNNER_TEMP" "$program"
           AGENT_CHAT_TEST_WAIT="$RUNNER_TEMP/$program" node --test test/e2e.test.js test/wait-conformance.test.js
       - name: Run the worker conformance tests against the packed native worker
-        # These tests need no PostgreSQL. The process tests in test_instance_worker.py do, so they do not run here.
+        # These tests need no PostgreSQL. The process tests in test_worker_e2e.py do, so they do not run here.
         run: |
           set -euo pipefail
           program=package/lib/native/agent-chat-session-Linux-x86_64

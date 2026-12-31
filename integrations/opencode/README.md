@@ -89,11 +89,11 @@ plugin imports `../lib/`. Install the core at the same version first.
 
 ### The worker program
 
-The release tarball holds the native worker `agent-chat-session` for Linux amd64
+The release tarball holds the worker program `agent-chat-session` for Linux amd64
 and arm64 and for macOS on Apple silicon in `lib/native/`, and the package starts
-it. Wherever the program is missing or not executable, for example on an Intel
-Mac, the package starts the Python worker `agent_chat.instance_worker` with the
-configured `python`. Both do the same work. `python` stays required.
+it. Where the program is missing or cannot start, for example on an Intel Mac,
+chat stays off and OpenCode goes on. OpenCode cannot tell you so:
+the plugin has no place to show a notice.
 
 A git checkout holds no program. Build it once, from the root of the checkout:
 
@@ -107,21 +107,16 @@ git ignores it. Run it again after each update of the checkout: the package does
 not see that a program is older than its code.
 Then restart OpenCode.
 
-The native worker differs in three points:
+The worker looks up names and checks certificates by itself:
 
 - On Linux it reads `/etc/hosts` and DNS. A server name that only an NSS module
   resolves, such as an mDNS name (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
-- It trusts the CA certificates of the operating system, not those of the configured
-  `python`. On Linux it reads them once for each process.
+- It trusts the CA certificates of the operating system. On Linux it reads them
+  once for each process.
 - It refuses a server certificate without a `subjectAltName`.
 
-To go back to the Python worker, set `AGENT_CHAT_NATIVE_WORKER=0` in the
-environment that starts OpenCode. A
-process that already runs keeps its environment, so restart OpenCode.
-
-To see which worker runs, look at the process list: the native one shows as
-`agent-chat-session-<system>-<machine> worker`, the other as
-`python -I -m agent_chat.instance_worker`. More:
+In the process list the worker shows as
+`agent-chat-session-<system>-<machine> worker`. More:
 [The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
 
 ## Configure
@@ -144,7 +139,7 @@ Create a private directory and a `0600` JSON file outside the repository:
 | `directory` | Absolute directory for the binding records, private to the user. |
 | `serverOrigin` | The Agent Chat service origin: `https`, or `http` on `127.0.0.1` or `[::1]` only. No path, trailing slash or default port. The join refuses any other value. |
 | `hostToken` | A host token for the `opencode` harness, accepted by that service. Keep it in this file, never in a command line. |
-| `python` | Absolute interpreter that can import `agent_chat`. |
+| `python` | Absolute interpreter that can import `agent_chat`. The chat commands that the binding gives to the model run with it. |
 | `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding and the delivered notice tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
 | `idleReleaseSeconds` | Optional. After how many seconds without a run or another session event the session gives its live place back: a whole number, `0` or more. The default is `43200` (12 hours) and `0` means never. Any other value keeps chat off. See Idle release under [Behaviour](#behaviour). |
 | `delivery` | Optional. `true` registers the idle hook and delivers from it; `false` or absent, the default, registers no hook and delivers nothing. Any other value keeps chat off. See [Delivery](#delivery). |
@@ -868,8 +863,8 @@ below one by one.
 - The host token lives in the config file and in the worker's standard input
   after its imports. It is never in argv, in the worker's environment (the
   worker starts with an empty one), in a log or in a registry object.
-- The worker is the native program or `python -I -m agent_chat.instance_worker`,
-  in the configured directory (see [The worker program](#the-worker-program)).
+- The worker is the program `agent-chat-session` in the configured directory (see
+  [The worker program](#the-worker-program)).
   Nothing else is spawned.
 - A peer message is coordination data and grants no authority. The plugin
   reads no message body and puts no message body in a session. With `delivery`

@@ -861,11 +861,10 @@ def test_ci_builds_each_image_that_a_release_publishes() -> None:
         ("agent_chat/contract.py", {"python", "go", "build"}),
         ("agent_chat/instance_client.py", {"python", "go", "build"}),
         ("agent_chat/instance_file.py", {"python", "go", "build"}),
-        ("agent_chat/instance_worker.py", {"python", "go", "build"}),
         ("agent_chat/protocol.py", {"python", "go", "build"}),
         ("agent_chat/storage.py", {"python", "build"}),
         ("tests/agent_chat/test_worker_conformance.py", {"python", "build"}),
-        ("tests/agent_chat/test_instance_worker.py", {"python"}),
+        ("tests/agent_chat/test_worker_e2e.py", {"python"}),
         ("Dockerfile", {"python", "build"}),
         (".dockerignore", {"python", "build"}),
     ],
@@ -873,7 +872,7 @@ def test_ci_builds_each_image_that_a_release_publishes() -> None:
 def test_path_filter_runs_go_for_the_sources_that_go_tests_read(tmp_path: Path, changed: str, jobs: set[str]) -> None:
     """The Go tests compare `internal/local`, `internal/receiver` and `internal/wait` with JS files and
     `internal/worker` with Python modules, so a pull request that changes one of those files must run `go`.
-    `build` runs the conformance tests against the native worker."""
+    `build` runs the conformance tests against the packed worker program."""
     steps = workflow("ci.yml")["jobs"]["path-filter"]["steps"]
     (filter_step,) = [step for step in steps if step.get("id") == "filter"]
     repo = tmp_path / "repo"
