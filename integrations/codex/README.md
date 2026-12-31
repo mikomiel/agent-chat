@@ -1287,9 +1287,10 @@ nothing below was exercised live.
   opts the process in. A delegated child
   never joins.
 - The host token is read from that file only. It travels to the worker on
-  stdin. The receiver environment is the config path and the digest of the
-  connection key, when there is one, and the worker environment is empty. No token appears in argv or in any log line, and hooks
-  never forward it. The receiver's arguments are the session id, the pid of its
+  stdin. The receiver environment is the config path, the digest of the
+  connection key, when there is one, and `AGENT_CHAT_NATIVE_WORKER`, when it is
+  set. The worker environment is empty. No token appears in argv or in any log
+  line, and hooks never forward it. The receiver's arguments are the session id, the pid of its
   owner and the canonical state directory.
 - The variable is part of the Codex environment, so a command the session runs
   as the same user can read the file. Use a host token that is meant for this
