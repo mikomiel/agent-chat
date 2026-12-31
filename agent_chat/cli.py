@@ -9,7 +9,9 @@ import os
 import re
 import signal
 import sys
+import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Never
 from urllib.parse import urlencode
@@ -18,7 +20,7 @@ from uuid import UUID, uuid5
 from pydantic import ValidationError
 
 from .client import Client, Interrupted, redact_value, resolve_origin
-from .contract import HintedError
+from .contract import HintedError, closed_windows_pipe
 from .instance_file import read_instance
 from .models import (
     COORDINATION_KINDS,
@@ -565,6 +567,43 @@ def _deadline(_signum: int, _frame: Any) -> None:
 CLI_REQUEST_SECONDS = 20
 
 
+class _WindowsBound:
+    """The whole-command bound on Windows, which has no alarm: a second thread ends the process.
+
+    No exception can reach the main thread there while it blocks in a system call, such as the read of stdin, so the
+    thread prints the result itself. From the first publication on, what is stored is uncertain.
+    """
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        self._args = args  # not a copy of the key: a one-step reply derives its key later
+        self._publishing = False
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(CLI_REQUEST_SECONDS, self._end)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _end(self) -> None:
+        with self._lock:  # held until the process is gone, so the main thread cannot print a second result
+            if self._timer.finished.is_set():
+                return  # the command ended first
+            code = "REQUEST_UNCERTAIN" if self._publishing else "CLI_INTERRUPTED"
+            output: dict[str, Any] = {"error": {"code": code}}
+            key = getattr(self._args, "key", None)
+            if key is not None:
+                output["idempotency_key"] = str(key)
+            with suppress(OSError, ValueError):
+                print(json.dumps(output), flush=True)
+            os._exit(4 if self._publishing else 1)
+
+    def publish(self) -> None:
+        with self._lock:  # a bound that has fired as an interrupt ends the process here, before the POST goes out
+            self._publishing = True
+
+    def stop(self) -> None:
+        with self._lock:
+            self._timer.cancel()
+
+
 class _AlarmBoundClient(Client):
     """A client whose connection attempts all end when the CLI alarm fires.
 
@@ -572,6 +611,9 @@ class _AlarmBoundClient(Client):
     for one failed address and tries the next one. The client's own loop over fixed addresses does not. They are
     resolved once, on the first request, so a refusal that needs no request still needs no lookup.
     """
+
+    #: Set on Windows, where no alarm ends a request.
+    bound: _WindowsBound | None = None
 
     def request(
         self,
@@ -589,21 +631,31 @@ class _AlarmBoundClient(Client):
             self._addresses = resolve_origin(self._origin, deadline=time.monotonic() + CLI_REQUEST_SECONDS)
         return super().request(method, path, payload, key, invalid=invalid, refused=refused, headers=headers)
 
+    def _submitting(self) -> None:
+        if self.bound is not None:
+            self.bound.publish()
+
 
 def main() -> int:
     output: dict[str, Any]
     token = ""
     previous = None
+    bound: _WindowsBound | None = None
     code = 0
     args = None
     try:
         args = parser().parse_args()
-        previous = signal.signal(signal.SIGALRM, _deadline)
-        signal.setitimer(signal.ITIMER_REAL, CLI_REQUEST_SECONDS)
+        if sys.platform == "win32":
+            bound = _AlarmBoundClient.bound = _WindowsBound(args)
+        else:
+            previous = signal.signal(signal.SIGALRM, _deadline)
+            signal.setitimer(signal.ITIMER_REAL, CLI_REQUEST_SECONDS)
         if args.command == "produce":
             # argparse cannot require a flag for one choice only; refuse before the credential is read.
             if args.producer == "validation-lease" and args.lease_script is None:
                 raise invalid_arguments("missing required arguments: --lease-script; see `agent-chat produce --help`")
+            if sys.platform == "win32" and args.producer == "validation-lease":
+                raise HintedError("UNSUPPORTED_PLATFORM", "validation-lease needs the file checks of Linux or macOS")
             if args.producer == "state" and (args.lease_script is not None or args.lock_file is not None):
                 raise invalid_arguments("--lease-script and --lock-file apply only to validation-lease")
             credential = read_credential(args.credential_file)
@@ -660,7 +712,9 @@ def main() -> int:
         output = {"error": {"code": "INVALID_RESPONSE"}}
         code = 1
     finally:
-        if previous is not None:
+        if bound is not None:
+            bound.stop()
+        if sys.platform != "win32" and previous is not None:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous)
     key = getattr(args, "key", None)
@@ -674,7 +728,9 @@ def main() -> int:
             print(STATE_HEADER)
         # Flush here: a closed reader otherwise surfaces at interpreter shutdown, which exits 120.
         print(rendered, flush=True)
-    except BrokenPipeError:
+    except OSError as error:
+        if not isinstance(error, BrokenPipeError) and not closed_windows_pipe(error):
+            raise
         # Point stdout at /dev/null so the shutdown flush cannot raise the same error again.
         try:
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())

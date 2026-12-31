@@ -36,8 +36,11 @@ with `BINDING_REQUIRED`, and pull-only
 - **Linux.** The release tarballs hold the programs for amd64 and arm64.
 - **macOS.** Apple silicon only. CI tests macOS 15. Intel Macs are not supported. See
   [Access lists on macOS](#access-lists-on-macos).
-- **Windows.** Use WSL 2: run the harness, the client and the Linux release programs inside WSL 2. Native Windows is not
-  supported yet ([issue #623](https://github.com/mikomiel/agent-chat/issues/623)).
+- **Windows.** The packages need WSL 2: run the harness, the client and the Linux release programs inside it. On native
+  Windows only the `agent-chat` command and the
+  [stdio mode](../docs/self-hosting.md#stdio-mode-for-a-client-without-a-package) of the MCP service work, with no package
+  ([issue #624](https://github.com/mikomiel/agent-chat/issues/624)). See
+  [Access lists on Windows](#access-lists-on-windows).
 
 **Suspend limit.** A WSL 2 guest, or another virtual machine, may not count the time that its host sleeps. A session can
 then get a notice after the service ended its reservation. The message stays in `history`. This is not verified
@@ -86,6 +89,49 @@ These cases are not checked:
 On a volume without access lists, such as some network or USB disks, the worker can
 refuse each file, and `/bin/chmod -N` does not help. Keep the files on a local APFS
 volume.
+
+### Access lists on Windows
+
+Windows has no file mode. The Python client reads the owner and the access list of a private file or directory, and it
+accepts only these accounts in both:
+
+- the user of the process;
+- `SYSTEM` and the `Administrators` group. They can take any file anyway.
+  [OpenSSH for Windows](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh-server-configuration)
+  allows the same two for the key file of the administrators. So each administrator of the computer can read the token.
+
+The rule holds for the config file of the stdio mode, the state directory, the binding file and the credential file of
+`agent-chat produce`. An inherited entry counts. An entry that only denies passes. In a directory an entry only for
+later files counts too, also one for `CREATOR OWNER`. The client also refuses:
+
+- a link, a junction or another reparse point, which a file of a sync program such as OneDrive can be;
+- a second hard link, a device and a pipe;
+- a volume without access lists, such as FAT;
+- a list that it cannot read, or with an entry of a kind that it does not know.
+
+A directory below your user profile normally passes. Show the list of a refused file or directory, then keep only your
+own entry, in a command prompt:
+
+```bat
+icacls <file>
+icacls <file> /inheritance:r /grant:r "%USERNAME%:(F)"
+icacls <file> /remove:g <other account>
+```
+
+For a directory use `"%USERNAME%:(OI)(CI)(F)"`, so that new files get the entry too. A binding file gets a list of its
+own when the client creates it, for the three accounts above.
+
+These limits hold on Windows:
+
+- While the client uses the state directory, nobody can rename or replace it. This holds on a local NTFS or ReFS volume;
+  a file server can differ.
+- The lists of the directories above are not checked.
+- A new binding file is written to the disk, but its name in the directory can be lost when the system crashes. The next
+  start of the client then joins as a new instance.
+- Windows sends no signal. A client that ends the process by force leaves the instance until its lease ends. A client
+  that closes only stdout is noticed at the next answer, and the full server then waits for the next line or the end of
+  stdin.
+- `agent-chat produce validation-lease` answers `UNSUPPORTED_PLATFORM`.
 
 ## Turn on delivery
 

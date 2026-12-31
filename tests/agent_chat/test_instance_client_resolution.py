@@ -17,7 +17,7 @@ import ssl
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
@@ -225,6 +225,7 @@ def test_a_hanging_resolver_at_join_is_bounded_by_the_join_deadline(
     assert [path.name for path in directory.iterdir()] == [f"{boot_id}.json"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no alarm that interrupts a call")
 def test_the_callers_alarm_cuts_a_hanging_join_lookup_short_as_a_transport_refusal(
     children: list[subprocess.Popen[bytes]], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -443,12 +444,11 @@ def test_an_alarm_while_marking_the_record_live_ends_the_join_before_any_request
     """Fails on 209d620: the best-effort touch swallowed the alarm, and the join sent its registration late."""
     directory = tmp_path / "binding"
     directory.mkdir(mode=0o700)
-    real = os.utime
 
-    def alarm_in_utime(*args: Any, **kwargs: Any) -> None:
+    def alarm_in_touch(*args: Any, **kwargs: Any) -> None:
         raise client.Interrupted("synthetic alarm")
 
-    monkeypatch.setattr(os, "utime", alarm_in_utime)
+    monkeypatch.setattr(instance_client, "touch", alarm_in_touch)
     with pytest.raises(client.Interrupted):
         instance_client.join_instance(
             directory,
@@ -460,10 +460,10 @@ def test_an_alarm_while_marking_the_record_live_ends_the_join_before_any_request
             enabled=True,
             resolve_by=time.monotonic() + 60,
         )
-    monkeypatch.setattr(os, "utime", real)
     assert server.hosts == []  # no registration was sent
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no alarm that interrupts a call")
 def test_an_alarm_in_the_record_step_ends_the_join_and_keeps_the_earlier_record(
     children: list[subprocess.Popen[bytes]], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -537,17 +537,19 @@ def test_an_ipv6_literal_on_the_default_port_keeps_its_whole_address(
     assert server.hosts == [("/v1/instance/status", host_header)]  # a default port stays out of the header
 
 
-def test_an_unsafe_binding_directory_fails_before_any_lookup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_an_unsafe_binding_directory_fails_before_any_lookup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, open_to_others: Callable[[Path], None]
+) -> None:
     """Fails on f00a0a7: the lookup ran first, so its failure hid BINDING_FILE_UNSAFE."""
 
     def no_lookup(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("the join looked the host up before checking its binding directory")
 
-    monkeypatch.setattr(socket, "getaddrinfo", no_lookup)
-    monkeypatch.setattr(subprocess, "Popen", no_lookup)
     directory = tmp_path / "binding"
     directory.mkdir(mode=0o700)
-    directory.chmod(0o755)
+    open_to_others(directory)  # on Windows it starts a program
+    monkeypatch.setattr(socket, "getaddrinfo", no_lookup)
+    monkeypatch.setattr(subprocess, "Popen", no_lookup)
     with pytest.raises(ChatError) as error:
         instance_client.join_instance(
             directory,
@@ -641,6 +643,13 @@ def test_a_resolver_whose_death_signal_is_refused_ends_at_its_own_alarm(tmp_path
     _kill_the_caller_during_its_join_lookup(tmp_path, setup, within=2, gone_within=2 + 2)
 
 
+def test_the_timer_of_a_resolver_on_windows_ends_a_lookup_that_blocks() -> None:
+    """Windows has no alarm. `test_mcp_stdio.py` and the tests above start the child as `_resolve` does it."""
+    source = client._OWN_TIMER + "import time; time.sleep(60)"
+    blocked = subprocess.run([sys.executable, "-I", "-S", "-c", source, HOSTNAME, "443", "1", "0.2"], timeout=20)
+    assert blocked.returncode == 1
+
+
 def test_refused_cached_addresses_answer_transport_unavailable_to_every_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -696,6 +705,7 @@ def test_an_ip_literal_origin_is_not_resolved(monkeypatch: pytest.MonkeyPatch) -
     )
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no alarm that interrupts a call")
 def test_the_callers_alarm_during_a_connect_ends_the_request_without_trying_the_next_address(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

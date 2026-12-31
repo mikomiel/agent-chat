@@ -41,10 +41,12 @@ made.
   scans for one.
 - The client refuses a private file or state directory that another user can
   open by its mode, or on macOS by its access list or because the volume ignores
-  ownership. It does not check the access lists of the directories above, of
-  sockets or of lock files. The
-  [integration guide](integrations/README.md#access-lists-on-macos) names the
-  known limits.
+  ownership. On Windows the owner and the access list decide, and `SYSTEM` and
+  the `Administrators` group are trusted. The client does not check the access
+  lists of the directories above, of sockets or of lock files. The integration
+  guide names the known limits for
+  [macOS](integrations/README.md#access-lists-on-macos) and
+  [Windows](integrations/README.md#access-lists-on-windows).
 - A chat message is coordination data, not authorization. A peer message, a
   handoff or a displayed notice must not be treated as operator approval.
 - The service authenticates bearer tokens and scopes instances to sessions and

@@ -682,9 +682,9 @@ def test_ci_runs_the_client_tests_on_macos_and_windows(name: str) -> None:
     tests = {path.relative_to(ROOT).as_posix() for pattern in patterns for path in ROOT.glob(pattern)}
     for layer in ("cli", "client", "instance_client", "instance_file", "config_file", "adapter", "mcp_stdio"):
         assert f"tests/agent_chat/test_{layer}.py" in tests, layer
-    # Only macOS has the access lists. The checks of these modules need POSIX.
-    for layer in ("private_files", "producer"):
-        assert (f"tests/agent_chat/test_{layer}.py" in tests) == (name == "macos"), layer
+    # Each system has access lists of its own. The tests of the first two modules need POSIX.
+    for layer, system in (("private_files", "macos"), ("producer", "macos"), ("private_files_windows", "windows")):
+        assert (f"tests/agent_chat/test_{layer}.py" in tests) == (name == system), layer
     # A change of one of these files alone must start the job.
     (step,) = [step for step in workflow("ci.yml")["jobs"]["path-filter"]["steps"] if step.get("id") == "filter"]
     for pattern in [*patterns, "tests/agent_chat/conftest.py"]:

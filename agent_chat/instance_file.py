@@ -12,7 +12,17 @@ from typing import BinaryIO
 from uuid import UUID, uuid4
 
 from .contract import ChatError, check_native_session_id, check_uuid
-from .private_files import check_private, open_private
+from .private_files import (
+    check_private,
+    create_private,
+    list_names,
+    locate,
+    open_private,
+    open_unchecked,
+    set_private_mode,
+    sync_directory,
+    touch,
+)
 from .protocol import token_digest, validate_origin
 
 # Housekeeping bounds: a record untouched this long (far beyond the 90 s lease; a live worker touches it at
@@ -35,8 +45,13 @@ def _directory(directory: Path) -> int:
     return open_private(directory, "BINDING_FILE_UNSAFE", mode=0o700, directory=True)
 
 
-def _open(directory_fd: int, name: str) -> BinaryIO:
-    return os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd), "rb")
+def _open(directory_fd: int, name: str, *, renew: bool = False) -> BinaryIO:
+    return os.fdopen(open_unchecked(name, dir_fd=directory_fd, renew=renew), "rb")
+
+
+def _unlink(directory_fd: int, name: str) -> None:
+    path, dir_fd = locate(name, directory_fd)
+    os.unlink(path, dir_fd=dir_fd)
 
 
 def _read(stream: BinaryIO, name: str) -> InstanceSecret:
@@ -124,7 +139,7 @@ def _adopt(fd: int) -> None:
     touched = os.fstat(fd).st_mtime
     if time.time() - touched > SWEEP_STALE_SECONDS / 2:
         raise ChatError("STALE_INSTANCE")
-    os.utime(fd)
+    touch(fd)
     if time.time() - touched > SWEEP_STALE_SECONDS / 2 or os.fstat(fd).st_nlink == 0:
         raise ChatError("STALE_INSTANCE")
 
@@ -150,15 +165,15 @@ def prepare_instance(directory: Path, native_session_id: str, boot_id: UUID, *, 
     directory_fd = _directory(directory)
     try:
         try:
-            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
+            fd = create_private(name, directory_fd)
         except FileExistsError as exc:
             try:
-                with _open(directory_fd, name) as stream:
+                with _open(directory_fd, name, renew=True) as stream:
                     record = _read(stream, name)
                     if record.native_session_id != native_session_id or record.server_origin != server_origin:
                         raise ChatError("BINDING_FILE_CONFLICT") from exc
                     os.fsync(stream.fileno())
-                    os.fsync(directory_fd)
+                    sync_directory(directory_fd)
                     _adopt(stream.fileno())  # last, so that no slow step follows the check
                     return record
             except FileNotFoundError:
@@ -166,7 +181,7 @@ def prepare_instance(directory: Path, native_session_id: str, boot_id: UUID, *, 
         keep = False
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                os.fchmod(stream.fileno(), 0o600)
+                set_private_mode(stream.fileno())
                 json.dump(
                     {
                         "native_session_id": native_session_id,
@@ -180,11 +195,11 @@ def prepare_instance(directory: Path, native_session_id: str, boot_id: UUID, *, 
                 keep = True
                 os.fsync(stream.fileno())
                 keep = False
-            os.fsync(directory_fd)
+            sync_directory(directory_fd)
         except BaseException:  # the caller's alarm and an interrupt too
             if not keep:
                 with suppress(OSError):
-                    os.unlink(name, dir_fd=directory_fd)
+                    _unlink(directory_fd, name)
             raise
         return InstanceSecret(native_session_id, boot_id, token, server_origin)
     finally:
@@ -199,7 +214,7 @@ def discard_instance(directory: Path, boot_id: UUID) -> None:
     try:
         directory_fd = _directory(directory)
         try:
-            os.unlink(f"{boot_id}.json", dir_fd=directory_fd)
+            _unlink(directory_fd, f"{boot_id}.json")
         finally:
             os.close(directory_fd)
     except (OSError, ChatError):
@@ -213,7 +228,7 @@ def touch_instance(directory: Path, boot_id: UUID) -> None:
     except (OSError, ChatError):
         return
     try:
-        os.utime(f"{boot_id}.json", dir_fd=directory_fd, follow_symlinks=False)
+        touch(f"{boot_id}.json", directory_fd)
     except OSError:
         pass
     finally:
@@ -245,24 +260,26 @@ def _read_sweep_cursor(directory_fd: int) -> str:
 def _write_sweep_cursor(directory_fd: int, name: str) -> None:
     tmp = f"{_SWEEP_CURSOR}.{uuid4().hex}"
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
+        fd = create_private(tmp, directory_fd)
     except OSError:
         return
     try:
         with os.fdopen(fd, "wb") as stream:
-            os.fchmod(stream.fileno(), 0o600)
+            set_private_mode(stream.fileno())
             stream.write(os.fsencode(name) + b"\n")  # a name from `listdir` need not be UTF-8
-        os.replace(tmp, _SWEEP_CURSOR, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+        source, dir_fd = locate(tmp, directory_fd)
+        target, _ = locate(_SWEEP_CURSOR, directory_fd)
+        os.replace(source, target, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
     except OSError:
         try:
-            os.unlink(tmp, dir_fd=directory_fd)
+            _unlink(directory_fd, tmp)
         except OSError:
             pass
 
 
 def _clear_sweep_cursor(directory_fd: int) -> None:
     try:
-        os.unlink(_SWEEP_CURSOR, dir_fd=directory_fd)
+        _unlink(directory_fd, _SWEEP_CURSOR)
     except OSError:
         pass
 
@@ -281,7 +298,7 @@ def sweep_stale(directory: Path, own: UUID) -> int:
         return 0
     removed = 0
     try:
-        names = sorted(os.listdir(directory_fd))
+        names = sorted(list_names(directory_fd))
         after = _read_sweep_cursor(directory_fd)
         batch = [name for name in names if name > after][:SWEEP_NAMES]
         if not batch and after:
@@ -296,9 +313,10 @@ def sweep_stale(directory: Path, own: UUID) -> int:
             try:
                 if name == f"{own}.json" or name != f"{UUID(name.removesuffix('.json'))}.json":
                     continue
-                info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                path, dir_fd = locate(name, directory_fd)
+                info = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
                 if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
-                    os.unlink(name, dir_fd=directory_fd)
+                    _unlink(directory_fd, name)
                     removed += 1
             except (ValueError, OSError):
                 continue

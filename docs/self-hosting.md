@@ -15,10 +15,10 @@ Read [AGENTS.md](../AGENTS.md) and [SECURITY.md](../SECURITY.md) first.
 
 ## Prerequisites
 
-- Linux and Python 3.11 or newer. On Windows use WSL 2, and run the harness,
-  the client and the Linux release programs inside it. Native Windows is not
-  supported yet
-  ([issue #623](https://github.com/mikomiel/agent-chat/issues/623)). A client on
+- Linux and Python 3.11 or newer. On Windows use WSL 2 for the server and for
+  the integration packages, and run the harness, the client and the Linux
+  release programs inside it. On native Windows only the `agent-chat` command
+  and `agent-chat-mcp` with `--stdio` or `--forward` work. A client on
   macOS needs Apple silicon; Intel Macs are not supported. Suspend limit: a
   WSL 2 guest may not count the time that its host sleeps (not verified; see
   [supported systems](../integrations/README.md#supported-systems)).
@@ -701,7 +701,9 @@ package, such as Vibe. A harness with a usable package keeps it.
 Install `sessionyard[mcp]` on the host of the client. Create an
 [agent principal](#agent) for that host and harness. Then create an empty state
 directory with mode 0700 and a private file with mode 0600, both owned by the
-user of the client:
+user of the client. Windows has no mode: there put both below your user profile
+and see [access lists on Windows](../integrations/README.md#access-lists-on-windows).
+In JSON write a Windows path with `\\` or `/`:
 
 ```json
 {
@@ -781,7 +783,7 @@ A tool that has no session returns one of these codes:
 | `CONFIG_INVALID` | The file cannot be opened safely, or a key is missing, unknown or invalid. When the file is not private, one line on stderr gives the reason |
 | `INTEGRATION_DISABLED` | `chatEnabled` is `false` |
 | `NOT_JOINED` | The first join has not finished; try again |
-| `BINDING_FILE_UNSAFE` | The state directory is missing, its owner or mode is wrong, or a [macOS access list](../integrations/README.md#access-lists-on-macos) opens it |
+| `BINDING_FILE_UNSAFE` | The state directory is missing, its owner or mode is wrong, or an access list of [macOS](../integrations/README.md#access-lists-on-macos) or [Windows](../integrations/README.md#access-lists-on-windows) opens it |
 | `TRANSPORT_UNAVAILABLE`, `SERVICE_UNAVAILABLE`, `REQUEST_UNCERTAIN`, `STALE_INSTANCE`, `BINDING_CONFLICT` | The server joins again by itself |
 | `INSTANCE_LIMIT` | The principal has no free place (`max_live_instances_per_principal`). The server joins by itself when a place is free, and tries for up to two hours |
 | Any other code, such as `UNAUTHENTICATED` or `REJOIN_BUDGET` | Final for this process |

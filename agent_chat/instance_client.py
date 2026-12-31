@@ -9,7 +9,6 @@ model of the same name in `models`; only its attributes are read.
 """
 
 import json
-import os
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -28,6 +27,7 @@ from .contract import (
     check_heartbeat,
 )
 from .instance_file import InstanceSecret, prepare_instance
+from .private_files import touch
 from .protocol import CONNECTION_KEY_DIGEST_HEADER, JOIN_NAMES_HEADER, cursor, token_digest
 
 #: The names the service adds to the registration answer for a client that asks: all of them, or none.
@@ -83,7 +83,7 @@ def _mark_live(directory: Path, boot_id: UUID) -> None:
     once the deadline has passed.
     """
     try:
-        os.utime(directory / f"{boot_id}.json", follow_symlinks=False)
+        touch(directory / f"{boot_id}.json")
     except TimeoutError:
         raise
     except OSError:

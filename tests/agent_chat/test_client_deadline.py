@@ -384,6 +384,27 @@ def test_decoding_cannot_return_a_result_after_the_deadline(
         peer.close()
 
 
+@pytest.mark.parametrize(("slack", "code"), [(0.05, "CLI_INTERRUPTED"), (0.0, "TRANSPORT_UNAVAILABLE")])
+def test_a_wait_that_ends_a_clock_tick_early_is_the_deadline(
+    monkeypatch: pytest.MonkeyPatch, slack: float, code: str
+) -> None:
+    now = 90.0
+
+    def ends_early(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal now
+        now = 99.98
+        raise TimeoutError
+
+    monkeypatch.setattr(client_module, "_CLOCK_SLACK", slack)
+    monkeypatch.setattr(client_module, "_connect", ends_early)
+    address = (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, ("127.0.0.1", 1))
+    client = Client("http://127.0.0.1:1", BINDING_VALUE, deadline=100.0, addresses=(address,))
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    with pytest.raises(ChatError) as error:
+        client.request("GET", "/v1/rooms")
+    assert error.value.code == code
+
+
 def test_tls_handshake_gets_only_the_post_connect_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     peer = _RawPeer(None)
 

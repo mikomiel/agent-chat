@@ -169,7 +169,8 @@ runs the documented checksum block with `shasum` and installs the wheel with
 `uv tool` and `pipx` there, so read its result on the exact head after a change of these.
 The native receiver and the waiter are for Linux only: the tests of the receiver skip
 there, and Go leaves the packages of the waiter out. `windows` runs the client Python
-tests that need neither POSIX nor PostgreSQL; native Windows is not supported yet.
+tests that need neither POSIX nor PostgreSQL. Only it reads real Windows access lists and
+starts the CLI and the stdio mode there, so read its result after a change of these.
 Making any of them a required context is a maintainer decision.
 
 ## Pull requests
