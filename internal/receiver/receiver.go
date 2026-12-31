@@ -16,7 +16,8 @@ import (
 
 // This file, hooks.go, deliver.go, waiter.go and pass.go are integrations/claude-code/lib/receiver.js. This one has the state
 // of a session and its worker; hooks.go has the requests of the hooks and the end; deliver.go gives a hook its messages;
-// waiter.go wakes an idle session; pass.go has the sender receipts.
+// waiter.go wakes an idle session; pass.go has the sender receipts. antigravity.go, wake.go and latch.go are what the receiver of
+// integrations/antigravity does in another way.
 //
 // The JavaScript runs on one thread and gives way only where it awaits. Here one lock stands for that thread, and it is
 // released only in wait, within, ask, askReceipts, join, send and receipt. So what is atomic there is atomic here, and the two
@@ -42,6 +43,7 @@ var briefOutage = []string{"SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "REQU
 
 // settings are fixed for the life of a receiver.
 type settings struct {
+	pkg          local.Package
 	directory    string // resolved
 	python       string
 	toolRoute    string
@@ -49,7 +51,7 @@ type settings struct {
 	setupHash    string
 	sessionID    string // of the harness
 	idleRelease  time.Duration
-	owner        int // the Claude Code process that started this receiver
+	owner        int // the process of the harness that started this receiver
 }
 
 // host is what the receiver reads and starts outside itself. The tests replace it.
@@ -61,9 +63,10 @@ type host struct {
 	timer     func(time.Duration) (fired <-chan time.Time, stop func() bool)
 	random    func() float64 // in [0, 1)
 	alive     func(pid int) bool
-	startTime func(pid int) string // "" when it cannot be read
-	release   func()               // stops to listen
-	watch     func(step func())    // runs a step that a file system can block; see process.watch
+	startTime func(pid int) string             // "" when it cannot be read
+	release   func()                           // stops to listen
+	latch     func(pid int, start string) bool // records for the hooks of that process that chat is off; false when it cannot
+	watch     func(step func())                // runs a step that a file system can block; see process.watch
 }
 
 // newHost is the real host, without start and release.
@@ -119,10 +122,13 @@ type receiver struct {
 	stopped bool    // no turn event yet
 	title   *string // the newest one that a hook named
 
-	failure      string // why chat is off for good
-	failureShown bool
-	full         bool // the server had no free place for the last join
-	fullShown    bool
+	failure       string // why chat is off for good
+	failureShown  bool
+	connecting    bool // a join is open, with its first heartbeat
+	uncertainJoin bool // the last join can have registered
+
+	full      bool // the server had no free place for the last join
+	fullShown bool
 
 	closed   bool
 	exited   chan struct{} // closed when the process can exit
@@ -130,6 +136,7 @@ type receiver struct {
 
 	reported string // the state that the newest heartbeat carries, as JSON
 	waiter   *waiter
+	wake     wake                 // of Antigravity, in place of waiter
 	turned   map[processHint]bool // the processes that sent a turn or a stop
 
 	delivering  bool
@@ -362,7 +369,11 @@ func (r *receiver) announcement(always bool, from int) *announcement {
 }
 
 func (r *receiver) binding(joined joinedSession) string {
-	return renderBinding(joined, r.python, r.sessionID, r.toolRoute)
+	text := renderBinding(joined, r.python, r.sessionID, r.toolRoute)
+	if r.antigravity() {
+		return withoutReceipts(text, r.toolRoute)
+	}
+	return text
 }
 
 // confirm (receiver.js:239) records that a hook wrote the binding. It does not count after a later start: that start may have
@@ -477,6 +488,9 @@ func (r *receiver) handleFailure(err error) {
 	}
 	if join {
 		r.boot.failed(code)
+		if code != "INSTANCE_LIMIT" { // which says nothing about a join before it
+			r.uncertainJoin = code != "STALE_INSTANCE"
+		}
 	}
 	r.stopLive()
 	delay, err := r.policy.next(code, r.host.wall(), r.host.random())
@@ -495,22 +509,10 @@ func (r *receiver) connect() {
 	if r.closed || r.failure != "" {
 		return
 	}
-	r.wait(r.boot.ready())
-	if r.closed || r.failure != "" {
+	attempt, w := r.open()
+	if w == nil {
 		return
 	}
-	if err := r.policy.check(r.host.wall()); err != nil {
-		r.disable(err.Error())
-		return
-	}
-	attempt, w, err := r.boot.start(r.host.start)
-	if err != nil {
-		r.disable(describeFailure(err))
-		return
-	}
-	r.live = w
-	r.join(w, attempt.id)
-	r.endAttempt()
 	// A worker that failed can close before its error is handled. The error decides whether the boot identifier is kept and
 	// whether chat goes on, so both steps below come after it: the error of the join is handled in join, and that of any other
 	// request in the queue, before an empty sequence can run.
@@ -522,6 +524,29 @@ func (r *receiver) connect() {
 	if r.live == w && !r.closed && r.failure == "" {
 		r.disable("end:CHAT_WORKER_EXITED")
 	}
+}
+
+// open starts the next worker and waits until its join has ended. The worker is nil when none was started.
+func (r *receiver) open() (*bootAttempt, worker) {
+	r.connecting = true
+	defer func() { r.connecting = false }()
+	r.wait(r.boot.ready())
+	if r.closed || r.failure != "" {
+		return nil, nil
+	}
+	if err := r.policy.check(r.host.wall()); err != nil {
+		r.disable(err.Error())
+		return nil, nil
+	}
+	attempt, w, err := r.boot.start(r.host.start)
+	if err != nil {
+		r.disable(describeFailure(err))
+		return nil, nil
+	}
+	r.live = w
+	r.join(w, attempt.id)
+	r.endAttempt()
+	return attempt, w
 }
 
 // join is receiver.js:346-362.
@@ -547,6 +572,7 @@ func (r *receiver) join(w worker, bootID string) {
 	r.joined, r.bootID, r.reported = &joined, bootID, ""
 	r.policy.succeeded(r.host.wall())
 	r.full, r.fullShown = false, false
+	r.uncertainJoin = false
 	r.heartbeatTimer = r.every(heartbeatEvery, func() { r.exclusive(r.beat, false) })
 	r.wait(r.exclusive(r.beat, false))
 }

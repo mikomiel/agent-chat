@@ -38,6 +38,7 @@ type consumer struct {
 	waiter   *waiter   // nil for a turn
 	from     int       // of a turn: the value of shown when it arrived
 	deadline time.Time // of a turn, on the wall clock
+	leaves   float64   // of a turn of Antigravity: when its hook leaves, in milliseconds of the monotonic clock
 }
 
 // delivery is one sequence of requests. replied can be read after ended is closed.
@@ -61,6 +62,9 @@ func (r *receiver) remaining(c consumer) float64 {
 	if c.waiter != nil {
 		return c.waiter.ends - r.monoMS()
 	}
+	if r.antigravity() {
+		return c.leaves - r.monoMS()
+	}
 	return inMS(wallSince(r.host.wall(), c.deadline))
 }
 
@@ -72,8 +76,12 @@ func (r *receiver) short(c consumer) bool {
 	return r.remaining(c) < claimMarginMS
 }
 
-// gone (receiver.js:416) says that the hook has left. The end of a hold can show before the connection closes.
+// gone (receiver.js:416) says that the hook has left. The end of a hold can show before the connection closes. A turn hook of
+// Antigravity also counts as gone when it has no time left to write and to confirm, so the batch stays offerable.
 func (r *receiver) gone(c consumer) bool {
+	if r.antigravity() && r.remaining(c) <= minReservationMS {
+		return true
+	}
 	return hasClosed(c.link) || c.waiter != nil && (c.waiter.replaced || r.remaining(c) <= 0)
 }
 
@@ -104,6 +112,20 @@ type bodiesField struct {
 	Bodies bool `json:"bodies,omitzero"`
 }
 
+// readPending asks what is offered. ids is empty when nothing can be used.
+func (r *receiver) readPending(bodies bool) (ids []string, sizes map[string]int, retry bool, err error) {
+	answer, refused, err := r.ask("pending", bodiesField{bodies})
+	if err != nil || r.live == nil || slices.Contains(briefOutage, refused) {
+		return nil, nil, false, err
+	}
+	r.deliveryOff = refused == "DELIVERY_DISABLED"
+	if refused != "" {
+		return nil, nil, false, nil
+	}
+	ids, sizes, retry = readCandidates(answer)
+	return ids, sizes, retry, nil
+}
+
 // claimFor (receiver.js:426-490) is the sequence of a delivery. After an error replied is false, as in the JavaScript.
 func (r *receiver) claimFor(c consumer) (replied bool, err error) {
 	if r.live == nil || r.closed {
@@ -120,15 +142,10 @@ func (r *receiver) claimFor(c consumer) (replied bool, err error) {
 		}
 	}()
 
-	answer, refused, err := r.ask("pending", bodiesField{r.noticeBodies})
-	if err != nil || r.live == nil || slices.Contains(briefOutage, refused) {
+	ids, sizes, retry, err := r.readPending(r.noticeBodies)
+	if err != nil {
 		return false, err
 	}
-	r.deliveryOff = refused == "DELIVERY_DISABLED"
-	if refused != "" {
-		return false, nil
-	}
-	ids, sizes, retry := readCandidates(answer)
 	if len(ids) == 0 || r.gone(c) || r.outdated || !r.eligible(c) {
 		return false, nil
 	}
@@ -166,7 +183,7 @@ func (r *receiver) claimFor(c consumer) (replied bool, err error) {
 		read = r.host.since()
 		return read
 	}, r.monoMS)
-	answer, refused, err = r.ask("claim", claimFields{
+	answer, refused, err := r.ask("claim", claimFields{
 		Key: uuid.NewV4().String(), Messages: ids, bodiesField: bodiesField{r.noticeBodies}, BudgetMS: r.claimBudget(c),
 	})
 	if err != nil || r.live == nil || refused != "" {
@@ -202,7 +219,8 @@ func (r *receiver) claimFor(c consumer) (replied bool, err error) {
 		return replied, nil
 	}
 	if _, _, err := r.ask("settle", settleFields{attempt, result}); err != nil {
-		return false, err
+		// The hook reads one reply. With one written, the turn of Antigravity gets no second one.
+		return replied && r.antigravity(), err
 	}
 	return replied, nil
 }
@@ -254,7 +272,9 @@ func (r *receiver) ready(c consumer, left func() float64) (result settlement, op
 		return settlement{"deferred", new(nativeUnknown)}, false, nil
 	case muted:
 		return settlement{"deferred", new("muted")}, false, nil
-	case left() > minReservationMS:
+	case r.antigravity() && r.gone(c):
+		return hookGone, false, nil
+	case r.antigravity() || left() > minReservationMS: // there hand looks at the state first, and then at what is left
 		return settlement{}, true, nil
 	case r.gone(c):
 		return hookGone, false, nil
@@ -280,15 +300,18 @@ func (r *receiver) hand(c consumer, text string, left func() float64, read *floa
 	if r.gone(c) {
 		return hookGone, false
 	}
-	rest := left()
-	if rest <= 0 {
+	rest, least, limit := left(), 0.0, float64(handoffMS)
+	if r.antigravity() {
+		least, limit = minReservationMS, min(limit, r.remaining(c))
+	}
+	if rest <= least {
 		return uncertain, false
 	}
 	// The hook does not write after this time, because the attempt is settled then.
-	reply := contextReply{Context: &text, Ack: true, WriteBy: *read + min(handoffMS, rest)}
+	reply := contextReply{Context: &text, Ack: true, WriteBy: *read + min(limit, rest)}
 	receipt := ""
 	if r.send(c.link, reply) {
-		receipt = r.receipt(c.link, time.Duration(max(0, min(handoffMS, left()))*float64(time.Millisecond)))
+		receipt = r.receipt(c.link, time.Duration(max(0, min(limit, left()))*float64(time.Millisecond)))
 	}
 	switch receipt {
 	case "written":

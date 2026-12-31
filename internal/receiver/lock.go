@@ -26,7 +26,10 @@ var errReceiverRunning = errors.New("CHAT_RECEIVER_RUNNING")
 
 // takeBindLock takes the lock or returns errReceiverRunning when another process holds it. The lock names its holder,
 // "<pid> <start time, or -> <token>", and is linked into place whole, so no reader sees half of it. The holder removes it.
-func takeBindLock(path string) error {
+func takeBindLock(path string) error { return takeLock(path, holderGone) }
+
+// takeLock replaces a lock when stale says so of its line.
+func takeLock(path string, stale func(line string) bool) error {
 	start := processStartTime(os.Getpid())
 	if start == "" {
 		start = "-"
@@ -49,7 +52,7 @@ func takeBindLock(path string) error {
 			continue
 		}
 		// A holder line that cannot be read counts as held.
-		if err != nil || !holderGone(seen) || !retireLock(path, seen) {
+		if err != nil || !stale(seen) || !retireLock(path, seen) {
 			return errReceiverRunning
 		}
 	}
@@ -103,19 +106,25 @@ func readLine(path string, accept func(fs.FileInfo) bool) (string, error) {
 // holderGone reports that the exact process of a holder line has ended: its pid does not run, or runs with another start time.
 // A line or a start time that cannot be read proves nothing.
 func holderGone(line string) bool {
-	parts := strings.Split(line, " ")
-	if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
+	pid, start, ok := holderOf(line)
+	if !ok {
 		return false
 	}
-	pid, err := strconv.ParseInt(parts[0], 10, 32)
-	if err != nil || pid <= 1 {
-		return false
-	}
-	if !processAlive(int(pid)) {
+	if !processAlive(pid) {
 		return true
 	}
-	current := processStartTime(int(pid))
-	return parts[1] != "-" && current != "" && current != parts[1]
+	current := processStartTime(pid)
+	return start != "-" && current != "" && current != start
+}
+
+// holderOf reads a holder line. start is "-" when the holder could not read its own.
+func holderOf(line string) (pid int, start string, ok bool) {
+	parts := strings.Split(line, " ")
+	if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
+		return 0, "", false
+	}
+	n, err := strconv.ParseInt(parts[0], 10, 32)
+	return int(n), parts[1], err == nil && n > 1
 }
 
 func processAlive(pid int) bool {

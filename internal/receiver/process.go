@@ -20,18 +20,19 @@ const (
 var errOperationStuck = errors.New("an operation did not return")
 
 // Run is the native receiver of one session, with the worker in this process. Its arguments are the session of the harness
-// and the pid of Claude Code. It refuses a system without a clock that counts a suspend before it reads or writes anything:
+// and the pid of that harness. It refuses a system without a clock that counts a suspend before it reads or writes anything:
 // such a receiver would join and hand nothing over.
-func Run(args []string) error {
+func Run(pkg local.Package, args []string) error {
 	if _, err := local.SinceMS(); err != nil {
 		return err
 	}
-	return run(args, nil)
+	return run(pkg, args, nil)
 }
 
 // process is what a receiver has only because its worker runs in the same process: nobody else can end the instance after a
 // kill, or stop a call that blocks.
 type process struct {
+	pkg      local.Package
 	pointer  pointer
 	takeover takeover
 	stuck    chan struct{}                 // gets one value when an operation has used up its limit
@@ -54,7 +55,7 @@ func newProcess(socket, directory, sessionID string) *process {
 func (p *process) start(q joinRequest) (worker, error) {
 	return inProcess{core.Start(core.Settings{
 		Directory: q.directory, ServerOrigin: q.serverOrigin, HostToken: q.hostToken,
-		NativeSessionID: q.sessionID, BootID: q.bootID, Harness: "claude", KeyDigest: q.keyDigest,
+		NativeSessionID: q.sessionID, BootID: q.bootID, Harness: p.pkg.Harness(), KeyDigest: q.keyDigest,
 		// The old instance goes first: the pointer that names it is lost with the write.
 		Before: func(ctx context.Context) error {
 			p.takeover.end(ctx)

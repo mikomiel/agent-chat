@@ -54,7 +54,9 @@ func TestCommands(t *testing.T) {
 		{"worker", "", 0, false}, // stdin is at its end
 		{"", "", 2, true},
 		{"other", "", 2, true},
+		{"idle", "", 2, true},
 		{"worker extra", "", 2, true},
+		{"antigravity-receiver session", "", 2, true},
 	} {
 		command, stdout, stderr := program(t, nil, strings.Fields(c.arguments)...)
 		err := command.Run()

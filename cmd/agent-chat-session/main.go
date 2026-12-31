@@ -1,6 +1,6 @@
 // agent-chat-session runs the processes of one Agent Chat session. `worker` answers the frames of one package
 // on stdin. `receiver` does what `node scripts/receiver.js` does in the Claude Code package, with the worker in the same
-// process.
+// process, and `antigravity-receiver` does it for the Antigravity package. `idle` does what that package's scripts/wait.js does.
 package main
 
 import (
@@ -17,10 +17,13 @@ func main() {
 	if len(os.Args) > 1 {
 		command, arguments = os.Args[1], os.Args[2:]
 	}
-	expected, known := map[string]int{"probe": 0, "worker": 0, "receiver": 2}[command]
+	expected, known := map[string]int{"probe": 0, "worker": 0, "receiver": 2, "antigravity-receiver": 2, "idle": 1}[command]
 	if !known || len(arguments) != expected {
-		fmt.Fprintln(os.Stderr, "usage: agent-chat-session probe | worker | receiver <native session id> <owner pid>")
+		fmt.Fprintln(os.Stderr, "usage: agent-chat-session probe | worker | receiver <native session id> <owner pid> | antigravity-receiver <native session id> <owner pid> | idle <wake socket>")
 		os.Exit(2)
+	}
+	if command == "idle" { // it runs in the sandbox of the model, holds no credential and opens no file
+		os.Exit(idle(arguments[0]))
 	}
 	if err := local.ForbidDump(); err != nil { // before a credential is read
 		os.Exit(1)
@@ -37,7 +40,11 @@ func main() {
 	if command == "worker" {
 		os.Exit(worker.Run())
 	}
-	if err := receiver.Run(arguments); err != nil { // nobody reads why, as with the Node receiver
+	pkg := local.ClaudeCode
+	if command == "antigravity-receiver" {
+		pkg = local.Antigravity
+	}
+	if err := receiver.Run(pkg, arguments); err != nil { // nobody reads why, as with the Node receiver
 		os.Exit(1)
 	}
 }
