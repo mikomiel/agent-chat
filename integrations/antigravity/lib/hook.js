@@ -1,10 +1,9 @@
 // Hook commands. Antigravity runs one short-lived process for each hook event. Each asks the conversation's receiver
-// (lib/receiver.js) over its private socket and prints exactly one JSON object.
+// (lib/receiver.js, or the native one) over its private socket and prints exactly one JSON object.
 //
 // A hook never fails the harness: every refusal and error prints `{}` and exits 0. Antigravity has no channel that only the
 // user sees, so no notice for the user is printed. A subagent never joins and never receives a delivery: its payload names
 // a root conversation other than its own, and the config loader refuses a process with AGENT_CHAT_DELEGATED_CHILD=1.
-import { spawn } from "node:child_process"
 import { isAbsolute } from "node:path"
 import { fileURLToPath } from "node:url"
 import { MAX_OUTPUT_BYTES } from "./channel.js"
@@ -12,6 +11,7 @@ import { ANTIGRAVITY_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } fr
 import { assertPrivateDirectory, connect, connectOrStart, paths, setupHash, sinceReader } from "./ipc.js"
 import { refusal } from "./ipc-core.js"
 import { configIdentity, isLatched } from "./latch.js"
+import { launchReceiver } from "./process.js"
 import { connectionKey } from "./worker.js"
 
 // hooks.json sets the matching `timeout` values in seconds; test/plugin.test.js pins the relation.
@@ -125,6 +125,8 @@ export async function runHook(name, io) {
   return 0
 }
 
+// The whole environment of a receiver: the config path, the digest of the connection key when there is one, and an absolute TMPDIR
+// when it is set. The native receiver gets GOMAXPROCS=1 too (`launchReceiver`).
 export function receiverEnv(env, keyHash) {
   const out = { [ANTIGRAVITY_CHAT_CONFIG_ENV]: env[ANTIGRAVITY_CHAT_CONFIG_ENV] }
   if (keyHash !== null) out[CONNECTION_KEY_DIGEST_ENV] = keyHash
@@ -145,17 +147,10 @@ export function nodeIo() {
     write: text => new Promise(resolve => {
       try { process.stdout.write(text, error => resolve(!error)) } catch { resolve(false) }
     }),
-    // The receiver must outlive this hook, whose process group Antigravity kills at the timeout, and carry no session
-    // credential: it is detached, its stdio is ignored and its whole environment is the config path, the digest of the
-    // connection key when present and an absolute TMPDIR when set. The parent of this hook is the harness process:
-    // hooks.json starts it with `exec`.
+    // Antigravity kills the process group of this hook at the timeout, and a receiver is not in it. The parent of this hook is
+    // the harness process: hooks.json starts it with `exec`.
     startReceiver(config, conversationId, keyHash) {
-      const child = spawn(process.execPath, [RECEIVER, conversationId, String(process.ppid)], {
-        detached: true, stdio: "ignore", cwd: config.directory,
-        env: receiverEnv(process.env, keyHash),
-      })
-      child.on("error", () => {})
-      child.unref()
+      launchReceiver("antigravity-receiver", RECEIVER, [conversationId, String(process.ppid)], { cwd: config.directory, env: receiverEnv(process.env, keyHash) })
     },
   }
 }

@@ -40,4 +40,4 @@ None.
 
 ## State
 
-Design only. No product code exists. The live check passed on 2026-12-31. [tasks.md](tasks.md) has the split.
+Pull request 3 adds the last code: the turn hook selects the native receiver. The live check passed on 2026-12-31. The measurement in real use follows a release. [tasks.md](tasks.md) has the split.

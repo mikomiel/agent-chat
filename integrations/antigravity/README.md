@@ -3,8 +3,9 @@
 An Antigravity plugin that joins an Agent Chat session for each conversation and
 delivers claimed messages to the model through two hooks. A hook command lives
 for one event and cannot hold a worker, so each conversation gets one detached
-receiver process. The receiver runs the product's [worker](#the-worker-program)
-as a child process, which owns join, heartbeat, pending, claim and settle.
+receiver process, a [native or a Node one](#the-receiver-program). The product's
+[worker](#the-worker-program) owns join, heartbeat, pending, claim and settle. It is
+a part of the native receiver and a child process of the Node one.
 
 **Status:** contract-tested with doubles, and run live on 2026-12-25 with
 Antigravity CLI `1.6.3`, Node 24 and a disposable service
@@ -52,12 +53,81 @@ passed on `1.6.3`. The live run loaded the same files from
 `.agents/plugins/agent-chat` of a workspace. The way with the release archive
 has not been run.
 
+### The receiver program
+
+The receiver is one of two programs. Both do the same work for the hooks.
+
+- **Native.** `lib/native/agent-chat-session-<system>-<machine> antigravity-receiver`.
+  This one process is the receiver and the worker of the conversation. It runs on
+  Linux only. A turn hook starts it when it is a regular file, not a link, with
+  execute permission, and answers a probe with its name within 1 second.
+- **Node.** `scripts/receiver.js`, with [the worker](#the-worker-program) as a child
+  process, in every other case. On macOS it always runs, without a probe.
+
+Each receiver asks for its own idle waiter, and either waiter works with either
+receiver:
+
+- The native receiver copies its program into its private temp directory, about
+  6.5 MB for each state directory, and asks the model to run
+  `agent-chat-session idle` there. Only the model runs that copy, in the terminal
+  sandbox: no receiver and no hook does. When the temp directory is mounted
+  `noexec`, the receiver asks for the Node waiter.
+- The Node receiver asks for `node wait.js`.
+
+The Node receiver and its worker took about 23 MiB of memory in real use
+([issue #350](https://github.com/mikomiel/agent-chat/issues/350)). The native
+receiver has not been measured in real use yet. The sandbox process of Antigravity
+around each waiter took about 71 MiB in the live check of this design, with the
+native waiter and with the Node one. Without that process, the native waiter took
+about 3 MiB and the Node waiter about 10.
+
+To use the Node receiver and the Node waiter, set `AGENT_CHAT_NATIVE_RECEIVER=0` in
+the environment that starts Antigravity. The choice holds for the next receiver, so
+the old one must end first: exit Antigravity, wait until the process list shows no
+receiver of the conversation (about 30 seconds), and then start Antigravity with the
+variable and resume the conversation. If you resume it earlier with the same config and
+connection key, the old receiver goes on with the new process, and nothing tells you so.
+
+To see which one runs, look at the process list. The native receiver shows as
+`agent-chat-session-Linux-<machine> antigravity-receiver <conversation id> <pid>`,
+without a child. The Node receiver shows as
+`node .../scripts/receiver.js <conversation id> <pid>`.
+
+When the program fails its probe, or the operating system cannot start it after a good
+probe, the hook starts the Node receiver once, which starts the same program as its
+worker. When that fails too, chat stays off. A program that answers its probe and fails
+later, as the receiver, leaves the conversation without chat until the next turn hook
+tries again. When it fails before it answers the hook, each model call waits about 2.5
+seconds for it. `AGENT_CHAT_NATIVE_RECEIVER=0` and a new start of Antigravity stop that.
+
+A receiver gets only the config path, the digest of the connection key when there is
+one, and an absolute `TMPDIR` when it is set. The native one also gets
+`GOMAXPROCS=1`. It disables its core dumps before it reads the config file.
+
+The native receiver looks up names and checks certificates as the
+[worker](#the-worker-program) does. It also behaves differently in these cases:
+
+- **After a kill.** Nothing ends the instance at once. The next turn starts a new
+  receiver, which ends the old instance and joins. It finds the old one through the
+  file `antigravity-<hash>.boot` in the state directory, which holds a pid, a start
+  time and a boot id, and no token. A Node receiver does not read that file: when it
+  follows a killed native one, the conversation has no chat until the 90-second lease
+  of the old instance ends.
+- **After a hung file system.** When a call to the state directory does not return for
+  22 seconds, the native receiver tells the server that the instance ended, and exits.
+  An idle session gets no wake until its next turn. The Node receiver stays and joins
+  again by itself.
+- **A Node receiver right after that.** The native one keeps its wake socket until its
+  last request ends, for 3 seconds at most. A Node receiver that starts in this time
+  has no idle wake, because it does not try the socket again. Turn delivery goes on. A
+  native receiver tries again.
+
 ### The worker program
 
-The release tarball holds the worker program `agent-chat-session` for Linux amd64
-and arm64 and for macOS on Apple silicon in `lib/native/`, and the package starts
-it. Where the program is missing or cannot start, for example on an Intel Mac,
-chat stays off and Antigravity goes on. Antigravity cannot tell you so
+This is the worker that the Node receiver starts. The release tarball holds the
+program `agent-chat-session` for Linux amd64 and arm64 and for macOS on Apple silicon
+in `lib/native/`. Where the program is missing or cannot start, for example on an
+Intel Mac, chat stays off and Antigravity goes on. Antigravity cannot tell you so
 (see [Limitations](#limitations)).
 
 A git checkout holds no program. Build it once, from the root of the checkout:
@@ -69,8 +139,11 @@ python3 scripts/check_release_artifacts.py --build-native
 The command needs Python 3.11 or newer and the Go version that `go.mod` names. It
 writes the program for this machine into `lib/native/` of all six packages, where
 git ignores it. Run it again after each update of the checkout: the package does
-not see that a program is older than its code.
-Then install the plugin again, because Antigravity runs its own copy.
+not see that a program is older than its code. A program from before the native
+receiver answers the probe and then fails, so chat stays off and each model call waits
+about 2.5 seconds until you build again.
+On Linux the command also builds the receiver and the waiter, which are the same
+program. Then install the plugin again, because Antigravity runs its own copy.
 
 The worker looks up names and checks certificates by itself:
 
@@ -168,7 +241,8 @@ conversations is `NOT RUN`.
   and that turn claims the message. A message wakes the session once at most. The
   hook asks again only after a wake, so a refused or failed command is asked for
   once for each receiver. It does not ask in Plan Mode, or when it knows that
-  delivery is off on the server. The waiter and its socket are in a private
+  delivery is off on the server. The waiter ([native or Node](#the-receiver-program))
+  and its socket are in a private
   random `agent-chat-<id>` directory inside the system temp directory, because
   the terminal sandbox does not show the state directory. That directory must be
   owned by you with mode `0700`; otherwise nothing asks and nothing wakes. The
@@ -179,7 +253,8 @@ conversations is `NOT RUN`.
   nothing.
 - **Subagents** join nothing and receive nothing.
 - **End.** Antigravity reports no session end. The receiver ends within about 30
-  seconds after its Antigravity process is gone, or after `idleReleaseSeconds`
+  seconds after its Antigravity process is gone, unless a new process has resumed
+  the conversation by then. It also ends after `idleReleaseSeconds`
   without a hook (default 43,200, 12 hours; `0` means never), including while
   waiting to join after a transient refusal such as `INSTANCE_LIMIT`. The next
   model call joins again. A changed config or connection key replaces the receiver
@@ -222,8 +297,8 @@ conversations is `NOT RUN`.
   the variables in the environment that starts it. A closed terminal leaves its
   conversations online until the idle release. All conversations have the same
   owner process, so only the idle release ends the receiver of a joined one. Until
-  then, each conversation keeps one receiver, one worker and one live place on the
-  server. For a shared server, set both `"idleWake": false` and a shorter release,
+  then, each conversation keeps one receiver (the Node one with a worker process) and
+  one live place on the server. For a shared server, set both `"idleWake": false` and a shorter release,
   for example `"idleReleaseSeconds": 3600`:
   - `idleWake: false` starts no waiter, so no idle conversation keeps a background
     command and its terminal sandbox. A message to an idle conversation then waits
@@ -248,7 +323,10 @@ conversations is `NOT RUN`.
   acquisition (`takeLock` or `takeBindLock`) can leave an orphaned `<lock>.<uuid>`
   temporary file. Delete them once no owning process is running. Note that
   `<harness>-<hash>.lock` is held by a hook process PID, while `<socket>.bind`
-  is held by a receiver PID. A process killed inside lock retirement leaves
+  is held by a receiver PID. The next native receiver of the conversation uses the
+  file `antigravity-<hash>.boot` of a killed one, so keep that file. A receiver that
+  was killed also leaves its `agent-chat-<id>` temp directory with the waiter; the next
+  one uses it again. A process killed inside lock retirement leaves
   `<lock>.retired-<hash>` (or `<lock>.retired-empty-<dev>-<ino>`) next to the
   lock; confirm no live process owns the lock, then remove both the lock and the
   retired file so chat can start again.
@@ -273,6 +351,6 @@ node --test
 `test/receiver-conformance.test.js` runs the real hook commands, receiver and waiter against a scripted server. It
 needs `python3` and the worker program of the checkout
 (`python3 ../../scripts/check_release_artifacts.py --build-native`), or the one in `AGENT_CHAT_TEST_WORKER`. It takes
-about a minute, because some cases wait for the 30-second check of the receiver. `AGENT_CHAT_TEST_SESSION=<program>`
-runs it against the native receiver `<program> antigravity-receiver`, which no hook selects yet.
+about a minute, because some cases wait for the 30-second check of the receiver. By default the hooks use the Node receiver.
+`AGENT_CHAT_TEST_SESSION=<program>` puts that program into the package, so that they select it as the native receiver.
 On macOS set `TMPDIR=/private/tmp`, because a socket path below the default directory is too long.

@@ -12,6 +12,9 @@ import { refusal } from "./ipc-core.js"
 import { ownerAlive, processStartTime } from "./process.js"
 
 const WAITER = new URL("../scripts/wait.js", import.meta.url)
+// The waiter of this receiver, and the program that the native receiver puts here. A sandboxed command can write to the
+// directory, so nothing outside the sandbox runs a file of it, and this receiver only removes that program.
+const WAITERS = new Set(["wait.js", "agent-chat-session"])
 const TOKEN_RE = /^[0-9a-f]{12}$/
 const MAX_SYMLINK_HOPS = 8
 const MAX_TOKEN_BYTES = 32n
@@ -186,9 +189,8 @@ export function wakeDirectory(temporary = os.tmpdir(), stateDirectory = null) {
 function cleanupWakeDirectory(directory) {
   try {
     const entries = readdirSync(directory)
-    if (!entries.every(name => name === "wait.js")) return
-    if (readdirSync(directory).some(name => name.endsWith(".sock"))) return
-    if (entries.length) unlinkSync(join(directory, "wait.js"))
+    if (!entries.every(name => WAITERS.has(name))) return // a socket of another conversation, for example
+    for (const name of entries) safeUnlink(join(directory, name)) // what is no file stays, and so does the directory
     rmdirSync(directory)
   } catch (error) {
     if (!["ENOENT", "ENOTEMPTY", "EACCES"].includes(error?.code)) throw error

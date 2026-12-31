@@ -175,6 +175,27 @@ test("symlink temp leaf resolves safely and stale locks recover cleanly", async 
   assert.equal(existsSync(join(race.state, "wake.lock")), false)
 })
 
+// The native receiver uses the same directory, and puts its program there.
+test("the last close removes a directory with the native program, and runs no file of it", async t => {
+  const w = await place(t, { withState: true })
+  const ran = join(w.temporary, "ran")
+  const wake = await w.open()
+  const directory = wakeDirectory(w.temporary, w.state)
+  const program = join(directory, "agent-chat-session")
+  writeFileSync(program, "#!/bin/sh\n: > ../ran\n", { mode: 0o700 })
+  assert.match(wake.text, /`node '/, "this receiver asks for its own waiter")
+  wake.close()
+  assert.deepEqual([existsSync(directory), existsSync(ran)], [false, false])
+
+  for (const name of ["agent-chat-session", "agent-chat-session.1", "other"]) {
+    const next = await w.open()
+    mkdirSync(join(directory, name))
+    next.close()
+    assert.equal(existsSync(join(directory, name)), true, "what is no waiter file stays, and close does not throw")
+    rmSync(directory, { recursive: true })
+  }
+})
+
 test("a non-sticky world-writable temp directory gives no wake", async t => {
   const parent = mkdtempSync(join(tmpdir(), "acg-badtmp-"))
   t.after(() => rmSync(parent, { recursive: true, force: true }))
