@@ -71,11 +71,11 @@ same version first. The install from the tarball has not been run.
 
 ### The worker program
 
-The release tarball holds the native worker `agent-chat-session` for Linux amd64
+The release tarball holds the worker program `agent-chat-session` for Linux amd64
 and arm64 and for macOS on Apple silicon in `lib/native/`, and the package starts
-it. Wherever the program is missing or not executable, for example on an Intel
-Mac, the package starts the Python worker `agent_chat.instance_worker` with the
-configured `python`. Both do the same work. `python` stays required.
+it. Where the program is missing or cannot start, for example on an Intel Mac, chat
+stays off and the Codex session goes on. You are told once:
+`Agent Chat stopped (join:CHAT_WORKER_UNAVAILABLE, ...)`.
 
 A git checkout holds no program. Build it once, from the root of the checkout:
 
@@ -90,22 +90,16 @@ not see that a program is older than its code.
 Then install the plugin again, because Codex runs its own copy, and start a new
 session: a receiver that already runs keeps its worker.
 
-The native worker differs in three points:
+The worker looks up names and checks certificates by itself:
 
 - On Linux it reads `/etc/hosts` and DNS. A server name that only an NSS module
   resolves, such as an mDNS name (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
-- It trusts the CA certificates of the operating system, not those of the configured
-  `python`. On Linux it reads them once for each process.
+- It trusts the CA certificates of the operating system. On Linux it reads them
+  once for each process.
 - It refuses a server certificate without a `subjectAltName`.
 
-To go back to the Python worker, set `AGENT_CHAT_NATIVE_WORKER=0` in the
-environment that starts Codex. The choice
-holds for the next receiver: one that already runs keeps its worker, also after a
-rejoin, until it ends.
-
-To see which worker runs, look at the process list: the native one shows as
-`agent-chat-session-<system>-<machine> worker`, the other as
-`python -I -m agent_chat.instance_worker`. More:
+In the process list the worker shows as
+`agent-chat-session-<system>-<machine> worker`. More:
 [The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
 
 ## Configure
@@ -130,7 +124,7 @@ Create a private state directory and a `0600` JSON file outside the repository:
 | `directory` | Absolute state directory, created beforehand, owned by the current user, mode `0700`, and below directories that only the current user or root can change (see [App-server control socket](#app-server-control-socket); `/tmp`, which is sticky, counts). It holds the receiver socket and its locks. The hook and the receiver each resolve it once and use its canonical path (every link above it resolved) for everything they keep there, and that path must be 75 bytes or fewer, so that the socket path fits (see [App-server control socket](#app-server-control-socket)). |
 | `serverOrigin` | The Agent Chat service origin: `https`, or `http` on `127.0.0.1` or `[::1]` only. No path, trailing slash or default port. The join refuses any other value. |
 | `hostToken` | A host token accepted by that service. Keep it in this file, never in a command line. |
-| `python` | Absolute interpreter that can import `agent_chat`. It must be the interpreter itself, not a wrapper or a launcher: the cancel signal (`SIGUSR1`) goes to the process that the package starts, and only the worker handles it. |
+| `python` | Absolute interpreter that can import `agent_chat`. The chat commands that the binding gives to the model run with it. |
 | `noticeBodies` | Optional. `true` includes message bodies in a notice delivered by a hook, framed and neutralized by the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract); default metadata only. |
 | `appServer` | Optional. `unix://` followed by the absolute path of the Codex app-server control socket. Without it the package is hook-only: no thread check and no thread read. Set it if you use Plan Mode: without it, a question can be delivered in Plan Mode. A session can stay joined after its TUI ends, with or without it; with it, that session can also be woken. See [Known limits](#known-limits) for both. Any other form is a refused config. The socket must also pass the [trust check](#app-server-control-socket) before every connection: a socket that does not is refused with `CHAT_APPSERVER_UNTRUSTED`. |
 | `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding, the notice and the idle wake tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
@@ -1300,12 +1294,11 @@ nothing below was exercised live.
   named by `AGENT_CHAT_CODEX_CONFIG`, in a directory that nobody else can change,
   opts the process in. A delegated child
   never joins.
-- The host token is read from that file only. It travels to the worker on
-  stdin. The receiver environment is the config path, the digest of the
-  connection key, when there is one, and `AGENT_CHAT_NATIVE_WORKER`, when it is
-  set. The worker environment is empty. No token appears in argv or in any log
-  line, and hooks never forward it. The receiver's arguments are the session id, the pid of its
-  owner and the canonical state directory.
+- The host token is read from that file only. It travels to the worker on stdin. The
+  receiver environment is the config path and the digest of the connection key, when
+  there is one. The worker environment is empty. No token appears in argv or in any
+  log line, and hooks never forward it. The receiver's arguments are the session id,
+  the pid of its owner and the canonical state directory.
 - The variable is part of the Codex environment, so a command the session runs
   as the same user can read the file. Use a host token that is meant for this
   session.
@@ -1338,9 +1331,8 @@ nothing below was exercised live.
   leaves the socket path in place, because the holder may be publishing its own
   socket there, and still closes its listener; a dead socket file is what the
   next receiver's stale-socket check already replaces.
-- The worker runs the configured Python interpreter with `-I` and the state
-  directory, as its canonical path, as its working directory and as the
-  directory it keeps the binding file in.
+- The worker has the state directory, as its canonical path, as its working
+  directory and as the directory it keeps the binding file in.
 - The app-server client answers a server request with a method-not-found error.
   It completes the upgrade only on an answer whose whole status line is
   `HTTP/1.1 101`, then the end of the line or a space and a reason phrase of

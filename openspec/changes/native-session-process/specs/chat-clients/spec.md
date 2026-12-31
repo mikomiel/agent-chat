@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
-### Requirement: The native worker answers as the Python worker does
-`agent-chat-session worker` MUST take the frames of `agent_chat.instance_worker` on stdin, and MUST give the same answers, send the same HTTP requests, write the same binding record and keep the same time limits. It MUST end its instance when stdin closes and on SIGTERM.
+### Requirement: The native worker answers the worker protocol
+`agent-chat-session worker` MUST take one request frame at a time on stdin and answer each on stdout. Its answers, its HTTP requests, its binding record and its time limits MUST be those that the worker conformance suite expects. It MUST end its instance when stdin closes and on SIGTERM.
 
-#### Scenario: One conformance suite for both programs
-- **WHEN** the worker conformance suite runs against the Python worker and against the native worker
-- **THEN** every case passes on both, and no case is skipped
+#### Scenario: Conformance suite
+- **WHEN** the worker conformance suite runs against the program of a packed tarball
+- **THEN** every case passes, and no case is skipped
 
 #### Scenario: The parent dies
 - **WHEN** the parent of a joined native worker is killed and stdin closes
@@ -17,7 +17,7 @@
 
 #### Scenario: Server does not answer
 - **WHEN** the server accepts a request and sends nothing
-- **THEN** the worker answers with the code that the Python worker gives, within 20 seconds of the frame
+- **THEN** the worker answers with a fixed error code within 20 seconds of the frame
 
 ### Requirement: The native worker opens one connection for each request
 The native worker MUST open one connection for each HTTP request and close it after the answer. Its HTTP client MUST NOT send a request again, follow a redirect or use a proxy. After a join it MUST connect only to the addresses that this join resolved.
@@ -35,34 +35,27 @@ The native worker MUST open one connection for each HTTP request and close it af
 - **THEN** no request goes to the new address
 
 ### Requirement: A package selects the native worker by its file
-A package MUST start the native worker when `lib/native/` holds the program with the exact name for this system and machine, as a regular file with execute permission, and `AGENT_CHAT_NATIVE_WORKER` is not `0`. Otherwise it MUST start the Python worker while the release has one. It MUST NOT run a probe for this selection.
+A package MUST start `agent-chat-session worker` when `lib/native/` holds the program with the exact name for this system and machine, as a regular file with execute permission. Otherwise it MUST start no worker, report `CHAT_WORKER_UNAVAILABLE` and turn chat off, and the harness MUST go on. It MUST NOT run a probe for this selection.
 
 #### Scenario: Program present
 - **WHEN** a session joins on a system for which the package has the program
-- **THEN** one native worker runs for the session, with an empty environment, and no Python worker runs
+- **THEN** one native worker runs for the session, with an empty environment or as a part of the native receiver of `claude-code`
 
 #### Scenario: Program missing or not usable
 - **WHEN** the program is missing, is for another machine only, is a link or has no execute permission
-- **THEN** the package starts the Python worker
-
-#### Scenario: Variable selects Python
-- **WHEN** the harness runs with `AGENT_CHAT_NATIVE_WORKER=0`
-- **THEN** the package starts the Python worker, also when a detached receiver starts it
-
-#### Scenario: No program in a release without the Python worker
-- **WHEN** the release has no Python worker and no usable program exists
-- **THEN** the package reports `CHAT_WORKER_UNAVAILABLE` and turns chat off, and the harness goes on
+- **THEN** no worker starts and no request is sent, and the harness goes on without chat
+- **AND** `pi`, `deepseek`, `claude-code` and `codex` tell the user once that `lib/native` has no usable program for this system
 
 ### Requirement: A package starts at most one worker for a join
-While the release has the Python worker, a package MUST start it once in place of the native worker, with the same boot identifier, when the operating system could not start the native program. When the native process has started, the package MUST NOT start a second worker for that join.
+A package MUST NOT start a second worker for a join, also when the operating system could not start the program or the program ended without an answer.
 
 #### Scenario: Program cannot start
 - **WHEN** the operating system refuses to start the selected program
-- **THEN** the package starts the Python worker once, and the server gets one registration
+- **THEN** the package reports `CHAT_WORKER_UNAVAILABLE` and turns chat off, and the server gets no registration
 
 #### Scenario: Program ends after its start
 - **WHEN** the native process starts and ends without an answer to the join
-- **THEN** no Python worker starts for that join, and the package handles it as a worker that failed
+- **THEN** no other worker starts for that join, and the package handles it as a worker that failed
 
 ### Requirement: The package tarballs carry the native session program
 Each package tarball of a release MUST carry `agent-chat-session` for each supported system and machine in `lib/native/`, as a static program with mode 0755, together with the licence of Go. Linux on amd64 and arm64 and macOS on arm64 MUST be supported. The release check MUST refuse a tarball without one of them.
@@ -125,11 +118,12 @@ When a hook of `claude-code` starts a receiver, it MUST start `agent-chat-sessio
 
 #### Scenario: Good probe
 - **WHEN** the first prompt of a session starts a receiver and the program answers its probe
-- **THEN** one native process runs for the receiver and the worker of the session, and no Node receiver and no Python worker runs
+- **THEN** one native process runs for the receiver and the worker of the session, and no Node receiver runs
 
 #### Scenario: No good probe
 - **WHEN** the program is missing, does not answer within 1 second or gives another answer
-- **THEN** the hook starts the Node receiver and the session joins
+- **THEN** the hook starts the Node receiver, which selects its worker as every package does
+- **AND** chat is off, with one message to the user, when that worker is missing or fails too
 
 #### Scenario: Variable selects Node
 - **WHEN** Claude Code runs with `AGENT_CHAT_NATIVE_RECEIVER=0`
@@ -140,7 +134,7 @@ The native receiver is for Linux only. On every other system the hook MUST start
 
 #### Scenario: Session on macOS
 - **WHEN** a hook starts a receiver on macOS on Apple silicon and the package has the program
-- **THEN** the hook runs no probe, one Node receiver starts, and it starts the native worker and no Python worker
+- **THEN** the hook runs no probe, one Node receiver starts, and it starts the native worker
 
 #### Scenario: Receiver without its clock
 - **WHEN** `agent-chat-session receiver` starts on macOS
@@ -150,7 +144,7 @@ The native receiver is for Linux only. On every other system the hook MUST start
 The native receiver MUST give the hooks the same replies as the Node receiver, and MUST keep its rules for Plan Mode, mute, retries, the rejoin limits, the owner watch, a setup change, the idle release and a reservation across a suspend.
 
 #### Scenario: One black-box suite for both receivers
-- **WHEN** the receiver suite runs with the Node receiver and the Python worker, and again with the native receiver
+- **WHEN** the receiver suite runs with the Node receiver and the native worker, and again with the native receiver
 - **THEN** every case passes on both
 - **AND** only these results differ: the number of processes, which process sends `end` after a kill, the takeover, and what follows an operation that does not return
 
@@ -299,11 +293,7 @@ An opt-in stdio mode in `agent_chat.mcp` MUST run one instance through `agent_ch
 - **THEN** the adapter polls and claims as before
 
 ### Requirement: The instance worker loads the standard library only
-While a release has the Python worker, the process `python -I -m agent_chat.instance_worker` MUST load no third-party module. The native worker MUST contain only the Go standard library and code of this repository. Each worker MUST apply the same rules to a value in a request frame as the server's request models do, except that it accepts a message or receipt ID only as a UUID with or without its hyphens. The server stays the authority for validation.
-
-#### Scenario: Import of the worker
-- **WHEN** a client install that has the Python worker imports `agent_chat.instance_worker`
-- **THEN** pydantic is not loaded, and no other module from outside the standard library and `agent_chat` is
+The native worker MUST contain only the Go standard library and code of this repository. It MUST apply the same rules to a value in a request frame as the server's request models do, except that it accepts a message or receipt ID only as a UUID with or without its hyphens. The server stays the authority for validation.
 
 #### Scenario: Modules of the native program
 - **WHEN** the build lists the modules in `agent-chat-session`
