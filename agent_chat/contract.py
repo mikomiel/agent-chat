@@ -6,7 +6,9 @@ pydantic models apply the same rules and constants, so each rule is written once
 value that breaks a rule here raises ValueError or TypeError.
 """
 
+import errno
 import re
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
@@ -182,6 +184,12 @@ HTTP_ERROR_STATUS = {
     "INVALID_RECIPIENT": 422,
     "INVALID_CURSOR": 422,
 }
+
+
+def closed_windows_pipe(error: OSError) -> bool:
+    """Whether a failed write on Windows means that nobody reads the pipe. Python can give EINVAL for that instead of
+    a `BrokenPipeError` (https://github.com/python/cpython/issues/79935)."""
+    return sys.platform == "win32" and error.errno == errno.EINVAL
 
 
 class ChatError(Exception):

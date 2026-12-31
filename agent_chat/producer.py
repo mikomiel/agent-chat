@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -72,6 +73,7 @@ class _Unknown(Exception):
 
 
 def _safe_dir(info: os.stat_result, *, sticky_ok: bool) -> bool:
+    assert sys.platform != "win32"
     if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.geteuid()):
         return False
     writable = bool(info.st_mode & 0o022)
@@ -79,7 +81,8 @@ def _safe_dir(info: os.stat_result, *, sticky_ok: bool) -> bool:
 
 
 def _open_safe_script(script: Path) -> BinaryIO | None:
-    if not script.is_absolute():
+    # The rule for the script and for the directories above it needs the owner and the mode of POSIX.
+    if sys.platform == "win32" or not script.is_absolute():
         return None
     dir_fd = -1
     descriptor = -1

@@ -15,12 +15,15 @@ from agent_chat import instance_file
 from agent_chat.instance_file import prepare_instance
 from agent_chat.models import ChatError
 
+#: Windows has no mode; test_private_files_windows.py reads the access list of a new record there.
+MODES = os.name != "nt"
+
 
 def test_instance_secret_is_private_persistent_and_hidden_in_repr(tmp_path):
     boot = uuid4()
     first = prepare_instance(tmp_path, "native", boot, server_origin="https://chat.test")
     path = tmp_path / f"{boot}.json"
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert not MODES or stat.S_IMODE(path.stat().st_mode) == 0o600
     assert len(first.token) == 64
     assert first.token not in repr(first)
     assert json.loads(path.read_text())["token"] == first.token
@@ -30,7 +33,7 @@ def test_instance_secret_is_private_persistent_and_hidden_in_repr(tmp_path):
     assert resumed.boot_id != first.boot_id
 
 
-def test_read_instance_distinguishes_missing_from_unsafe(tmp_path):
+def test_read_instance_distinguishes_missing_from_unsafe(tmp_path, open_to_others):
     missing = tmp_path / f"{uuid4()}.json"
     with pytest.raises(ChatError, match="^BINDING_FILE_MISSING$"):
         instance_file.read_instance(missing)
@@ -40,7 +43,7 @@ def test_read_instance_distinguishes_missing_from_unsafe(tmp_path):
     boot = uuid4()
     prepare_instance(tmp_path, "native", boot, server_origin="https://chat.test")
     record = tmp_path / f"{boot}.json"
-    record.chmod(0o644)
+    open_to_others(record)
     with pytest.raises(ChatError, match="^BINDING_FILE_UNSAFE$"):
         instance_file.read_instance(record)
 
@@ -69,11 +72,11 @@ def test_mismatched_or_partial_file_is_not_overwritten(tmp_path):
 
 
 @pytest.mark.parametrize("target", ["parent", "file"])
-def test_unsafe_permissions_are_refused(tmp_path, target):
+def test_unsafe_permissions_are_refused(tmp_path, open_to_others, target):
     boot = uuid4()
     prepare_instance(tmp_path, "native", boot, server_origin="https://chat.test")
     path = tmp_path if target == "parent" else tmp_path / f"{boot}.json"
-    path.chmod(0o755 if target == "parent" else 0o644)
+    open_to_others(path)
     with pytest.raises(ChatError, match="^BINDING_FILE_UNSAFE$"):
         prepare_instance(tmp_path, "native", boot, server_origin="https://chat.test")
 
@@ -83,9 +86,12 @@ def test_symlink_file_is_never_followed(tmp_path):
     target = tmp_path / "other"
     target.write_text("unrelated")
     (tmp_path / f"{boot}.json").symlink_to(target)
-    with pytest.raises(OSError) as refused:
+    with pytest.raises((OSError, ChatError)) as refused:
         prepare_instance(tmp_path, "native", boot, server_origin="https://chat.test")
-    assert refused.value.errno == errno.ELOOP
+    if os.name == "nt":  # the open gives the link itself, and the check refuses it
+        assert refused.value.code == "BINDING_FILE_UNSAFE"
+    else:
+        assert refused.value.errno == errno.ELOOP
     assert target.read_text() == "unrelated"
 
 
@@ -105,6 +111,7 @@ def test_write_failure_is_not_returned_as_persisted(monkeypatch, tmp_path):
     assert prepare_instance(tmp_path, "native", boot, server_origin="https://chat.test").token == written["token"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no sync of a directory")
 def test_a_new_record_whose_directory_cannot_be_synced_is_removed_and_an_older_one_stays(monkeypatch, tmp_path):
     sync = os.fsync
 
@@ -126,7 +133,7 @@ def test_a_new_record_whose_directory_cannot_be_synced_is_removed_and_an_older_o
 
 def _age(path, seconds):
     then = time.time() - seconds
-    os.utime(path, (then, then), follow_symlinks=False)
+    os.utime(path, (then, then), follow_symlinks=os.name == "nt")  # Windows can only follow
 
 
 def test_sweep_unlinks_only_stale_sibling_records(tmp_path):
@@ -196,14 +203,14 @@ def test_sweep_cursor_persists_across_processes(tmp_path):
         return int(done.stdout.strip())
     assert run() == 0
     cursor = tmp_path / ".sweep-cursor"
-    assert stat.S_IMODE(cursor.stat().st_mode) == 0o600
+    assert not MODES or stat.S_IMODE(cursor.stat().st_mode) == 0o600
     assert all(path.exists() for path in stale)
     assert run() == len(stale)
     assert not any(path.exists() for path in stale)
     assert not cursor.exists()
 
 
-@pytest.mark.skipif(sys.platform == "darwin", reason="macOS refuses a file name that is not UTF-8")
+@pytest.mark.skipif(sys.platform in ("darwin", "win32"), reason="macOS and Windows have only Unicode file names")
 def test_sweep_goes_on_after_a_page_that_ends_with_a_name_that_is_not_utf8(tmp_path):
     tmp_path.chmod(0o700)
     for i in range(instance_file.SWEEP_NAMES - 1):
@@ -218,7 +225,7 @@ def test_sweep_goes_on_after_a_page_that_ends_with_a_name_that_is_not_utf8(tmp_p
 
 
 @pytest.mark.parametrize("kind", ["symlink", "mode", "corrupt", "too_long"])
-def test_sweep_ignores_unsafe_sweep_cursor(tmp_path, kind):
+def test_sweep_ignores_unsafe_sweep_cursor(tmp_path, open_to_others, kind):
     tmp_path.chmod(0o700)
     stale = tmp_path / f"{uuid4()}.json"
     stale.write_text("{}")
@@ -230,7 +237,7 @@ def test_sweep_ignores_unsafe_sweep_cursor(tmp_path, kind):
         cursor.symlink_to(target)
     elif kind == "mode":
         cursor.write_text("ffffffff-0000-4000-8000-000000000000.json\n")
-        cursor.chmod(0o644)
+        open_to_others(cursor)
     elif kind == "corrupt":
         cursor.write_bytes(b"\xff\xfe/bad\0\n")
     else:
@@ -259,14 +266,14 @@ def test_sweep_cursor_clears_stale_entries_behind_many_fresh_files(tmp_path):
     assert not any(path.exists() for path in stale)
 
 
-def test_sweep_and_touch_ignore_an_unusable_directory(tmp_path):
+def test_sweep_and_touch_ignore_an_unusable_directory(tmp_path, open_to_others):
     boot = uuid4()
     assert instance_file.sweep_stale(tmp_path / "missing", boot) == 0
     instance_file.touch_instance(tmp_path / "missing", boot)
     stale = tmp_path / f"{uuid4()}.json"
     stale.write_text("{}")
     _age(stale, 10 * instance_file.SWEEP_STALE_SECONDS)
-    tmp_path.chmod(0o755)  # not private: refused as every other directory use is
+    open_to_others(tmp_path)  # not private: refused as every other directory use is
     assert instance_file.sweep_stale(tmp_path, boot) == 0 and stale.exists()
 
 
@@ -276,10 +283,8 @@ def test_sweep_survives_a_failing_directory_listing_or_close(tmp_path, monkeypat
     _age(stale, 10 * instance_file.SWEEP_STALE_SECONDS)
     real_listdir, real_close = os.listdir, os.close
 
-    def failing_listdir(target):
-        if isinstance(target, int):
-            raise OSError(errno.EIO, "listing failed")
-        return real_listdir(target)
+    def failing_listdir(_target):
+        raise OSError(errno.EIO, "listing failed")
 
     monkeypatch.setattr(os, "listdir", failing_listdir)
     assert instance_file.sweep_stale(tmp_path, uuid4()) == 0 and stale.exists()
@@ -348,7 +353,7 @@ class _HeldSweep:
         self.directory, self.offset, self.held = directory, 0.0, []
         self.unlink = os.unlink
         monkeypatch.setattr(instance_file, "time", SimpleNamespace(time=lambda: time.time() + self.offset))
-        monkeypatch.setattr(os, "unlink", lambda name, *, dir_fd=None: self.held.append(name))
+        monkeypatch.setattr(os, "unlink", lambda name, *, dir_fd=None: self.held.append(Path(name).name))
 
     def run(self):
         instance_file.sweep_stale(self.directory, uuid4())
@@ -452,7 +457,8 @@ def test_no_interleaving_with_a_sweep_leaves_a_join_without_its_record(tmp_path,
             break
     else:
         pytest.fail("the join never ran to its end without a pause")
-    assert {"open", "fstat", "close"} <= {name for name, _stale in pauses}
+    opened = {"open"} if os.name != "nt" else set()  # Windows opens with a call of its own
+    assert {"fstat", "close"} | opened <= {name for name, _stale in pauses}
     assert refusals and any(stale for _name, stale in pauses)
 
 
@@ -469,7 +475,7 @@ def test_a_clock_that_steps_back_after_the_sweep_read_it_does_not_hide_a_stale_r
 @pytest.mark.parametrize("replaced", [False, True])
 def test_a_young_record_that_goes_while_the_join_refreshes_it_is_refused(tmp_path, monkeypatch, replaced):
     secret, path = _record(tmp_path, 0)
-    real = os.utime
+    real = instance_file.touch
 
     def remove_first(target, *args, **kwargs):
         content = path.read_bytes()
@@ -479,7 +485,7 @@ def test_a_young_record_that_goes_while_the_join_refreshes_it_is_refused(tmp_pat
             path.chmod(0o600)
         real(target, *args, **kwargs)
 
-    monkeypatch.setattr(os, "utime", remove_first)
+    monkeypatch.setattr(instance_file, "touch", remove_first)
     with pytest.raises(ChatError, match="^STALE_INSTANCE$"):
         prepare_instance(tmp_path, "native", secret.boot_id, server_origin=ORIGIN)
 
@@ -490,7 +496,7 @@ def test_a_timeout_while_a_join_refreshes_its_record_ends_the_join(tmp_path, mon
     def alarm(*_args, **_kwargs):
         raise TimeoutError("worker interrupted")
 
-    monkeypatch.setattr(os, "utime", alarm)
+    monkeypatch.setattr(instance_file, "touch", alarm)
     with pytest.raises(TimeoutError, match="worker interrupted"):
         prepare_instance(tmp_path, "native", secret.boot_id, server_origin=ORIGIN)
 

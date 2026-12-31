@@ -42,8 +42,9 @@ from .test_mcp import join, serve_mcp
 
 HOST_TOKEN = "a" * 64
 LINUX = sys.platform.startswith("linux")
-#: `--stdio` is refused on Windows, and it reads a private file with POSIX calls.
-NEEDS_STDIO = pytest.mark.skipif(os.name == "nt", reason="--stdio needs POSIX file checks (#623)")
+NEEDS_POSIX_FILES = pytest.mark.skipif(
+    os.name == "nt", reason="needs a mode and a FIFO; test_private_files_windows.py has the native rule"
+)
 #: What every child needs of this environment: without SYSTEMROOT a Windows process opens no socket.
 BASE_ENVIRONMENT = {name: os.environ[name] for name in ("SYSTEMROOT",) if name in os.environ}
 #: The server with a heartbeat every 0.2 seconds, and a name lookup that never answers.
@@ -64,12 +65,7 @@ sys.exit(__main__.main())
 
 @pytest.fixture
 def record(tmp_path):
-    """A valid configuration. Its origin has no listener: a test that joins sets the origin of its service.
-
-    Each test of it needs `--stdio` or its file checks, so it skips on Windows.
-    """
-    if os.name == "nt":
-        pytest.skip(NEEDS_STDIO.kwargs["reason"])
+    """A valid configuration. Its origin has no listener: a test that joins sets the origin of its service."""
     directory = tmp_path / "bindings"
     directory.mkdir(mode=0o700)
     return {
@@ -315,19 +311,6 @@ def test_the_forward_mode_on_windows_ends_at_eof_or_at_a_failed_write(tmp_path, 
     assert "Traceback" not in server.log.read_text()
 
 
-def test_the_stdio_mode_on_windows_is_refused_with_one_message(tmp_path):
-    """No check for a private file exists there yet, so the mode reads no file."""
-    environment = {**BASE_ENVIRONMENT, stdio.CONFIG_VARIABLE: str(write(tmp_path, {}))}
-    refused = subprocess.run(
-        [sys.executable, *WINDOWS_PROGRAM, "--stdio"], env=environment, input="", capture_output=True, text=True,
-        timeout=20,
-    )
-    assert refused.returncode == 2 and refused.stdout == ""
-    (line,) = refused.stderr.splitlines()
-    assert line.startswith("agent-chat-mcp: UNSUPPORTED_PLATFORM: --stdio ")
-    assert str(tmp_path) not in line
-
-
 def test_a_custom_harness_name_is_provisioned_and_joins_a_session(record, tmp_path, process_api, database, db):
     token = "c" * 64
     (tmp_path / "credentials").mkdir()
@@ -362,17 +345,24 @@ def gone(pid):
 
 
 @contextmanager
-def stalling_service(*, end_answers=True):
+def stalling_service(*, end_answers=True, heartbeat_answers=False):
     """An Agent Chat service that registers a session and then sends an endless header to each heartbeat, so that
-    neither the timeout of one read nor an answer ends the request. The `end` gets an answer, or the same header."""
+    neither the timeout of one read nor an answer ends the request. The `end` gets an answer, or the same header.
+    With `heartbeat_answers` it is a service that works, for a test without PostgreSQL."""
     service = SimpleNamespace(paths=[], stalled=Event())
     names = {name: str(uuid4()) for name in ("session_id", "instance_id", "room_id")}
 
     class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            self.rfile.read(int(self.headers["Content-Length"]))
+        def do_GET(self):
             service.paths.append(self.path)
-            if self.path == "/v1/sessions":
+            self.answer({**names, "online": True, "pending": 0})
+
+        def do_POST(self):
+            sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+            service.paths.append(self.path)
+            if self.path == "/v1/instance/heartbeat" and heartbeat_answers:
+                answer = {**sent, "instance_id": names["instance_id"], "heartbeat_at": "2026-12-31T00:00:00+00:00"}
+            elif self.path == "/v1/sessions":
                 answer = {**names, "host": "node-a", "harness": "vibe"}
             elif self.path == "/v1/instance/end" and end_answers:
                 answer = {"instance_id": names["instance_id"]}
@@ -385,6 +375,9 @@ def stalling_service(*, end_answers=True):
                         self.wfile.write(b"a")
                         time.sleep(0.1)
                 return
+            self.answer(answer)
+
+        def answer(self, answer):
             body = json.dumps(answer).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -404,8 +397,34 @@ def stalling_service(*, end_answers=True):
             server.shutdown()
 
 
+@pytest.mark.parametrize("closed", ["stdin", "both"])
+def test_a_session_on_windows_joins_answers_a_call_and_ends_with_its_client(record, tmp_path, closed):
+    """The whole `--stdio` mode without PostgreSQL. A closed stdout alone is seen at the next write, and the thread
+    that reads stdin then holds the process until EOF."""
+    with stalling_service(heartbeat_answers=True) as service:
+        config = write(tmp_path, {**record, "serverOrigin": service.origin})
+        with serve(config, tmp_path, program=WINDOWS_PROGRAM) as server:
+            assert "Nothing is delivered to this session" in server.initialized["instructions"]
+            assert server.joined()["online"] is True
+            (binding,) = Path(record["directory"]).iterdir()
+            exposed = [HOST_TOKEN, read_instance(binding).token, binding.stem]
+            if closed == "both":
+                server.process.stdout.close()
+                server.send({"jsonrpc": "2.0", "id": 99, "method": "tools/list", "params": {}})
+                time.sleep(0.5)  # the answer has no reader
+            server.process.stdin.close()
+            assert server.process.wait(timeout=15) == 0
+        assert service.paths[0] == "/v1/sessions" and service.paths[-1] == "/v1/instance/end"
+        assert "/v1/instance/status" in service.paths and service.paths.count("/v1/instance/end") == 1
+    log = server.log.read_text()
+    assert "Traceback" not in log and not [secret for secret in exposed if secret in server.output + log]
+    assert not list(Path(record["directory"]).iterdir())
+
+
 @pytest.mark.parametrize("end_answers", [True, False])
-@pytest.mark.parametrize("stopped_by", ["stdin", "SIGTERM"])
+@pytest.mark.parametrize("stopped_by", [
+    "stdin", pytest.param("SIGTERM", marks=pytest.mark.skipif(os.name == "nt", reason="Windows sends no SIGTERM")),
+])
 def test_a_stop_during_a_stalled_heartbeat_ends_the_process_and_sends_one_end(
     record, tmp_path, stopped_by, end_answers
 ):
@@ -821,15 +840,22 @@ stdio.serve()
     )
 
 
+@pytest.mark.skipif(os.name != "nt", reason="only Python on Windows gives EINVAL for a closed pipe")
+def test_einval_of_a_failed_write_ends_cleanly_on_windows():
+    lost = serve_with("raise ExceptionGroup('synthetic', [OSError(22, 'synthetic')])")
+    assert (lost.returncode, lost.stderr) == (0, "")
+
+
 def test_a_failed_write_ends_cleanly_and_another_error_stays_visible():
     # The write can fail before the hang-up is seen.
     lost = serve_with("raise ExceptionGroup('synthetic', [BrokenPipeError()])")
     assert (lost.returncode, lost.stderr) == (0, "")
     broken = serve_with("raise ExceptionGroup('synthetic', [BrokenPipeError(), RuntimeError('synthetic fault')])")
     assert broken.returncode == 1 and "RuntimeError: synthetic fault" in broken.stderr
+    fault = serve_with("raise ExceptionGroup('synthetic', [OSError(28, 'synthetic fault')])")
+    assert fault.returncode == 1 and "synthetic fault" in fault.stderr
 
 
-@NEEDS_STDIO
 def test_without_the_variable_the_server_still_serves_and_names_the_missing_binding(tmp_path):
     with serve(None, tmp_path) as server:
         answer = server.ask("tools/call", name="status", arguments={})
@@ -862,12 +888,12 @@ def test_a_record_with_a_missing_extra_or_invalid_key_is_refused(record, tmp_pat
     assert refusal(stdio.StdioSession(str(write(tmp_path, changed)))) == "CONFIG_INVALID"
 
 
-@NEEDS_STDIO
 @pytest.mark.parametrize("content", [b"[]", b"{", b'{"hostToken": "\xff"}', b" " * (16 * 1024 + 1)])
 def test_a_file_that_is_not_one_small_utf_8_json_object_is_refused(tmp_path, no_session, content):
     assert refusal(stdio.StdioSession(str(write(tmp_path, content)))) == "CONFIG_INVALID"
 
 
+@NEEDS_POSIX_FILES
 def test_an_unsafe_file_is_refused(record, tmp_path, no_session, monkeypatch):
     path = write(tmp_path, {**record, "chatEnabled": False})
     assert refusal(stdio.StdioSession(str(path))) == "INTEGRATION_DISABLED"
@@ -899,10 +925,10 @@ def test_a_call_before_the_first_join_is_not_joined_and_a_refusal_is_final(recor
     assert refusal(session) == "UNAUTHENTICATED"
 
 
-@pytest.mark.parametrize("mode", [None, 0o755])
-def test_a_missing_or_open_state_directory_is_a_final_refusal(record, tmp_path, mode):
+@pytest.mark.parametrize("change", ["missing", "open"])
+def test_a_missing_or_open_state_directory_is_a_final_refusal(record, tmp_path, open_to_others, change):
     directory = Path(record["directory"])
-    directory.rmdir() if mode is None else directory.chmod(mode)
+    directory.rmdir() if change == "missing" else open_to_others(directory)
     session = stdio.StdioSession(str(write(tmp_path, record)))
     session._owner.join(20)
     assert refusal(session) == "BINDING_FILE_UNSAFE"
@@ -983,7 +1009,6 @@ def test_no_secret_of_the_join_that_the_service_reflects_reaches_a_tool_result(l
         }
 
 
-@NEEDS_STDIO
 def test_a_call_while_a_failed_instance_ends_reports_a_stale_instance(tmp_path):
     """The end removes the binding file first, and only after it does the owner thread publish the failure."""
     session = stdio.StdioSession(None)
@@ -1020,7 +1045,6 @@ def test_a_failed_heartbeat_ends_its_instance_before_the_session_rejoins(fast_se
     assert rows[0]["ended_at"] is not None and rows[1]["ended_at"] is None and ends == [rows[0]["id"]]
 
 
-@NEEDS_STDIO
 @pytest.mark.parametrize("code", sorted(stdio.HEARTBEAT_OUTAGE))
 def test_a_heartbeat_outage_is_tolerated_until_the_confirmed_lease_can_have_ended(tmp_path, monkeypatch, code):
     operations, joined = stdio._SessionOperations(tmp_path), SimpleNamespace(binding=SimpleNamespace(boot_id=uuid4()))
@@ -1288,7 +1312,7 @@ def test_thin_handles_chunked_and_rejects_truncated_chunked_response():
         thread.join(timeout=5)
 
 
-@NEEDS_STDIO
+@NEEDS_POSIX_FILES
 def test_mcp_and_stdio_config_refuse_symlink_fifo_and_hardlink(tmp_path):
     import threading
 

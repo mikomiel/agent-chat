@@ -41,17 +41,6 @@ from agent_chat.storage import connect, migrate
 BROWSER_FIXTURES = frozenset({"chromium", "browser_capability", "viewer_https"})
 #: The fixtures that start PostgreSQL. It listens on a Unix socket only, so their tests skip on Windows.
 CLUSTER_FIXTURES = frozenset({"postgres_cluster", "postgres_cluster_fsync"})
-#: On Windows each test of these modules skips: what it tests needs POSIX calls. Native Windows: issue #623.
-POSIX_MODULES = {
-    "test_adapter.py": "the adapter keeps a private binding record, and its file checks need POSIX",
-    "test_cli.py": "the CLI bounds each command with SIGALRM, and its binding record needs POSIX file checks",
-    "test_instance_client_resolution.py": "a join writes a private binding record, and its file checks need POSIX",
-    "test_instance_file.py": "the private-file checks need POSIX",
-}
-#: The tests of these modules that run no command and write no record, so they run on Windows too.
-RUNS_ON_WINDOWS = frozenset({
-    "test_the_receipts_field_is_sent_only_when_asked", "test_help_states_that_the_pm_mark_grants_no_authority",
-})
 
 #: Seconds one statement may run in the test cluster when its session sets no limit; `storage.connect` sets 5 s.
 #: It ends a lock wait of a plain connection, which PostgreSQL otherwise lets wait forever. A cleanup drop can wait
@@ -64,12 +53,19 @@ def pytest_collection_modifyitems(items):
     for item in items:
         if not BROWSER_FIXTURES.isdisjoint(getattr(item, "fixturenames", ())):
             item.add_marker(pytest.mark.browser)
-        if os.name != "nt":
-            continue
-        if not CLUSTER_FIXTURES.isdisjoint(getattr(item, "fixturenames", ())):
+        if os.name == "nt" and not CLUSTER_FIXTURES.isdisjoint(getattr(item, "fixturenames", ())):
             item.add_marker(pytest.mark.skip(reason="the PostgreSQL fixture needs Unix sockets"))
-        elif (reason := POSIX_MODULES.get(item.path.name)) and item.originalname not in RUNS_ON_WINDOWS:
-            item.add_marker(pytest.mark.skip(reason=reason))
+
+
+@pytest.fixture
+def open_to_others():
+    """Give other users access to a private file or directory: with the mode, or on Windows with its access list."""
+    def change(path):
+        if os.name == "nt":
+            subprocess.run(["icacls", str(path), "/grant", "*S-1-1-0:(R)"], check=True, capture_output=True)
+        else:
+            path.chmod(0o755 if path.is_dir() else 0o644)
+    return change
 
 
 def _register(service, credentials, name):

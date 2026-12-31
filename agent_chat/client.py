@@ -54,6 +54,12 @@ _OWN_DEADLINE = (
     "import math,signal,sys\n"
     "signal.signal(signal.SIGALRM,signal.SIG_DFL); signal.alarm(max(1,math.ceil(float(sys.argv[4]))))\n"
 )
+#: The same on Windows, which has no alarm: a second thread of the child ends it. The lookup does not hold the
+#: interpreter lock, so the thread runs while the lookup blocks, and `os._exit` waits for no other thread.
+_OWN_TIMER = (
+    "import math,os,sys,threading\n"
+    "timer=threading.Timer(max(1,math.ceil(float(sys.argv[4]))),os._exit,(1,)); timer.daemon=True; timer.start()\n"
+)
 #: Then, on Linux, the faster bound. PR_SET_PDEATHSIG has the kernel send the child SIGKILL when its parent dies,
 #: even by SIGKILL. A parent that died before prctl ran is no longer the child's parent, so the child then exits.
 #: Without ctypes, or when prctl is refused, the child's own alarm still ends it.
@@ -76,8 +82,8 @@ def _resolve(hostname: str, port: int, *, deadline: float) -> list[Address]:
     behind. The child receives only the destination, never the credential. The kill is followed by a wait of at most
     `_REAP_SECONDS`; a child that is still alive then is abandoned, so one stuck in uninterruptible I/O cannot hold
     the caller past its deadline. The pipe is closed on every path. A caller killed while the lookup is pending leaves
-    no process behind for long: the child's own alarm ends it at the deadline, rounded up to a whole second, and on
-    Linux it also ends with its parent.
+    no process behind for long: the child's own alarm, or on Windows its own timer, ends it at the deadline, rounded
+    up to a whole second, and on Linux it also ends with its parent.
 
     The start itself can block, when the interpreter's file system stalls inside exec. vfork would suspend the calling
     thread for that time, and no signal handler could run. So on Linux the child starts with fork, and the caller waits
@@ -94,7 +100,7 @@ def _resolve(hostname: str, port: int, *, deadline: float) -> list[Address]:
         return [(socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, (hostname, port, 0, 0))]
     left = _time_left(deadline)
     source = (
-        (_OWN_DEADLINE if os.name == "posix" else "")
+        (_OWN_DEADLINE if os.name == "posix" else _OWN_TIMER)
         + (_DIE_WITH_PARENT if sys.platform.startswith("linux") else "")
         + _RESOLVER
     )

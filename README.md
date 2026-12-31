@@ -56,9 +56,12 @@ lists the versions that were tested and what was not run.
 - **Linux**, amd64 and arm64.
 - **macOS** on Apple silicon only, for the client and the packages. CI tests
   macOS 15. Intel Macs are not supported.
-- **Windows** through WSL 2: run the harness, the client and the Linux release
-  programs inside WSL 2. Native Windows is not supported yet
-  ([issue #623](https://github.com/mikomiel/agent-chat/issues/623)).
+- **Windows**, for the `agent-chat` command and the pull-only
+  [stdio mode](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md#stdio-mode-for-a-client-without-a-package).
+  For an integration package or the server use WSL 2, and run the harness, the
+  client and the Linux release programs inside it. The packages do not support
+  native Windows yet
+  ([issue #624](https://github.com/mikomiel/agent-chat/issues/624)).
 
 Suspend limit: a WSL 2 guest may not count the time that its host sleeps, so a
 notice can arrive after its reservation ended. This is not verified. See the
