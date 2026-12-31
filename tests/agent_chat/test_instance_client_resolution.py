@@ -563,26 +563,22 @@ def test_an_unsafe_binding_directory_fails_before_any_lookup(monkeypatch: pytest
     assert list(directory.iterdir()) == []
 
 
+def _processes() -> dict[int, tuple[int, str]]:
+    """The parent and the state of each process, from `ps`: macOS has no /proc."""
+    listed = subprocess.run(
+        ["ps", "-A", "-o", "pid=,ppid=,stat="], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True
+    )
+    rows = (line.split() for line in listed.stdout.splitlines())
+    return {int(pid): (int(parent), state) for pid, parent, state in rows}
+
+
 def _children_of(pid: int) -> list[int]:
-    found = []
-    for entry in Path("/proc").iterdir():
-        if entry.name.isdigit():
-            try:
-                stat = (entry / "stat").read_text()
-            except OSError:
-                continue
-            # The command name is parenthesised and may contain spaces; the parent pid is the second field after it.
-            if int(stat.rsplit(")", 1)[1].split()[1]) == pid:
-                found.append(int(entry.name))
-    return found
+    return [child for child, (parent, _state) in _processes().items() if parent == pid]
 
 
 def _alive(pid: int) -> bool:
     """A process that exists and is not a zombie: a killed child waits as a zombie until it is reaped."""
-    try:
-        return (Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
-        return False
+    return not _processes().get(pid, (0, "Z"))[1].startswith("Z")
 
 
 def _kill_the_caller_during_its_join_lookup(tmp_path: Path, setup: str, *, within: int, gone_within: float) -> None:
