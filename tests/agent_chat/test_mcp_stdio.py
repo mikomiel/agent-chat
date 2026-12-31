@@ -647,6 +647,18 @@ def test_a_signal_that_does_not_interrupt_the_read_ends_the_thin_client(record, 
         assert server.process.wait(timeout=10) == 0
 
 
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_a_signal_for_another_thread_ends_the_full_server(record, tmp_path, signum):
+    """The signal sets the handler's flag, and the event loop of the main thread sleeps on."""
+    with serve(write(tmp_path, {**record, "chatEnabled": False}), tmp_path) as server:
+        server.ask("ping")
+        pid = server.process.pid
+        time.sleep(0.2)  # the main thread waits for its next event again
+        thread = min(int(task) for task in os.listdir(f"/proc/{pid}/task") if int(task) != pid)
+        assert ctypes.CDLL(None).tgkill(pid, thread, signum) == 0
+        assert server.process.wait(timeout=10) == 0
+
+
 def test_the_thin_client_reads_whole_lines_from_its_descriptor():
     stdin, client = os.pipe()
     wake, signals = os.pipe()

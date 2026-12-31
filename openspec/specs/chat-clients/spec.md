@@ -638,14 +638,14 @@ With `--forward URL`, under the URL rule of `mcpUrl`, the stdio process MUST joi
 ### Requirement: The stdio mode ends when its client hangs up
 The stdio mode of the MCP service MUST end its session and exit with 0 when the client closes the server's stdin, its stdout or both, also while a call is open. It MUST NOT print a traceback for that. Any other failure of the server MUST stay visible and exit with a code other than 0.
 
-With `mcpUrl` in its record or with `--forward`, one SIGTERM or SIGINT MUST end the session and exit with 0, also while stdin stays open.
+One SIGTERM or SIGINT MUST end the session and exit with 0, also while stdin stays open and whichever thread gets the signal.
 
 #### Scenario: Client closes stdout only
 - **WHEN** a client closes the server's stdout and keeps its stdin open
 - **THEN** the server ends its instance, removes the binding file and exits with 0 without a traceback
 
 #### Scenario: One signal while stdin stays open
-- **WHEN** a thin client gets one SIGTERM or SIGINT that does not interrupt its read of stdin
+- **WHEN** the process gets one SIGTERM or SIGINT that does not interrupt the main thread
 - **THEN** it ends its session and exits with 0
 
 ### Requirement: The MCP service takes a connection key or an instance token
