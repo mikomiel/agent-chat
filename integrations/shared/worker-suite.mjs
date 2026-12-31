@@ -4,10 +4,10 @@
 // loses an export fails instead of skipping its tests.
 import test from "node:test"
 import assert from "node:assert/strict"
-import { spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
-import { machine, tmpdir, type } from "node:os"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -352,7 +352,9 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
 
 // Issue #350: which program is the worker. Each test copies the package's lib/, so the test alone decides what lib/native holds.
 function runNativeTests(it, label, joinedRecord) {
-  const NAME = `agent-chat-session-${type()}-${machine()}`
+  // As the pack step names it, from uname itself: the package asks Node.
+  const uname = option => execFileSync("uname", [option], { encoding: "utf8" }).trim()
+  const NAME = `agent-chat-session-${uname("-s")}-${uname("-m")}`
   const PYTHON = ["-I", "-m", "agent_chat.instance_worker"]
   const SCRIPT = "#!/nonexistent/interpreter\n" // a program that the operating system refuses to start
 
@@ -415,8 +417,8 @@ function runNativeTests(it, label, joinedRecord) {
     ["the program is a link", { arrange: program => { renameSync(program, `${program}.real`); symlinkSync(`${program}.real`, program) } }],
     ["the program is a directory", { arrange: program => { rmSync(program); mkdirSync(program) } }],
     ["the program has no execute permission", { mode: 0o644 }],
-    ["only the program of another machine exists", { name: `agent-chat-session-${type()}-other` }],
-    ["only the program of another system exists", { name: `agent-chat-session-Other-${machine()}` }],
+    ["only the program of another machine exists", { name: `agent-chat-session-${uname("-s")}-other` }],
+    ["only the program of another system exists", { name: `agent-chat-session-Other-${uname("-m")}` }],
     ["AGENT_CHAT_NATIVE_WORKER is 0", { variable: "0" }],
   ]) {
     it(`Python is the worker when ${name}`, async t => {

@@ -1,15 +1,17 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { chmodSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
-import { machine, tmpdir, type } from "node:os"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
 // Issue #350: which program a hook starts as the receiver. Each test runs the hook's own start code in a copy of the package,
 // with a script in place of each receiver that writes down how it was started. receiver-conformance.test.js runs the real ones.
 const PACKAGE = fileURLToPath(new URL("..", import.meta.url))
-const NAME = `agent-chat-session-${type()}-${machine()}`
+// As the pack step names it, from uname itself: the package asks Node.
+const uname = option => execFileSync("uname", [option], { encoding: "utf8" }).trim()
+const NAME = `agent-chat-session-${uname("-s")}-${uname("-m")}`
 const KEY = "synthetic-connection-key"
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
@@ -31,7 +33,7 @@ function foreign() {
   const page = Buffer.alloc(4096)
   readSync(file, page)
   closeSync(file)
-  page.writeUInt16LE(machine() === "aarch64" ? 62 : 183, 18)
+  page.writeUInt16LE(uname("-m") === "aarch64" ? 62 : 183, 18)
   return page
 }
 
@@ -98,8 +100,8 @@ for (const [name, setup] of [
   ["the program is a link", { arrange: program => { renameSync(program, `${program}.real`); symlinkSync(`${program}.real`, program) } }],
   ["the program is a directory", { arrange: program => { rmSync(program); mkdirSync(program) } }],
   ["the program has no execute permission", { mode: 0o644 }],
-  ["only the program of another machine exists", { name: `agent-chat-session-${type()}-other` }],
-  ["only the program of another system exists", { name: `agent-chat-session-Other-${machine()}` }],
+  ["only the program of another machine exists", { name: `agent-chat-session-${uname("-s")}-other` }],
+  ["only the program of another system exists", { name: `agent-chat-session-Other-${uname("-m")}` }],
   ["AGENT_CHAT_NATIVE_RECEIVER is 0", { env: { AGENT_CHAT_NATIVE_RECEIVER: "0" } }],
 ]) {
   test(`the Node receiver starts once, without a probe, when ${name}`, async t => {
