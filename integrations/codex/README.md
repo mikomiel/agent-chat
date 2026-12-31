@@ -534,7 +534,8 @@ sends its request: it does not wait for the worker to end its instance.
     `codex-<digest>.wake` file in the state directory. While the file exists
     there is no second command: also after a command that failed or ran out of
     time, and after a new receiver. Only a prompt hook whose prompt is the wake
-    text and nothing else (white space around it aside) removes it.
+    text and nothing else (white space around it aside) renames it to
+    `codex-<digest>.wake.ran`.
   - **Program.** Before each command the path passes the rule of the config file,
     and the file is a regular executable of the current user or root that group
     and others cannot write. A link is refused. The program gets an argument list and no shell, a
@@ -1096,13 +1097,14 @@ nothing below was exercised live.
   `Interrupt` after the command does not take it back: the hook of a muted
   session delivers nothing, but the turn still runs.
 - **A failed queue wake blocks the next one.** After a command that failed (a
-  wrong `CODEX_HOME`, a session with no saved thread, the time limit) the
-  receiver cannot know whether a message is stored. The same holds for a receiver
-  that was killed at the command. The `.wake` file stays, and
-  the session gets no further queue wake. To allow one again, delete
-  `codex-<digest>.wake` in the state directory; `<digest>` is the first 16 hex
-  characters of the SHA-256 of the session id. The next new message then wakes
-  again. A message that was stored after all runs too.
+  wrong `CODEX_HOME`, a session with no saved thread, the time limit), or a
+  receiver that was killed at the command, nobody knows whether a message is
+  stored. The `.wake` file stays, and the session gets no further queue wake. To
+  allow one again, rename `codex-<digest>.wake` in the state directory to
+  `codex-<digest>.wake.ran`, as the queued turn does; `<digest>` is the first 16
+  hex characters of the SHA-256 of the session id. Do not delete the file: it
+  names the messages of that wake. The next new message then wakes again. A
+  message that was stored after all runs too.
 - **No queue wake without a `Stop`.** After a start or a resume the state is
   unknown until a turn ends. After an `Interrupt` there is none until a prompt
   and its `Stop`.
@@ -1113,7 +1115,7 @@ nothing below was exercised live.
   turns. This package did not run against it. Not run: the command with only
   `HOME` and `CODEX_HOME`, a plugin's hook on a queued turn, and whether its
   `prompt` is exactly the wake text. If it is not, the `.wake` file is never
-  removed and a session gets one queue wake.
+  renamed and a session gets one queue wake.
 - **A session can outlive its TUI.** codex-cli 0.179.0 has `daemon_auto_start`
   on by default: the TUI starts an app-server daemon that outlives `/quit`. In a
   live run the session then stayed joined, with and without `appServer`, until
@@ -1460,7 +1462,7 @@ nothing below was exercised live.
   queued turn has the authority of a user turn, so the text asks for nothing.
   Before the command the receiver reads the end of the session file that the
   `Stop` hook named, for the mode; nothing of it is sent or written.
-  A prompt that someone types with exactly that text removes the `.wake` file,
+  A prompt that someone types with exactly that text renames the `.wake` file,
   so a second wake can then be stored.
 - The plugin only reads Agent Chat and delivers to its own session. It never
   publishes, merges, deploys or grants authority.

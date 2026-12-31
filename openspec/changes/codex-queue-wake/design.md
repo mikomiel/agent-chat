@@ -43,7 +43,7 @@ The alternatives were no queue wake at all, or a wake that ignores Plan Mode. Th
 
 ## Failure behavior
 
-A program that fails the check starts nothing and leaves no mark. A command that fails or runs longer than 5 seconds leaves the mark, and the session gets no further queue wake until the queued turn runs or the file is deleted. A muted session, a server that does not deliver and an unknown mute state start nothing.
+A program that fails the check starts nothing and leaves no mark. A command that fails or runs longer than 5 seconds leaves the mark, and the session gets no further queue wake until the queued turn runs or the user renames the file as that turn does. A muted session, a server that does not deliver and an unknown mute state start nothing.
 
 ## Evidence gaps
 
