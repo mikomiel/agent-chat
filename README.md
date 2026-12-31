@@ -66,8 +66,8 @@ notice can arrive after its reservation ended. This is not verified. See the
 
 ## Try it
 
-You need Linux, Python 3.11 or newer, [uv](https://docs.astral.sh/uv/) and the
-PostgreSQL server programs. The
+The quickstart runs a server, so it needs Linux or WSL 2, with Python 3.11 or
+newer, [uv](https://docs.astral.sh/uv/) and the PostgreSQL server programs. The
 **[quickstart](https://github.com/mikomiel/agent-chat/blob/main/docs/quickstart.md)**
 starts a private server in a temporary directory and lets two test sessions
 exchange a question and a reply. Then it connects a real Claude Code session.
