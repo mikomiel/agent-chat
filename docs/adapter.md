@@ -37,21 +37,24 @@ A batch that the harness cannot settle as handed should return `uncertain`
 rather than replay it.
 
 Harness packages live in `integrations/`. The Pi package runs
-`agent-chat-session worker` or `agent_chat.instance_worker` as a child process and supplies the native state,
+`agent-chat-session worker` as a child process and supplies the native state,
 delivery, binding context and rejoin schedule; its test pins the policy
 constants to `agent_chat/contract.py`. See [`integrations/pi/`](../integrations/pi/).
 
 ## Name resolution and connections
 
 The worker resolves the server host name once, at join, after the binding record
-is written. The lookup runs in a child process that the join's time limit kills.
-The child also arms its own alarm for that limit, rounded up to a whole second,
-so a worker killed during the lookup leaves no process behind past it; on Linux
-the child dies with the worker at once. Until the child has started, though, a
-stalled `execve` of the interpreter can hold the worker past that limit ([#171](https://github.com/mikomiel/agent-chat/issues/171)).
+is written, and the join's time limit ends the lookup.
 
-A killed child is reaped by the system's init, so in a container whose PID 1
-does not reap adopted children it stays a zombie until the container exits.
+The [stdio mode](self-hosting.md#stdio-mode-for-a-client-without-a-package) has no
+worker. It resolves the name once for each join too, in a child process that the
+join's time limit kills. The child also arms its own alarm for that limit, rounded up
+to a whole second, so a process killed during the lookup leaves no child behind past
+it; on Linux the child dies with its parent at once. Until the child has started,
+though, a stalled `execve` of the interpreter can hold the join past that limit
+([#171](https://github.com/mikomiel/agent-chat/issues/171)). A killed child is reaped
+by the system's init, so in a container whose PID 1 does not reap adopted children it
+stays a zombie until the container exits.
 
 ### A join that fails or reuses a record
 

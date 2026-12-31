@@ -20,6 +20,7 @@ const config = {
   hostToken: "synthetic-host-token",
   enabled: true,
 }
+const PROGRAM = "/synthetic/agent-chat-session"
 const identity = { nativeSessionId: "native-1", bootId: "boot-1" }
 const BEAT = { state: { native_state: "idle", stopped: false, plan_mode: false } }
 const reply = (id, result) => `${JSON.stringify({ id, result })}\n`
@@ -94,11 +95,11 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
   if (!HARNESSES.includes(harness) || typeof receipts !== "boolean") {
     throw new TypeError("runWorkerSuite needs the package's harness name and an explicit receipts flag")
   }
-  const { startWorker, describeFailure, cancelsReceipts, connectionKey } = worker
+  const { describeFailure, cancelsReceipts, connectionKey } = worker
+  // A checkout can hold no program, so these tests name one. The tests of runNativeTests say which programs exist.
+  const startWorker = (config, identity, impls) => worker.startWorker(config, identity, { program: PROGRAM, ...impls })
   const joinedRecord = { session_id: "s", instance_id: "i", room_id: "r", host: "h", harness, instance_file: "/tmp/s.json" }
   const it = (name, fn) => test(`${label}: ${name}`, fn)
-  // A checkout can hold the native program. The tests of runNativeTests say which programs exist; all others use Python.
-  process.env.AGENT_CHAT_NATIVE_WORKER = "0"
 
   it("the join frame carries the binding on stdin, never on argv", async () => {
     const { child, frames } = fakeChild()
@@ -106,8 +107,8 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
     const spawnImpl = (command, args, options) => { Object.assign(captured, { command, args, options }); return child }
     const started = startWorker(config, identity, { spawnImpl })
     await Promise.resolve()
-    assert.equal(captured.command, config.python)
-    assert.deepEqual(captured.args, ["-I", "-m", "agent_chat.instance_worker"])
+    assert.equal(captured.command, PROGRAM)
+    assert.deepEqual(captured.args, ["worker"])
     assert.equal(captured.options.cwd, config.directory)
     assert.deepEqual(captured.options.env, {})
     assert.deepEqual(captured.options.stdio, ["pipe", "pipe", "ignore"])
@@ -125,7 +126,7 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
     assert.deepEqual(await started.ready, joinedRecord)
   })
 
-  // The digest is the one that `connection_key_digest` in agent_chat/protocol.py gives; tests/agent_chat/test_instance_worker.py
+  // The digest is the one that `connection_key_digest` in agent_chat/protocol.py gives; tests/agent_chat/test_worker_e2e.py
   // has the same pair.
   it("a connection key reaches the join frame as its digest only, and a malformed one is named without its value", async () => {
     const key = `ack_${"Ab0-_".repeat(9)}`
@@ -355,18 +356,12 @@ function runNativeTests(it, label, joinedRecord) {
   // As the pack step names it, from uname itself: the package asks Node.
   const uname = option => execFileSync("uname", [option], { encoding: "utf8" }).trim()
   const NAME = `agent-chat-session-${uname("-s")}-${uname("-m")}`
-  const PYTHON = ["-I", "-m", "agent_chat.instance_worker"]
   const SCRIPT = "#!/nonexistent/interpreter\n" // a program that the operating system refuses to start
 
-  // `variable` is the value of AGENT_CHAT_NATIVE_WORKER. `spawnNative` answers the start of the program.
-  async function installed(t, { name = NAME, mode = 0o755, content = SCRIPT, variable, arrange = () => {}, spawnNative }) {
+  // `spawnImpl` answers the start of the program.
+  async function installed(t, { name = NAME, mode = 0o755, content = SCRIPT, arrange = () => {}, spawnImpl }) {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "acw-")))
-    t.after(() => {
-      rmSync(root, { recursive: true, force: true })
-      process.env.AGENT_CHAT_NATIVE_WORKER = "0"
-    })
-    if (variable === undefined) delete process.env.AGENT_CHAT_NATIVE_WORKER
-    else process.env.AGENT_CHAT_NATIVE_WORKER = variable
+    t.after(() => rmSync(root, { recursive: true, force: true }))
     const native = join(root, "lib", "native")
     const program = join(native, name)
     cpSync(fileURLToPath(new URL(`../${label}/lib`, import.meta.url)), join(root, "lib"), { recursive: true })
@@ -376,42 +371,27 @@ function runNativeTests(it, label, joinedRecord) {
     writeFileSync(program, content)
     chmodSync(program, mode)
     arrange(program)
-    const { startWorker } = await import(pathToFileURL(join(root, "lib", "worker.js")).href)
-    const python = fakeChild()
-    python.child.pid = 4242
+    const { startWorker, describeFailure } = await import(pathToFileURL(join(root, "lib", "worker.js")).href)
     const calls = []
-    const spawnImpl = (command, args, options) => {
-      calls.push({ command, args, options })
-      return command === config.python ? python.child : spawnNative(command, args, options)
-    }
-    const start = () => startWorker({ ...config, directory: root }, identity, { spawnImpl })
-    return { root, program, python, calls, start, commands: () => calls.map(({ command }) => command) }
+    const start = () => startWorker({ ...config, directory: root }, identity, {
+      spawnImpl: (command, args, options) => { calls.push({ command, args, options }); return spawnImpl(command, args, options) },
+    })
+    return { root, program, calls, start, describeFailure }
   }
   const turn = () => new Promise(resolve => setImmediate(resolve))
-  // The Python worker, and nothing else, got the join.
-  async function assertPython(f, started, commands) {
+
+  it("the program for this system and machine is the worker", async t => {
+    const { child, frames } = fakeChild()
+    const f = await installed(t, { spawnImpl: () => child })
+    const started = f.start()
     await turn()
-    assert.deepEqual(f.commands(), commands)
-    assert.deepEqual(f.calls.at(-1).args, PYTHON)
-    assert.deepEqual(f.python.frames.map(({ op, boot_id }) => [op, boot_id]), [["join", identity.bootId]])
-    f.python.child.stdout.write(reply(0, joinedRecord))
+    assert.deepEqual(f.calls, [{ command: f.program, args: ["worker"], options: { cwd: f.root, env: {}, stdio: ["pipe", "pipe", "ignore"] } }])
+    assert.deepEqual(frames.map(({ op, boot_id }) => [op, boot_id]), [["join", identity.bootId]])
+    child.stdout.write(reply(0, joinedRecord))
     assert.deepEqual(await started.ready, joinedRecord)
-  }
+  })
 
-  for (const variable of [undefined, "1"]) {
-    it(`the native program for this system and machine is the worker, with AGENT_CHAT_NATIVE_WORKER ${variable ?? "unset"}`, async t => {
-      const native = fakeChild()
-      native.child.pid = 4243
-      const f = await installed(t, { variable, spawnNative: () => native.child })
-      const started = f.start()
-      await turn()
-      assert.deepEqual(f.calls, [{ command: f.program, args: ["worker"], options: { cwd: f.root, env: {}, stdio: ["pipe", "pipe", "ignore"] } }])
-      assert.deepEqual(native.frames.map(({ op, boot_id }) => [op, boot_id]), [["join", identity.bootId]])
-      native.child.stdout.write(reply(0, joinedRecord))
-      assert.deepEqual(await started.ready, joinedRecord)
-    })
-  }
-
+  // Nothing starts, and the code is the one that turns chat off. The description names the missing program.
   for (const [name, setup] of [
     ["the program is missing", { arrange: program => rmSync(program) }],
     ["the program is a link", { arrange: program => { renameSync(program, `${program}.real`); symlinkSync(`${program}.real`, program) } }],
@@ -419,59 +399,46 @@ function runNativeTests(it, label, joinedRecord) {
     ["the program has no execute permission", { mode: 0o644 }],
     ["only the program of another machine exists", { name: `agent-chat-session-${uname("-s")}-other` }],
     ["only the program of another system exists", { name: `agent-chat-session-Other-${uname("-m")}` }],
-    ["AGENT_CHAT_NATIVE_WORKER is 0", { variable: "0" }],
   ]) {
-    it(`Python is the worker when ${name}`, async t => {
-      const f = await installed(t, { ...setup, spawnNative: () => assert.fail("no native start") })
-      await assertPython(f, f.start(), [config.python])
+    it(`there is no worker when ${name}`, async t => {
+      const f = await installed(t, { ...setup, spawnImpl: () => assert.fail("nothing starts") })
+      assert.throws(f.start, error => {
+        assert.deepEqual([error.code, error.operation], ["CHAT_WORKER_UNAVAILABLE", "join"])
+        assert.equal(f.describeFailure(error), "join:CHAT_WORKER_UNAVAILABLE, lib/native has no usable agent-chat-session program for this system")
+        return true
+      })
+      assert.deepEqual(f.calls, [])
     })
   }
 
-  // No process started, so nothing can have joined: Python gets the one join, with the same boot identifier.
-  for (const [name, spawnNative] of [
-    ["emits an error", spawn],
-    ["throws", () => { throw Object.assign(new Error("spawn ENOMEM"), { code: "ENOMEM" }) }],
-    ["makes no pipes", () => {
-      const child = Object.assign(new EventEmitter(), { stdin: null, stdout: null })
-      process.nextTick(() => child.emit("error", Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" })))
-      return child
-    }],
-  ]) {
-    it(`a native start that ${name} is followed by Python once`, async t => {
-      const f = await installed(t, { spawnNative })
-      await assertPython(f, f.start(), [f.program, config.python])
-    })
-  }
-
-  it("a stop right after a failed native start ends the worker, and the late error starts nothing", async t => {
-    const failed = new EventEmitter()
-    const f = await installed(t, { spawnNative: () => failed })
+  it("a program that the operating system refuses to start is a start failure, and nothing else starts", async t => {
+    const f = await installed(t, { spawnImpl: spawn })
     const started = f.start()
-    const stopping = started.stop()
-    failed.emit("error", Object.assign(new Error("spawn EACCES"), { code: "EACCES" }))
-    await assert.rejects(started.ready, { code: "CHAT_REQUEST_UNCERTAIN" })
-    assert.equal(f.python.child.stdin.writableEnded, true)
-    f.python.child.emit("close", 0, null)
-    assert.deepEqual(await stopping, { code: 0, signal: null })
-    await turn()
-    assert.deepEqual(f.commands(), [f.program, config.python])
+    await assert.rejects(started.ready, { code: "CHAT_WORKER_UNAVAILABLE", operation: "join" })
+    await started.closed
+    assert.equal(f.calls.length, 1)
+  })
+
+  it("a start that throws is the same start failure", async t => {
+    const f = await installed(t, { spawnImpl: () => { throw Object.assign(new Error("spawn ENOMEM"), { code: "ENOMEM" }) } })
+    assert.throws(f.start, { code: "CHAT_WORKER_UNAVAILABLE", operation: "join" })
+    assert.equal(f.calls.length, 1)
   })
 
   for (const [name, end, code] of [
     ["exits", child => child.emit("close", 1, null), "CHAT_REQUEST_UNCERTAIN"],
     ["emits an error", child => child.emit("error", new Error("kill EPERM")), "CHAT_WORKER_UNAVAILABLE"],
   ]) {
-    it(`a native worker that started and then ${name} is a failed worker: nothing else starts for that join`, async t => {
-      const native = fakeChild()
-      native.child.pid = 4243
-      const f = await installed(t, { spawnNative: () => native.child })
+    it(`a worker that started and then ${name} is a failed worker: nothing else starts for that join`, async t => {
+      const { child } = fakeChild()
+      const f = await installed(t, { spawnImpl: () => child })
       const started = f.start()
-      end(native.child)
+      end(child)
       await assert.rejects(started.ready, { code })
-      native.child.emit("close", 1, null)
+      child.emit("close", 1, null)
       await started.closed
       await turn()
-      assert.deepEqual(f.commands(), [f.program])
+      assert.equal(f.calls.length, 1)
     })
   }
 
@@ -480,7 +447,7 @@ function runNativeTests(it, label, joinedRecord) {
     process.env.AGENT_CHAT_SYNTHETIC_CREDENTIAL = "synthetic"
     t.after(() => { delete process.env.AGENT_CHAT_SYNTHETIC_CREDENTIAL })
     const f = await installed(t, {
-      spawnNative: spawn,
+      spawnImpl: spawn,
       content: `#!${process.execPath}
 import { createInterface } from "node:readline"
 createInterface({ input: process.stdin }).on("line", line => {
@@ -491,7 +458,7 @@ createInterface({ input: process.stdin }).on("line", line => {
     const started = f.start()
     assert.deepEqual(await started.ready, { env: [], argv: ["worker"] })
     assert.deepEqual(await started.stop(), { code: 0, signal: null })
-    assert.deepEqual(f.commands(), [f.program])
+    assert.deepEqual(f.calls.map(({ command }) => command), [f.program])
   })
 }
 

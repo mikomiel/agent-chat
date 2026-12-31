@@ -4,18 +4,16 @@ import { spawn } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { fileURLToPath } from "node:url"
 import { CHAT_PREFIX, WAKE_PREFIX } from "../lib/channel.js"
 import { paths } from "../lib/ipc.js"
 import { connectionKey } from "../lib/worker.js"
 import { fakeAppServer } from "./fake-app-server.js"
+import { packageWithWorker } from "../../shared/package-copy.mjs"
 
 // The real hook command and the real detached receiver, over a real socket. Only
-// the product's Python worker is replaced, by a small program that answers the
+// the product's worker program is replaced, by a small program that answers the
 // worker protocol and logs every request, and the app-server, by a fake control
 // socket. The test can then see what was settled and what was queued.
-const HOOK = fileURLToPath(new URL("../scripts/hook.js", import.meta.url))
-const RECEIVER = fileURLToPath(new URL("../scripts/receiver.js", import.meta.url))
 const ROOM = "33333333-3333-4333-8333-333333333333"
 const SESSION = "e2e-session-1"
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -63,6 +61,10 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
   reply(frame.id, frame.op === "status" ? { muted: false } : {})
 }).on("close", () => { log({ op: "stdin-closed" }); process.exit(0) })
 `
+
+const PACKAGE = packageWithWorker("codex", workerSource)
+const HOOK = join(PACKAGE, "scripts", "hook.js")
+const RECEIVER = join(PACKAGE, "scripts", "receiver.js")
 
 const row = id => ({
   id, kind: "question", room_id: ROOM, history_after: "4321", body: "synthetic body",
@@ -121,13 +123,10 @@ function fixture(session, withAppServer, { through = false } = {}) {
   }
   mkdirSync(state, { mode: 0o700 })
   chmodSync(state, 0o700)
-  const python = join(root, "worker")
-  writeFileSync(python, workerSource)
-  chmodSync(python, 0o755)
   const control = join(root, "app.sock")
   const file = join(root, "chat.json")
   writeFileSync(file, JSON.stringify({
-    chatEnabled: true, directory: named, serverOrigin: "https://chat.example", hostToken: "synthetic-host-token", python,
+    chatEnabled: true, directory: named, serverOrigin: "https://chat.example", hostToken: "synthetic-host-token", python: "/usr/bin/python3",
     ...(withAppServer ? { appServer: `unix://${control}` } : {}),
   }))
   chmodSync(file, 0o600)
@@ -135,7 +134,7 @@ function fixture(session, withAppServer, { through = false } = {}) {
   const entries = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [])
   return {
     root, state, file, control, session,
-    env: { AGENT_CHAT_CODEX_CONFIG: file, AGENT_CHAT_NATIVE_WORKER: "0" },
+    env: { AGENT_CHAT_CODEX_CONFIG: file },
     ops: name => entries().filter(entry => entry.op === name),
     queue: (...ids) => writeFileSync(join(state, "queue.json"), JSON.stringify(ids.map(row))),
     async until(done, what, limit = 15_000) {
@@ -184,7 +183,7 @@ test("a session joins, receives in a turn and by queued wake, ignores a delegate
     assert.deepEqual(server.methods().slice(0, 4), ["initialize", "thread/loaded/list", "thread/read", "thread/queue/delete"], "bound and probed before the join")
     if (existsSync(`/proc/${joined.ppid}/environ`)) {
       const received = readFileSync(`/proc/${joined.ppid}/environ`, "utf8").split("\0").filter(Boolean)
-      assert.deepEqual(received, [`AGENT_CHAT_CODEX_CONFIG=${f.file}`, "AGENT_CHAT_NATIVE_WORKER=0"], "the receiver carries only the config path and the choice of the worker")
+      assert.deepEqual(received, [`AGENT_CHAT_CODEX_CONFIG=${f.file}`], "the receiver carries only the config path")
     }
 
     // A prompt: the claimed batch is delivered as additionalContext and then settled handed.
@@ -405,7 +404,7 @@ test("a start with another connection key replaces the receiver, and only digest
     const [first] = f.ops("join")
     if (existsSync(`/proc/${first.ppid}/environ`)) {
       const received = readFileSync(`/proc/${first.ppid}/environ`, "utf8").split("\0").filter(Boolean)
-      assert.deepEqual(received, [`AGENT_CHAT_CODEX_CONFIG=${f.env.AGENT_CHAT_CODEX_CONFIG}`, `AGENT_CHAT_CONNECTION_KEY_DIGEST=${hashes[0]}`, "AGENT_CHAT_NATIVE_WORKER=0"])
+      assert.deepEqual(received, [`AGENT_CHAT_CODEX_CONFIG=${f.env.AGENT_CHAT_CODEX_CONFIG}`, `AGENT_CHAT_CONNECTION_KEY_DIGEST=${hashes[0]}`])
     }
     await start(keys[0])
     assert.equal(f.ops("join").length, 1, "the same key keeps the receiver")

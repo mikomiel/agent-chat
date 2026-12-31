@@ -21,7 +21,7 @@ import { linkRefusal } from "./config-core.js"
 import { assertPrivateDirectory, connect, connectOrStart, paths, setupHash, sinceReader } from "./ipc.js"
 import { MAX_OUTPUT_BYTES } from "./channel.js"
 import { connectionKey } from "./worker.js"
-import { NATIVE_WORKER_ENV, nativeWorker } from "./worker-core.js"
+import { nativeWorker } from "./worker-core.js"
 
 // hooks/hooks.json sets the matching `timeout` values in seconds. Claude Code
 // enforces the timeout of an asyncRewake hook, so the waiter always leaves before
@@ -286,12 +286,11 @@ export async function runHook(name, io) {
   } catch { return 0 }
 }
 
-// The whole environment of a receiver: the config path, the digest of the connection key, when there is one, and the
-// variable that selects the worker, when it is set. The native receiver gets GOMAXPROCS=1 too (`startReceiver`).
+// The whole environment of a receiver: the config path and the digest of the connection key, when there is one. The native
+// receiver gets GOMAXPROCS=1 too (`startReceiver`).
 export function receiverEnv(env, keyHash) {
   const out = { [CLAUDE_CHAT_CONFIG_ENV]: env[CLAUDE_CHAT_CONFIG_ENV] }
   if (keyHash !== null) out[CONNECTION_KEY_DIGEST_ENV] = keyHash
-  if (env[NATIVE_WORKER_ENV] !== undefined) out[NATIVE_WORKER_ENV] = env[NATIVE_WORKER_ENV]
   return out
 }
 
@@ -314,14 +313,14 @@ export function nodeIo() {
     // detached, its stdio is ignored and receiverEnv is its whole environment.
     // The native receiver is for Linux only: elsewhere it has no clock that counts a suspend, and would hand nothing over. The
     // Node receiver then starts the native worker, as each package does.
-    // The native receiver is the native worker's program and does the worker's work itself, so AGENT_CHAT_NATIVE_WORKER=0
-    // selects Node too (#350). It must first answer a probe with its name: `connectOrStart` holds the start lock here. After a
-    // good probe Node follows once, only when no process started: two receivers would join for one start. A Node receiver in
-    // place of an unusable program gets Python, or it would start that same program as its worker.
+    // The native receiver is the native worker's program and does the worker's work itself (#350). It must first answer a
+    // probe with its name: `connectOrStart` holds the start lock here. After a good probe Node follows once, only when no
+    // process started: two receivers would join for one start. A Node receiver starts that same program as its worker: when
+    // that fails too, it turns chat off and says why.
     // One processor is enough for a session, and keeps the Go runtime small.
     startReceiver(config, sessionId, keyHash) {
       const session = [sessionId, String(process.ppid)]
-      const options = extra => ({ cwd: config.directory, env: { ...receiverEnv(process.env, keyHash), ...extra } })
+      const options = (extra = {}) => ({ cwd: config.directory, env: { ...receiverEnv(process.env, keyHash), ...extra } })
       const launch = (command, args, extra) => {
         const child = spawn(command, args, { ...options(extra), detached: true, stdio: "ignore" })
         child.on("error", () => {})
@@ -329,7 +328,8 @@ export function nodeIo() {
         return child.pid !== undefined
       }
       const program = process.platform !== "linux" || process.env[NATIVE_RECEIVER_ENV] === "0" ? null : nativeWorker()
-      if (program === null) return void launch(process.execPath, [RECEIVER, ...session])
+      const node = () => { launch(process.execPath, [RECEIVER, ...session]) }
+      if (program === null) return node()
       const single = { GOMAXPROCS: "1" }
       const probe = spawnSync(program, ["probe"], {
         ...options(single), stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", timeout: PROBE_MS, killSignal: "SIGKILL",
@@ -337,7 +337,7 @@ export function nodeIo() {
       if (probe.status === 0 && probe.stdout === "agent-chat-session\n") {
         try { if (launch(program, ["receiver", ...session], single)) return } catch { /* no process started */ }
       }
-      launch(process.execPath, [RECEIVER, ...session], { [NATIVE_WORKER_ENV]: "0" })
+      node()
     },
   }
 }

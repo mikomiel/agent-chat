@@ -874,7 +874,7 @@ test("a worker request that outlives its deadline takes the rejoin path through 
   const bus = fakeBus()
   const delivery = fakeDelivery()
   const lifecycle = createLifecycle(bus, delivery, config, {
-    startProcess: (workerConfig, identity) => startWorker(workerConfig, identity, { spawnImpl }),
+    startProcess: (workerConfig, identity) => startWorker(workerConfig, identity, { spawnImpl, program: "/synthetic/agent-chat-session" }),
     now: () => 0,
     random: () => 0,
     setTimeoutImpl: (fn, ms) => { retries.push({ fn, ms }); return retries.length },
@@ -922,7 +922,7 @@ test("a spawn that makes no pipes fails chat closed, and its end settles", async
   const delivery = fakeDelivery()
   const lifecycle = createLifecycle(bus, delivery, config, {
     ...timers,
-    startProcess: (workerConfig, identity) => startWorker(workerConfig, identity, { spawnImpl }),
+    startProcess: (workerConfig, identity) => startWorker(workerConfig, identity, { spawnImpl, program: "/synthetic/agent-chat-session" }),
     now: () => 0,
     notice: text => notices.push(text),
   })

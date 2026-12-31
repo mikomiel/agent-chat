@@ -5,13 +5,12 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { createInterface } from "node:readline"
-import { fileURLToPath } from "node:url"
 import { paths } from "../lib/ipc.js"
 import { CHAT_PREFIX } from "../lib/channel.js"
+import { packageWithWorker } from "../../shared/package-copy.mjs"
 
 // The hook commands of hooks.json, run as Antigravity runs them, with the real detached receiver over a real socket. Only
-// the product's Python worker is replaced: a small program that answers the worker protocol and logs every request.
-const PLUGIN = fileURLToPath(new URL("..", import.meta.url))
+// the product's worker program is replaced: a small program that answers the worker protocol and logs every request.
 const ROOM = "33333333-3333-4333-8333-333333333333"
 const SESSION = "e2e-conversation-1"
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -57,6 +56,8 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
 }).on("close", () => { log({ op: "stdin-closed" }); process.exit(0) })
 `
 
+const PLUGIN = packageWithWorker("antigravity", workerSource)
+
 // Stands in for the Antigravity process: each line on stdin is one hook event, run through `sh` in the plugin root.
 const harnessSource = `
 const { spawn } = require("node:child_process")
@@ -89,11 +90,8 @@ function world() {
   const state = join(root, "s")
   mkdirSync(state, { mode: 0o700 })
   chmodSync(state, 0o700)
-  const python = join(root, "worker")
-  writeFileSync(python, workerSource)
-  chmodSync(python, 0o755)
   const file = join(root, "chat.json")
-  const config = { chatEnabled: true, directory: state, serverOrigin: "https://chat.example", hostToken: "synthetic-host-token", python }
+  const config = { chatEnabled: true, directory: state, serverOrigin: "https://chat.example", hostToken: "synthetic-host-token", python: "/usr/bin/python3" }
   writeFileSync(file, JSON.stringify(config))
   chmodSync(file, 0o600)
   const logFile = join(state, "worker.log")
@@ -111,7 +109,7 @@ function world() {
   const commands = JSON.parse(readFileSync(join(PLUGIN, "hooks.json"), "utf8"))["agent-chat"]
 
   const harness = spawn(process.execPath, ["-e", harnessSource], {
-    env: { AGENT_CHAT_ANTIGRAVITY_CONFIG: file, AGENT_CHAT_NATIVE_WORKER: "0", PATH: dirname(process.execPath) + ":/usr/bin:/bin" }, stdio: ["pipe", "pipe", "inherit"],
+    env: { AGENT_CHAT_ANTIGRAVITY_CONFIG: file, PATH: dirname(process.execPath) + ":/usr/bin:/bin" }, stdio: ["pipe", "pipe", "inherit"],
   })
   const answers = createInterface({ input: harness.stdout })[Symbol.asyncIterator]()
   const hook = async (event, extra = {}) => {
@@ -155,7 +153,7 @@ test("a conversation joins, receives in a turn, reports its stops, changes its s
     assert.ok(existsSync(socket), "the receiver serves a socket in the state directory")
     if (existsSync(`/proc/${joined.ppid}/environ`)) {
       const read = name => readFileSync(`/proc/${joined.ppid}/${name}`, "utf8").split("\0").filter(Boolean)
-      assert.deepEqual(read("environ"), [`AGENT_CHAT_ANTIGRAVITY_CONFIG=${file}`, "AGENT_CHAT_NATIVE_WORKER=0"], "the receiver carries only the config path and the choice of the worker")
+      assert.deepEqual(read("environ"), [`AGENT_CHAT_ANTIGRAVITY_CONFIG=${file}`], "the receiver carries only the config path")
       assert.deepEqual(read("cmdline").slice(-2), [SESSION, String(harness.pid)], "the owner is the harness, not a shell")
     }
 

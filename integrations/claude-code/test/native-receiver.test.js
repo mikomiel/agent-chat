@@ -37,8 +37,6 @@ function foreign() {
   return page
 }
 
-const workerChoice = env => ("AGENT_CHAT_NATIVE_WORKER" in env ? { AGENT_CHAT_NATIVE_WORKER: env.AGENT_CHAT_NATIVE_WORKER } : {})
-
 // Starts one receiver. `arrange` changes the program first, and may return a cleanup for after the start. `platform` is what
 // the hook sees as its system: Linux by default, so that these tests also run where the native receiver is not used.
 async function start(t, { name = NAME, content = NATIVE, mode = 0o755, env = {}, platform = "linux", arrange = () => {} } = {}) {
@@ -81,7 +79,7 @@ nodeIo().startReceiver({ directory: ${JSON.stringify(join(root, "s"))} }, "sessi
   const probes = existsSync(asked) ? readFileSync(asked, "utf8").trim().split("\n").map(line => JSON.parse(line)) : []
   const base = { ...config, AGENT_CHAT_CONNECTION_KEY_DIGEST: "digest-1" }
   for (const probe of probes) {
-    assert.deepEqual([probe.args, probe.cwd, probe.env], [["probe"], cwd, { ...base, GOMAXPROCS: "1", ...workerChoice(env) }], "the probe gets no more than the receiver")
+    assert.deepEqual([probe.args, probe.cwd, probe.env], [["probe"], cwd, { ...base, GOMAXPROCS: "1" }], "the probe gets no more than the receiver")
     assert.equal(alive(probe.pid), false, "no probe stays")
   }
   return { who, args, received, base, elapsed, probes: probes.length }
@@ -96,14 +94,14 @@ for (const env of [{}, { AGENT_CHAT_NATIVE_RECEIVER: "1" }]) {
   })
 }
 
-// Off Linux the native receiver has no clock that counts a suspend, and hands nothing over. The Node receiver has one, and no
-// variable keeps it from the native worker, which works there.
+// Off Linux the native receiver has no clock that counts a suspend, and hands nothing over. The Node receiver has one, and
+// starts the native worker, which works there.
 for (const env of [{}, { AGENT_CHAT_NATIVE_RECEIVER: "1" }]) {
   test(`the Node receiver starts with the native worker on macOS, with AGENT_CHAT_NATIVE_RECEIVER ${env.AGENT_CHAT_NATIVE_RECEIVER ?? "unset"}`, async t => {
     const { who, args, received, base, probes } = await start(t, { platform: "darwin", env })
     assert.deepEqual([who, probes], ["node", 0])
     assert.deepEqual(args, ["session-1", String(process.pid)])
-    assert.deepEqual(received, base, "no AGENT_CHAT_NATIVE_WORKER=0")
+    assert.deepEqual(received, base)
   })
 }
 
@@ -125,7 +123,8 @@ for (const [name, setup] of [
   })
 }
 
-// The file is there, but it is no usable program. The Node receiver would select the same file as its worker, so it gets Python.
+// The file is there, but it is no usable receiver. The Node receiver then tries the same file as its worker, and says so when
+// that fails too.
 for (const [name, setup] of [
   ["gives another answer", { content: double('process.stdout.write("something-else\\n")') }],
   ["gives more than the answer", { content: double(`${ANSWER}; process.stdout.write("more\\n")`) }],
@@ -141,22 +140,15 @@ for (const [name, setup] of [
   ["is gone after its probe", { content: double(`${ANSWER}; require("node:fs").unlinkSync(__filename)`), probed: 1 }],
   ["is a loop of links after its probe", { content: double(`${ANSWER}; const fs = require("node:fs"); fs.unlinkSync(__filename); fs.symlinkSync(__filename, __filename)`), probed: 1 }],
 ]) {
-  test(`the Node receiver starts once, with the Python worker, when the program ${name}`, { skip: setup.skip }, async t => {
+  test(`the Node receiver starts once when the program ${name}`, { skip: setup.skip }, async t => {
     const { who, args, received, base, elapsed, probes } = await start(t, setup)
     assert.equal(who, "node")
     assert.deepEqual(args, ["session-1", String(process.pid)])
-    assert.deepEqual(received, { ...base, AGENT_CHAT_NATIVE_WORKER: "0" })
+    assert.deepEqual(received, base)
     if (setup.probed) assert.equal(probes, setup.probed)
     if (setup.slow) assert.ok(probes === 1 && elapsed >= 1000 && elapsed < 2500, `the probe has 1 second (${elapsed} ms)`)
   })
 }
-
-test("AGENT_CHAT_NATIVE_WORKER=0 alone selects the Node receiver, which gets the variable", async t => {
-  const env = { AGENT_CHAT_NATIVE_WORKER: "0" } // the native receiver contains the native worker
-  const { who, received, base, probes } = await start(t, { env })
-  assert.deepEqual([who, probes], ["node", 0])
-  assert.deepEqual(received, { ...base, ...env })
-})
 
 test("no other receiver follows a program that answered its probe, started and then failed", async t => {
   assert.equal((await start(t, { content: double(ANSWER, "process.exit(1)") })).who, "native")
