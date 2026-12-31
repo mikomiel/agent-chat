@@ -75,6 +75,40 @@ set `AGENT_CHAT_TEST_WAIT=/path/to/agent-chat-wait-Linux-x86_64` and run
 `node --test test/e2e.test.js test/wait-conformance.test.js` in
 `integrations/claude-code`.
 
+`agent-chat-session worker` is the native form of `agent_chat.instance_worker`.
+Each release tarball contains the program, and the package starts it
+([The worker program](integrations/README.md#the-worker-program)). To run the worker tests against a compiled program, set `AGENT_CHAT_WORKER_CMD`:
+
+```sh
+CGO_ENABLED=0 go build -o /tmp/agent-chat-session ./cmd/agent-chat-session
+AGENT_CHAT_WORKER_CMD='/tmp/agent-chat-session worker' uv run python -m pytest -q -n 4 \
+  tests/agent_chat/test_worker_conformance.py tests/agent_chat/test_instance_worker.py
+```
+
+The first module needs no PostgreSQL. CI runs it in the job `build` with the
+program from a packed tarball. In the second module, only the tests that start
+a worker process use the variable, and they need PostgreSQL.
+
+To run a package with the program, set `AGENT_CHAT_TEST_WORKER`. Without it, both
+tests use the Python worker:
+
+```sh
+(cd integrations/claude-code && AGENT_CHAT_TEST_WORKER=/tmp/agent-chat-session node --test test/receiver-conformance.test.js)
+(cd integrations/pi && AGENT_CHAT_TEST_WORKER=/tmp/agent-chat-session node --test test/real-worker.test.js)
+```
+
+`agent-chat-session receiver` is the native form of `integrations/claude-code/scripts/receiver.js`, with the worker in the
+same process. The hooks of `claude-code` start it when the package has the program
+([The receiver program](integrations/claude-code/README.md#the-receiver-program)). To run the receiver tests against a
+compiled program, set `AGENT_CHAT_TEST_SESSION`. Without it, both tests use the Node receiver. The first test puts the program
+into copies of the package, so the hooks select it, and CI runs it in the job `build` with the program from a packed tarball.
+The second one starts the program itself and needs PostgreSQL:
+
+```sh
+(cd integrations/claude-code && AGENT_CHAT_TEST_SESSION=/tmp/agent-chat-session node --test test/receiver-conformance.test.js)
+AGENT_CHAT_TEST_SESSION=/tmp/agent-chat-session uv run python -m pytest -q tests/agent_chat/test_receiver_e2e.py
+```
+
 Before a push, also run the secret scan. Use Gitleaks 8.30.1 or the version
 that the pinned merge-guard release uses. Without `pipefail`, a failed `git log` gives
 an empty text, and the scan passes.
@@ -115,7 +149,9 @@ uv run python -m pytest -q tests/test_deploy.py
 additional checks: a missing, skipped or neutral result is tolerated, while a
 reported failure, cancellation or timeout refuses the merge
 (`additional_check_not_green`). `build` builds and verifies the Python
-distribution and builds both container images for `amd64`, without a push;
+distribution and the integration packages, runs the packed native program in
+place of the Python worker and the Node receiver, and builds both container
+images for `amd64`, without a push;
 `checks` already runs the suite on the primary interpreter, and the jobs for the
 other versions are extra compatibility signals that leave out the tests with the
 `browser` marker. `go` checks `go.mod` `1.27.5` tidy, verify, `gofmt`, `vet`,

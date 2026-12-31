@@ -1,25 +1,27 @@
-import { after, describe, it } from "node:test"
+import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { execFileSync, spawn } from "node:child_process"
-import { createHash, randomUUID } from "node:crypto"
-import { EventEmitter, once } from "node:events"
-import { chmodSync, closeSync, cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
-import { createServer } from "node:http"
-import { tmpdir } from "node:os"
+import { execFileSync, spawn, spawnSync } from "node:child_process"
+import { once } from "node:events"
+import { chmodSync, closeSync, cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync, unlinkSync, writeFileSync } from "node:fs"
+import { machine, tmpdir, type } from "node:os"
 import { basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { CHAT_PREFIX, MAX_OUTPUT_BYTES } from "../lib/channel.js"
 import { paths } from "../lib/ipc.js"
 import { renderReceiptNotice } from "../lib/notice.js"
+import { HOST_TOKEN, PEER, ROOM, SESSION, sha256, startServer, uuid } from "../../shared/scripted-server.mjs"
 
 // Black-box conformance of a Claude Code receiver (#350): the real hook commands and a real receiver process, against a
 // scripted HTTP server. e2e.test.js replaces the Python worker, so it cannot test a receiver that has the worker inside; this
 // suite sees only what a hook prints, what the server is asked, and which processes and files exist.
 //
-// By default the receiver is lib/receiver.js with the Python worker of this repository. AGENT_CHAT_TEST_SESSION=<program>
-// selects a native one, started as `<program> receiver <session id> <owner pid>`. RECEIVER is the only place that says where
-// the two differ. Linux only: the processes are found in /proc. A missing python3 is a failure, not a skip.
+// By default the receiver is lib/receiver.js with the Python worker of this repository. AGENT_CHAT_TEST_SESSION=<program> or
+// AGENT_CHAT_TEST_WORKER=<program> gives each session a copy of the package with that program in lib/native, as a release has
+// it. The hook then selects the native receiver, or with TEST_WORKER the Node receiver with the native worker. RECEIVER is the
+// only place that says where the receivers differ; a native worker is one child, as the Python worker is. Linux only: the processes are found in /proc. A missing python3 is a failure, not a skip.
 const PROGRAM = process.env.AGENT_CHAT_TEST_SESSION
+const WORKER = PROGRAM ? undefined : process.env.AGENT_CHAT_TEST_WORKER
+const PACKED = PROGRAM ?? WORKER
 const RECEIVER = PROGRAM
   ? { native: true, children: 0, orphanEnds: false, takesOver: true }
   : {
@@ -32,127 +34,14 @@ const RECEIVER = PROGRAM
 const PACKAGE = fileURLToPath(new URL("..", import.meta.url))
 const REPOSITORY = fileURLToPath(new URL("../../..", import.meta.url))
 const PYTHON = execFileSync("python3", ["-c", "import sys; assert sys.version_info >= (3, 11), sys.version; print(sys.executable)"], { encoding: "utf8" }).trim()
-const HOST_TOKEN = "a".repeat(64)
 const CONNECTION_KEY = `ack_${"k".repeat(43)}`
 const LIMIT_MS = 15_000 // for anything that should happen soon
 const EVENTS = { "session-start": "SessionStart", prompt: "UserPromptSubmit", tool: "PostToolUse", stop: "Stop", wait: "Stop", "session-end": "SessionEnd" }
-const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
-const [SESSION, ROOM, PEER] = [uuid(1), uuid(2), uuid(3)]
-const sha256 = text => createHash("sha256").update(text).digest("hex")
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
-
-// The hooks start scripts/receiver.js of their own package. Until they select a native receiver themselves, a native run uses a
-// copy of the package in which that script starts the program, so every start still goes through a hook.
-const copy = PROGRAM ? mkdtempSync(join(tmpdir(), "acp-")) : null
-if (copy) {
-  cpSync(PACKAGE, copy, { recursive: true })
-  writeFileSync(join(copy, "scripts", "receiver.js"), `import { spawn } from "node:child_process"
-spawn(${JSON.stringify(PROGRAM)}, ["receiver", ...process.argv.slice(2)], { detached: true, stdio: "ignore" }).unref()
-`)
-  after(() => rmSync(copy, { recursive: true, force: true }))
-}
-const HOOK = join(copy ?? PACKAGE, "scripts", "hook.js")
-
-// The parts of the service that a receiver uses, with its codes. One native session has one live instance: a second boot
-// identifier is refused while the first one lives, as `sessions.register` does. `log` holds each request in order.
-async function startServer() {
-  const events = new EventEmitter()
-  const server = {
-    log: [], instances: [], messages: [], receipts: [], muted: false, muteOnClaim: false,
-    of: op => server.log.filter(entry => entry.op === op),
-    // Resolves once `done` holds. It is asked again after each answer, so nothing here polls.
-    async until(done, what, ms = LIMIT_MS) {
-      const signal = AbortSignal.timeout(ms)
-      while (!done()) await once(events, "answered", { signal }).catch(() => assert.fail(`timed out waiting for ${what}`))
-    },
-    // What the end of the lease does: the instance is over, and nobody asked for it.
-    expire() { for (const instance of server.instances) instance.live = false },
-    queue(n, body = "synthetic body") {
-      server.messages.push({ id: uuid(100 + n), room_id: ROOM, history_after: String(1000 + n), kind: "question", body, thread_id: uuid(200 + n), sender: { session_id: PEER, principal_id: PEER }, created_at: "2026-01-01T00:00:00+00:00" })
-    },
-  }
-  const attempts = []
-  const refuse = (status, code) => ({ status, body: { error: { code } } })
-  const blocked = ({ state }) => server.muted || !state || state.stopped || state.plan_mode || state.native_state === "unknown"
-
-  function register(token, body, digest) {
-    if (token !== HOST_TOKEN) return refuse(401, "UNAUTHENTICATED")
-    const same = server.instances.find(({ boot }) => boot === body.boot_id)
-    if (same && same.hash !== body.instance_token_hash) return refuse(409, "BINDING_CONFLICT")
-    if (same && !same.live) return refuse(409, "STALE_INSTANCE")
-    if (!same && server.instances.some(({ native, live }) => live && native === body.native_session_id)) return refuse(409, "BINDING_CONFLICT")
-    const instance = same ?? { id: randomUUID(), boot: body.boot_id, native: body.native_session_id, hash: body.instance_token_hash, digest, live: true }
-    if (!same) server.instances.push(instance)
-    return { session_id: SESSION, instance_id: instance.id, room_id: ROOM, host: "synthetic-host", harness: "claude" }
-  }
-
-  const routes = {
-    end(instance) { instance.live = false; return {} },
-    heartbeat(instance, body) { instance.state = body; return { ...body, heartbeat_at: "2026-01-01T00:00:00+00:00" } },
-    status: () => ({ muted: server.muted }),
-    pending: instance => ({ messages: blocked(instance) ? [] : server.messages.map(({ id }) => id) }),
-    claim(instance, body) {
-      if (blocked(instance)) return refuse(409, "DELIVERY_BLOCKED")
-      if (attempts.some(({ outcome }) => outcome === null)) return refuse(409, "DELIVERY_IN_FLIGHT")
-      const admitted = Date.now()
-      const attempt = { id: randomUUID(), instance_id: instance.id, outcome: null, admitted_at: new Date(admitted).toISOString(), expires_at: new Date(admitted + 30_000).toISOString() }
-      attempts.push({ ...attempt, messages: body.messages })
-      if (server.muteOnClaim) server.muted = true
-      return { attempt, dispatch: true, messages: server.messages.filter(({ id }) => body.messages.includes(id)) }
-    },
-    settle(_instance, body, id) {
-      const attempt = attempts.find(entry => entry.id === id && entry.outcome === null)
-      if (!attempt) return refuse(409, "DELIVERY_CLOSED")
-      Object.assign(attempt, body)
-      if (["handed", "uncertain"].includes(body.outcome)) server.messages = server.messages.filter(message => !attempt.messages.includes(message.id))
-      return { id, ...body }
-    },
-    receipts: () => ({ receipts: server.receipts, muted: server.muted }),
-    receipts_delivered(_instance, body) {
-      server.receipts = server.receipts.filter(({ id }) => !body.receipts.includes(id))
-      return { delivered: body.receipts }
-    },
-  }
-  const names = {
-    "POST /v1/instance/end": "end", "POST /v1/instance/heartbeat": "heartbeat", "GET /v1/instance/status": "status",
-    "GET /v1/instance/deliveries/pending": "pending", "POST /v1/instance/deliveries/claim": "claim",
-    "GET /v1/instance/receipts/feed": "receipts", "POST /v1/instance/receipts/feed/delivered": "receipts_delivered",
-  }
-
-  function answer(name, token, body, digest) {
-    if (name === "POST /v1/sessions") return { op: "register", boot: body.boot_id, ...register(token, body, digest) }
-    const settled = /^POST \/v1\/instance\/deliveries\/([0-9a-f-]{36})\/result$/.exec(name)
-    const op = settled ? "settle" : names[name]
-    if (!op) return { op: name, ...refuse(404, "NOT_FOUND") }
-    const instance = server.instances.find(({ hash }) => hash === sha256(token))
-    if (!instance) return { op, ...refuse(401, "UNAUTHENTICATED") }
-    instance.token = token
-    if (!instance.live && op !== "end") return { op, instance, ...refuse(409, "STALE_INSTANCE") }
-    return { session_id: SESSION, instance_id: instance.id, ...routes[op](instance, body, settled?.[1]), op, instance }
-  }
-
-  const http = createServer(async (request, response) => {
-    let text = ""
-    try {
-      for await (const chunk of request) text += chunk
-    } catch { return } // a client that is killed during its request has asked for nothing
-    const sent = text ? JSON.parse(text) : undefined
-    const token = (request.headers.authorization ?? "").replace("Bearer ", "")
-    const { op, instance, boot = instance?.boot, status = 200, body, ...result } = answer(`${request.method} ${request.url}`, token, sent, request.headers["agent-chat-connection-key-digest"])
-    server.log.push({ op, boot, sent, code: body?.error.code ?? null, at: performance.now() })
-    response.on("close", () => events.emit("answered"))
-    response.writeHead(status, { "content-type": "application/json", connection: "close" }).end(JSON.stringify(body ?? result))
-  })
-  events.setMaxListeners(0)
-  await new Promise(resolve => http.listen(0, "127.0.0.1", resolve))
-  server.origin = `http://127.0.0.1:${http.address().port}`
-  server.close = () => { http.close(); http.closeAllConnections() }
-  return server
-}
 
 // One session with its own state directory and server. `tag` is in the command line of its receiver and of its worker, so
 // /proc shows exactly the processes of this session: the receiver is detached, so no handle of it exists here.
-async function open(t, extra = {}) {
+async function open(t, extra = {}, { broken = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "acf-"))
   const tag = basename(root)
   const session = `conformance-${tag}`
@@ -163,7 +52,7 @@ async function open(t, extra = {}) {
   const processes = () => readdirSync("/proc").filter(name => /^\d+$/.test(name)).flatMap(name => {
     try {
       const argv = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0")
-      return argv.some(value => value.includes(tag)) ? [{ pid: Number(name), receiver: argv.includes(session) }] : []
+      return argv.some(value => value.includes(tag)) ? [{ pid: Number(name), receiver: argv.includes(session), native: argv[1] === "receiver" }] : []
     } catch { return [] } // it ended meanwhile
   })
   // No event reports the end of a process or the removal of a file here, so these two are polled.
@@ -171,7 +60,7 @@ async function open(t, extra = {}) {
     for (const end = performance.now() + ms; !done(); await sleep(20)) if (performance.now() > end) assert.fail(`timed out waiting for ${what}`)
   }
 
-  const server = await startServer()
+  const server = await startServer("claude")
   t.after(async () => {
     for (const child of hooks) child.kill("SIGKILL")
     try {
@@ -191,16 +80,25 @@ async function open(t, extra = {}) {
   const python = join(root, "python")
   const code = `import runpy, sys; tag = "${tag}"; assert sys.argv[1:] == ["-I", "-m", "agent_chat.instance_worker"]
 sys.path.insert(0, ${JSON.stringify(REPOSITORY)}); runpy.run_module(sys.argv[3], run_name="__main__")`
-  writeFileSync(python, `#!/bin/sh\nexec '${PYTHON}' -IB -c '${code}' "$@"\n`)
+  // With a usable native program, a start of Python is a fault that must not pass unseen.
+  writeFileSync(python, PACKED && !broken ? "#!/bin/sh\nexit 1\n" : `#!/bin/sh\nexec '${PYTHON}' -IB -c '${code}' "$@"\n`)
   chmodSync(python, 0o755)
+  const own = PACKED ? join(root, "package") : PACKAGE // in the directory of the session, so that `tag` is in the command line of its worker too
+  const program = join(own, "lib", "native", `agent-chat-session-${type()}-${machine()}`)
+  if (PACKED) {
+    cpSync(PACKAGE, own, { recursive: true, filter: path => !["test", "native"].includes(basename(path)) })
+    mkdirSync(join(own, "lib", "native"))
+    cpSync(PACKED, program)
+  }
   const config = { chatEnabled: true, directory: state, serverOrigin: server.origin, hostToken: HOST_TOKEN, python, ...extra }
   const file = join(root, "chat.json")
   const configure = change => writeFileSync(file, JSON.stringify(Object.assign(config, change)), { mode: 0o600 })
   configure({})
 
   const f = {
-    server, state, root, session, python, outputs, processes, configure, eventually,
-    env: { AGENT_CHAT_CLAUDE_CONFIG: file },
+    server, state, root, session, python, program, outputs, processes, configure, eventually,
+    // A checkout can hold the program, so the default run names Python, which also means Node.
+    env: { AGENT_CHAT_CLAUDE_CONFIG: file, ...(PROGRAM ? {} : WORKER ? { AGENT_CHAT_NATIVE_RECEIVER: "0" } : { AGENT_CHAT_NATIVE_WORKER: "0" }) },
     socket: paths(state, session).socket,
     records: () => readdirSync(state).filter(name => name.endsWith(".json")),
     // The one receiver of this session.
@@ -211,7 +109,7 @@ sys.path.insert(0, ${JSON.stringify(REPOSITORY)}); runpy.run_module(sys.argv[3],
     },
     // Runs one hook command as Claude Code does. `context` and `message` are what it prints for the model and for the user.
     async hook(name, input = {}) {
-      const child = spawn(process.execPath, [HOOK, name], { env: f.env, stdio: ["pipe", "pipe", "pipe"] })
+      const child = spawn(process.execPath, [join(own, "scripts", "hook.js"), name], { env: f.env, stdio: ["pipe", "pipe", "pipe"] })
       hooks.add(child)
       const result = { stdout: "", stderr: "" }
       for (const stream of ["stdout", "stderr"]) child[stream].setEncoding("utf8").on("data", chunk => { result[stream] += chunk })
@@ -250,12 +148,34 @@ const lifecycle = server => server.log.filter(({ op, code }) => ["register", "en
 const conflicts = server => server.of("register").filter(({ code }) => code === "BINDING_CONFLICT")
 const notice = n => new RegExp(`"history_after":"${1000 + n}"`)
 
-describe(`claude receiver conformance: ${PROGRAM ?? "node and python"}`, { concurrency: 4 }, () => {
+describe(`claude receiver conformance: ${PROGRAM ?? (WORKER ? `node and ${WORKER}` : "node and python")}`, { concurrency: 4 }, () => {
   // The longest case goes first, so that it does not extend the run.
   it("an operation that does not return is given up after 22 seconds", { timeout: 60_000 }, async t => {
     if (RECEIVER.native) {
-      // Expected: one `end` at 22 s, and the exit of the process no later than 25 s after the start of the operation.
-      assert.fail("not written: this case needs a way to block one file system call of the native program")
+      const f = await open(t)
+      // A script in place of the program starts it through hold-calls.py, which can block a file system call of it.
+      const now = join(f.root, "hold-now")
+      const program = join(f.root, "program")
+      renameSync(f.program, program)
+      writeFileSync(f.program, `#!/bin/sh
+[ "$1" = probe ] && exec '${program}' probe
+HOLD_NOW='${now}' HOLD_ARGV="[\\"${program}\\",\\"$1\\",\\"$2\\",\\"$3\\"]" exec '${PYTHON}' -IB '${join(PACKAGE, "test", "hold-calls.py")}'
+`, { mode: 0o755 })
+      await f.start()
+      f.receiver()
+      writeFileSync(now, "")
+      const began = performance.now()
+      assert.equal((await f.hook("prompt")).stdout, "", "the hook leaves by its own limit")
+      await f.server.until(() => f.server.of("end").length === 1, "the last end", 40_000)
+      const ended = f.server.of("end")[0].at - began
+      assert.ok(ended >= 22_000 && ended < 24_000, `the end comes at 22 s (${ended} ms)`)
+      await f.eventually(() => !f.processes().length, "the exit")
+      assert.ok(performance.now() - began < 26_000, "the exit comes 25 s after the start of the operation at the latest")
+      assert.deepEqual([existsSync(f.socket), f.records().length], [true, 1], "it touched no file")
+      rmSync(now)
+      f.assertBinding(await f.hook("prompt"), 1)
+      assert.deepEqual(lifecycle(f.server), ["register 0", "end 0", "end 0", "register 1"], "the second end is the takeover")
+      return
     }
     const f = await open(t)
     await f.start()
@@ -477,11 +397,11 @@ describe(`claude receiver conformance: ${PROGRAM ?? "node and python"}`, { concu
       assert.equal(running.length, 1 + RECEIVER.children)
       for (const { pid } of running) {
         read(`/proc/${pid}/cmdline`)
-        read(`/proc/${pid}/environ`, RECEIVER.native) // a program that forbids core dumps can hide it from its own user
+        read(`/proc/${pid}/environ`, PACKED) // a program that forbids core dumps can hide it from its own user
       }
       // The config holds the host token and the record holds the instance token: those two are where they belong.
       for (const name of readdirSync(f.state)) if (!f.records().includes(name) && !statSync(join(f.state, name)).isSocket()) read(join(f.state, name))
-      assert.deepEqual(readdirSync(f.root).sort(), ["chat.json", "python", "s"])
+      assert.deepEqual(readdirSync(f.root).sort(), ["chat.json", ...(PACKED ? ["package"] : []), "python", "s"])
     }
     await f.start()
     look()
@@ -497,5 +417,99 @@ describe(`claude receiver conformance: ${PROGRAM ?? "node and python"}`, { concu
     assert.ok(secrets.length === 4 && secrets.every(Boolean))
     for (const [where, text] of seen) for (const secret of secrets) assert.equal(text.includes(secret), false, `a secret is in ${where}`)
     assert.deepEqual(f.server.instances.map(({ digest }) => digest), [sha256(CONNECTION_KEY), sha256(CONNECTION_KEY)], "the server gets the digest")
+  })
+
+  // A package that has the program can meet a receiver of the other kind: after an upgrade, or after the variable changed.
+  const KINDS = { native: {}, Node: { AGENT_CHAT_NATIVE_RECEIVER: "0" } }
+  const select = (f, kind) => { delete f.env.AGENT_CHAT_NATIVE_RECEIVER; Object.assign(f.env, KINDS[kind]) }
+  const kind = f => (f.processes().find(({ receiver }) => receiver).native ? "native" : "Node")
+  if (PROGRAM) for (const [first, second] of [["Node", "native"], ["native", "Node"]]) {
+    it(`a hook that selects the ${second} receiver keeps a running ${first} one, until the setup changes`, { timeout: 60_000 }, async t => {
+      const f = await open(t)
+      select(f, first)
+      await f.start()
+      const running = f.receiver()
+      assert.equal(kind(f), first)
+      select(f, second)
+      f.server.queue(1)
+      assert.match((await f.hook("prompt")).context, notice(1))
+      await f.hook("stop")
+      f.server.queue(2)
+      assert.match((await f.hook("wait")).stderr, notice(2))
+      assert.ok((await f.hook("session-start", { source: "resume" })).context)
+      assert.equal(f.receiver(), running)
+      assert.deepEqual(lifecycle(f.server), ["register 0"])
+
+      f.configure({ noticeBodies: true })
+      f.assertBinding(await f.hook("prompt"), 1)
+      await f.eventually(() => f.processes().length === (second === "Node" ? 2 : 1), "the old receiver to exit")
+      assert.equal(kind(f), second)
+      assert.deepEqual(lifecycle(f.server), ["register 0", "end 0", "register 1"])
+      assert.deepEqual(conflicts(f.server), [])
+    })
+  }
+
+  // No good probe: the session joins in the same turn, with Node and Python, although the file has the right name.
+  if (PROGRAM) for (const [name, install] of [
+    ["gives another answer", f => writeFileSync(f.program, "#!/bin/sh\necho something-else\n")],
+    ["answers and exits with an error", f => writeFileSync(f.program, "#!/bin/sh\necho agent-chat-session\nexit 1\n")],
+    ["does not answer", f => writeFileSync(f.program, `#!${process.execPath}\nsetInterval(() => {}, 1000)\n`)],
+    ["is damaged", f => truncateSync(f.program, 100_000)],
+    ["is for another architecture", f => {
+      const content = readFileSync(f.program)
+      content.writeUInt16LE(machine() === "aarch64" ? 62 : 183, 18)
+      writeFileSync(f.program, content)
+    }],
+    ["cannot forbid its core dumps", f => {
+      const program = join(f.root, "program")
+      renameSync(f.program, program)
+      writeFileSync(f.program, `#!/bin/sh\nexec '${PYTHON}' -IB '${join(PACKAGE, "test", "refuse-undumpable.py")}' '${program}' "$@"\n`, { mode: 0o755 })
+      const probe = spawnSync(f.program, ["probe"], { encoding: "utf8" })
+      assert.deepEqual([probe.status, probe.stdout, probe.stderr], [1, "", ""], "the program itself fails its probe")
+    }],
+  ]) {
+    it(`a prompt joins with the Node receiver when the program ${name}`, { timeout: 60_000 }, async t => {
+      const f = await open(t, {}, { broken: true })
+      install(f)
+      f.assertBinding(await f.hook("prompt"), 0)
+      assert.equal(kind(f), "Node")
+      assert.equal(f.processes().length, 2, "one receiver, one worker, and no probe")
+      assert.deepEqual(lifecycle(f.server), ["register 0"])
+    })
+  }
+
+  if (PROGRAM) it("the native receiver joins at once after a killed Node receiver, whose worker ends the instance", { timeout: 60_000 }, async t => {
+    const f = await open(t)
+    select(f, "Node")
+    await f.start()
+    kill([f.receiver()])
+    await f.eventually(() => !f.processes().length, "every process to go")
+    select(f, "native")
+    f.assertBinding(await f.hook("prompt"), 1)
+    assert.equal(kind(f), "native")
+    assert.deepEqual(lifecycle(f.server), ["register 0", "end 0", "register 1"])
+    assert.deepEqual(conflicts(f.server), [])
+  })
+
+  if (PROGRAM) it("the Node receiver waits for the lease after a killed native one, and the pointer does no harm later", { timeout: 60_000 }, async t => {
+    const f = await open(t)
+    await f.start()
+    kill([f.receiver()])
+    await f.eventually(() => !f.processes().length, "the process to go")
+    select(f, "Node")
+    assert.equal((await f.hook("prompt")).stdout, "")
+    assert.equal(kind(f), "Node")
+    assert.equal(conflicts(f.server).length, 1)
+    f.server.expire()
+    await f.server.until(() => f.server.instances.length === 2, "the next try")
+    assert.deepEqual(lifecycle(f.server), ["register 0", "register 1"])
+
+    // The pointer of the killed process still names the first instance.
+    select(f, "native")
+    f.configure({ noticeBodies: true })
+    f.assertBinding(await f.hook("prompt"), 2)
+    await f.eventually(() => f.processes().length === 1, "the Node receiver to exit")
+    assert.equal(kind(f), "native")
+    assert.deepEqual(lifecycle(f.server).filter(entry => entry !== "end 0"), ["register 0", "register 1", "end 1", "register 2"])
   })
 })

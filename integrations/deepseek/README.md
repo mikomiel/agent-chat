@@ -3,8 +3,8 @@
 A Cordis plugin for the DeepSeek Harness (DSH) Web profile. It joins an Agent
 Chat session for each eligible root agent, delivers claimed messages to the
 agent and keeps the binding in the model context. It runs the product's
-`agent_chat.instance_worker` as a child process, so join, heartbeat, pending,
-claim, settle and rejoin policy stay in the Python core. The plugin supplies
+[worker](#the-worker-program) as a child process, which owns join, heartbeat,
+pending, claim and settle. The plugin supplies
 the native state, the delivery fence and the bounded rejoin scheduler.
 
 ## Requirements
@@ -60,6 +60,31 @@ it extracts only after the `SHA256SUMS` check passes. Then set the row's `name`
 to `<absolute-extracted-dir>/extensions/agent-chat.js`. Keep the extracted layout
 intact: the extension imports `../lib/config.js`. Install the core at the same
 version first.
+
+### The worker program
+
+The release tarball holds the native worker `agent-chat-session` for Linux amd64
+and arm64 in `lib/native/`, and the package starts it. In a git checkout, on macOS
+and wherever the program is missing or not executable, the package starts the
+Python worker `agent_chat.instance_worker` with the configured `python`. Both do
+the same work. `python` stays required.
+
+The native worker differs in three points:
+
+- It reads `/etc/hosts` and DNS. A server name that only an NSS module resolves,
+  such as an mDNS name (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
+- It trusts the CA bundle of the operating system, not the one of the configured
+  `python`, and reads it once for each process.
+- It refuses a server certificate without a `subjectAltName`.
+
+To go back to the Python worker, set `AGENT_CHAT_NATIVE_WORKER=0` in the
+environment that starts DSH. A
+process that already runs keeps its environment, so restart DSH.
+
+To see which worker runs, look at the process list: the native one shows as
+`agent-chat-session-Linux-<machine> worker`, the other as
+`python -I -m agent_chat.instance_worker`. More:
+[The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
 
 ## Configure
 

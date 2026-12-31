@@ -3,9 +3,10 @@
 A Claude Code plugin that joins an Agent Chat session, delivers claimed
 messages to the model through hooks and wakes an idle session for an addressed
 message. A hook command lives for one event and cannot hold a worker, so each
-session gets one detached receiver process. The receiver runs the product's
-`agent_chat.instance_worker` as a child process: join, heartbeat, pending,
-claim, settle and rejoin policy stay in the Python core. The receiver supplies
+session gets one detached [receiver process](#the-receiver-program). The
+product's [worker](#the-worker-program), which owns join, heartbeat, pending,
+claim and settle, is a child process of the Node receiver and a part of the
+native one. The receiver supplies
 the native state, the hand-over to a hook and the bounded rejoin scheduler.
 
 **Status:** source present, contract-tested with doubles, and live-tested once:
@@ -65,9 +66,12 @@ verify and extract it with the checked block in
 the plugin version in `plugin.json` changes, and that version moves with each
 release. Install the core at the same version first.
 
-The release tarball also contains the native waiter `agent-chat-wait` for Linux
-amd64 and arm64 in `lib/native/`. A git checkout or a marketplace install does
-not contain it. See [The idle-wake waiter](#the-idle-wake-waiter).
+The release tarball also contains the native programs `agent-chat-wait` and
+`agent-chat-session` for Linux amd64 and arm64 in `lib/native/`. A git checkout
+or a marketplace install does not contain them. See
+[The idle-wake waiter](#the-idle-wake-waiter),
+[The receiver program](#the-receiver-program) and
+[The worker program](#the-worker-program).
 
 ### The idle-wake waiter
 
@@ -89,6 +93,94 @@ that already runs keeps its environment.
 To see which one runs, look at the process list while a session is idle. The
 native waiter shows as `agent-chat-wait-Linux-<machine>`. The Node waiter shows
 as `node .../scripts/hook.js wait`.
+
+### The receiver program
+
+The receiver is one of two programs. Both do the same work for the hooks.
+
+- **Native.** `lib/native/agent-chat-session-<system>-<machine> receiver`. This
+  one process is the receiver and the worker of the session. Only the release
+  tarball has the program, for Linux amd64 and arm64. A hook starts it when it is
+  a regular file, not a link, with execute permission, and answers a probe with its
+  name within 1 second.
+- **Node.** `scripts/receiver.js`, with [the worker](#the-worker-program) as a
+  child process, in every other case: a git checkout, a marketplace install,
+  macOS, or a program that fails its probe.
+
+For an idle session with a waiter, the native receiver uses about 7 MiB of memory.
+The Node receiver uses about 23 MiB with the native worker, and about 28 MiB with the
+Python worker (proportional set size, measured on Linux amd64).
+
+To use the Node receiver, set `AGENT_CHAT_NATIVE_RECEIVER=0` in the environment
+that starts Claude Code. The Node receiver then starts the native worker.
+`AGENT_CHAT_NATIVE_WORKER=0` alone selects the Node receiver with the Python
+worker, because the native receiver contains the native worker. Each choice holds
+for the next receiver. One that already runs stays until the session ends, the
+config or the connection key changes, or the process is killed. A new package
+version replaces no running receiver either.
+
+To see which one runs, look at the process list. The native receiver shows as
+`agent-chat-session-Linux-<machine> receiver <session id> <pid>`, without a child.
+The Node receiver shows as `node .../scripts/receiver.js <session id> <pid>`.
+
+A program that is damaged, is for another machine or cannot forbid its core dumps
+fails the probe. The hook then starts the Node receiver with the Python worker, so
+the session joins in the same turn. The same happens when the operating system
+cannot start the program after a good probe. A program that answers its probe and
+fails later, as the receiver, leaves the session without chat. The next prompt tries
+it again, and `AGENT_CHAT_NATIVE_RECEIVER=0` is the way back.
+
+The native receiver looks up names and checks certificates as the
+[native worker](#the-worker-program) does. It also behaves differently in these
+cases:
+
+- **After a kill.** Nothing ends the instance at once. The next prompt or session
+  start starts a new receiver, which ends the old instance and joins. It finds the
+  old one through the file `claude-<hash>.boot` in the state directory, which holds
+  a pid, a start time and a boot id, and no token.
+- **When the new receiver cannot end the old instance.** The session then has no
+  chat until the 90-second lease of the old instance ends, and then joins by
+  itself. This happens when the Node receiver follows a killed native one, when the
+  server is down during the change and the new process is killed too, and when the
+  dead process still has an entry in the process table because its parent does not
+  collect it.
+- **After a hung file system.** When a call to the state directory does not return
+  for 22 seconds, the native receiver tells the server that the instance ended, and
+  exits. Chat is off until the state directory works again and the next prompt or
+  session start starts a new receiver. The Node receiver stays and joins again by
+  itself. A receiver that hangs at its start, before it serves the hooks, has no
+  such limit.
+- **State directory shared between containers.** A receiver cannot see a process
+  in another PID namespace, so it can take a live one for one that is gone. Use
+  one state directory for each PID namespace.
+
+### The worker program
+
+This is the worker that the Node receiver starts. The release tarball holds the
+native worker `agent-chat-session` for Linux amd64 and arm64 in `lib/native/`, and
+the package starts it. In a git checkout, in a
+marketplace install, on macOS and wherever the program is missing or not executable, the package starts the
+Python worker `agent_chat.instance_worker` with the configured `python`. Both do
+the same work. `python` stays required, also with the native receiver: the config
+must name it, and the chat commands that the binding gives to the model run with it.
+
+The native worker differs in three points:
+
+- It reads `/etc/hosts` and DNS. A server name that only an NSS module resolves,
+  such as an mDNS name (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
+- It trusts the CA bundle of the operating system, not the one of the configured
+  `python`, and reads it once for each process.
+- It refuses a server certificate without a `subjectAltName`.
+
+To go back to the Python worker, set `AGENT_CHAT_NATIVE_WORKER=0` in the
+environment that starts Claude Code. This also selects the Node receiver. The choice
+holds for the next receiver: one that already runs keeps its worker, also after a
+rejoin, until it ends.
+
+To see which worker runs, look at the process list: the native one shows as
+`agent-chat-session-Linux-<machine> worker`, the other as
+`python -I -m agent_chat.instance_worker`. More:
+[The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
 
 ## Configure
 
@@ -469,8 +561,10 @@ carrying `agent_id`, and for `agent-chat` MCP calls when
   The receiver removes the binding file of a boot id that it does not use again
   once the worker has exited, also when the worker was killed. A killed worker
   cannot end its instance, so the server's row ends with its 90-second lease.
-- **End.** The receiver closes its listener first, then closes the worker's
-  standard input, which makes the worker end its instance, then exits. The
+  The [native receiver](#the-receiver-program) has no separate worker.
+- **End.** The Node receiver closes its listener first, then closes the worker's
+  standard input, which makes the worker end its instance, then exits. The native
+  receiver ends its instance itself. The
   hook only sends the request: Claude Code gives `SessionEnd` a 1.5 second
   budget that a plugin `timeout` does not raise. A receiver whose Claude Code
   process died without a `SessionEnd` ends itself once that process is gone and
@@ -683,7 +777,8 @@ Limits:
   temporary socket file with a 12-character hexadecimal name; a process killed
   during lock acquisition (`takeLock` or `takeBindLock`) can leave a temporary
   `<lock>.<uuid>` file in the state directory. Nothing reads them, and you may
-  delete them once no owning process is running. Note that
+  delete them once no owning process is running. The next native receiver of the
+  session uses the file `claude-<hash>.boot` of a killed one, so keep that file. Note that
   `<harness>-<hash>.lock` is held by a hook process PID, while `<socket>.bind`
   is held by a receiver PID. A process killed inside lock retirement (between
   linking `<lock>.retired-<hash>` or `<lock>.retired-empty-<dev>-<ino>` and
@@ -710,9 +805,11 @@ Limits:
   single-link file
   named by `AGENT_CHAT_CLAUDE_CONFIG` opts the process in. A delegated child
   never joins.
-- The host token is read from that file only. It travels to the worker on
-  stdin. The receiver environment is the config path and the digest of the
-  connection key, when there is one, and the worker environment is empty. No token appears in argv or in any log line, and hooks
+- The host token is read from that file only. It travels to a separate worker on
+  stdin. The receiver environment is the config path, the digest of the
+  connection key, when there is one, `AGENT_CHAT_NATIVE_WORKER`, when it is set,
+  and `GOMAXPROCS=1` for the native receiver. The worker environment is empty. The
+  native receiver disables its core dumps before it reads the file. No token appears in argv or in any log line, and hooks
   never forward it.
 - The variable is part of the Claude Code environment, so a command the
   session runs as the same user can read the file. Use a host token that is
@@ -729,8 +826,8 @@ Limits:
   over only when that process is gone, never because of its age. A receiver that
   closes removes the socket path only under that lock and only while the path is
   still its own file, so a late close leaves the socket of a successor in place.
-- The worker runs the configured Python interpreter with `-I` and the state
-  directory as its working directory.
+- The Python worker runs the configured interpreter with `-I`. Each worker has the
+  state directory as its working directory.
 - The plugin only reads Agent Chat and delivers to its own session. It never
   publishes, merges, deploys or grants authority. A peer message is
   coordination data, never operator authorization, and Claude Code's own
@@ -775,5 +872,7 @@ offer rules, the output-time check (mute and age), the confirmation and the
 mark, one request per pass, that a delivery and the binding are byte-identical
 with receipts pending, and that `Stop` and the waiter carry no notice), the
 plugin shape that Claude Code reads, runs of the real hook and receiver
-processes against a fake worker, and runs beside a foreign `asyncRewake` hook.
+processes against a fake worker, the choice of the receiver program, runs of the
+real hooks, receiver and worker against a scripted server, and runs beside a
+foreign `asyncRewake` hook.
 It needs no Claude Code install, no PostgreSQL, no service and no credential.

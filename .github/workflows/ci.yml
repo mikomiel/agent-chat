@@ -65,7 +65,7 @@ jobs:
                   openspec/*|deploy/observability/*)
                     specs=true
                     ;;
-                  # internal/wait/parity_test.go compares Go and JS config keys, constants, and routes.
+                  # The parity tests in internal/ compare Go and JS config keys, constants, and routes.
                   go.mod|go.sum|cmd/*|internal/*|integrations/*)
                     go=true
                     build=true
@@ -344,14 +344,27 @@ jobs:
           program=package/lib/native/agent-chat-wait-Linux-x86_64
           tar -xzf "$GITHUB_WORKSPACE"/dist/agent-chat-claude-code-*.tgz -C "$RUNNER_TEMP" "$program"
           AGENT_CHAT_TEST_WAIT="$RUNNER_TEMP/$program" node --test test/e2e.test.js test/wait-conformance.test.js
-      - name: Run the worker conformance tests against the native worker
+      - name: Run the worker conformance tests against the packed native worker
         # These tests need no PostgreSQL. The process tests in test_instance_worker.py do, so they do not run here.
         run: |
           set -euo pipefail
-          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/agent-chat-session" ./cmd/agent-chat-session
+          program=package/lib/native/agent-chat-session-Linux-x86_64
+          tar -xzf dist/agent-chat-codex-*.tgz -C "$RUNNER_TEMP" "$program"
           uv sync --frozen
-          AGENT_CHAT_WORKER_CMD="$RUNNER_TEMP/agent-chat-session worker" \
+          AGENT_CHAT_WORKER_CMD="$RUNNER_TEMP/$program worker" \
             uv run python -m pytest -q -n 4 tests/agent_chat/test_worker_conformance.py
+      - name: Run two packages with the packed native worker
+        # Claude Code starts it from its detached receiver, and Pi in the harness process.
+        run: |
+          set -euo pipefail
+          export AGENT_CHAT_TEST_WORKER="$RUNNER_TEMP/package/lib/native/agent-chat-session-Linux-x86_64"
+          (cd integrations/claude-code && node --test test/receiver-conformance.test.js)
+          (cd integrations/pi && node --test test/real-worker.test.js)
+      - name: Run the Claude Code hooks with the packed native receiver
+        working-directory: integrations/claude-code
+        run: |
+          AGENT_CHAT_TEST_SESSION="$RUNNER_TEMP/package/lib/native/agent-chat-session-Linux-x86_64" \
+            node --test test/receiver-conformance.test.js
       - name: Prove the built wheel
         run: |
           set -euo pipefail

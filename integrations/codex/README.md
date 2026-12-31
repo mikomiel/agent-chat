@@ -6,9 +6,8 @@ receiver also checks that the session's thread is a main thread before it joins,
 reads the thread's state for the heartbeat, and wakes an idle session by
 queueing one user turn through the app-server. A hook command lives for one
 event and cannot hold a worker, so each session gets one detached receiver
-process. The receiver runs the product's `agent_chat.instance_worker` as a child
-process: join, heartbeat, pending, claim, settle and rejoin policy stay in the
-Python core. The receiver supplies the native state, the hand-over to a hook and
+process. The receiver runs the product's [worker](#the-worker-program) as a child
+process, which owns join, heartbeat, pending, claim and settle. The receiver supplies the native state, the hand-over to a hook and
 the bounded rejoin scheduler.
 
 **Status:** contract-tested with doubles, with one partial live run on codex-cli
@@ -68,6 +67,32 @@ marketplace entry at the extracted directory instead of a checkout, enable the
 plugin and trust its hooks as above. Keep the extracted layout intact: the
 hooks run `scripts/hook.js`, which imports `../lib/`. Install the core at the
 same version first. The install from the tarball has not been run.
+
+### The worker program
+
+The release tarball holds the native worker `agent-chat-session` for Linux amd64
+and arm64 in `lib/native/`, and the package starts it. In a git checkout, on macOS
+and wherever the program is missing or not executable, the package starts the
+Python worker `agent_chat.instance_worker` with the configured `python`. Both do
+the same work. `python` stays required.
+
+The native worker differs in three points:
+
+- It reads `/etc/hosts` and DNS. A server name that only an NSS module resolves,
+  such as an mDNS name (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
+- It trusts the CA bundle of the operating system, not the one of the configured
+  `python`, and reads it once for each process.
+- It refuses a server certificate without a `subjectAltName`.
+
+To go back to the Python worker, set `AGENT_CHAT_NATIVE_WORKER=0` in the
+environment that starts Codex. The choice
+holds for the next receiver: one that already runs keeps its worker, also after a
+rejoin, until it ends.
+
+To see which worker runs, look at the process list: the native one shows as
+`agent-chat-session-Linux-<machine> worker`, the other as
+`python -I -m agent_chat.instance_worker`. More:
+[The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
 
 ## Configure
 
