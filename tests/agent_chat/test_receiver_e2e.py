@@ -11,6 +11,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import closing
 from hashlib import sha256
@@ -27,6 +28,13 @@ LIMIT = 15  # seconds, for anything that should happen soon
 @pytest.fixture
 def delivery_enabled():
     return True
+
+
+@pytest.fixture
+def seat_root():
+    # tmp_path is too long: a receiver refuses a socket path of more than 100 bytes, and xdist adds a directory.
+    with tempfile.TemporaryDirectory(prefix="seat-") as root:
+        yield Path(root).resolve()
 
 
 def receiver_cmd():
@@ -95,7 +103,7 @@ def eventually(done, what):
         time.sleep(0.02)
 
 
-def test_session_against_the_service(process_api, credentials, db, send, tmp_path):
+def test_session_against_the_service(process_api, credentials, db, send, seat_root):
     db.execute("UPDATE agent_chat.principals SET harness = 'claude' WHERE id = %s", (credentials.principal,))
 
     def instances():
@@ -110,7 +118,7 @@ def test_session_against_the_service(process_api, credentials, db, send, tmp_pat
     def outcomes():
         return [row["outcome"] for row in db.execute("SELECT outcome FROM agent_chat.delivery_attempts").fetchall()]
 
-    seat = Seat(tmp_path, process_api.origin, credentials.agent)
+    seat = Seat(seat_root, process_api.origin, credentials.agent)
     try:
         began = time.monotonic()
         seat.start()
