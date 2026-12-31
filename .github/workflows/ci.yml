@@ -393,6 +393,12 @@ jobs:
         run: |
           AGENT_CHAT_TEST_SESSION="$RUNNER_TEMP/package/lib/native/agent-chat-session-Linux-x86_64" \
             node --test test/receiver-conformance.test.js
+      - name: Run the Antigravity hooks and waiter with the packed native receiver
+        # No hook selects this receiver yet, so the test starts it.
+        working-directory: integrations/antigravity
+        run: |
+          AGENT_CHAT_TEST_SESSION="$RUNNER_TEMP/package/lib/native/agent-chat-session-Linux-x86_64" \
+            node --test test/receiver-conformance.test.js
       - name: Prove the built wheel
         run: |
           set -euo pipefail

@@ -22,6 +22,8 @@ type hookRequest struct {
 	wait           time.Duration // for the first join
 	patience       time.Duration // of the hook, for the whole reply
 	permissionMode string
+	plan           bool // of Antigravity
+	stopped        bool // of Antigravity: the user cancelled the turn
 	owner          processHint
 	title          *string
 	setupHash      *string
@@ -83,6 +85,7 @@ func readRequest(frame jsontext.Value) hookRequest {
 	q := hookRequest{
 		wait: clamp("wait_ms", maxJoinWait), patience: clamp("patience_ms", maxPatience),
 		title: text("title"), setupHash: text("setup_hash"), resume: members.get("resume") == true,
+		plan: members.get("plan") == true, stopped: members.get("stopped") == true,
 	}
 	q.op, _ = members.get("op").(string)
 	q.permissionMode, _ = members.get("permission_mode").(string)
@@ -117,6 +120,7 @@ type statusReply struct {
 	Disabled  bool   `json:"disabled,omitzero"`
 	Retired   bool   `json:"retired,omitzero"`
 	Error     string `json:"error,omitzero"`
+	Arm       string `json:"arm,omitzero"` // of Antigravity: asks the model for an idle waiter
 	Message   string `json:"message,omitzero"`
 }
 
@@ -274,6 +278,7 @@ func (r *receiver) shutdown(finish func()) {
 	}
 	r.closed = true
 	r.host.release()
+	r.wake.poll.stop()
 	r.cancelWaiter(statusReply{Cancelled: true})
 	if r.waiter != nil { // it gets a message now, and the poll would go on
 		r.waiter.poll.stop()
@@ -363,6 +368,10 @@ func (r *receiver) handle(first jsontext.Value, l *link) {
 	q := readRequest(first)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.antigravity() {
+		r.dispatchAntigravity(q, l)
+		return
+	}
 	r.dispatch(q, l)
 }
 
@@ -479,6 +488,10 @@ func (r *receiver) idleTooLong() bool {
 // start is receiver.js:865-874.
 func (r *receiver) start() {
 	r.watchTimer = r.every(ownerEvery, func() {
+		if r.antigravity() {
+			r.watchAntigravity()
+			return
+		}
 		if r.idleTooLong() {
 			r.shutdown(nil)
 			return
@@ -492,20 +505,23 @@ func (r *receiver) start() {
 		}
 	})
 	// A binding that could not be shown must not be joined for.
-	if !bindingFits(r.binding(longestJoin(r.directory))) {
+	if !bindingFits(r.binding(longestJoin(r.directory, r.pkg.Harness()))) {
 		r.disable("CHAT_BINDING_TOO_LONG")
 		return
 	}
-	r.refreshTimer = r.every(refreshEvery, r.refreshReceipts)
+	if !r.antigravity() {
+		r.refreshTimer = r.every(refreshEvery, r.refreshReceipts)
+	}
 	r.spawn(r.connect)
 }
 
-// run (receiver.js:879-893) is the process of one session: its arguments are the session of the harness and the pid of Claude
-// Code. It returns when the process can exit. What still runs then waits for a hook that is connected, and the exit ends it.
+// run (receiver.js:879-893) is the process of one session: its arguments are the session of the harness and the pid of the
+// harness. It returns when the process can exit. What still runs then waits for a hook that is connected, and the exit ends it.
 //
 // start makes the worker of each join. nil is the worker in this process.
-func run(args []string, start func(joinRequest) (worker, error)) error {
-	config := local.Load()
+func run(pkg local.Package, args []string, start func(joinRequest) (worker, error)) error {
+	identity := pkg.ConfigIdentity() // before the config: a write between the two then ends a latch, and never keeps one
+	config := pkg.Load()
 	if config == nil || len(args) != 2 || args[0] == "" {
 		return errors.New("Agent Chat is not configured")
 	}
@@ -513,7 +529,7 @@ func run(args []string, start func(joinRequest) (worker, error)) error {
 	if err != nil {
 		return err
 	}
-	path, err := local.SocketPath(directory, args[0])
+	path, err := pkg.SocketPath(directory, args[0])
 	if err != nil {
 		return err
 	}
@@ -531,6 +547,7 @@ func run(args []string, start func(joinRequest) (worker, error)) error {
 		return fmt.Errorf("the owner: %w", err)
 	}
 	p := newProcess(path, directory, args[0])
+	p.pkg = pkg
 	if start == nil {
 		start = p.start
 	}
@@ -539,11 +556,12 @@ func run(args []string, start func(joinRequest) (worker, error)) error {
 	defer release()
 	h := newHost()
 	h.watch = p.watch
+	h.latch = func(pid int, start string) bool { return writeLatch(path, pid, start, identity) }
 	h.start = func(bootID string) (worker, error) {
 		return start(joinRequest{directory, config.ServerOrigin, config.HostToken, args[0], bootID, keyDigest})
 	}
 	r := newReceiver(settings{
-		directory: directory, python: python, toolRoute: config.ToolRoute, setupHash: setupHash,
+		pkg: pkg, directory: directory, python: python, toolRoute: config.ToolRoute, setupHash: setupHash,
 		noticeBodies: config.NoticeBodies, sessionID: args[0], idleRelease: config.IdleRelease, owner: owner,
 	}, h)
 	// The lock holds the first hooks back until the receiver has started.
@@ -554,9 +572,17 @@ func run(args []string, start func(joinRequest) (worker, error)) error {
 		return err
 	}
 	// The socket is won here, and nothing has joined yet.
-	r.host.release = func() { p.watch(func() { p.pointer.release(socket) }) }
+	r.host.release = func() {
+		p.watch(func() {
+			p.pointer.release(socket)
+			r.wake.place.close()
+		})
+	}
 	r.start()
 	r.mu.Unlock()
+	if r.antigravity() && config.IdleWake {
+		go r.openWake()
+	}
 	defer context.AfterFunc(signalled, func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()

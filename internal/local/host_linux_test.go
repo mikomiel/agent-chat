@@ -27,6 +27,23 @@ func TestSinceIsHostUptime(t *testing.T) {
 	}
 }
 
+func TestRunsPrograms(t *testing.T) {
+	directory := t.TempDir()
+	if !RunsPrograms(directory) {
+		t.Errorf("%s runs no program, but this test binary comes from such a directory", directory)
+	}
+	mounts, err := os.ReadFile("/proc/self/mounts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(mounts), "proc /proc proc rw,nosuid,nodev,noexec") && RunsPrograms("/proc") {
+		t.Error("/proc is mounted noexec and runs programs")
+	}
+	if RunsPrograms(filepath.Join(directory, "missing")) {
+		t.Error("a missing directory runs programs")
+	}
+}
+
 // A file can grow between the look at its size and the read. The environment of a process does so each time: it is a private
 // file of its user, with the size 0. Its first 16 KiB are a complete record here.
 func TestConfigThatIsLargerAtTheRead(t *testing.T) {

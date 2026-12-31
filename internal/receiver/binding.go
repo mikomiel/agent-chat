@@ -54,11 +54,11 @@ func withoutReceipts(binding, toolRoute string) string {
 
 // longestJoin (receiver.js:226-229) is the join with the longest binding that a server can give for a resolved state directory:
 // the identifiers are UUIDs, and a host name is at most 63 characters.
-func longestJoin(directory string) joinedSession {
+func longestJoin(directory, harness string) joinedSession {
 	const id = "00000000-0000-4000-8000-000000000000"
 	return joinedSession{
 		InstanceFile: filepath.Join(directory, id+".json"),
-		RoomID:       id, SessionID: id, InstanceID: id, Host: strings.Repeat("x", 63), Harness: "claude",
+		RoomID:       id, SessionID: id, InstanceID: id, Host: strings.Repeat("x", 63), Harness: harness,
 	}
 }
 

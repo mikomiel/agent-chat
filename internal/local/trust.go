@@ -53,15 +53,18 @@ func (c *chain) judge(path string, info fs.FileInfo, uid int) error {
 	return nil
 }
 
+// checkedChain also refuses a directory whose own name is a link.
 func checkedChain(directory string, uid int) (*chain, error) {
+	if info, err := os.Lstat(trimDirSuffix(directory)); err == nil && isLink(info) {
+		return nil, errUntrusted
+	}
+	return walkedChain(directory, uid)
+}
+
+func walkedChain(directory string, uid int) (*chain, error) {
 	c := &chain{spelled: trimDirSuffix(directory)}
 	// RuneError finds a literal U+FFFD too. Node refuses both, because it cannot tell them apart.
 	if !filepath.IsAbs(c.spelled) || strings.ContainsRune(c.spelled, utf8.RuneError) {
-		return nil, errUntrusted
-	}
-	if info, err := os.Lstat(c.spelled); err != nil {
-		return nil, err
-	} else if isLink(info) {
 		return nil, errUntrusted
 	}
 	root, err := os.Lstat("/")
@@ -173,6 +176,16 @@ func StateDirectory(directory string) (string, error) {
 	}
 	if !info.IsDir() || !ownedBy(info, uid) || info.Mode().Perm() != 0o700 {
 		return "", errors.New("not a private directory")
+	}
+	return c.real, nil
+}
+
+// TempDirectory resolves a temp directory in which nobody else can replace the names of the user. It can be a link itself, as
+// /tmp is on macOS.
+func TempDirectory(directory string) (string, error) {
+	c, err := walkedChain(directory, os.Geteuid())
+	if err != nil {
+		return "", err
 	}
 	return c.real, nil
 }

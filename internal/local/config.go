@@ -1,6 +1,6 @@
-// Package local owns what the native programs of the Claude Code package share on one host: the private config file, the
+// Package local owns what the native programs of the packages share on one host: the private config file, the
 // setup hash, the trusted state directory, the clock of the host and the protection against a core dump. Each must give the
-// same answer as its counterpart in integrations/claude-code/lib.
+// same answer as its counterpart in integrations/claude-code/lib, and in integrations/antigravity/lib for that package.
 package local
 
 import (
@@ -47,6 +47,7 @@ type Config struct {
 	NoticeBodies bool
 	ToolRoute    string
 	Hold         time.Duration // of the idle-wake waiter
+	IdleWake     bool          // of the Antigravity package: it can ask for an idle waiter
 	IdleRelease  time.Duration // 0 is never
 
 	data    map[string]any
@@ -58,6 +59,7 @@ type field struct {
 	valid    func(any) bool
 }
 
+// fields are the keys of a Claude Code config. Another package derives its own.
 var fields = map[string]field{
 	"chatEnabled":  {true, func(v any) bool { return v == true }},
 	"directory":    {true, absolute},
@@ -94,10 +96,14 @@ func integerFrom(least float64) func(any) bool {
 	}
 }
 
-// Load reads the file that AGENT_CHAT_CLAUDE_CONFIG names. It returns nil for every refusal and gives no
+// Load reads the config of the Claude Code package.
+func Load() *Config { return ClaudeCode.Load() }
+
+// Load reads the file that the variable of the package names. It returns nil for every refusal and gives no
 // reason: the file holds the host token, which must reach no message.
-func Load() *Config {
-	path := os.Getenv("AGENT_CHAT_CLAUDE_CONFIG")
+func (p Package) Load() *Config {
+	fields := packages[p].fields
+	path := os.Getenv(packages[p].variable)
 	if os.Getenv("AGENT_CHAT_DELEGATED_CHILD") == "1" || !filepath.IsAbs(path) {
 		return nil
 	}
@@ -126,13 +132,16 @@ func Load() *Config {
 			return nil
 		}
 	}
-	config := &Config{ToolRoute: "cli", Hold: defaultHold, IdleRelease: defaultIdleRelease, data: data, rawData: rawData}
+	config := &Config{ToolRoute: "cli", Hold: defaultHold, IdleWake: true, IdleRelease: defaultIdleRelease, data: data, rawData: rawData}
 	config.Directory, _ = data["directory"].(string)
 	config.ServerOrigin, _ = data["serverOrigin"].(string)
 	config.HostToken, _ = data["hostToken"].(string)
 	config.NoticeBodies, _ = data["noticeBodies"].(bool)
 	if route, ok := data["toolRoute"].(string); ok {
 		config.ToolRoute = route
+	}
+	if wake, ok := data["idleWake"].(bool); ok {
+		config.IdleWake = wake
 	}
 	if n, ok := data["idleWakeHoldSeconds"].(float64); ok {
 		config.Hold = seconds(n, minHold, maxHold)
@@ -158,9 +167,14 @@ func (c *Config) Python() (string, error) {
 	return path, nil
 }
 
-// SocketPath names the receiver's socket in a resolved state directory.
+// SocketPath names the socket of a Claude Code session.
 func SocketPath(directory, session string) (string, error) {
-	path := filepath.Join(directory, "claude-"+digest([]byte(session))[:16]+".sock")
+	return ClaudeCode.SocketPath(directory, session)
+}
+
+// SocketPath names the receiver's socket in a resolved state directory.
+func (p Package) SocketPath(directory, session string) (string, error) {
+	path := filepath.Join(directory, packages[p].prefix+digest([]byte(session))[:16]+".sock")
 	if len(path) > MaxSocketPath {
 		return "", errors.New("the socket path is too long")
 	}

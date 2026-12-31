@@ -12,6 +12,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/mikomiel/agent-chat/internal/local"
 )
 
 func startOf(pid int, more string) string {
@@ -1308,7 +1310,7 @@ func TestRun(t *testing.T) {
 	var joins []joinRequest
 	ended := make(chan error)
 	go func() {
-		ended <- run([]string{"session-1", fmt.Sprint(os.Getpid())}, func(q joinRequest) (worker, error) {
+		ended <- run(local.ClaudeCode, []string{"session-1", fmt.Sprint(os.Getpid())}, func(q joinRequest) (worker, error) {
 			r.receiver = newReceiver(settings{directory: q.directory}, newHost()) // the double needs only its directory
 			r.set(func() { r.boots = append(r.boots, q.bootID); joins = append(joins, q) })
 			return &doubleWorker{r: r, id: q.bootID, ended: make(chan struct{})}, nil
@@ -1354,7 +1356,7 @@ func TestRun(t *testing.T) {
 func TestRunRefuses(t *testing.T) {
 	t.Setenv("AGENT_CHAT_CLAUDE_CONFIG", "") // the user of this host can have one
 	start := func(joinRequest) (worker, error) { return nil, errors.New("not reached") }
-	if err := run([]string{"session-1", "4242"}, start); err == nil {
+	if err := run(local.ClaudeCode, []string{"session-1", "4242"}, start); err == nil {
 		t.Error("it ran without a config")
 	}
 }

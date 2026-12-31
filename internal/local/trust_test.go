@@ -23,6 +23,32 @@ func shortDirectory(t *testing.T) string {
 	return directory
 }
 
+// A temp directory can be a link, and other users can write to it when it is sticky.
+func TestTempDirectory(t *testing.T) {
+	directory, err := filepath.EvalSymlinks(shortDirectory(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, open, link := filepath.Join(directory, "shared"), filepath.Join(directory, "open"), filepath.Join(directory, "link")
+	if err := errors.Join(
+		os.Mkdir(shared, 0o700), os.Chmod(shared, 0o777|fs.ModeSticky),
+		os.Mkdir(open, 0o700), os.Chmod(open, 0o777), os.Mkdir(filepath.Join(open, "t"), 0o700),
+		os.Symlink(shared, link), os.Symlink(open, link+"2"),
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, spelled := range []string{shared, shared + "/", link, link + "/."} {
+		if got, err := TempDirectory(spelled); err != nil || got != shared {
+			t.Errorf("%s: got %q, %v", spelled, got, err)
+		}
+	}
+	for _, refused := range []string{"", "t", open, open + "/t", link + "2", filepath.Join(directory, "missing")} {
+		if got, err := TempDirectory(refused); err == nil {
+			t.Errorf("%s: got %q", refused, got)
+		}
+	}
+}
+
 func TestStateDirectory(t *testing.T) {
 	directory, err := filepath.EvalSymlinks(shortDirectory(t))
 	if err != nil {
