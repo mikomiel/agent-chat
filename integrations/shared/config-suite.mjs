@@ -21,6 +21,7 @@ const base = {
 // One valid value for each optional key that some package takes. A record takes exactly the keys its package names.
 const OPTIONAL_VALUES = {
   noticeBodies: true,
+  codexProgram: "/usr/bin/codex",
   toolRoute: "mcp",
   idleReleaseSeconds: 3600,
   idleWakeHoldSeconds: 60,
