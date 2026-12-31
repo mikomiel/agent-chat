@@ -579,7 +579,8 @@ func TestBoundBody(t *testing.T) {
 }
 
 func TestPlainPath(t *testing.T) {
-	for given, want := range map[string]string{"/": "/", "/a//b/./c/": "/a/b/c", "/a/../b": "/a/../b"} {
+	for given, want := range map[string]string{"/": "/", "/a//b/./c/": "/a/b/c", "/a/../b": "/a/../b",
+		"//a//b": "//a/b", "///a": "/a", "//": "//"} {
 		equal(t, given, plainPath(given), want)
 	}
 }
