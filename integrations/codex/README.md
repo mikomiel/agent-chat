@@ -1280,7 +1280,10 @@ nothing below was exercised live.
 - **Access control lists are not read.** The path check reads owners and mode
   bits only, for sockets and for the config file alike. An access control list
   that lets another user change a directory without a group or other write bit is
-  not seen; macOS ACLs are such a case. That user can then move or replace the
+  not seen; macOS ACLs are such a case. Only the lists of the config file itself, the
+  state directory and the binding file are checked, by the worker on macOS
+  ([Access lists on macOS](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#access-lists-on-macos)).
+  That user can then move or replace the
   config or a socket there. Keep the config and the sockets under directories
   that carry no such grant. A wake queues a user turn through a socket that the
   mode-bit check cannot vouch for under such a grant; a peer that answers on a

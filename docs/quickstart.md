@@ -239,6 +239,7 @@ kill "$A_PID"
   test "$(LC_ALL=C grep -cavEx '[0-9a-f]{64}  [A-Za-z0-9._+-]+' SHA256SUMS)" -eq 0 || { echo "SHA256SUMS holds an unknown line" >&2; exit 1; }
   awk -v name="$ASSET" '$2 == name' SHA256SUMS > asset.sha256
   test "$(wc -l < asset.sha256)" -eq 1 || { echo "SHA256SUMS needs one line for $ASSET" >&2; exit 1; }
+  if [ "$(uname -s)" = Darwin ]; then sha256sum() { /usr/bin/shasum -a 256 "$@"; }; fi
   sha256sum --check --strict asset.sha256
   tar -xzf "$ASSET" -C "$C/plugin" --strip-components=1
   cat > "$C/claude.json" <<JSON

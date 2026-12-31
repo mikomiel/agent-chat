@@ -123,6 +123,22 @@ test("a claim carries the worker's deadline as its budget, and only to a worker 
   }
 })
 
+test("onJoined runs after a join and never after a refused one, and its fault leaves chat on", async () => {
+  const refused = Object.assign(new Error("CONFIG_FILE_UNSAFE"), { code: "CONFIG_FILE_UNSAFE" })
+  for (const [ready, expected] of [[() => Promise.resolve(joined), 1], [() => Promise.reject(refused), 0]]) {
+    const bus = fakeBus()
+    let calls = 0
+    const lifecycle = createLifecycle(bus, fakeDelivery(), config, {
+      ...timers, startProcess: () => fakeWorker({ ready: ready() }), now: () => 1000,
+      onJoined: () => { calls += 1; throw new Error("synthetic") },
+    })
+    bus.fire("session_start", { nativeSessionId: "native-1" })
+    await flush()
+    assert.equal(calls, expected)
+    assert.equal(lifecycle.context() !== null, expected === 1)
+  }
+})
+
 test("a throwing native delivery settles uncertain, never handed", async () => {
   const bus = fakeBus()
   const worker = fakeWorker({ answer: op => deliveryAnswer(op) })

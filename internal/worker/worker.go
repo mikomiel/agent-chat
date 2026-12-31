@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/mikomiel/agent-chat/internal/local"
 )
 
 const (
@@ -216,6 +218,9 @@ func (w *worker) receipt(ctx context.Context, ask func(context.Context, time.Tim
 
 // join writes the record of the instance, looks the server up once and registers. A join that fails keeps its record,
 // for a retry of the same boot or for a later sweep.
+//
+// Node cannot read an access list. So on a system where the mode does not show one, the package must name the config file
+// that it has read, and the join checks that file first.
 func (w *worker) join(ctx context.Context, frame object) (object, error) {
 	text := func(name string) string {
 		value, _ := frame[name].(string)
@@ -225,7 +230,11 @@ func (w *worker) join(ctx context.Context, frame object) (object, error) {
 	bootID, isBoot := parseFrameUUID(text("boot_id"))
 	keyDigest, hasDigest := frame["connection_key_hash"]
 	_, isText := keyDigest.(string)
-	if !has(frame, required, "connection_key_hash") || text("op") != "join" || hasDigest && !isText ||
+	optional := []string{"connection_key_hash"}
+	if local.HasAccessLists {
+		optional = append(optional, "config_file")
+	}
+	if !has(frame, required, optional...) || text("op") != "join" || hasDigest && !isText ||
 		!strings.HasPrefix(text("directory"), "/") || !isBoot {
 		return nil, codeError("INVALID_REQUEST")
 	}
@@ -245,6 +254,10 @@ func (w *worker) join(ctx context.Context, frame object) (object, error) {
 	}
 	if !hex64Pattern.MatchString(text("host_token")) {
 		return nil, codeError("UNAUTHENTICATED")
+	}
+	if config := text("config_file"); local.HasAccessLists &&
+		(!strings.HasPrefix(config, "/") || local.CheckConfigFile(config) != nil) {
+		return nil, codeError("CONFIG_FILE_UNSAFE")
 	}
 	directory := plainPath(text("directory"))
 	secret, err := prepareRecord(directory, text("native_session_id"), bootID, text("server_origin"))

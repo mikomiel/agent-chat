@@ -175,8 +175,7 @@ def test_one_session_joins_pulls_answers_and_ends_when_stdin_closes(
     with serve(write(tmp_path, {**served_record, "writes": True}), tmp_path) as server:
         assert "Nothing is delivered to this session" in server.initialized["instructions"]
         status = server.joined()
-        if LINUX:
-            assert processes(server.process.pid) == [server.process.pid]  # the joined session has no child
+        assert processes(server.process.pid) == [server.process.pid]  # the joined session has no child
         assert status["pending"] == 0 and status["native_state"] == "unknown"
         assert {tool["name"] for tool in server.ask("tools/list")["tools"]} == READ_TOOL_NAMES | WRITE_TOOL_NAMES
         (binding,) = directory.iterdir()
@@ -341,7 +340,11 @@ def test_a_custom_harness_name_is_provisioned_and_joins_a_session(record, tmp_pa
 
 
 def processes(root):
-    """A process and its children, from /proc."""
+    """A process and its children, from /proc or, on macOS, from `pgrep`."""
+    if not LINUX:
+        children = subprocess.run(["/usr/bin/pgrep", "-P", str(root)], capture_output=True, text=True, timeout=30)
+        assert children.returncode in (0, 1), children.stderr  # 1: no process matches
+        return [root, *map(int, children.stdout.split())]
     while True:
         try:
             tasks = [task.read_text() for task in Path(f"/proc/{root}/task").glob("*/children")]

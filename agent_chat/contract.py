@@ -202,3 +202,11 @@ class ChatError(Exception):
         self.log_fields = log_fields
         self.code = code
         self.unanswered = unanswered
+
+
+class HintedError(ChatError):
+    """A refusal with a fixed, value-free `hint`: it may name flags, commands and rules, never a supplied value."""
+
+    def __init__(self, code: str, hint: str) -> None:
+        super().__init__(code)
+        self.hint = hint

@@ -9,6 +9,10 @@ import { isAbsolute } from "node:path"
 import { TOOL_ROUTES } from "./notice.js"
 
 const MAX_BYTES = 16 * 1024
+// The property of a record that holds the path that the reader opened. worker-core.js gives it to the worker on macOS. No
+// file can set a symbol, and the setup hash and JSON leave it out. A copy such as `{ ...record }` loses it, and the worker
+// then refuses the join there: change the record in place.
+export const CONFIG_FILE = Symbol.for("agent-chat.configFile")
 // How long a session has no native activity before its package ends the instance, for a record without idleReleaseSeconds:
 // 12 hours. 0 in the record means never.
 export const IDLE_RELEASE_SECONDS = 43_200
@@ -58,6 +62,7 @@ export function readerFor(shared, own = {}) {
 function read(path, optional, locate) {
   if (typeof path !== "string" || !path || !isAbsolute(path)) return null
   let located = null
+  let target
   let descriptor
   try {
     if (locate) {
@@ -66,7 +71,7 @@ function read(path, optional, locate) {
     }
     // O_NONBLOCK keeps a FIFO from blocking the host process before fstat can refuse it; the regular-file check below
     // is still the gate.
-    const target = located ? located.path : path
+    target = located ? located.path : path
     descriptor = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   } catch { return null }
   let data
@@ -105,5 +110,5 @@ function read(path, optional, locate) {
   }
   if (!REQUIRED.slice(1).every(key => typeof data[key] === "string" && data[key])) return null
   if (!["python", "directory"].every(key => isAbsolute(data[key]))) return null
-  return data
+  return Object.defineProperty(data, CONFIG_FILE, { value: target })
 }

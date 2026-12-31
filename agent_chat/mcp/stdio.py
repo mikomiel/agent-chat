@@ -20,7 +20,6 @@ import re
 import secrets
 import select
 import signal
-import stat
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -34,9 +33,10 @@ from uuid import UUID, uuid4
 from .. import instance_client
 from ..adapter import Adapter, AdapterConfig, AdapterOperations
 from ..client import Client, Upstream
-from ..contract import HARNESS_PATTERN, LEASE_SECONDS, ChatError
+from ..contract import HARNESS_PATTERN, LEASE_SECONDS, ChatError, HintedError
 from ..instance_client import JoinedInstance
 from ..instance_file import InstanceSecret, discard_instance, read_instance
+from ..private_files import open_private
 from ..protocol import connection_key_digest, validate_origin
 from . import INSTRUCTIONS, PULL_INSTRUCTIONS
 
@@ -70,20 +70,11 @@ def service_origin(service: str) -> str:
 def load_config(path: str) -> tuple[AdapterConfig, bool, str | None]:
     """The adapter's configuration, whether the write tools are on, and the URL of the shared MCP service. The file
     opens under the rules of the packages' `config-core.js`; every failure is `CONFIG_INVALID` and names neither the
-    path nor a value."""
+    path nor a value. A file that is not private also has a fixed reason."""
     try:
         if not os.path.isabs(path):
             raise ValueError("relative path")
-        # O_NONBLOCK keeps a FIFO from blocking the start before the check below refuses it.
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_uid != os.geteuid()
-                or info.st_mode & 0o077
-                or info.st_nlink != 1
-            ):
-                raise ValueError("unsafe file")
+        with os.fdopen(open_private(path, "CONFIG_INVALID"), "rb") as stream:
             raw = stream.read(MAX_CONFIG_BYTES + 1)
         if len(raw) > MAX_CONFIG_BYTES:
             raise ValueError("file too large")
@@ -107,6 +98,8 @@ def load_config(path: str) -> tuple[AdapterConfig, bool, str | None]:
             enabled=record["chatEnabled"],
             delivery_poll=False,
         ), record.get("writes", False), service
+    except HintedError:
+        raise
     except (OSError, ValueError, RecursionError, ChatError):
         raise ChatError("CONFIG_INVALID") from None
 
@@ -217,6 +210,8 @@ class StdioSession:
             config, self.writes, service = load_config(path)
         except ChatError as error:
             self._view = error.code
+            if isinstance(error, HintedError):  # on stderr, because stdout carries the protocol
+                print(f"agent-chat-mcp: {error.code}: {error.hint}", file=sys.stderr)
             return
         self._host_token = config.host_token
         # Also with chat off, so that the process stays a thin client.

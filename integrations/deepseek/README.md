@@ -190,7 +190,8 @@ with the agent.
 - It needs a valid `AGENT_CHAT_CONNECTION_KEY`. Without one, or when DSH cannot load the
   client, the log has one warning and chat runs without the MCP tools.
 - The agent does not wait for the connection, so its first step can miss the tools. The
-  service refuses a call before the join.
+  service refuses a call before the join. On macOS the client starts after the first join,
+  because only the join checks the access list of the config file.
 - A subagent does not get these tools.
 
 **One client for the process.** Add one more row to the `cordis.patch.yml` of

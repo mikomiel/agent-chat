@@ -11,7 +11,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"math"
 	"os"
@@ -19,7 +18,6 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"syscall"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -158,28 +156,6 @@ func (c *Config) Python() (string, error) {
 		return "", errors.New("the interpreter path is not valid Unicode")
 	}
 	return path, nil
-}
-
-func readPrivate(path string) ([]byte, error) {
-	// O_NONBLOCK keeps a FIFO from blocking the open before the check for a regular file.
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !info.Mode().IsRegular() || !ok || int(stat.Uid) != os.Geteuid() || stat.Nlink != 1 || info.Mode().Perm()&0o077 != 0 || info.Size() > maxConfig {
-		return nil, errors.New("not a small private file")
-	}
-	raw, err := io.ReadAll(io.LimitReader(file, maxConfig+1))
-	if err != nil || len(raw) > maxConfig {
-		return nil, errors.New("not a small private file")
-	}
-	return raw, nil
 }
 
 // SocketPath names the receiver's socket in a resolved state directory.

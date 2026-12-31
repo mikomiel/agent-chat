@@ -135,7 +135,7 @@ const RECEIPTS_SOURCE_KIND = "plugin:agent-chat-receipts"
  * The plugin, as a factory so node:test can inject the environment and the
  * lifecycle parts. Cordis calls the default export with (ctx).
  */
-export function createAgentChat({ env = process.env, loadParts = defaultLoadParts } = {}) {
+export function createAgentChat({ env = process.env, loadParts = defaultLoadParts, platform = process.platform } = {}) {
   // Skip reasons already logged: one entry per fixed code, kept for this plugin
   // instance (the default export is one instance per process).
   const reported = new Set()
@@ -248,11 +248,23 @@ export function createAgentChat({ env = process.env, loadParts = defaultLoadPart
           }
           const delivery = loaded.createDelivery(webCtx, agent)
           state.delivery = delivery
+          const linkMcp = () => {
+            if (!config.mcpUrl || state.mcp || state.closing) return
+            // Not awaited: neither the join nor the agent waits for the MCP service, and its fault is not chat's.
+            state.mcp = loaded.connectMcp(webCtx, agent, { url: config.mcpUrl, env })
+            state.mcp.ready.catch(error => {
+              log("warn", `no MCP client for one agent (${error?.code ?? error?.name ?? "fault"}); chat is unchanged`)
+            })
+          }
+          // On macOS only the worker can see that an access list opens the config file to another user, who could then have
+          // changed `mcpUrl`. So the client, which sends the connection key there, waits for the first join.
+          const afterJoin = platform === "darwin"
           // The lifecycle owns the boot id of each join (lib/boot.js): one lifecycle, one session.
           state.lifecycle = loaded.createLifecycle(bus, delivery, config, {
             startProcess: loaded.startProcess,
             env,
             notice: text => log("info", String(text)),
+            onJoined: () => { if (afterJoin) linkMcp() },
           })
           state.fire("session_start", { nativeSessionId: agent.id })
           for (const event of state.latchEvents) {
@@ -266,13 +278,7 @@ export function createAgentChat({ env = process.env, loadParts = defaultLoadPart
             }
           }
           state.latchEvents = []
-          if (config.mcpUrl) {
-            // Not awaited: neither the join nor the agent waits for the MCP service, and its fault is not chat's.
-            state.mcp = loaded.connectMcp(webCtx, agent, { url: config.mcpUrl, env })
-            state.mcp.ready.catch(error => {
-              log("warn", `no MCP client for one agent (${error?.code ?? error?.name ?? "fault"}); chat is unchanged`)
-            })
-          }
+          if (!afterJoin) linkMcp()
         } catch (error) {
           states.delete(agent)
           isolate(agent, error)
