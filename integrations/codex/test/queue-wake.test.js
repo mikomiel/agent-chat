@@ -54,8 +54,8 @@ test("the command is `codex queue` with an argument list, the given environment 
       argv: ["queue", "--thread", THREAD, "--message", QUEUE_WAKE_TEXT], env: { HOME: w.root, CODEX_HOME: join(w.root, "codex") },
       cwd: w.state, stdin: "",
     }])
-    assert.equal(statSync(w.mark).mode & 0o777, 0o600)
-    assert.equal(readFileSync(w.mark, "utf8"), "")
+    const { mode, size } = statSync(w.mark)
+    assert.deepEqual([mode & 0o777, size], [0o600, 0])
   } finally { w.cleanup() }
 })
 
