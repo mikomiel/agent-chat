@@ -163,7 +163,7 @@ def test_stalled_dns_is_interrupted_and_reaped(
     assert len(children) == 1
     assert children[0].poll() is not None
 
-    # A wait can end one step of a coarse clock early (about 16 ms on Windows), and time is then left for one more child.
+    # A wait can end one step of a coarse clock early (about 16 ms on Windows). Time is then left for a child.
     while time.monotonic() < deadline:
         time.sleep(0.001)
     for method in ("GET", "POST"):
