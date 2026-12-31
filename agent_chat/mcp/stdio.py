@@ -347,9 +347,15 @@ def serve(session: StdioSession | ForwardSession | None = None) -> None:
     # another thread waits for the hang-up, on its own descriptor: the transport points fd 1 at stderr while it serves.
     wire = select.poll()
     wire.register(os.dup(sys.stdout.fileno()), 0)
+    # The kernel can give a signal to any thread. The handler above needs the main thread, which a signal for another
+    # thread does not wake. So the same thread stops the process at the wake-up byte of a signal, too.
+    wake_read, wake_write = os.pipe()
+    os.set_blocking(wake_write, False)
+    signal.set_wakeup_fd(wake_write, warn_on_full_buffer=False)
+    wire.register(wake_read, select.POLLIN)
 
     def stop_at_hang_up() -> None:
-        if any(event & (select.POLLERR | select.POLLHUP) for _fd, event in wire.poll()):
+        if any(event & (select.POLLIN | select.POLLERR | select.POLLHUP) for _fd, event in wire.poll()):
             stop(0, None)
 
     Thread(target=stop_at_hang_up, name="agent-chat-hang-up", daemon=True).start()
