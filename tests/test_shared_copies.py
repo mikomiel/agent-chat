@@ -48,7 +48,7 @@ NO_COPY = {
     ("trust.js", "opencode"): "runs in the harness process, with no receiver socket",
     ("trust.js", "pi"): "runs in the harness process, with no receiver socket",
 }
-# The other files in integrations/shared/: the suites that the packages' tests run, and their server. Never copied.
+# The other files in integrations/shared/: the packages' test suites, their server and helpers. Never copied.
 SUPPORT = {
     "boot-suite.mjs",
     "config-suite.mjs",
@@ -56,6 +56,7 @@ SUPPORT = {
     "notice-suite.mjs",
     "package-copy.mjs",
     "policy-suite.mjs",
+    "receiver-harness.mjs",
     "scripted-server.mjs",
     "worker-suite.mjs",
 }

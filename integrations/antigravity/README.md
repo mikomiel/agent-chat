@@ -269,3 +269,10 @@ In a checkout of the repository:
 cd integrations/antigravity
 node --test
 ```
+
+`test/receiver-conformance.test.js` runs the real hook commands, receiver and waiter against a scripted server. It
+needs `python3` and the worker program of the checkout
+(`python3 ../../scripts/check_release_artifacts.py --build-native`), or the one in `AGENT_CHAT_TEST_WORKER`. It takes
+about a minute, because some cases wait for the 30-second check of the receiver. `AGENT_CHAT_TEST_SESSION=<program>`
+runs it against the native receiver `<program> antigravity-receiver`, which no release has yet.
+On macOS set `TMPDIR=/private/tmp`, because a socket path below the default directory is too long.
