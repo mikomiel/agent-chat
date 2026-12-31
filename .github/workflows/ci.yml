@@ -284,11 +284,14 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-go-
       # tidy, verify, gofmt, vet, race tests and one cross-build for each target.
-      - uses: mikomiel/merge-guard/actions/go-check@868a63e9eb6cc07bd1389a68809f04a528216805  # v0.23.0
+      - uses: mikomiel/merge-guard/actions/go-check@97ab117982a4a09ff35249ec17a8024645719794  # v0.26.0
         with:
           targets: |
             linux/amd64
             linux/arm64
+      - name: Build the session program for macOS
+        # The waiter is for Linux only, so the cross-builds above cannot cover macOS.
+        run: GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./cmd/agent-chat-session
       - name: Save Go cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -396,7 +399,7 @@ jobs:
   # The scan of the tree, the whole history and the commit messages. On a pull request it reads
   # .gitleaks.toml from the base commit, so the pull request cannot change the rules of its own scan.
   shared-scan:
-    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@868a63e9eb6cc07bd1389a68809f04a528216805  # v0.23.0
+    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@97ab117982a4a09ff35249ec17a8024645719794  # v0.26.0
     with:
       check-identifiers: true
       blob-config: .gitleaks.toml

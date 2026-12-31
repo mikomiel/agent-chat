@@ -44,7 +44,10 @@
       import importlib.metadata, sys;
       want = sys.argv[1];
       got = importlib.metadata.version("sessionyard");
-      sys.exit(0 if got == want else f"sessionyard version {got} != expected {want}")
+      need = {"server": "psycopg", "mcp": "fastmcp"};
+      missing = [extra for extra in sys.argv[2].split(",") if not any(importlib.metadata.distributions(name=need[extra]))];
+      sys.exit(f"sessionyard version {got} != expected {want}" if got != want else
+      f"the lockfile lacks the packages of the extras {missing}; create it for sessionyard[{sys.argv[2]}]" if missing else 0)
     # Copy a lockfile into the release tree only after O_NOFOLLOW fstat and SHA-256 verification.
     agent_chat_requirements_copy: |
       import hashlib, os, stat, sys
@@ -552,7 +555,7 @@
           trap 'rm -f "$verified_req"' EXIT
           /usr/bin/python3 -I -c {{ agent_chat_requirements_copy | quote }} {{ agent_chat_requirements_file | quote }} {{ agent_chat_requirements_stat.stat.checksum | quote }} "$verified_req"
           {{ agent_chat_venv | quote }}/bin/pip install --disable-pip-version-check --no-cache-dir --require-hashes --only-binary=:all: -r "$verified_req"
-          {{ agent_chat_venv | quote }}/bin/python -I -c {{ agent_chat_version_check | quote }} {{ agent_chat_version[1:] | quote }}
+          {{ agent_chat_venv | quote }}/bin/python -I -c {{ agent_chat_version_check | quote }} {{ agent_chat_version[1:] | quote }} {{ agent_chat_extras | quote }}
           {% else %}
           {{ agent_chat_venv | quote }}/bin/pip install --disable-pip-version-check --no-cache-dir {{ agent_chat_requirement | quote }}
           {% endif %}
@@ -568,6 +571,7 @@
           - -c
           - "{{ agent_chat_version_check }}"
           - "{{ agent_chat_version[1:] }}"
+          - "{{ agent_chat_extras }}"
       changed_when: false
       when: agent_chat_requirements_file | string != ''
 

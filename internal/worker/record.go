@@ -184,7 +184,13 @@ func prepareRecord(directory, native, boot, origin string) (record, error) {
 	secret := make([]byte, 32)
 	rand.Read(secret) // never fails: it ends the process instead
 	created := record{native, bootID, hex.EncodeToString(secret), origin}
-	err = errors.Join(writePrivate(file, created), file.Close())
+	err = writePrivate(file, created)
+	if err == nil {
+		if err := file.Sync(); err != nil {
+			return record{}, errors.Join(err, file.Close()) // the record is whole, and a retry reads it and syncs it again
+		}
+	}
+	err = errors.Join(err, file.Close())
 	if err == nil {
 		err = syncDirectory(root)
 	}
@@ -198,10 +204,7 @@ func writePrivate(file *os.File, created record) error {
 	if err := file.Chmod(0o600); err != nil { // whatever the umask is
 		return err
 	}
-	if err := json.MarshalWrite(file, created); err != nil {
-		return err
-	}
-	return file.Sync()
+	return json.MarshalWrite(file, created)
 }
 
 func reuseRecord(root *os.Root, name, native, origin string) (record, error) {
