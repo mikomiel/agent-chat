@@ -156,7 +156,9 @@ other versions are extra compatibility signals that leave out the tests with the
 `browser` marker. `go` checks `go.mod` `1.27.5` tidy, verify, `gofmt`, `vet`,
 race tests and Linux cross-builds (`amd64`/`arm64`). `macos` runs the Go tests, the
 worker conformance suite, the client Python tests and the six integration packages
-with the worker program on Apple silicon.
+with the worker program on Apple silicon. Only `macos` reads real macOS access lists,
+runs the documented checksum block with `shasum` and installs the wheel with
+`uv tool` and `pipx` there, so read its result on the exact head after a change of these.
 The native receiver and the waiter are for Linux only: the tests of the receiver skip
 there, and Go leaves the packages of the waiter out. `windows` runs the client Python
 tests that need neither POSIX nor PostgreSQL; native Windows is not supported yet.

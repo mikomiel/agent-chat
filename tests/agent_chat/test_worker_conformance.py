@@ -16,6 +16,7 @@ import select
 import shlex
 import signal
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -30,6 +31,8 @@ IDS = [f"00000000-0000-4000-8000-{number:012d}" for number in range(10)]
 SESSION, INSTANCE, ROOM, ATTEMPT, FIRST, SECOND, KEY, SENDER, THREAD, BOOT = IDS
 WHO = {"session_id": SESSION, "instance_id": INSTANCE}
 HOST_TOKEN = "a" * 64
+# A file can have an access list there that its mode does not show, so a join also names the config file for a check.
+MACOS = sys.platform == "darwin"
 CONN_DIGEST = "b" * 64
 STATE = {"native_state": "idle", "stopped": False, "plan_mode": False, "title": "Title ż", "model": None}
 BODY = 'text "q" \\ <&>\u2028\x7f\n\U0001f600'
@@ -217,7 +220,16 @@ class _ScriptedServer(ThreadingHTTPServer):
         self._thread.join(timeout=5)
 
 
+def _config_file(directory: Path) -> Path:
+    """The config file of a package, beside its state directory. Here only its place and its safety count."""
+    path = directory.parent / "chat.json"
+    path.touch(mode=0o600)
+    return path
+
+
 def _join_frame(origin: str, target_dir: Path, **overrides: Any) -> dict[str, Any]:
+    if MACOS and "config_file" not in overrides:
+        overrides["config_file"] = str(_config_file(target_dir))
     return {
         "id": 0, "op": "join", "enabled": True, "directory": str(target_dir), "native_session_id": "native",
         "boot_id": BOOT, "server_origin": origin, "host_token": HOST_TOKEN, "harness": "claude",
@@ -1054,6 +1066,59 @@ def test_a_join_refuses_an_unsafe_or_stale_record_and_changes_nothing(
         assert reply == {"id": 0} | _error(code)
         assert process.communicate(timeout=30) == ("", "") and process.returncode == 1
         assert server.seen == [] and _files(directory) == before
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        server.close()
+
+
+def _allow(path: Path) -> None:
+    """Add an entry to a macOS access list and prove that it is there. The mode does not change."""
+    subprocess.run(["/bin/chmod", "+a", "everyone allow read", str(path)], check=True)
+    listing = subprocess.run(["/bin/ls", "-lde", str(path)], check=True, capture_output=True, text=True).stdout
+    assert "group:everyone allow" in listing
+
+
+def _replace_with_link(config: Path) -> None:
+    config.rename(config.with_name("target"))
+    config.symlink_to("target")
+
+
+# What is wrong with the files that a join names. A plan that returns text or a number names it as the config file.
+UNSAFE_FILES = [
+    pytest.param(lambda config, state: _allow(config), "CONFIG_FILE_UNSAFE", id="config-that-a-list-opens"),
+    pytest.param(lambda config, state: config.chmod(0o640), "CONFIG_FILE_UNSAFE", id="config-mode-0640"),
+    pytest.param(lambda config, state: os.link(config, config.with_name("second")), "CONFIG_FILE_UNSAFE",
+                 id="config-hard-link"),
+    pytest.param(lambda config, state: _replace_with_link(config), "CONFIG_FILE_UNSAFE", id="config-link"),
+    pytest.param(lambda config, state: config.unlink(), "CONFIG_FILE_UNSAFE", id="config-missing"),
+    pytest.param(lambda config, state: "chat.json", "CONFIG_FILE_UNSAFE", id="config-relative"),
+    pytest.param(lambda config, state: "", "CONFIG_FILE_UNSAFE", id="config-not-named"),
+    pytest.param(lambda config, state: 7, "CONFIG_FILE_UNSAFE", id="config-not-text"),
+    pytest.param(lambda config, state: _allow(state), "BINDING_FILE_UNSAFE", id="directory-that-a-list-opens"),
+] if MACOS else [
+    pytest.param(lambda config, state: None, "INVALID_REQUEST", id="config-where-no-worker-checks-it"),
+]
+
+
+@pytest.mark.parametrize(("plant", "code"), UNSAFE_FILES)
+def test_a_join_checks_the_files_that_it_names_before_it_sends_anything(
+    tmp_path: Path, plant: Callable[[Path, Path], Any], code: str
+) -> None:
+    directory = tmp_path / "binding"
+    directory.mkdir(mode=0o700)
+    server = _ScriptedServer([])
+    config = _config_file(directory)
+    named = plant(config, directory)
+    frame = _join_frame(server.origin, directory, config_file=str(config) if named is None else named)
+    if named == "":
+        del frame["config_file"]
+    process = _start(directory)
+    try:
+        assert _ask(process, frame) == {"id": 0} | _error(code)
+        assert process.communicate(timeout=30) == ("", "") and process.returncode == 1
+        assert server.seen == [] and list(directory.iterdir()) == []
     finally:
         if process.poll() is None:
             process.kill()

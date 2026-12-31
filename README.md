@@ -54,7 +54,8 @@ lists the versions that were tested and what was not run.
 ## Supported systems
 
 - **Linux**, amd64 and arm64.
-- **macOS** on Apple silicon only. Intel Macs are not supported.
+- **macOS** on Apple silicon only, for the client and the packages. CI tests
+  macOS 15. Intel Macs are not supported.
 - **Windows** through WSL 2: run the harness, the client and the Linux release
   programs inside WSL 2. Native Windows is not supported yet
   ([issue #623](https://github.com/mikomiel/agent-chat/issues/623)).

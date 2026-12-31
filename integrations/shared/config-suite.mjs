@@ -6,7 +6,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
-import { chmodSync, linkSync, mkdtempSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, linkSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
 
@@ -34,7 +34,7 @@ const OPTIONAL_VALUES = {
 }
 
 function fixture(content, mode = 0o600) {
-  const dir = mkdtempSync(join(tmpdir(), "agent-chat-config-"))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-chat-config-")))
   const file = join(dir, "chat.json")
   writeFileSync(file, typeof content === "string" || Buffer.isBuffer(content) ? content : JSON.stringify(content))
   chmodSync(file, mode)
@@ -175,6 +175,22 @@ export function runConfigSuite(label, { loadConfig, env, url, optional } = {}) {
     for (const text of ["", "{not json", "null", "[]", "\"chat\"", "1", "true"]) {
       assert.equal(withConfig(text), null, JSON.stringify(text))
     }
+  })
+
+  // worker-core.js gives this path to the worker on macOS, which checks the access list of the file.
+  it("a record keeps the path that the reader opened, out of sight of its keys, its copies and JSON", async () => {
+    const { CONFIG_FILE, readerFor } = await import(new URL("./config-core.js", url).href)
+    withFile(base, 0o600, (file, dir) => {
+      const record = load(file)
+      assert.equal(record[CONFIG_FILE], file)
+      assert.equal(Object.assign(record, { directory: "/other" })[CONFIG_FILE], record[CONFIG_FILE])
+      assert.deepEqual([Reflect.ownKeys({ ...record }), JSON.stringify(record).includes(dir)], [Object.keys(base), false])
+      const { dev, ino } = statSync(file, { bigint: true })
+      const located = readerFor([])(join(dir, "another-name"), () => ({ path: file, dev, ino }))
+      assert.equal(located[CONFIG_FILE], file)
+    })
+    assert.equal(withConfig({ ...base, configFile: "/tmp/other.json" }), null)
+    assert.equal(withConfig({ ...base, [CONFIG_FILE.description]: "/tmp/other.json" }), null)
   })
 
   it("a record that is not valid UTF-8 is refused", () => {

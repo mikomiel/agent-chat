@@ -1266,7 +1266,7 @@ export async function runReceiver(argv, env) {
   if (!loaded || typeof sessionId !== "string" || !sessionId) return 1
   // The state directory is resolved and checked once, here, and its canonical path stands for it from then on: the socket and
   // its bind lock, and the worker's working directory and the directory it keeps the binding file in (`config.directory`).
-  const config = { ...loaded, directory: assertPrivateDirectory(loaded.directory) }
+  const config = Object.assign(loaded, { directory: assertPrivateDirectory(loaded.directory) }) // in place: CONFIG_FILE
   // The hook resolved the same path before it started this process and handed over the directory it found. A link that moved
   // between the two makes this the other directory, and the hook and every later hook look for the receiver in the first: so
   // this one joins nothing and creates nothing there. An argument that is missing counts as a mismatch.

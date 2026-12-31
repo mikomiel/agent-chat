@@ -8,7 +8,8 @@ network, no real ``npm`` or ``go`` and no build. Most read files or archives tha
 tests write themselves, and the packing tests run ``pack`` against a stand-in
 ``npm`` that records what it was asked to pack. One group runs the install
 block of ``integrations/README.md`` with ``bash``, ``curl`` (over ``file://``),
-``tar`` and ``sha256sum``, and is skipped when one of them is missing.
+``tar`` and ``sha256sum``, or ``shasum`` on macOS, and is skipped when one of
+them is missing.
 ``scripts/check_release_artifacts.py`` proves the built artifacts, and the
 release workflow runs it.
 """
@@ -1752,7 +1753,8 @@ def test_the_sums_file_is_at_most_0644_and_honours_a_tighter_umask(tmp_path: Pat
 
 # The install guide, executed. A block that nobody runs drifts from the checker that guards the same file.
 
-INSTALL_TOOLS = ("bash", "curl", "tar", "sha256sum")
+SHASUM = "/usr/bin/shasum"
+INSTALL_TOOLS = ("bash", "curl", "tar", SHASUM if sys.platform == "darwin" else "sha256sum")
 MISSING_TOOLS = [tool for tool in INSTALL_TOOLS if shutil.which(tool) is None]
 GUIDE_BASE_URL = "https://github.com/mikomiel/agent-chat/releases/download/v${version}"
 PI_ASSET = f"agent-chat-pi-{VERSION}.tgz"
@@ -1775,7 +1777,9 @@ def make_release(directory: Path) -> Path:
     return directory
 
 
-def run_install(tmp_path: Path, release_dir: Path) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+def run_install(
+    tmp_path: Path, release_dir: Path, path: str = os.environ["PATH"]
+) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
     """Run the guide's block over ``file://`` and return the result, the target and the scratch directory."""
     block = install_block()
     assert GUIDE_BASE_URL in block, "the block no longer downloads from the release URL that this test replaces"
@@ -1794,7 +1798,7 @@ def run_install(tmp_path: Path, release_dir: Path) -> tuple[subprocess.Completed
         timeout=60,
         check=False,
         cwd=tmp_path,
-        env={**os.environ, "TMPDIR": str(scratch), "LC_ALL": "C"},
+        env={**os.environ, "PATH": path, "TMPDIR": str(scratch), "LC_ALL": "C"},
     )
     return result, parent / f"agent-chat-pi-{VERSION}", scratch
 
@@ -1939,6 +1943,24 @@ def test_the_install_block_extracts_nothing_when_a_check_fails(tmp_path: Path, m
 
 
 @needs_install_tools
+@pytest.mark.skipif(shutil.which(SHASUM) is None, reason=f"needs {SHASUM}")
+@pytest.mark.parametrize("damaged", [False, True])
+def test_the_install_block_checks_with_shasum_on_macos(tmp_path: Path, damaged: bool) -> None:
+    """The route of macOS on each system: `uname` names Darwin, and a `sha256sum` that is there takes no part."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name, body in (("uname", "echo Darwin"), ("sha256sum", "exit 0")):
+        (tools / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (tools / name).chmod(0o755)
+    release_dir = make_release(tmp_path / "release")
+    if damaged:
+        tamper(release_dir)
+    result, target, _ = run_install(tmp_path, release_dir, f"{tools}:{os.environ['PATH']}")
+    assert (result.returncode != 0, target.exists()) == (damaged, not damaged), result.stderr
+    assert f"{PI_ASSET}: {'FAILED' if damaged else 'OK'}" in result.stdout
+
+
+@needs_install_tools
 def test_the_install_block_leaves_an_existing_target_alone(tmp_path: Path) -> None:
     release_dir = make_release(tmp_path / "release")
     target = tmp_path / "install" / f"agent-chat-pi-{VERSION}"
@@ -1967,4 +1989,11 @@ def test_the_install_block_will_not_extract_through_a_link(tmp_path: Path, dangl
 def test_the_install_guide_names_its_requirements_and_the_macos_route() -> None:
     section = (INTEGRATIONS / "README.md").read_text(encoding="utf-8").split(INSTALL_SECTION, 1)[1]
     assert "bash" in section and "GNU coreutils" in section and "sha256sum" in section
-    assert "libexec/gnubin" in section
+    # No Homebrew step: macOS checks with its own program. The quickstart has the same two lines.
+    assert "brew" not in section
+    (route,) = [line.strip() for line in install_block().splitlines() if SHASUM in line]
+    assert route.startswith('if [ "$(uname -s)" = Darwin ]; then sha256sum() {')
+    quickstart = (ROOT / "docs" / "quickstart.md").read_text(encoding="utf-8")
+    for block in (install_block(), quickstart):
+        lines = [line.strip() for line in block.splitlines()]
+        assert lines.index("sha256sum --check --strict asset.sha256") == lines.index(route) + 1

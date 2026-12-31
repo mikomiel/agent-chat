@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from .client import Client
 from .models import ChatError, StateEntry, StateUpsert
+from .private_files import macos_refusal, open_private
 from .protocol import token_digest, validate_origin
 
 STATUS_SCHEMA = "validation-lease-status.v1"
@@ -42,16 +43,7 @@ def read_credential(path: Path) -> ProducerCredential:
     try:
         if not path.is_absolute():
             raise ChatError("PRODUCER_CREDENTIAL_UNSAFE")
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(descriptor, "rb") as handle:
-            info = os.fstat(handle.fileno())
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_uid != os.geteuid()
-                or stat.S_IMODE(info.st_mode) != 0o600
-                or info.st_nlink != 1
-            ):
-                raise ChatError("PRODUCER_CREDENTIAL_UNSAFE")
+        with os.fdopen(open_private(path, "PRODUCER_CREDENTIAL_UNSAFE", mode=0o600), "rb") as handle:
             raw = handle.read(MAX_CREDENTIAL_BYTES + 1)
     except OSError:
         raise ChatError("PRODUCER_CREDENTIAL_UNSAFE") from None
@@ -93,7 +85,7 @@ def _open_safe_script(script: Path) -> BinaryIO | None:
     descriptor = -1
     try:
         dir_fd = os.open(script.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        if not _safe_dir(os.fstat(dir_fd), sticky_ok=False):
+        if not _safe_dir(os.fstat(dir_fd), sticky_ok=False) or macos_refusal(dir_fd) is not None:
             return None
         for ancestor in script.parent.parents:
             if not _safe_dir(os.stat(ancestor), sticky_ok=True):
@@ -101,6 +93,8 @@ def _open_safe_script(script: Path) -> BinaryIO | None:
         descriptor = os.open(script.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022:
+            return None
+        if macos_refusal(descriptor) is not None:
             return None
         handle = os.fdopen(descriptor, "rb")
         descriptor = -1

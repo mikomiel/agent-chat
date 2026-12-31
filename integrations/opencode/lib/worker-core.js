@@ -12,6 +12,7 @@ import { accessSync, constants, lstatSync } from "node:fs"
 import { machine, type } from "node:os"
 import { isAbsolute } from "node:path"
 import { fileURLToPath } from "node:url"
+import { CONFIG_FILE } from "./config-core.js"
 
 const MAX_FRAME = 128 * 1024
 const WORKER_MS = 20_000 // the worker's I/O deadline for one request
@@ -65,7 +66,7 @@ const SAFE_CODES = new Set([
   "DELIVERY_EXHAUSTED", "DELIVERY_BACKOFF", "CONSULTATION_LIMIT", "WAKE_LIMIT", "INSTANCE_LIMIT",
   "REGISTRATION_LIMIT", "PUBLICATION_LIMIT", "BINDING_FILE_UNSAFE", "BINDING_FILE_INVALID",
   "BINDING_FILE_CONFLICT", "REQUEST_UNCERTAIN", "TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE",
-  "REDIRECT_REFUSED", "HTTP_REFUSED",
+  "REDIRECT_REFUSED", "HTTP_REFUSED", "CONFIG_FILE_UNSAFE",
 ])
 
 // What the notice adds to the code when nothing was started because the package has no program to start.
@@ -109,6 +110,7 @@ export function nativeWorker() {
 // program that starts there is no worker: the package then turns chat off with this code.
 function start(expected, allowed, config, { nativeSessionId, bootId, connectionKeyHash = null, harness = expected }, {
   spawnImpl = spawn, setIntervalImpl = setInterval, clearIntervalImpl = clearInterval, program = nativeWorker(),
+  platform = process.platform,
 } = {}) {
   if (![config.python, config.directory].every(value => typeof value === "string" && isAbsolute(value)) ||
       typeof nativeSessionId !== "string" || !nativeSessionId ||
@@ -251,6 +253,9 @@ function start(expected, allowed, config, { nativeSessionId, bootId, connectionK
     harness,
     // Only when there is a key: a core up to 0.11.0 refuses the field.
     ...(connectionKeyHash === null ? {} : { connection_key_hash: connectionKeyHash }),
+    // Only on macOS, where the worker checks the access list of the file, which Node cannot read. It refuses a join there
+    // that names no file, and elsewhere it refuses the field.
+    ...(platform === "darwin" ? { config_file: config[CONFIG_FILE] } : {}),
   }).then(joined => {
     cancels = cancelsReceipts(joined)
     return joined

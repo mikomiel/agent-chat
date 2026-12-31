@@ -34,13 +34,57 @@ with `BINDING_REQUIRED`, and pull-only
 ## Supported systems
 
 - **Linux.** The release tarballs hold the programs for amd64 and arm64.
-- **macOS.** Apple silicon only. Intel Macs are not supported.
+- **macOS.** Apple silicon only. CI tests macOS 15. Intel Macs are not supported. See
+  [Access lists on macOS](#access-lists-on-macos).
 - **Windows.** Use WSL 2: run the harness, the client and the Linux release programs inside WSL 2. Native Windows is not
   supported yet ([issue #623](https://github.com/mikomiel/agent-chat/issues/623)).
 
 **Suspend limit.** A WSL 2 guest, or another virtual machine, may not count the time that its host sleeps. A session can
 then get a notice after the service ended its reservation. The message stays in `history`. This is not verified
 ([Reservation clock](#reservation-clock)).
+
+### Access lists on macOS
+
+On macOS a file with mode `0600` can still have an access list that lets another
+user read it. The client refuses such a file, and also a list that it cannot
+read. A list that only denies passes, for example the `everyone deny delete` of a
+home directory. The rule holds for the config file, the state directory and the
+binding file in it, the config file of the stdio mode, and the credential file and
+the lease script of `agent-chat produce`.
+
+The client also refuses a file on a volume that ignores ownership, as macOS can do
+for an external disk or a disk image. Each local user counts as the owner of every
+file there. `/sbin/mount` shows `noowners` for such a volume. Keep the files on the
+internal disk instead.
+
+The worker of a package answers `CONFIG_FILE_UNSAFE` for the config file and
+`BINDING_FILE_UNSAFE` for the state directory and the binding file. Show the list, then remove it:
+
+```sh
+/bin/ls -lde <file>
+/bin/chmod -N <file>
+```
+
+A new file gets the entries that its directory passes on. Remove them from the
+directory too, with the same two commands.
+
+These cases are not checked:
+
+- The lists of the directories above the config file or the state directory, and
+  those of sockets and lock files. Keep them below a directory that nobody else
+  can change.
+- An entry that somebody adds to the config file after the join.
+- A config file that somebody replaces after the package read it and before the
+  worker checks it. The worker then checks the new file.
+- The hooks and the package read the config file before the worker checks its
+  list. The check comes before the join, so no request is sent.
+- If the state directory gets such an entry during a session, the client changes
+  nothing in it. So the binding file stays on disk at the end, as it does when the
+  mode of the directory is wrong.
+
+On a volume without access lists, such as some network or USB disks, the worker can
+refuse each file, and `/bin/chmod -N` does not help. Keep the files on a local APFS
+volume.
 
 ## Turn on delivery
 
@@ -1003,7 +1047,8 @@ package is covered when its directory appears.
 The variable names the private `0600` config file. Every package refuses a file
 with more than one hard link. `claude-code` and `codex` say so at a session start,
 `pi` in a notification and `deepseek` in its log; `antigravity` and `opencode`
-have no place to show it. `AGENT_CHAT_DELEGATED_CHILD=1`
+have no place to show it. On macOS the worker also checks the
+[access list](#access-lists-on-macos) of the file. `AGENT_CHAT_DELEGATED_CHILD=1`
 keeps a harness process that a session starts on purpose from joining chat.
 
 `tests/test_release_artifacts.py` pins this rule for every directory under
@@ -1058,10 +1103,8 @@ marketplace manifest, so use a release after `v0.9.0`.
    version installed.
 2. **Download, verify and extract the tarball** of the harness (`pi`,
    `deepseek`, `claude-code`, `opencode`, `codex` or `antigravity`) in one block. The block needs `bash`, `curl`,
-   `tar` and GNU coreutils `sha256sum`. macOS has no GNU `sha256sum`: install
-   coreutils with Homebrew (`brew install coreutils`) and put its `gnubin`
-   directory first on `PATH` in the shell that runs the block:
-   `PATH="$(brew --prefix coreutils)/libexec/gnubin:$PATH"`.
+   `tar` and GNU coreutils `sha256sum`. On macOS it uses `/usr/bin/shasum`, which
+   is part of the system, so there is nothing to install.
 
    The block works in a fresh temporary directory and stops at the first
    failure. It extracts only after these steps all pass:
@@ -1096,6 +1139,7 @@ marketplace manifest, so use a release after `v0.9.0`.
      test "$(LC_ALL=C grep -cavEx '[0-9a-f]{64}  [A-Za-z0-9._+-]+' SHA256SUMS)" -eq 0 || { echo "SHA256SUMS holds a line outside the GNU text form (<digest>  <name>, LF endings)" >&2; exit 1; }
      awk -v name="$asset" '$2 == name' SHA256SUMS > asset.sha256
      test "$(wc -l < asset.sha256)" -eq 1 || { echo "SHA256SUMS needs exactly one line for ${asset}" >&2; exit 1; }
+     if [ "$(uname -s)" = Darwin ]; then sha256sum() { /usr/bin/shasum -a 256 "$@"; }; fi
      sha256sum --check --strict asset.sha256
      mkdir -p "$(dirname "$dir")"
      mkdir "$dir" || { echo "cannot create ${dir}: it must not exist yet" >&2; exit 1; }

@@ -12,6 +12,7 @@ from typing import BinaryIO
 from uuid import UUID, uuid4
 
 from .contract import ChatError, check_native_session_id, check_uuid
+from .private_files import check_private, open_private
 from .protocol import token_digest, validate_origin
 
 # Housekeeping bounds: a record untouched this long (far beyond the 90 s lease; a live worker touches it at
@@ -31,12 +32,7 @@ class InstanceSecret:
 
 
 def _directory(directory: Path) -> int:
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    info = os.fstat(fd)
-    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-        os.close(fd)
-        raise ChatError("BINDING_FILE_UNSAFE")
-    return fd
+    return open_private(directory, "BINDING_FILE_UNSAFE", mode=0o700, directory=True)
 
 
 def _open(directory_fd: int, name: str) -> BinaryIO:
@@ -44,16 +40,7 @@ def _open(directory_fd: int, name: str) -> BinaryIO:
 
 
 def _read(stream: BinaryIO, name: str) -> InstanceSecret:
-    info = os.fstat(stream.fileno())
-    if info.st_nlink == 0:
-        raise FileNotFoundError(name)  # removed since it was opened: missing, not unsafe
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_uid != os.geteuid()
-        or stat.S_IMODE(info.st_mode) != 0o600
-        or info.st_nlink != 1
-    ):
-        raise ChatError("BINDING_FILE_UNSAFE")
+    check_private(stream.fileno(), "BINDING_FILE_UNSAFE", mode=0o600)
     content = stream.read(4097)
     try:
         data = json.loads(content)
@@ -235,19 +222,10 @@ def touch_instance(directory: Path, boot_id: UUID) -> None:
 
 def _read_sweep_cursor(directory_fd: int) -> str:
     try:
-        fd = os.open(_SWEEP_CURSOR, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
-    except OSError:
+        fd = open_private(_SWEEP_CURSOR, "BINDING_FILE_UNSAFE", dir_fd=directory_fd)
+    except (OSError, ChatError):
         return ""
     try:
-        info = os.fstat(fd)
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.geteuid()
-            or (stat.S_IMODE(info.st_mode) & 0o077) != 0
-            or info.st_nlink != 1
-            or info.st_size > 128
-        ):
-            return ""
         raw = os.read(fd, 129)
         if len(raw) > 128:
             return ""

@@ -18,6 +18,7 @@ from uuid import UUID, uuid5
 from pydantic import ValidationError
 
 from .client import Client, Interrupted, redact_value, resolve_origin
+from .contract import HintedError
 from .instance_file import read_instance
 from .models import (
     COORDINATION_KINDS,
@@ -52,14 +53,6 @@ ROLE_CHOICES = tuple(ROLE_FILTER_STAMPS)
 SEND_KINDS = ("message", "status", "question", "consultation", *COORDINATION_KINDS)
 SORT_CHOICES = ("session", "activity")
 REF_KEY_RULE = "must be pr:OWNER/REPO#N, lane:<lane-ref> or resource:<host>:<name>"
-
-
-class HintedError(ChatError):
-    """A refusal with a fixed, value-free `hint`: it may name flags, commands and rules, never a supplied value."""
-
-    def __init__(self, code: str, hint: str) -> None:
-        super().__init__(code)
-        self.hint = hint
 
 
 def invalid_arguments(hint: str) -> HintedError:

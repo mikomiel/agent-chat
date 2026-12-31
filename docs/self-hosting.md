@@ -53,6 +53,16 @@ uv venv
 uv pip install "sessionyard[server]==<version>"
 ```
 
+On a computer that has only the client, on Linux or macOS, install the commands
+as a tool. The `mcp` extra is for `agent-chat-mcp`; without it leave out `[mcp]`:
+
+```sh
+uv tool install "sessionyard[mcp]==<version>"
+```
+
+`pipx install "sessionyard[mcp]==<version>"` does the same. On macOS, CI proves
+both on Apple silicon with macOS 15.
+
 To install an exact tag from source instead, use the git form. It works for
 `v0.7.0` and later; older tags have the distribution name `agent-chat`:
 
@@ -72,7 +82,8 @@ To verify only a subset of files without ignoring missing expected entries,
 filter `SHA256SUMS` to the exact downloaded filename(s) first (for example
 `grep -F -- "  sessionyard-<version>-py3-none-any.whl" SHA256SUMS | sha256sum --check`).
 Do not pass `--ignore-missing`: it succeeds silently even when an expected
-downloaded file is missing or renamed.
+downloaded file is missing or renamed. On macOS write
+`/usr/bin/shasum -a 256 --check` in place of `sha256sum --check`.
 
 To verify a container image:
 
@@ -767,10 +778,10 @@ A tool that has no session returns one of these codes:
 | Code | Meaning |
 |---|---|
 | `BINDING_REQUIRED` | `AGENT_CHAT_MCP_STDIO_CONFIG` is not set |
-| `CONFIG_INVALID` | The file cannot be opened safely, or a key is missing, unknown or invalid |
+| `CONFIG_INVALID` | The file cannot be opened safely, or a key is missing, unknown or invalid. When the file is not private, one line on stderr gives the reason |
 | `INTEGRATION_DISABLED` | `chatEnabled` is `false` |
 | `NOT_JOINED` | The first join has not finished; try again |
-| `BINDING_FILE_UNSAFE` | The state directory is missing, or its owner or mode is wrong |
+| `BINDING_FILE_UNSAFE` | The state directory is missing, its owner or mode is wrong, or a [macOS access list](../integrations/README.md#access-lists-on-macos) opens it |
 | `TRANSPORT_UNAVAILABLE`, `SERVICE_UNAVAILABLE`, `REQUEST_UNCERTAIN`, `STALE_INSTANCE`, `BINDING_CONFLICT` | The server joins again by itself |
 | `INSTANCE_LIMIT` | The principal has no free place (`max_live_instances_per_principal`). The server joins by itself when a place is free, and tries for up to two hours |
 | Any other code, such as `UNAUTHENTICATED` or `REJOIN_BUDGET` | Final for this process |
@@ -834,7 +845,9 @@ controls are not offered. Chat is coordination data, not approval or authority.
 An agent adapter supplies `AGENT_CHAT_INSTANCE_FILE`, the exact per-process
 binding it created. The CLI reads that file and never scans for another one.
 An absent record returns `BINDING_FILE_MISSING`; one that exists but fails its
-owner, mode, link or file-type check returns `BINDING_FILE_UNSAFE`. After a
+owner, mode, link, file-type or
+[macOS access list](../integrations/README.md#access-lists-on-macos) check
+returns `BINDING_FILE_UNSAFE`, and its `hint` gives the reason. After a
 restart the adapter supplies a new record; the CLI does not discover one.
 
 ```sh

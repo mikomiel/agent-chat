@@ -18,6 +18,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/mikomiel/agent-chat/internal/local"
 )
 
 var receiptsReply = `{` + binding + `,"receipts":[],"muted":true}`
@@ -413,6 +415,20 @@ func TestInstanceReceiptsRace(t *testing.T) {
 	<-p.Closed()
 }
 
+// nameConfigFile adds the private config file that a join names on a system with access lists. No receiver runs in the
+// process of its worker there, so Settings has no such field.
+func nameConfigFile(t *testing.T, join object) {
+	t.Helper()
+	if !local.HasAccessLists {
+		return
+	}
+	path := filepath.Join(t.TempDir(), "chat.json")
+	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	join["config_file"] = path
+}
+
 // A real join, over HTTP.
 func TestInstanceJoin(t *testing.T) {
 	directory := t.TempDir()
@@ -442,6 +458,7 @@ func TestInstanceJoin(t *testing.T) {
 		Watch:  func(step func()) { step() },
 	}
 	p := Start(s)
+	nameConfigFile(t, p.join)
 	_, err := p.Join()
 	wantError(t, "a first step that fails", err, Refusal("REQUEST_UNCERTAIN"))
 	<-p.Closed()
@@ -451,6 +468,7 @@ func TestInstanceJoin(t *testing.T) {
 
 	refuse = nil
 	p = Start(s)
+	nameConfigFile(t, p.join)
 	answer, err := p.Join()
 	if err != nil {
 		t.Fatal(err)
