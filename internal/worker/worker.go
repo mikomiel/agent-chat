@@ -284,10 +284,15 @@ func (w *worker) join(ctx context.Context, frame object) (object, error) {
 	return result, nil
 }
 
-// plainPath is the text that pathlib gives an absolute path. It keeps "..", because the part before it can be a link.
+// plainPath is the text that pathlib gives an absolute path. It keeps "..", because the part before it can be a link, and
+// exactly two leading slashes.
 func plainPath(directory string) string {
 	parts := slices.DeleteFunc(strings.Split(directory, "/"), func(part string) bool { return part == "" || part == "." })
-	return "/" + strings.Join(parts, "/")
+	root := "/"
+	if strings.HasPrefix(directory, "//") && !strings.HasPrefix(directory, "///") {
+		root = "//"
+	}
+	return root + strings.Join(parts, "/")
 }
 
 // validNames checks which members a registration has, and the names in it: a service sends all four or none. It does
