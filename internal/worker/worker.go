@@ -729,12 +729,13 @@ func (w *worker) abandoned() bool { return w.unshown != "" && w.parentLeft() }
 // settled as deferred, so that the server offers its messages again: the end alone would make it uncertain. That is one try in a
 // part of the time, and its failure changes nothing.
 func (w *worker) leave(ctx context.Context, left time.Duration) error {
-	if w.abandoned() {
-		discardRecord(w.directory, w.bootID) // first, as in end
+	abandoned := w.abandoned()
+	discardRecord(w.directory, w.bootID) // first and once, as in end: a retry of the join can write a new record from here on
+	if abandoned {
 		_, _ = w.send(ctx, w.settlement(w.unshown, "deferred", "unknown", time.Now().Add(min(leftSettle, left/2))))
 		w.unshown = ""
 	}
-	_, err := w.end(ctx)
+	_, err := w.sendEnd(ctx)
 	return err
 }
 
@@ -742,6 +743,10 @@ func (w *worker) leave(ctx context.Context, left time.Duration) error {
 // the credential, also when the request fails; the lease of the server then ends the instance.
 func (w *worker) end(ctx context.Context) (object, error) {
 	discardRecord(w.directory, w.bootID)
+	return w.sendEnd(ctx)
+}
+
+func (w *worker) sendEnd(ctx context.Context) (object, error) {
 	limited, cancel := context.WithTimeout(ctx, requestTime)
 	defer cancel()
 	reply, err := w.request(limited, call{path: "/v1/instance/end", payload: object{}})

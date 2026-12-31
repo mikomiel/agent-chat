@@ -105,11 +105,12 @@ FED = (200, WHO | {"receipts": [], "muted": False})
 SETTLE_RESULT = {"result": {"attempt_id": ATTEMPT, "outcome": "deferred", "reason": "busy"}}
 NOT_JSON = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1\r\n\r\n{"
 CUT_BODY = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 99\r\n\r\n{"
-# Replies that both workers accept: a negative length counts as none, any two bytes end a chunk, and the last of two
-# equal names counts.
+# Replies that both workers accept: a length that is negative or no number counts as none, any two bytes end a chunk,
+# and the last of two equal names counts.
 BOUND = json.dumps(WHO).encode("ascii")
 REPLY = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
 NEGATIVE_LENGTH = REPLY + b"Content-Length: -1\r\n\r\n" + BOUND
+NO_NUMBER = NEGATIVE_LENGTH.replace(b"-1", b"bogus")
 ODD_CHUNK_END = REPLY + b"Transfer-Encoding: chunked\r\n\r\n%x\r\n%sXX0\r\n\r\n" % (len(BOUND), BOUND)
 EQUAL_NAMES = REPLY + b'\r\n{"session_id": {"a": 1}, ' + BOUND[1:]
 CANCELLED = _refused("CLI_INTERRUPTED")
@@ -570,6 +571,7 @@ def test_invalid_join_refuses_before_http_or_disk_write(
          _error("INVALID_RESPONSE"), [STATUS_SENT]),
         ("status_not_json", [{"op": "status"}], [NOT_JSON], _error("INVALID_RESPONSE"), [STATUS_SENT]),
         ("status_negative_length", [{"op": "status"}], [NEGATIVE_LENGTH], {"result": WHO}, [STATUS_SENT]),
+        ("status_length_no_number", [{"op": "status"}], [NO_NUMBER], {"result": WHO}, [STATUS_SENT]),
         ("status_odd_chunk_end", [{"op": "status"}], [ODD_CHUNK_END], {"result": WHO}, [STATUS_SENT]),
         ("status_equal_names", [{"op": "status"}], [EQUAL_NAMES], {"result": WHO}, [STATUS_SENT]),
         ("frame_equal_names", ['{"id": 7, "op": {"a": 1}, "id": 1, "op": "status"}'], [(200, WHO)], {"result": WHO},
@@ -733,6 +735,24 @@ def test_a_grant_whose_parent_left_during_the_claim_is_deferred_and_not_written(
         _leave(process, "eof")
         held.release.set()
         assert _left(process, directory) == [] and process.returncode == 0
+        assert server.seen == _requests(server.bearer, CLAIM_SENT, DEFER_SENT)
+
+
+def test_a_worker_that_leaves_removes_its_record_once_before_it_settles(tmp_path: Path) -> None:
+    """A retry of the join with the same boot identifier can write a new record while the old worker still settles."""
+    claim, settle = _Hold(_grant(*PAIR)), _Hold(DEFERRED)
+    with _joined(tmp_path, [claim, settle]) as (process, server, directory):
+        _send(process, {"id": 1} | CLAIM)
+        assert claim.reached.wait(10)
+        _leave(process, "eof")
+        claim.release.set()
+        assert settle.reached.wait(10)
+        assert list(directory.iterdir()) == []
+        record = directory / f"{BOOT}.json"
+        record.write_text("{}", encoding="utf-8")
+        settle.release.set()
+        assert process.wait(timeout=30) == 0
+        assert record.exists()
         assert server.seen == _requests(server.bearer, CLAIM_SENT, DEFER_SENT)
 
 
