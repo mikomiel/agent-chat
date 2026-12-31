@@ -45,6 +45,8 @@ Run the [local checks in CONTRIBUTING.md](CONTRIBUTING.md#local-checks).
 
 - Use a task branch and one focused pull request. Keep one writer per branch
   and worktree. Preserve unrelated work.
+- Before a design change, read `docs/decisions/`. If the task conflicts with
+  an active entry, stop and ask the maintainer.
 - Do not push to protected `main` and do not rewrite published history.
 - Required CI and the independent review must describe the exact current
   head. A new commit needs fresh CI and a fresh review.
