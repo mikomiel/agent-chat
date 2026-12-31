@@ -159,6 +159,30 @@ func TestUUID(t *testing.T) {
 	}
 }
 
+func TestFrameUUID(t *testing.T) {
+	digits := strings.ReplaceAll(boot, "-", "")
+	for _, c := range []struct {
+		name, text string
+		ok         bool
+	}{
+		{"canonical", boot, true},
+		{"no hyphens", digits, true},
+		{"braces", "{" + strings.ToUpper(boot) + "}", true},
+		{"URN", "urn:uuid:" + boot, true},
+		{"braces, no hyphens", "{" + digits + "}", false},
+		{"URN, no hyphens", "urn:uuid:" + digits, false},
+		{"URN in braces", "{urn:uuid:" + boot + "}", false},
+		{"one brace", "{" + boot, false},
+		{"only a brace", "{", false},
+		{"empty braces", "{}", false},
+		{"empty", "", false},
+	} {
+		if got, ok := parseFrameUUID(c.text); ok != c.ok || ok && got != boot {
+			t.Errorf("%s: parseFrameUUID = %q, %t", c.name, got, ok)
+		}
+	}
+}
+
 func TestParseIDs(t *testing.T) {
 	first := "00000000-0000-4000-8000-000000000001"
 	for _, c := range []struct {

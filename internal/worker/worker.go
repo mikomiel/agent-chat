@@ -134,7 +134,7 @@ func (w *worker) run(ctx context.Context, frame object) (object, error) {
 		return result, err
 	case operation == "settle" && has(frame, []string{"id", "op", "attempt", "result"}):
 		text, _ := frame["attempt"].(string)
-		attempt, ok := parseUUID(text)
+		attempt, ok := parseFrameUUID(text)
 		result, _ := frame["result"].(object)
 		outcome, _ := result["outcome"].(string)
 		if !ok || !has(result, []string{"outcome"}, "reason") || !validResult(outcome, result["reason"]) {
@@ -222,7 +222,7 @@ func (w *worker) join(ctx context.Context, frame object) (object, error) {
 		return value
 	}
 	required := []string{"id", "op", "enabled", "directory", "native_session_id", "boot_id", "server_origin", "host_token", "harness"}
-	bootID, isBoot := parseUUID(text("boot_id"))
+	bootID, isBoot := parseFrameUUID(text("boot_id"))
 	keyDigest, hasDigest := frame["connection_key_hash"]
 	_, isText := keyDigest.(string)
 	if !has(frame, required, "connection_key_hash") || text("op") != "join" || hasDigest && !isText ||
@@ -486,7 +486,7 @@ func (w *worker) claim(ctx context.Context, frame object) (object, error) {
 		budget = time.Duration(min(count, requestTime.Milliseconds())) * time.Millisecond
 	}
 	text, _ := frame["key"].(string)
-	key, isKey := parseUUID(text)
+	key, isKey := parseFrameUUID(text)
 	values, _ := frame["messages"].([]any)
 	messages, isList := parseIDs(values, claimLimit)
 	bodies, isFlag := flag(frame, "bodies")

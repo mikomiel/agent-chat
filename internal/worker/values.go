@@ -82,9 +82,7 @@ func validResult(outcome string, reason any) bool {
 	return slices.Contains(deliveryReasons[outcome], reason)
 }
 
-// parseUUID returns the canonical form of a UUID that is written with or without its hyphens, in any case. For a boot
-// identifier, a claim key and an attempt, the Python worker also takes braces and a URN. The packages send only the
-// hyphenated form: that of randomUUID, or of an attempt that this worker named.
+// parseUUID returns the canonical form of a UUID that is written with or without its hyphens, in any case.
 func parseUUID(text string) (string, bool) {
 	text = strings.ToLower(text)
 	if !uuidPattern.MatchString(text) {
@@ -92,6 +90,19 @@ func parseUUID(text string) (string, bool) {
 	}
 	digits := strings.ReplaceAll(text, "-", "")
 	return strings.Join([]string{digits[:8], digits[8:12], digits[12:16], digits[16:20], digits[20:]}, "-"), true
+}
+
+// parseFrameUUID takes a boot identifier, a claim key or an attempt from a request frame. Like the request models of the
+// server, it also takes the hyphenated form in braces and as a URN. A message or a receipt ID has parseUUID.
+func parseFrameUUID(text string) (string, bool) {
+	inner, special := strings.CutPrefix(text, "urn:uuid:")
+	if !special && strings.HasPrefix(text, "{") && strings.HasSuffix(text, "}") {
+		inner, special = text[1:max(1, len(text)-1)], true
+	}
+	if special && len(inner) != 36 {
+		return "", false
+	}
+	return parseUUID(inner)
 }
 
 // canonicalUUID reports whether the text is a UUID in the one form that the server sends.
