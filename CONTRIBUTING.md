@@ -196,6 +196,8 @@ status published from the default branch, and a complete policy evaluation.
   a new approval. `.github/merge-guard.toml` lists the guides in `docs/` by name
   and one level of test modules, so a person merges a new guide or a deeper test
   directory until the list has it.
+- After each merge, `merge-guard advance` updates one approved pull request of this
+  repository that is behind `main`, so that its checks run again. It never merges.
 - By the maintainer decision of 2026-12-22 the merge policy admits these ordinary
   paths:
   - `agent_chat/*.py`, `agent_chat/mcp/*.py`, `agent_chat/web/*.{html,js,css}`,

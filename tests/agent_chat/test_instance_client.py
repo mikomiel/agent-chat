@@ -298,6 +298,15 @@ def test_title_heartbeat_serialization_preserves_omitted_and_explicit_null(peer)
     assert instance_client.status(joined)["title"] is None
 
 
+@pytest.mark.parametrize("value", ["synthetic-connection-key", "${AGENT_CHAT_CONNECTION_KEY}", "A" * 64, ""])
+def test_a_malformed_connection_key_digest_is_refused_before_any_file_or_network_activity(peer, db, value):
+    # The value goes to the server in a header, so a key passed in place of its digest must never leave.
+    with pytest.raises(ChatError, match="^INVALID_REQUEST$"):
+        peer.join(connection_key_hash=value)
+    assert list(peer.directory.iterdir()) == [] and peer.state.calls == []
+    assert db.execute("SELECT count(*) AS n FROM agent_chat.instances").fetchone()["n"] == 0
+
+
 def test_lifecycle_separates_host_and_instance_authority_and_preserves_stop(peer, db):
     joined = peer.join()
     assert joined.host == "synthetic-host" and joined.harness == "pi"
@@ -437,6 +446,45 @@ def test_a_server_reply_carrying_refused_is_invalid_not_an_outage(monkeypatch):
         instance_client.pending(instance)
     with pytest.raises(ChatError, match="^INVALID_RESPONSE$"):
         instance_client.status(instance)
+
+
+CANDIDATE = str(uuid4())
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"messages": "malformed"},
+        {"messages": {CANDIDATE: 1}},
+        {"messages": [CANDIDATE, "not-a-uuid"]},
+        {"messages": [CANDIDATE, CANDIDATE]},
+        {"messages": [str(uuid4()) for _ in range(17)]},
+    ],
+    ids=["missing", "string", "object", "not-a-uuid", "repeated", "over-the-batch"],
+)
+def test_pending_refuses_a_missing_or_malformed_message_list(monkeypatch, body):
+    instance = _canned(
+        monkeypatch, lambda instance_id, session_id: {"instance_id": instance_id, "session_id": session_id, **body}
+    )
+    with pytest.raises(ChatError, match="^INVALID_RESPONSE$"):
+        instance_client.pending(instance)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"instance_id": "not-a-uuid"}, {"instance_id": str(uuid4())}, {"session_id": str(uuid4())}],
+    ids=["malformed-instance", "other-instance", "other-session"],
+)
+def test_pending_refuses_a_reply_for_another_binding(monkeypatch, changes):
+    instance = _canned(
+        monkeypatch,
+        lambda instance_id, session_id: {
+            "instance_id": instance_id, "session_id": session_id, "messages": [], **changes
+        },
+    )
+    with pytest.raises(ChatError, match="^INVALID_RESPONSE$"):
+        instance_client.pending(instance)
 
 
 SENT = Heartbeat(native_state="busy", stopped=True, plan_mode=False)
@@ -1031,6 +1079,100 @@ def test_receipts_delivered_refuses_an_id_it_did_not_ask_for(monkeypatch):
             instance_client.receipts_delivered(instance, ReceiptDelivery(receipts=(asked,)))
     instance = _canned(monkeypatch, lambda instance_id, _session: {"instance_id": instance_id, "delivered": []})
     assert instance_client.receipts_delivered(instance, ReceiptDelivery(receipts=(asked,))) == {"delivered": []}
+
+
+@pytest.mark.parametrize("asked", [(), tuple(uuid4() for _ in range(51)), ("not-a-uuid",)])
+def test_receipts_delivered_refuses_a_malformed_mark_before_any_request(monkeypatch, asked):
+    instance = _canned(monkeypatch, lambda instance_id, _session: {"instance_id": instance_id, "delivered": []})
+    with pytest.raises(ChatError, match="^INVALID_REQUEST$"):
+        instance_client.receipts_delivered(instance, SimpleNamespace(receipts=asked))
+    assert instance_client.Client.asked == []
+
+
+RECEIPT_CALLS = {
+    "read": ("/v1/instance/receipts/feed", lambda instance, **kwargs: instance_client.receipts(instance, **kwargs)),
+    "mark": (
+        "/v1/instance/receipts/feed/delivered",
+        lambda instance, **kwargs: instance_client.receipts_delivered(
+            instance, ReceiptDelivery(receipts=(uuid4(),)), **kwargs
+        ),
+    ),
+}
+
+
+@pytest.fixture
+def receipts_peer():
+    """A real socket for the receipts calls: a server without the feed routes, or one that stalls every body.
+
+    Its other routes answer 200, so a call that fell back to a released route would succeed and show in `paths`.
+    """
+    state = SimpleNamespace(stall=False, paths=[])
+    instance_id, session_id = uuid4(), uuid4()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def exchange(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            state.paths.append(self.path)
+            missing = not state.stall and self.path.startswith("/v1/instance/receipts/feed")
+            body = envelope("NOT_FOUND") if missing else {
+                "instance_id": str(instance_id), "session_id": str(session_id),
+                "receipts": [], "muted": False, "delivered": [],
+            }
+            data = json.dumps(body).encode()
+            self.send_response(404 if missing else 200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(4096 if state.stall else len(data)))
+            self.end_headers()
+            if not state.stall:
+                self.wfile.write(data)
+                return
+            try:
+                # One byte at a time, inside the socket timeout: only a deadline ends this read.
+                for _ in range(160):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        do_GET = do_POST = exchange
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    binding = InstanceSecret("receipts-native", uuid4(), "1" * 64, f"http://127.0.0.1:{server.server_port}")
+    try:
+        state.instance = instance_client.JoinedInstance(binding, session_id, instance_id, uuid4(), "node-a", "pi")
+        yield state
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+        assert not thread.is_alive(), "receipts server survived teardown"
+
+
+@pytest.mark.parametrize("call", sorted(RECEIPT_CALLS))
+def test_a_stalled_receipts_call_ends_at_its_deadline(receipts_peer, call):
+    path, run = RECEIPT_CALLS[call]
+    receipts_peer.stall = True
+    started = time.monotonic()
+    with pytest.raises(ChatError, match="^CLI_INTERRUPTED$"):
+        run(receipts_peer.instance, deadline=started + 0.3)
+    # The stall lasts 8 s. The slack is for a loaded host.
+    assert time.monotonic() - started < 4.0
+    assert receipts_peer.paths == [path]
+
+
+@pytest.mark.parametrize("call", sorted(RECEIPT_CALLS))
+def test_a_server_without_the_feed_route_refuses_a_receipts_call_with_no_fallback(receipts_peer, call):
+    path, run = RECEIPT_CALLS[call]
+    with pytest.raises(ChatError, match="^NOT_FOUND$"):
+        run(receipts_peer.instance)
+    # The released routes take the event clock of such a server, so the client asks for none of them.
+    assert receipts_peer.paths == [path]
 
 
 @pytest.mark.parametrize("bad_host", ["bad\u202e", "bad\u2028", "bad\U000e0041", "bad\nhost", "Bad.Host", ""])
