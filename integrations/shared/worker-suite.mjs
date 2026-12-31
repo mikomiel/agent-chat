@@ -451,11 +451,13 @@ function runNativeTests(it, label, joinedRecord) {
       content: `#!${process.execPath}
 import { createInterface } from "node:readline"
 createInterface({ input: process.stdin }).on("line", line => {
-  process.stdout.write(JSON.stringify({ id: JSON.parse(line).id, result: { env: Object.keys(process.env), argv: process.argv.slice(2) } }) + "\\n")
+  process.stdout.write(JSON.stringify({ id: JSON.parse(line).id, result: { env: Object.keys(process.env).filter(name => name !== "__CF_USER_TEXT_ENCODING"), argv: process.argv.slice(2) } }) + "\\n")
 })
 `,
     })
     const started = f.start()
+    t.after(() => started.stop()) // a failed check must not leave the child, which keeps this process open
+    // macOS adds a variable of its own to every process, which the program leaves out.
     assert.deepEqual(await started.ready, { env: [], argv: ["worker"] })
     assert.deepEqual(await started.stop(), { code: 0, signal: null })
     assert.deepEqual(f.calls.map(({ command }) => command), [f.program])

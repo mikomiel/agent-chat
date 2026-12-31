@@ -477,21 +477,27 @@ jobs:
           tests/agent_chat/test_config_file.py tests/agent_chat/test_adapter.py tests/agent_chat/test_mcp_stdio.py
       - name: Test the Pi integration with it
         working-directory: integrations/pi
+        timeout-minutes: 5
         run: node --test
       - name: Test the DeepSeek integration with it
         working-directory: integrations/deepseek
+        timeout-minutes: 5
         run: node --test
       - name: Test the Claude Code integration with it
         working-directory: integrations/claude-code
+        timeout-minutes: 5
         run: node --test
       - name: Test the OpenCode integration with it
         working-directory: integrations/opencode
+        timeout-minutes: 5
         run: node --test
       - name: Test the Codex integration with it
         working-directory: integrations/codex
+        timeout-minutes: 5
         run: node --test
       - name: Test the Antigravity integration with it
         working-directory: integrations/antigravity
+        timeout-minutes: 5
         run: node --test
 
   # Native Windows is not supported yet (#623). This job runs the client tests that need neither POSIX nor PostgreSQL;
