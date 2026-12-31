@@ -371,7 +371,7 @@ test("a spawn that makes no pipes fails that session's chat closed, and its end 
   const native = fakeNative()
   const lifecycle = createLifecycle(bus, native, config, {
     ...timers,
-    startProcess: (workerConfig, identity) => startWorker(workerConfig, identity, { spawnImpl }),
+    startProcess: (workerConfig, identity) => startWorker(workerConfig, identity, { spawnImpl, program: "/synthetic/agent-chat-session" }),
     notice: text => notices.push(text),
   })
   bus.fire("session_start", { nativeSessionId: "native-1" })
@@ -417,7 +417,7 @@ for (const closeInSameTurn of [true, false]) {
       const startProcess = (workerConfig, identity) => {
         spawns += 1
         const child = childFailingFirstHeartbeat(code, closeInSameTurn)
-        const worker = startWorker(workerConfig, identity, { spawnImpl: () => child })
+        const worker = startWorker(workerConfig, identity, { spawnImpl: () => child, program: "/synthetic/agent-chat-session" })
         // Added after the worker's own listener, so the close follows the rejection of the pending request in that turn.
         if (closeInSameTurn) child.stdout.on("data", chunk => { if (chunk.toString().includes('"error"')) child.emit("close", 0, null) })
         return worker
@@ -687,7 +687,7 @@ test("a worker request that outlives its deadline takes the rejoin path through 
   const notices = []
   const bus = fakeBus()
   createLifecycle(bus, fakeNative(), config, {
-    startProcess: (workerConfig, identity) => startWorker(workerConfig, identity, { spawnImpl }),
+    startProcess: (workerConfig, identity) => startWorker(workerConfig, identity, { spawnImpl, program: "/synthetic/agent-chat-session" }),
     now: () => 0,
     random: () => 0,
     setTimeoutImpl: (fn, ms) => { retries.push({ fn, ms }); return retries.length },
@@ -1181,7 +1181,7 @@ function gatedRig({ receipts = () => ({ result: { receipts: [] } }), heartbeat =
     // The process exits when it sees the end of its stdin, as the real worker does.
     child.stdin.on("end", () => setImmediate(() => child.emit("close", 0, null)))
     rig.children.push(child)
-    return startWorker(workerConfig, identity, { spawnImpl: () => child })
+    return startWorker(workerConfig, identity, { spawnImpl: () => child, program: "/synthetic/agent-chat-session" })
   }
   createLifecycle(bus, rig.native, config, {
     ...timers,

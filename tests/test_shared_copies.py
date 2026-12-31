@@ -54,6 +54,7 @@ SUPPORT = {
     "config-suite.mjs",
     "ipc-suite.mjs",
     "notice-suite.mjs",
+    "package-copy.mjs",
     "policy-suite.mjs",
     "scripted-server.mjs",
     "worker-suite.mjs",

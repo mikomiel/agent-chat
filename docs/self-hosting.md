@@ -974,10 +974,9 @@ bundle (host trust store or `SSL_CERT_FILE`), restart `agent-chat-mcp` (HTTP
 service, `--stdio`, and `--forward` modes), which caches its TLS context after
 the first HTTPS request (`GET /readyz` does not detect a missing restart).
 Harness worker processes run with an empty environment and ignore
-`SSL_CERT_FILE`. The native worker trusts the CA certificates of the operating system.
-On Linux it reads them once for each process, so restart the harness sessions too. The Python
-worker trusts the default store of its interpreter. Install private CAs for harness
-workers in the store of the operating system.
+`SSL_CERT_FILE`. They trust the CA certificates of the operating system, so install a private
+CA there. On Linux a worker reads them once for each process, so restart the harness
+sessions too.
 
 For local receiver lock or socket artifacts left after a hard kill (`SIGKILL`),
 see the troubleshooting notes in the

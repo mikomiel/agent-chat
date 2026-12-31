@@ -131,31 +131,32 @@ func equal(t *testing.T, name string, got, want any) {
 	}
 }
 
+// The limits that the parts of the product share. The other side of each is a package's worker module or hook, or the client.
 func TestWorkerParity(t *testing.T) {
-	source, client := readPython(t, "instance_worker.py"), readPython(t, "instance_client.py")
-	seconds := func(name string) time.Duration {
-		value, err := strconv.ParseFloat(matchOne(t, source, `(?m)^`+name+` = ([\d.]+)$`), 64)
+	core := readSource(t, "integrations", "shared", "worker-core.js")
+	hook := readSource(t, "integrations", "claude-code", "lib", "hook.js")
+	receiver := readSource(t, "integrations", "claude-code", "lib", "receiver.js")
+	client := readPython(t, "instance_client.py")
+	milliseconds := func(source, name string) time.Duration {
+		value, err := strconv.Atoi(strings.ReplaceAll(matchOne(t, source, `(?m)^const `+name+` = ([\d_]+)\b`), "_", ""))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return time.Duration(value * float64(time.Second))
+		return time.Duration(value) * time.Millisecond
 	}
-	for name, got := range map[string]time.Duration{
-		"REQUEST_SECONDS": requestTime, "RECEIPT_SECONDS": receiptTime, "IDLE_SECONDS": idleTime,
-		"SETTLE_PAUSE_SECONDS": settlePause, "SETTLE_MARGIN_SECONDS": settleMargin,
-		"CLAIM_RETRY_SECONDS": claimRetry, "CLAIM_SETTLE_SECONDS": claimSettle,
-	} {
-		equal(t, name, got, seconds(name))
-	}
-	equal(t, "claim submit", "CLIENT_STEP_SECONDS", matchOne(t, source, `(?m)^CLAIM_SUBMIT_SECONDS = (.+)$`))
+	equal(t, "request", requestTime, milliseconds(core, "WORKER_MS"))
+	equal(t, "frame", strconv.Itoa(maxFrame>>10), matchOne(t, core, `(?m)^const MAX_FRAME = (\d+) \* 1024$`))
+	equal(t, "capabilities", capabilities, []string{
+		matchOne(t, core, `(?m)^const CANCEL_CAPABILITY = "(.+)"$`), matchOne(t, core, `(?m)^const BUDGET_CAPABILITY = "(.+)"$`),
+	})
 	equal(t, "lease", strconv.Itoa(int(leaseTime.Seconds())), matchOne(t, readPython(t, "contract.py"), `(?m)^LEASE_SECONDS = (\d+)$`))
-	equal(t, "frame", strconv.Itoa(maxFrame>>10), matchOne(t, source, `(?m)^MAX_FRAME = (\d+) \* 1024$`))
 	equal(t, "body", noticeBody, matchOne(t, client, `(?m)^NOTICE_BODY_BYTES = (\d+)$`))
 	equal(t, "bodies", strconv.Itoa(bodyWire>>10), matchOne(t, client, `(?m)^IPC_BODY_WIRE_BYTES = (\d+) \* 1024$`))
-	equal(t, "capabilities", capabilities, quoted(matchOne(t, source, `(?m)^CAPABILITIES = (.+)$`)))
-	equal(t, "pending outage", pendingOutage, quoted(matchOne(t, source, `(?m)^PENDING_OUTAGE = (.+)$`)))
-	equal(t, "heartbeat outage", heartbeatOutage[len(pendingOutage):], quoted(matchOne(t, source, `(?m)^HEARTBEAT_OUTAGE = (.+)$`)))
-	equal(t, "refusals", refusals, quoted(matchOne(t, source, `(?s)if error\.code in \{(.+?)\}:`)))
+	// A receipts request holds the one request of the worker for its whole deadline. The hook behind it then still needs the
+	// time of a claim, and a second for its own pending read.
+	if most := milliseconds(hook, "PATIENCE_MS") - milliseconds(receiver, "CLAIM_MARGIN_MS") - time.Second; receiptTime > most {
+		t.Errorf("receipts: %v is more than the %v that a hook can wait", receiptTime, most)
+	}
 }
 
 func TestPendingBackoff(t *testing.T) {

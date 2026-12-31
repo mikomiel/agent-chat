@@ -1612,7 +1612,7 @@ test("a worker request that outlives its deadline takes the rejoin path through 
   const receiver = createReceiver(baseConfig, { sessionId: "session-1", ownerPid: 4242 }, {
     startProcess: (workerConfig, identity) => {
       bootIds.push(identity.bootId)
-      return startWorker(workerConfig, identity, { spawnImpl })
+      return startWorker(workerConfig, identity, { spawnImpl, program: "/synthetic/agent-chat-session" })
     },
     now: clock.now,
     random: () => 0,
@@ -1663,7 +1663,7 @@ test("a spawn that makes no pipes latches chat off, and the receiver's end settl
   const spawnImpl = () => { process.nextTick(() => child.emit("error", Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" }))); return child }
   let exitCode
   const receiver = createReceiver(baseConfig, { sessionId: "session-1", ownerPid: 4242 }, {
-    startProcess: (workerConfig, identity) => startWorker(workerConfig, identity, { spawnImpl }),
+    startProcess: (workerConfig, identity) => startWorker(workerConfig, identity, { spawnImpl, program: "/synthetic/agent-chat-session" }),
     now: clock.now,
     random: () => 0.5,
     setTimeoutImpl: clock.setTimeoutImpl,

@@ -4,19 +4,17 @@ import { spawn } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { fileURLToPath } from "node:url"
 import { paths } from "../lib/ipc.js"
 import { connectionKey } from "../lib/worker.js"
 import { CHAT_PREFIX } from "../lib/channel.js"
+import { packageWithWorker } from "../../shared/package-copy.mjs"
 
 // The real hook command and the real detached receiver, over a real socket. Only
-// the product's Python worker is replaced: a small program that answers the
+// the product's worker program is replaced: a small program that answers the
 // worker protocol and logs every request, so the test can see what was settled.
-const HOOK = fileURLToPath(new URL("../scripts/hook.js", import.meta.url))
 // AGENT_CHAT_TEST_WAIT names a program that replaces `node hook.js wait`; the same tests then hold for it.
 const WAITER = process.env.AGENT_CHAT_TEST_WAIT
 const command = name => (WAITER && name === "wait" ? [WAITER, []] : [process.execPath, [HOOK, name]])
-const RECEIVER = fileURLToPath(new URL("../scripts/receiver.js", import.meta.url))
 const ROOM = "33333333-3333-4333-8333-333333333333"
 const SESSION = "e2e-session-1"
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -65,6 +63,10 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
 }).on("close", () => { log({ op: "stdin-closed" }); process.exit(0) })
 `
 
+const PACKAGE = packageWithWorker("claude-code", workerSource)
+const HOOK = join(PACKAGE, "scripts", "hook.js")
+const RECEIVER = join(PACKAGE, "scripts", "receiver.js")
+
 const row = id => ({
   id, kind: "question", room_id: ROOM, history_after: `cursor-${id}`, body: "synthetic body",
   sender_session_id: "peer-1", created_at: "2026-01-01T00:00:00Z",
@@ -92,15 +94,12 @@ test("a session joins, receives in a turn and by wake, ignores a delegate and en
   const state = join(root, "s")
   mkdirSync(state, { mode: 0o700 })
   chmodSync(state, 0o700)
-  const python = join(root, "worker")
-  writeFileSync(python, workerSource)
-  chmodSync(python, 0o755)
   const file = join(root, "chat.json")
   writeFileSync(file, JSON.stringify({
-    chatEnabled: true, directory: state, serverOrigin: "https://chat.example", hostToken: "synthetic-host-token", python,
+    chatEnabled: true, directory: state, serverOrigin: "https://chat.example", hostToken: "synthetic-host-token", python: "/usr/bin/python3",
   }))
   chmodSync(file, 0o600)
-  const env = { AGENT_CHAT_CLAUDE_CONFIG: file, AGENT_CHAT_NATIVE_WORKER: "0" }
+  const env = { AGENT_CHAT_CLAUDE_CONFIG: file, AGENT_CHAT_NATIVE_RECEIVER: "0" }
   const logFile = join(state, "worker.log")
   const entries = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [])
   const ops = name => entries().filter(entry => entry.op === name)
@@ -131,7 +130,7 @@ test("a session joins, receives in a turn and by wake, ignores a delegate and en
     assert.ok(existsSync(socket), "the receiver serves a socket in the state directory")
     if (existsSync(`/proc/${joined.ppid}/environ`)) {
       const received = readFileSync(`/proc/${joined.ppid}/environ`, "utf8").split("\0").filter(Boolean)
-      assert.deepEqual(received, [`AGENT_CHAT_CLAUDE_CONFIG=${file}`, "AGENT_CHAT_NATIVE_WORKER=0"], "the receiver carries only the config path and the choice of the worker")
+      assert.deepEqual(received, [`AGENT_CHAT_CLAUDE_CONFIG=${file}`], "the receiver carries only the config path")
     }
 
     // A prompt: the claimed batch is delivered as additionalContext and then settled handed.
@@ -191,19 +190,16 @@ function fixture(extra = {}) {
   const state = join(root, "s")
   mkdirSync(state, { mode: 0o700 })
   chmodSync(state, 0o700)
-  const python = join(root, "worker")
-  writeFileSync(python, workerSource)
-  chmodSync(python, 0o755)
   const file = join(root, "chat.json")
   writeFileSync(file, JSON.stringify({
-    chatEnabled: true, directory: state, serverOrigin: "https://chat.example", hostToken: "synthetic-host-token", python, ...extra,
+    chatEnabled: true, directory: state, serverOrigin: "https://chat.example", hostToken: "synthetic-host-token", python: "/usr/bin/python3", ...extra,
   }))
   chmodSync(file, 0o600)
   const logFile = join(state, "worker.log")
   const entries = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [])
   return {
     root,
-    env: { AGENT_CHAT_CLAUDE_CONFIG: file, AGENT_CHAT_NATIVE_WORKER: "0" },
+    env: { AGENT_CHAT_CLAUDE_CONFIG: file, AGENT_CHAT_NATIVE_RECEIVER: "0" },
     ops: name => entries().filter(entry => entry.op === name),
     queue: (...ids) => writeFileSync(join(state, "queue.json"), JSON.stringify(ids.map(row))),
     async until(done, what) {
@@ -430,7 +426,7 @@ test("a start with another connection key replaces the receiver, and only digest
     const [first] = f.ops("join")
     if (existsSync(`/proc/${first.ppid}/environ`)) {
       const received = readFileSync(`/proc/${first.ppid}/environ`, "utf8").split("\0").filter(Boolean)
-      assert.deepEqual(received, [`AGENT_CHAT_CLAUDE_CONFIG=${f.env.AGENT_CHAT_CLAUDE_CONFIG}`, `AGENT_CHAT_CONNECTION_KEY_DIGEST=${hashes[0]}`, "AGENT_CHAT_NATIVE_WORKER=0"])
+      assert.deepEqual(received, [`AGENT_CHAT_CLAUDE_CONFIG=${f.env.AGENT_CHAT_CLAUDE_CONFIG}`, `AGENT_CHAT_CONNECTION_KEY_DIGEST=${hashes[0]}`])
     }
     await start(keys[0])
     assert.equal(f.ops("join").length, 1, "the same key keeps the receiver")

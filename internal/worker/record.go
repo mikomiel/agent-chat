@@ -24,8 +24,8 @@ const (
 	sweepCursor = ".sweep-cursor"
 )
 
-// record is the private file `<boot id>.json` that holds the secret of one instance. The command-line client and the
-// Python worker read and sweep the same files, so the fields, the modes and the checks are those of
+// record is the private file `<boot id>.json` that holds the secret of one instance. The command-line client
+// and the stdio mode read and sweep the same files, so the fields, the modes and the checks are those of
 // agent_chat.instance_file. It holds a credential: never format it into a message.
 type record struct {
 	NativeSessionID string `json:"native_session_id"`
