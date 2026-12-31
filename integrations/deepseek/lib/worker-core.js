@@ -3,11 +3,15 @@
 // operations, with workerFor (#250).
 //
 // This module owns process lifetime, one in-flight request and frame validation.
-// It owns no chat policy: join, heartbeat, pending, claim and settle are the
-// product's `agent_chat.instance_worker` requests. Nothing starts on import.
+// It owns no chat policy: join, heartbeat, pending, claim and settle are requests
+// of the worker, which is the native program `agent-chat-session worker` or
+// `agent_chat.instance_worker`. Nothing starts on import.
 import { createHash } from "node:crypto"
 import { spawn } from "node:child_process"
+import { accessSync, constants, lstatSync } from "node:fs"
+import { machine, type } from "node:os"
 import { isAbsolute } from "node:path"
+import { fileURLToPath } from "node:url"
 
 const MAX_FRAME = 128 * 1024
 const WORKER_MS = 20_000 // the worker's I/O deadline for one request
@@ -83,7 +87,22 @@ export function workerFor(expected, operations = OPERATIONS) {
   return (config, identity, impls) => start(expected, allowed, config, identity, impls)
 }
 
-// The worker is a Python program in the configured interpreter. The worker
+// The native worker of this package for this system and machine, or null for the Python worker (#350). The pack step gives
+// the file the names of `uname -s` and `uname -m`, which are type() and machine(). Nothing is started to test it: three
+// packages run this code inside the harness process, and a probe would block it. The program is also the native receiver of
+// claude-code: its hook selects that one here too, and then probes it.
+export const NATIVE_WORKER_ENV = "AGENT_CHAT_NATIVE_WORKER"
+export function nativeWorker() {
+  if (process.env[NATIVE_WORKER_ENV] === "0") return null
+  try {
+    const program = fileURLToPath(new URL(`native/agent-chat-session-${type()}-${machine()}`, import.meta.url))
+    if (!lstatSync(program).isFile()) return null
+    accessSync(program, constants.X_OK)
+    return program
+  } catch { return null }
+}
+
+// The worker is the native program, or a Python program in the configured interpreter. The worker
 // environment is deliberately empty: the harness process carries provider and
 // tool credentials that do not belong in it. The host token travels on stdin
 // after imports; -I keeps the working directory off sys.path.
@@ -96,9 +115,19 @@ function start(expected, allowed, config, { nativeSessionId, bootId, connectionK
       harness !== expected) {
     throw failure("CHAT_CONFIGURATION_INVALID")
   }
-  const child = spawnImpl(config.python, ["-I", "-m", "agent_chat.instance_worker"], {
-    cwd: config.directory, env: {}, stdio: ["pipe", "pipe", "ignore"],
-  })
+  const launch = (command, args) => spawnImpl(command, args, { cwd: config.directory, env: {}, stdio: ["pipe", "pipe", "ignore"] })
+  let child = null
+  const native = nativeWorker()
+  if (native !== null) {
+    try { child = launch(native, ["worker"]) } catch { /* no process started */ }
+    // A child has its pid when spawn returns, or it has none: then no process started, no frame was written, and Python
+    // gets the one join. After a start no other worker follows, because the join may have reached the server.
+    if (child !== null && child.pid === undefined) {
+      child.on("error", () => {}) // it comes on a later tick, and nobody else listens
+      child = null
+    }
+  }
+  child ??= launch(config.python, ["-I", "-m", "agent_chat.instance_worker"])
   let pending = null
   let buffer = Buffer.alloc(0)
   let sequence = 0

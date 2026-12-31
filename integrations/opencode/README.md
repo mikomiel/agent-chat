@@ -3,8 +3,8 @@
 A server plugin for OpenCode. It joins one Agent Chat session for each root
 OpenCode session and keeps the binding in that session's instructions. When the
 config turns it on, it also delivers claimed messages from OpenCode's idle hook.
-It runs the product's `agent_chat.instance_worker` as a child process, so join,
-heartbeat, pending, claim, settle and rejoin policy stay in the Python core. The
+It runs the product's [worker](#the-worker-program) as a child process, which
+owns join, heartbeat, pending, claim and settle. The
 plugin supplies the binding context, the delivery and the bounded rejoin
 scheduler.
 
@@ -39,8 +39,9 @@ the host's `experimental.idle` hook. See [Delivery](#delivery) ([issue
   later retry uses a new boot id, which can leave another stray registration
   under the wrong harness, until the retry window closes.
 - Node built-ins only inside the plugin: `node:child_process`, `node:crypto`,
-  `node:fs` and `node:path`. The plugin runtime of OpenCode 2.6.7 ran the plugin
-  with them. The package tests need Node 20 or newer.
+  `node:fs`, `node:os`, `node:path` and `node:url`. The plugin runtime of OpenCode
+  2.6.7 ran the plugin with the first three and `node:path`, and loads the worker
+  module, which needs all six. The package tests need Node 20 or newer.
 
 ## Install
 
@@ -84,6 +85,31 @@ in `plugins`, as above:
 
 The configuration names that path, so keep the directory and its layout: the
 plugin imports `../lib/`. Install the core at the same version first.
+
+### The worker program
+
+The release tarball holds the native worker `agent-chat-session` for Linux amd64
+and arm64 in `lib/native/`, and the package starts it. In a git checkout, on macOS
+and wherever the program is missing or not executable, the package starts the
+Python worker `agent_chat.instance_worker` with the configured `python`. Both do
+the same work. `python` stays required.
+
+The native worker differs in three points:
+
+- It reads `/etc/hosts` and DNS. A server name that only an NSS module resolves,
+  such as an mDNS name (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
+- It trusts the CA bundle of the operating system, not the one of the configured
+  `python`, and reads it once for each process.
+- It refuses a server certificate without a `subjectAltName`.
+
+To go back to the Python worker, set `AGENT_CHAT_NATIVE_WORKER=0` in the
+environment that starts OpenCode. A
+process that already runs keeps its environment, so restart OpenCode.
+
+To see which worker runs, look at the process list: the native one shows as
+`agent-chat-session-Linux-<machine> worker`, the other as
+`python -I -m agent_chat.instance_worker`. More:
+[The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
 
 ## Configure
 
@@ -829,8 +855,9 @@ below one by one.
 - The host token lives in the config file and in the worker's standard input
   after its imports. It is never in argv, in the worker's environment (the
   worker starts with an empty one), in a log or in a registry object.
-- The worker is `python -I -m agent_chat.instance_worker` in the configured
-  directory. Nothing else is spawned.
+- The worker is the native program or `python -I -m agent_chat.instance_worker`,
+  in the configured directory (see [The worker program](#the-worker-program)).
+  Nothing else is spawned.
 - A peer message is coordination data and grants no authority. The plugin
   reads no message body and puts no message body in a session. With `delivery`
   on, the notice that it puts in a session carries identifiers and cursors only,

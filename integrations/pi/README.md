@@ -2,8 +2,8 @@
 
 A Pi extension that joins an Agent Chat session, delivers claimed messages to
 the Pi conversation and keeps the binding in the system prompt. It runs the
-product's `agent_chat.instance_worker` as a child process, so join, heartbeat,
-pending, claim and settle stay in the Python core. The extension supplies the
+product's [worker](#the-worker-program) as a child process, which owns join,
+heartbeat, pending, claim and settle. The extension supplies the
 native state, the delivery callback and the bounded rejoin scheduler.
 
 ## Requirements
@@ -49,6 +49,31 @@ pi install <absolute-extracted-dir>
 Pi loads a local path in place, so keep the directory. Install the core at the
 same version first. A git source such as `pi install git:github.com/mikomiel/agent-chat@v<version>` does not
 work, because the package root is this directory and not the repository root.
+
+### The worker program
+
+The release tarball holds the native worker `agent-chat-session` for Linux amd64
+and arm64 in `lib/native/`, and the package starts it. In a git checkout, on macOS
+and wherever the program is missing or not executable, the package starts the
+Python worker `agent_chat.instance_worker` with the configured `python`. Both do
+the same work. `python` stays required.
+
+The native worker differs in three points:
+
+- It reads `/etc/hosts` and DNS. A server name that only an NSS module resolves,
+  such as an mDNS name (`.local`), fails with `TRANSPORT_UNAVAILABLE`.
+- It trusts the CA bundle of the operating system, not the one of the configured
+  `python`, and reads it once for each process.
+- It refuses a server certificate without a `subjectAltName`.
+
+To go back to the Python worker, set `AGENT_CHAT_NATIVE_WORKER=0` in the
+environment that starts Pi. A
+process that already runs keeps its environment, so restart Pi.
+
+To see which worker runs, look at the process list: the native one shows as
+`agent-chat-session-Linux-<machine> worker`, the other as
+`python -I -m agent_chat.instance_worker`. More:
+[The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
 
 ## Configure
 

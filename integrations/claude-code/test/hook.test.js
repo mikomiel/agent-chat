@@ -4,7 +4,7 @@ import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, write
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
-import { HOLD_MS, LIMITS_MS, MAX_HOLD_MS, MIN_HOLD_MS, effectiveHoldMs, runHook } from "../lib/hook.js"
+import { HOLD_MS, LIMITS_MS, MAX_HOLD_MS, MIN_HOLD_MS, effectiveHoldMs, receiverEnv, runHook } from "../lib/hook.js"
 import { loadConfig } from "../lib/config.js"
 import { setupHash } from "../lib/ipc.js"
 import { MAX_OUTPUT_BYTES } from "../lib/channel.js"
@@ -690,4 +690,12 @@ test("the two resume hooks that run at once start one receiver", async () => {
     assert.deepEqual(results[0].calls.map(call => call.op), ["start"])
     assert.deepEqual(results[1].sent.map(frame => frame.op), ["wait"])
   } finally { rmSync(shared.world.root, { recursive: true, force: true }) }
+})
+
+test("receiverEnv forwards only the config, the key digest and AGENT_CHAT_NATIVE_WORKER", () => {
+  const config = { AGENT_CHAT_CLAUDE_CONFIG: "/etc/agent-chat/claude-code.json" }
+  const env = { ...config, HOME: "/root", AGENT_CHAT_CONNECTION_KEY: "synthetic", SYNTHETIC_CREDENTIAL: "synthetic" }
+  assert.deepEqual(receiverEnv(env, null), config)
+  assert.deepEqual(receiverEnv({ ...env, AGENT_CHAT_NATIVE_WORKER: "0" }, "digest-1"),
+    { ...config, AGENT_CHAT_CONNECTION_KEY_DIGEST: "digest-1", AGENT_CHAT_NATIVE_WORKER: "0" })
 })

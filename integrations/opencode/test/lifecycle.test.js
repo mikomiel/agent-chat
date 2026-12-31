@@ -390,7 +390,7 @@ test("a spawn that makes no pipes fails that session's chat closed, and its end 
 // would settle the request before `request()` returned its promise, so the exit would be seen first, an order no real
 // worker can produce.
 function childFailingFirstHeartbeat(code, closeInSameTurn) {
-  const child = new EventEmitter()
+  const child = Object.assign(new EventEmitter(), { pid: 4242 })
   child.stdin = new PassThrough()
   child.stdout = new PassThrough()
   child.kill = () => {}
@@ -657,7 +657,7 @@ test("stop resolves only after the binding entry removal has finished", async ()
 
 // A request that outlives the parent-side deadline must rejoin, as the core's own uncertain code does.
 const stdioChild = () => {
-  const child = new EventEmitter()
+  const child = Object.assign(new EventEmitter(), { pid: 4242 })
   child.stdin = new PassThrough()
   child.stdout = new PassThrough()
   child.kill = () => {}
@@ -1159,7 +1159,7 @@ function gatedRig({ receipts = () => ({ result: { receipts: [] } }), heartbeat =
     disable() { rig.disabled += 1 },
   }
   const startProcess = (workerConfig, identity) => {
-    const child = new EventEmitter()
+    const child = Object.assign(new EventEmitter(), { pid: 4242 })
     child.stdin = new PassThrough()
     child.stdout = new PassThrough()
     child.kill = () => {}

@@ -842,7 +842,7 @@ test("a throwing worker shutdown is not converted into a proved end", async () =
 // A request that outlives the parent-side deadline has an unknown outcome. The real worker reports the core's
 // own code for it, so the lifecycle rejoins instead of latching chat off.
 const stdioChild = () => {
-  const child = new EventEmitter()
+  const child = Object.assign(new EventEmitter(), { pid: 4242 })
   child.stdin = new PassThrough()
   child.stdout = new PassThrough()
   child.kill = () => {}

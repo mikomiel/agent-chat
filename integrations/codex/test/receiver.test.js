@@ -356,7 +356,7 @@ function realWorkers(t) {
   const children = []
   const start = (workerConfig, identity) => startWorker(workerConfig, identity, {
     spawnImpl: () => {
-      const child = new EventEmitter()
+      const child = Object.assign(new EventEmitter(), { pid: 4242 })
       child.stdin = new PassThrough()
       child.stdout = new PassThrough()
       child.kill = () => {}

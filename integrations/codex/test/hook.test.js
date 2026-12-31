@@ -4,7 +4,7 @@ import { chmodSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, re
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { Readable } from "node:stream"
-import { ownerOf, runHook } from "../lib/hook.js"
+import { ownerOf, receiverEnv, runHook } from "../lib/hook.js"
 import { loadConfig } from "../lib/config.js"
 import { setupHash } from "../lib/ipc.js"
 import { MAX_OUTPUT_BYTES } from "../lib/channel.js"
@@ -541,4 +541,12 @@ test("a state directory behind a link whose real directory others can change kee
       assert.deepEqual(seen, { connects: 0, started: 0, written: 0 }, mode.toString(8))
     } finally { rmSync(w.root, { recursive: true, force: true }) }
   }
+})
+
+test("receiverEnv forwards only the config, the key digest and AGENT_CHAT_NATIVE_WORKER", () => {
+  const config = { AGENT_CHAT_CODEX_CONFIG: "/etc/agent-chat/codex.json" }
+  const env = { ...config, HOME: "/root", AGENT_CHAT_CONNECTION_KEY: "synthetic", SYNTHETIC_CREDENTIAL: "synthetic" }
+  assert.deepEqual(receiverEnv(env, null), config)
+  assert.deepEqual(receiverEnv({ ...env, AGENT_CHAT_NATIVE_WORKER: "0" }, "digest-1"),
+    { ...config, AGENT_CHAT_CONNECTION_KEY_DIGEST: "digest-1", AGENT_CHAT_NATIVE_WORKER: "0" })
 })

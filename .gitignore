@@ -1,6 +1,6 @@
 node_modules/
-# The pack step builds these into the Claude Code release tarball.
-integrations/claude-code/lib/native/
+# The pack step builds these into the release tarballs.
+integrations/*/lib/native/
 .venv/
 __pycache__/
 .pytest_cache/

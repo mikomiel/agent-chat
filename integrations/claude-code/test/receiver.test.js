@@ -1580,7 +1580,7 @@ test("an unknown operation is refused without touching the worker", async () => 
 // own code for it, so the receiver rejoins instead of latching chat off. This one drives the real worker with a
 // child that never answers; the shared rig substitutes a worker double and cannot reach the deadline.
 const stdioChild = () => {
-  const child = new EventEmitter()
+  const child = Object.assign(new EventEmitter(), { pid: 4242 })
   child.stdin = new PassThrough()
   child.stdout = new PassThrough()
   child.kill = () => {}

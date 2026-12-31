@@ -4,8 +4,13 @@
 // loses an export fails instead of skipping its tests.
 import test from "node:test"
 import assert from "node:assert/strict"
+import { execFileSync, spawn } from "node:child_process"
 import { EventEmitter } from "node:events"
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { PassThrough } from "node:stream"
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 const HARNESSES = ["antigravity", "claude", "codex", "deepseek", "opencode", "pi"]
 const config = {
@@ -92,6 +97,8 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
   const { startWorker, describeFailure, cancelsReceipts, connectionKey } = worker
   const joinedRecord = { session_id: "s", instance_id: "i", room_id: "r", host: "h", harness, instance_file: "/tmp/s.json" }
   const it = (name, fn) => test(`${label}: ${name}`, fn)
+  // A checkout can hold the native program. The tests of runNativeTests say which programs exist; all others use Python.
+  process.env.AGENT_CHAT_NATIVE_WORKER = "0"
 
   it("the join frame carries the binding on stdin, never on argv", async () => {
     const { child, frames } = fakeChild()
@@ -339,7 +346,153 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
     })
   }
 
+  runNativeTests(it, label, joinedRecord)
   if (receipts) runReceiptsTests(it, startWorker, describeFailure, cancelsReceipts)
+}
+
+// Issue #350: which program is the worker. Each test copies the package's lib/, so the test alone decides what lib/native holds.
+function runNativeTests(it, label, joinedRecord) {
+  // As the pack step names it, from uname itself: the package asks Node.
+  const uname = option => execFileSync("uname", [option], { encoding: "utf8" }).trim()
+  const NAME = `agent-chat-session-${uname("-s")}-${uname("-m")}`
+  const PYTHON = ["-I", "-m", "agent_chat.instance_worker"]
+  const SCRIPT = "#!/nonexistent/interpreter\n" // a program that the operating system refuses to start
+
+  // `variable` is the value of AGENT_CHAT_NATIVE_WORKER. `spawnNative` answers the start of the program.
+  async function installed(t, { name = NAME, mode = 0o755, content = SCRIPT, variable, arrange = () => {}, spawnNative }) {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "acw-")))
+    t.after(() => {
+      rmSync(root, { recursive: true, force: true })
+      process.env.AGENT_CHAT_NATIVE_WORKER = "0"
+    })
+    if (variable === undefined) delete process.env.AGENT_CHAT_NATIVE_WORKER
+    else process.env.AGENT_CHAT_NATIVE_WORKER = variable
+    const native = join(root, "lib", "native")
+    const program = join(native, name)
+    cpSync(fileURLToPath(new URL(`../${label}/lib`, import.meta.url)), join(root, "lib"), { recursive: true })
+    rmSync(native, { recursive: true, force: true })
+    mkdirSync(native)
+    writeFileSync(join(root, "package.json"), '{"type":"module"}')
+    writeFileSync(program, content)
+    chmodSync(program, mode)
+    arrange(program)
+    const { startWorker } = await import(pathToFileURL(join(root, "lib", "worker.js")).href)
+    const python = fakeChild()
+    python.child.pid = 4242
+    const calls = []
+    const spawnImpl = (command, args, options) => {
+      calls.push({ command, args, options })
+      return command === config.python ? python.child : spawnNative(command, args, options)
+    }
+    const start = () => startWorker({ ...config, directory: root }, identity, { spawnImpl })
+    return { root, program, python, calls, start, commands: () => calls.map(({ command }) => command) }
+  }
+  const turn = () => new Promise(resolve => setImmediate(resolve))
+  // The Python worker, and nothing else, got the join.
+  async function assertPython(f, started, commands) {
+    await turn()
+    assert.deepEqual(f.commands(), commands)
+    assert.deepEqual(f.calls.at(-1).args, PYTHON)
+    assert.deepEqual(f.python.frames.map(({ op, boot_id }) => [op, boot_id]), [["join", identity.bootId]])
+    f.python.child.stdout.write(reply(0, joinedRecord))
+    assert.deepEqual(await started.ready, joinedRecord)
+  }
+
+  for (const variable of [undefined, "1"]) {
+    it(`the native program for this system and machine is the worker, with AGENT_CHAT_NATIVE_WORKER ${variable ?? "unset"}`, async t => {
+      const native = fakeChild()
+      native.child.pid = 4243
+      const f = await installed(t, { variable, spawnNative: () => native.child })
+      const started = f.start()
+      await turn()
+      assert.deepEqual(f.calls, [{ command: f.program, args: ["worker"], options: { cwd: f.root, env: {}, stdio: ["pipe", "pipe", "ignore"] } }])
+      assert.deepEqual(native.frames.map(({ op, boot_id }) => [op, boot_id]), [["join", identity.bootId]])
+      native.child.stdout.write(reply(0, joinedRecord))
+      assert.deepEqual(await started.ready, joinedRecord)
+    })
+  }
+
+  for (const [name, setup] of [
+    ["the program is missing", { arrange: program => rmSync(program) }],
+    ["the program is a link", { arrange: program => { renameSync(program, `${program}.real`); symlinkSync(`${program}.real`, program) } }],
+    ["the program is a directory", { arrange: program => { rmSync(program); mkdirSync(program) } }],
+    ["the program has no execute permission", { mode: 0o644 }],
+    ["only the program of another machine exists", { name: `agent-chat-session-${uname("-s")}-other` }],
+    ["only the program of another system exists", { name: `agent-chat-session-Other-${uname("-m")}` }],
+    ["AGENT_CHAT_NATIVE_WORKER is 0", { variable: "0" }],
+  ]) {
+    it(`Python is the worker when ${name}`, async t => {
+      const f = await installed(t, { ...setup, spawnNative: () => assert.fail("no native start") })
+      await assertPython(f, f.start(), [config.python])
+    })
+  }
+
+  // No process started, so nothing can have joined: Python gets the one join, with the same boot identifier.
+  for (const [name, spawnNative] of [
+    ["emits an error", spawn],
+    ["throws", () => { throw Object.assign(new Error("spawn ENOMEM"), { code: "ENOMEM" }) }],
+    ["makes no pipes", () => {
+      const child = Object.assign(new EventEmitter(), { stdin: null, stdout: null })
+      process.nextTick(() => child.emit("error", Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" })))
+      return child
+    }],
+  ]) {
+    it(`a native start that ${name} is followed by Python once`, async t => {
+      const f = await installed(t, { spawnNative })
+      await assertPython(f, f.start(), [f.program, config.python])
+    })
+  }
+
+  it("a stop right after a failed native start ends the worker, and the late error starts nothing", async t => {
+    const failed = new EventEmitter()
+    const f = await installed(t, { spawnNative: () => failed })
+    const started = f.start()
+    const stopping = started.stop()
+    failed.emit("error", Object.assign(new Error("spawn EACCES"), { code: "EACCES" }))
+    await assert.rejects(started.ready, { code: "CHAT_REQUEST_UNCERTAIN" })
+    assert.equal(f.python.child.stdin.writableEnded, true)
+    f.python.child.emit("close", 0, null)
+    assert.deepEqual(await stopping, { code: 0, signal: null })
+    await turn()
+    assert.deepEqual(f.commands(), [f.program, config.python])
+  })
+
+  for (const [name, end, code] of [
+    ["exits", child => child.emit("close", 1, null), "CHAT_REQUEST_UNCERTAIN"],
+    ["emits an error", child => child.emit("error", new Error("kill EPERM")), "CHAT_WORKER_UNAVAILABLE"],
+  ]) {
+    it(`a native worker that started and then ${name} is a failed worker: nothing else starts for that join`, async t => {
+      const native = fakeChild()
+      native.child.pid = 4243
+      const f = await installed(t, { spawnNative: () => native.child })
+      const started = f.start()
+      end(native.child)
+      await assert.rejects(started.ready, { code })
+      native.child.emit("close", 1, null)
+      await started.closed
+      await turn()
+      assert.deepEqual(f.commands(), [f.program])
+    })
+  }
+
+  it("a real native process gets no variable of the harness", async t => {
+    if (/\s/.test(process.execPath)) return t.skip("the program needs an interpreter path without whitespace")
+    process.env.AGENT_CHAT_SYNTHETIC_CREDENTIAL = "synthetic"
+    t.after(() => { delete process.env.AGENT_CHAT_SYNTHETIC_CREDENTIAL })
+    const f = await installed(t, {
+      spawnNative: spawn,
+      content: `#!${process.execPath}
+import { createInterface } from "node:readline"
+createInterface({ input: process.stdin }).on("line", line => {
+  process.stdout.write(JSON.stringify({ id: JSON.parse(line).id, result: { env: Object.keys(process.env), argv: process.argv.slice(2) } }) + "\\n")
+})
+`,
+    })
+    const started = f.start()
+    assert.deepEqual(await started.ready, { env: [], argv: ["worker"] })
+    assert.deepEqual(await started.stop(), { code: 0, signal: null })
+    assert.deepEqual(f.commands(), [f.program])
+  })
 }
 
 // Issue #130: sender receipts are two more operations of the same worker. Issue #175: a receipts request is the only one a
