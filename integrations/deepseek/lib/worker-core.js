@@ -95,7 +95,7 @@ export function workerFor(expected, operations = OPERATIONS) {
 // The program of this package for this system and machine, or null when there is no usable one (#350). The pack step gives
 // the file the names of `uname -s` and `uname -m`, which are type() and machine(). Nothing is started to test it: three
 // packages run this code inside the harness process, and a probe would block it. The program is also the native receiver of
-// claude-code: its hook selects that one here too, and then probes it.
+// claude-code and antigravity: launchReceiver in process.js selects that one here too, and then probes it.
 export function nativeWorker() {
   try {
     const program = fileURLToPath(new URL(`native/agent-chat-session-${type()}-${machine()}`, import.meta.url))

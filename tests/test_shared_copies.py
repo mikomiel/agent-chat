@@ -53,6 +53,7 @@ SUPPORT = {
     "boot-suite.mjs",
     "config-suite.mjs",
     "ipc-suite.mjs",
+    "native-receiver-suite.mjs",
     "notice-suite.mjs",
     "package-copy.mjs",
     "policy-suite.mjs",

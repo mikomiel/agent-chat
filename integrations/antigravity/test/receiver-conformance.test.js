@@ -17,12 +17,17 @@ import { conflicts, eventually, kill, lifecycle, notice, PYTHON, sandbox, sleep 
 // exist. Some cases wait for the receiver's own 30-second check, so the cases run side by side.
 //
 // Each session gets a copy of the package with one program in lib/native, as a release has it: AGENT_CHAT_TEST_SESSION=<program>
-// or AGENT_CHAT_TEST_WORKER=<program>, and by default the program that this checkout has built. With TEST_SESSION the receiver
-// is `<program> antigravity-receiver`, which the test starts itself, because no hook selects it yet. Otherwise it is the Node
-// receiver with that program as its worker. A missing program or python3 is a failure, not a skip.
+// or AGENT_CHAT_TEST_WORKER=<program>, and by default the program that this checkout has built. The hook selects the native
+// receiver with TEST_SESSION, and otherwise the Node receiver with that program as its worker. Off Linux it selects the Node
+// receiver without a variable. A missing program or python3 is a failure, not a skip.
 const LINUX = process.platform === "linux"
 const PROGRAM = process.env.AGENT_CHAT_TEST_SESSION
 const PACKED = PROGRAM ?? process.env.AGENT_CHAT_TEST_WORKER ?? builtProgram("antigravity")
+// The command that each receiver asks the model to run.
+const WAITER = {
+  native: /^'[^']+\/agent-chat-session' idle '[^']+\/[0-9a-f]{12}\.sock'$/,
+  node: /^node '[^']+\/wait\.js' '[0-9a-f]{12}'$/,
+}
 // The only place that says where the receivers may differ.
 const RECEIVER = PROGRAM
   ? {
@@ -30,14 +35,14 @@ const RECEIVER = PROGRAM
     orphanEnds: false, // who sends `end` after a kill: the takeover of the next receiver
     takesOver: true,
     blockedOperation: "exits", // what follows an operation that does not return
-    waiter: /^'[^']+\/agent-chat-session' idle '[^']+\/[0-9a-f]{12}\.sock'$/, // the armed command
+    waiter: WAITER.native,
   }
   : {
     children: 1,
     orphanEnds: true, // the worker outlives a killed receiver and ends its instance, before any other hook runs
     takesOver: false, // a kill that also takes the worker leaves the instance to its lease
     blockedOperation: "rejoins",
-    waiter: /^node '[^']+\/wait\.js' '[0-9a-f]{12}'$/,
+    waiter: WAITER.node,
   }
 
 const PACKAGE = fileURLToPath(new URL("..", import.meta.url))
@@ -65,18 +70,12 @@ async function open(t, extra = {}) {
   const own = join(root, "package") // in the directory of the session, so that `tag` is in the command line of its worker too
   const program = copyPackage("antigravity", own)
   cpSync(PACKED, program)
-  const starter = join(own, "scripts", "receiver.js")
-  // The hook of the copy starts this file in place of the Node receiver: it starts the native one with the same arguments.
-  if (PROGRAM) writeFileSync(starter, `import { spawn } from "node:child_process"
-spawn(${JSON.stringify(program)}, ["antigravity-receiver", ...process.argv.slice(2)], { stdio: "ignore" }).on("exit", code => process.exit(code ?? 1))
-`)
   mkdirSync(join(root, "t"), { mode: 0o700 }) // the temp directory of the session, where the waiter and its socket are
 
   // The waiters are processes of the session too, but no part of the receiver.
   const processes = () => commands()
-    .filter(([, ...argv]) => !(PROGRAM && argv.includes(starter)))
     .filter(([, ...argv]) => !argv.some(value => value.endsWith("/wait.js")) && argv[1] !== "idle")
-    .map(([pid, ...argv]) => ({ pid, receiver: argv.includes(session) }))
+    .map(([pid, ...argv]) => ({ pid, receiver: argv.includes(session), native: argv[1] === "antigravity-receiver" }))
   let calls = 0
 
   function owner() {
@@ -88,7 +87,7 @@ spawn(${JSON.stringify(program)}, ["antigravity-receiver", ...process.argv.slice
 
   const f = {
     server, state, root, session, python: config.python, program, configure, processes, owner, first,
-    env: { AGENT_CHAT_ANTIGRAVITY_CONFIG: file, TMPDIR: join(root, "t") },
+    env: { AGENT_CHAT_ANTIGRAVITY_CONFIG: file, TMPDIR: join(root, "t"), ...(!PROGRAM && LINUX ? { AGENT_CHAT_NATIVE_RECEIVER: "0" } : {}) },
     socket: paths(state, session).socket,
     records: () => readdirSync(state).filter(name => name.endsWith(".json") && name !== "wake.json"),
     latches: () => readdirSync(state).filter(name => name.endsWith(".off")),
@@ -137,12 +136,12 @@ spawn(${JSON.stringify(program)}, ["antigravity-receiver", ...process.argv.slice
       })
     },
     // Ends a turn and returns the command that the receiver asks the model to run.
-    async armed() {
+    async armed(waiter = RECEIVER.waiter) {
       const { output } = await f.stop()
       assert.equal(output.decision, "continue", "a waiter is asked for")
       const command = /CommandLine exactly `([^`]+)`/.exec(output.reason)[1]
       assert.equal(output.reason, armText(command))
-      assert.match(command, RECEIVER.waiter)
+      assert.match(command, waiter)
       return command
     },
     // Runs that command as text. `done` resolves with what it printed when it has ended.
@@ -506,6 +505,32 @@ HOLD_NOW='${now}' HOLD_ARGV="[\\"${program}\\",\\"$1\\",\\"$2\\",\\"$3\\"]" exec
     f.server.queue(1)
     assert.deepEqual(await waiter.done, [0, WOKEN])
     await f.delivers(1)
+  })
+
+  it("a running receiver of the other kind is used until its setup changes, and either waiter works with either receiver", { timeout: 90_000, skip: !LINUX && "the native receiver is for Linux only" }, async t => {
+    const f = await open(t)
+    const native = { env: { AGENT_CHAT_NATIVE_RECEIVER: "1" } }
+    const node = { env: { AGENT_CHAT_NATIVE_RECEIVER: "0" } }
+    const kind = () => f.processes().find(({ pid }) => pid === f.receiver()).native
+    f.assertBinding(await f.turn("go on", native), 0)
+    let index = 0
+    for (const [before, after, waiter] of [[native, node, WAITER.native], [node, native, WAITER.node]]) {
+      assert.equal(kind(), before === native)
+      const receiver = f.receiver()
+      const waiting = f.waiter(await f.armed(waiter))
+      await f.polled(1)
+      assert.deepEqual((await f.turn("go on", after)).output, {})
+      assert.equal(f.receiver(), receiver)
+      f.configure({ idleReleaseSeconds: 40_000 + index })
+      f.assertBinding(await f.turn("go on", after), index += 1)
+      await eventually(() => f.processes().filter(({ receiver: is }) => is).length === 1, "the old receiver to exit")
+      assert.equal(kind(), after === native)
+      assert.deepEqual((await f.stop()).output, {}, "the waiter of the earlier receiver connects")
+      f.server.queue(index)
+      assert.deepEqual(await waiting.done, [0, WOKEN])
+      await f.delivers(index)
+    }
+    assert.deepEqual(conflicts(f.server), [])
   })
 
   // A sandboxed command can write to the directory of the waiter. What it puts there may run only where the model runs it.

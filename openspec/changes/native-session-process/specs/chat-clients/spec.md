@@ -39,7 +39,7 @@ A package MUST start `agent-chat-session worker` when `lib/native/` holds the pr
 
 #### Scenario: Program present
 - **WHEN** a session joins on a system for which the package has the program
-- **THEN** one native worker runs for the session, with an empty environment or as a part of the native receiver of `claude-code`
+- **THEN** one native worker runs for the session, with an empty environment or as a part of the native receiver of `claude-code` or `antigravity`
 
 #### Scenario: Program missing or not usable
 - **WHEN** the program is missing, is for another machine only, is a link or has no execute permission

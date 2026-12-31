@@ -10,7 +10,8 @@ import { CHAT_PREFIX } from "../lib/channel.js"
 import { packageWithWorker } from "../../shared/package-copy.mjs"
 
 // The hook commands of hooks.json, run as Antigravity runs them, with the real detached receiver over a real socket. Only
-// the product's worker program is replaced: a small program that answers the worker protocol and logs every request.
+// the product's worker program is replaced: a small program that answers the worker protocol and logs every request. So the
+// hooks take the Node receiver, which starts a worker.
 const ROOM = "33333333-3333-4333-8333-333333333333"
 const SESSION = "e2e-conversation-1"
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -109,7 +110,7 @@ function world() {
   const commands = JSON.parse(readFileSync(join(PLUGIN, "hooks.json"), "utf8"))["agent-chat"]
 
   const harness = spawn(process.execPath, ["-e", harnessSource], {
-    env: { AGENT_CHAT_ANTIGRAVITY_CONFIG: file, PATH: dirname(process.execPath) + ":/usr/bin:/bin" }, stdio: ["pipe", "pipe", "inherit"],
+    env: { AGENT_CHAT_ANTIGRAVITY_CONFIG: file, AGENT_CHAT_NATIVE_RECEIVER: "0", PATH: dirname(process.execPath) + ":/usr/bin:/bin" }, stdio: ["pipe", "pipe", "inherit"],
   })
   const answers = createInterface({ input: harness.stdout })[Symbol.asyncIterator]()
   const hook = async (event, extra = {}) => {

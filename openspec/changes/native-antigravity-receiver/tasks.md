@@ -30,8 +30,8 @@ Three pull requests. Line counts are estimates of changed lines without rendered
 
 ## 4. Pull request 3: switch (about 150 to 250 lines and the specification)
 
-- [ ] 4.1 Select the native receiver in `lib/hook.js`, and let `lib/wake.js` clean the directory with the program in it. The suite passes through the hook with both receivers.
-- [ ] 4.2 Update the package README and write the requirements into `openspec/specs/chat-clients/spec.md`.
+- [x] 4.1 Select the native receiver in `lib/hook.js`, and let `lib/wake.js` clean the directory with the program in it. The suite passes through the hook with both receivers.
+- [x] 4.2 Update the package README and write the requirements into `openspec/specs/chat-clients/spec.md`.
 - [ ] 4.3 After a release, record PSS and swap of the receiver and of one idle waiter in real use.
 
 **Stop point 2.** Stop when the receiver stays far above a native Claude Code session. The sandbox process of Antigravity does not count.

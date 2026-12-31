@@ -109,8 +109,9 @@ AGENT_CHAT_TEST_SESSION=/tmp/agent-chat-session uv run python -m pytest -q tests
 ```
 
 `agent-chat-session antigravity-receiver` is the native form of `integrations/antigravity/scripts/receiver.js`, and
-`agent-chat-session idle` the one of its `scripts/wait.js`. No hook selects them yet. This test starts the receiver, and CI
-runs it in the job `build` too:
+`agent-chat-session idle` the one of its `scripts/wait.js`. The hooks of `antigravity` start the receiver in the same way
+([The receiver program](integrations/antigravity/README.md#the-receiver-program)), and the receiver asks for the waiter. CI
+runs this test in the job `build` too:
 
 ```sh
 (cd integrations/antigravity && AGENT_CHAT_TEST_SESSION=/tmp/agent-chat-session node --test test/receiver-conformance.test.js)
