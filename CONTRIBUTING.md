@@ -1,6 +1,6 @@
 # Contributing
 
-agent-chat is a self-hosted coordination service. Changes are welcome when
+SessionYard is a self-hosted coordination service. Changes are welcome when
 they keep the storage model, the coordination rules and the public-content
 boundary intact. Read [AGENTS.md](AGENTS.md) first.
 
@@ -60,7 +60,7 @@ is outside the normal search path. The suite reports a failure when either
 prerequisite is missing. To run tests in parallel like CI, pass `-n 4` to
 `pytest`: `uv run python -m pytest -q -n 4`.
 
-Some tests of both kinds start the worker program `agent-chat-session` of the checkout, and fail
+Some tests of both kinds start the worker program `sessionyard-session` of the checkout, and fail
 without it. Build it with the Go version that `go.mod` names, and again after each change of the Go code:
 
 ```sh
@@ -78,25 +78,25 @@ test "$status" -eq 0
 ```
 
 To exercise the Claude Code hook tests against a compiled Go waiter binary,
-set `AGENT_CHAT_TEST_WAIT=/path/to/agent-chat-wait-Linux-x86_64` and run
+set `AGENT_CHAT_TEST_WAIT=/path/to/sessionyard-wait-Linux-x86_64` and run
 `node --test test/e2e.test.js test/wait-conformance.test.js` in
 `integrations/claude-code`.
 
-Each release tarball contains `agent-chat-session`, and the package starts `agent-chat-session worker`
+Each release tarball contains `sessionyard-session`, and the package starts `sessionyard-session worker`
 ([The worker program](integrations/README.md#the-worker-program)). To run the worker tests against another program than
 the one in the checkout, set `AGENT_CHAT_WORKER_CMD` for `pytest` and `AGENT_CHAT_TEST_WORKER` for `node --test`:
 
 ```sh
-CGO_ENABLED=0 go build -o /tmp/agent-chat-session ./cmd/agent-chat-session
-AGENT_CHAT_WORKER_CMD='/tmp/agent-chat-session worker' uv run python -m pytest -q -n 4 \
+CGO_ENABLED=0 go build -o /tmp/sessionyard-session ./cmd/sessionyard-session
+AGENT_CHAT_WORKER_CMD='/tmp/sessionyard-session worker' uv run python -m pytest -q -n 4 \
   tests/agent_chat/test_worker_conformance.py tests/agent_chat/test_worker_e2e.py
-(cd integrations/claude-code && AGENT_CHAT_TEST_WORKER=/tmp/agent-chat-session node --test test/receiver-conformance.test.js)
-(cd integrations/pi && AGENT_CHAT_TEST_WORKER=/tmp/agent-chat-session node --test test/real-worker.test.js)
+(cd integrations/claude-code && AGENT_CHAT_TEST_WORKER=/tmp/sessionyard-session node --test test/receiver-conformance.test.js)
+(cd integrations/pi && AGENT_CHAT_TEST_WORKER=/tmp/sessionyard-session node --test test/real-worker.test.js)
 ```
 
 The first module needs no PostgreSQL. CI runs it in the job `build` with the program from a packed tarball.
 
-`agent-chat-session receiver` is the native form of `integrations/claude-code/scripts/receiver.js`, with the worker in the
+`sessionyard-session receiver` is the native form of `integrations/claude-code/scripts/receiver.js`, with the worker in the
 same process. The hooks of `claude-code` start it when the package has the program
 ([The receiver program](integrations/claude-code/README.md#the-receiver-program)). To run the receiver tests against a
 compiled program, set `AGENT_CHAT_TEST_SESSION`. Without it, both tests use the Node receiver. The first test puts the program
@@ -104,17 +104,17 @@ into copies of the package, so the hooks select it, and CI runs it in the job `b
 The second one starts the program itself and needs PostgreSQL:
 
 ```sh
-(cd integrations/claude-code && AGENT_CHAT_TEST_SESSION=/tmp/agent-chat-session node --test test/receiver-conformance.test.js)
-AGENT_CHAT_TEST_SESSION=/tmp/agent-chat-session uv run python -m pytest -q tests/agent_chat/test_receiver_e2e.py
+(cd integrations/claude-code && AGENT_CHAT_TEST_SESSION=/tmp/sessionyard-session node --test test/receiver-conformance.test.js)
+AGENT_CHAT_TEST_SESSION=/tmp/sessionyard-session uv run python -m pytest -q tests/agent_chat/test_receiver_e2e.py
 ```
 
-`agent-chat-session antigravity-receiver` is the native form of `integrations/antigravity/scripts/receiver.js`, and
-`agent-chat-session idle` the one of its `scripts/wait.js`. The hooks of `antigravity` start the receiver in the same way
+`sessionyard-session antigravity-receiver` is the native form of `integrations/antigravity/scripts/receiver.js`, and
+`sessionyard-session idle` the one of its `scripts/wait.js`. The hooks of `antigravity` start the receiver in the same way
 ([The receiver program](integrations/antigravity/README.md#the-receiver-program)), and the receiver asks for the waiter. CI
 runs this test in the job `build` too:
 
 ```sh
-(cd integrations/antigravity && AGENT_CHAT_TEST_SESSION=/tmp/agent-chat-session node --test test/receiver-conformance.test.js)
+(cd integrations/antigravity && AGENT_CHAT_TEST_SESSION=/tmp/sessionyard-session node --test test/receiver-conformance.test.js)
 ```
 
 Before a push, also run the secret scan. Use Gitleaks 8.30.1 or the version
@@ -263,7 +263,7 @@ sensitive path, so the automation never merges it. Then:
 1. release-please creates the tag `vX.Y.Z` and a draft GitHub Release.
 2. The tag starts `.github/workflows/release.yml`. It checks the tag, builds the
    Python distribution and the integration packages, publishes the images
-   `ghcr.io/mikomiel/agent-chat` and `ghcr.io/mikomiel/agent-chat-mcp`, and then
+   `ghcr.io/mikomiel/sessionyard` and `ghcr.io/mikomiel/sessionyard-mcp`, and then
    uploads `sessionyard` to PyPI.
 3. The last job attaches the files and `SHA256SUMS` to the draft and publishes it.
 
@@ -310,11 +310,11 @@ One-time setup by the repository and PyPI maintainers:
 1. Create the [GitHub environment][pypi-env] `pypi`. Let only `v*` tags deploy to
    it, and set no required reviewer.
 2. On PyPI, register a [trusted publisher][pypi-trust] for `sessionyard`: owner
-   `mikomiel`, repository `agent-chat`, workflow `release.yml`, environment `pypi`.
+   `mikomiel`, repository `sessionyard`, workflow `release.yml`, environment `pypi`.
 3. Enable immutable releases.
 4. Keep an active tag ruleset for `refs/tags/v*` that blocks updates and
    deletions, with an empty bypass list.
-5. Make the GHCR packages `agent-chat` and `agent-chat-mcp` public. GitHub creates
+5. Make the GHCR packages `sessionyard` and `sessionyard-mcp` public. GitHub creates
    them as private, so the first `image` jobs stop; then re-run the failed jobs.
 
 [pypi-env]: https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments

@@ -72,7 +72,7 @@ _UNTRUSTED = (
     "Preserve local stop, Plan Mode and approvals."
 )
 
-#: The values of a package's `toolRoute` config key, the first the default: which Agent Chat surface the notice
+#: The values of a package's `toolRoute` config key, the first the default: which SessionYard surface the notice
 #: tells the model to use. `integrations/shared/notice.js` holds the same text; the vectors pin both.
 TOOL_ROUTES = ("cli", "mcp", "mcp-with-cli-fallback")
 
@@ -109,7 +109,7 @@ _CLI_ROUTE = _RouteText(
     ),
     pointer="Body cut. Read all of it with: history --room {room} --after {after} --limit 1",
 )
-_MCP_USE = "Use agent-chat MCP: bind new instance_file if bind exists; ack or reply to MESSAGE_ID."
+_MCP_USE = "Use sessionyard MCP: bind new instance_file if bind exists; ack or reply to MESSAGE_ID."
 # A notice is self-contained: the fallback notice names the instance-file variable and the interpreter form itself.
 _FALLBACK_CLI = (
     "Only if MCP is unavailable: AGENT_CHAT_INSTANCE_FILE=instance_file python -I -m agent_chat.cli (both below); "
@@ -223,10 +223,10 @@ class _Frame:
 
     def lines(self, nonce: str, cap: int, pointer: str) -> list[str]:
         text, left_out = _cut(self.units, cap)
-        lines = [self.header, f"<<<AGENT-CHAT-BODY {nonce}"]
+        lines = [self.header, f"<<<SESSIONYARD-BODY {nonce}"]
         if text:
             lines.extend(f"> {line}" for line in text.split("\n"))
-        lines.append(f"AGENT-CHAT-BODY {nonce}>>>")
+        lines.append(f"SESSIONYARD-BODY {nonce}>>>")
         if left_out or self.core_cut:
             lines.append(pointer.format(room=self.room, after=self.after))
         return lines

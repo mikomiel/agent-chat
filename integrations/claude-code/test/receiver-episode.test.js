@@ -306,7 +306,7 @@ for (const [how, leave] of [
 
 // An exhausted episode latches chat off. A registered waiter gets `disabled` and is closed, and nothing claims after
 // that. The first hook after the latch names the bound that ended the episode, so the two cases differ in evidence.
-const stopped = reason => ({ disabled: true, message: `Agent Chat stopped (${reason}); the Claude Code session is unchanged.` })
+const stopped = reason => ({ disabled: true, message: `SessionYard stopped (${reason}); the Claude Code session is unchanged.` })
 
 test("an episode that spends the rejoin budget sends disabled to a registered waiter and claims nothing afterwards", async () => {
   const a = await armed()

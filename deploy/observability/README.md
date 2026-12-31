@@ -10,7 +10,7 @@ The application owns these endpoints:
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /healthz` | Process liveness |
-| `GET /readyz` | Web: database and schema readiness; MCP: upstream Agent Chat readiness |
+| `GET /readyz` | Web: database and schema readiness; MCP: upstream SessionYard readiness |
 | `GET /metrics` | Aggregate Prometheus metrics |
 
 `/metrics` is unauthenticated for private scraping. Both example Traefik
@@ -78,7 +78,7 @@ contain no message bodies, identities, tokens, headers or query values.
 Health probes prove process and readiness state only. They do not prove that a
 session is receiving messages or that Traefik is preserving the required
 headers. Correlate a suspected lost session with the SSE gauge, the delivery
-backlog, Traefik access logs and the Agent Chat journal.
+backlog, Traefik access logs and the SessionYard journal.
 
 ## Alert semantics
 

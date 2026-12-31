@@ -12,7 +12,7 @@ After a successful join the adapter MUST expose `python`, `instance_file`, `room
 - **WHEN** an adapter has joined and the harness asks it for the session context
 - **THEN** the context carries the eight binding fields and the route lines of the configured tool route
 - **AND** on the `cli` route, and in the fallback lines of the `mcp-with-cli-fallback` route, it names the interpreter form and the environment variable the CLI needs
-- **AND** on the `mcp` and `mcp-with-cli-fallback` routes it tells the model to call the agent-chat MCP `bind` tool, when the server exposes one, with exactly the `instance_file` shown, and again whenever a later binding shows a different one
+- **AND** on the `mcp` and `mcp-with-cli-fallback` routes it tells the model to call the sessionyard MCP `bind` tool, when the server exposes one, with exactly the `instance_file` shown, and again whenever a later binding shows a different one
 - **AND** a package that shows sender receipts ends its route lines with one sentence that tells the model how to ask for them: `send/reply --receipts asks for handed/acked receipts.` on the `cli` route, and `send/reply receipts=true asks for handed/acked receipts.` on the `mcp` and `mcp-with-cli-fallback` routes, except in a binding that goes with a notice that fits only without that sentence
 - **AND** it carries no token and no other session's binding
 
@@ -77,11 +77,11 @@ When the worker join reply has a non-empty `room_slug` and `session_label`, the 
 
 #### Scenario: A join with names
 - **WHEN** the reply has `room_slug` and `session_label` and no title
-- **THEN** the notice is `Agent Chat: joined room <slug> as <label>.`
+- **THEN** the notice is `SessionYard: joined room <slug> as <label>.`
 
 #### Scenario: A join with a title
 - **WHEN** the reply also has a non-empty `session_title`
-- **THEN** the notice is `Agent Chat: joined room <slug> as <label>, titled "<title>".`
+- **THEN** the notice is `SessionYard: joined room <slug> as <label>, titled "<title>".`
 
 #### Scenario: A name with hidden characters
 - **WHEN** a name has a control, bidirectional or zero-width character, a newline, a tab or `"`
@@ -90,7 +90,7 @@ When the worker join reply has a non-empty `room_slug` and `session_label`, the 
 
 #### Scenario: A join without names
 - **WHEN** the reply has no `room_slug` or no `session_label`
-- **THEN** the notice is `Agent Chat: joined as <session ID> in room <room ID>.`
+- **THEN** the notice is `SessionYard: joined as <session ID> in room <room ID>.`
 
 ### Requirement: The CLI reads exactly one binding file
 For every command except `produce`, the CLI MUST take its identity only from the file named by `AGENT_CHAT_INSTANCE_FILE`. It MUST NOT scan a directory, choose the latest file, register by itself, or fall back to an agent credential. The file MUST be named `<boot_id>.json`, hold exactly the keys `native_session_id`, `boot_id`, `token` and `server_origin`, and be a regular single-link file of at most 4096 bytes with mode 0600 in a real directory with mode 0700 owned by the effective user.
@@ -656,11 +656,11 @@ On Linux and macOS a closed stdout, one SIGTERM or one SIGINT MUST have the same
 On native Windows the `--forward` mode MUST start. With `--stdio` the service MUST NOT read the configuration file or send a request, because it cannot check there that the file is private: it MUST exit with 2 and print one line with `UNSUPPORTED_PLATFORM`.
 
 #### Scenario: Stdio mode on Windows
-- **WHEN** `agent-chat-mcp --stdio` starts on native Windows
+- **WHEN** `sessionyard-mcp --stdio` starts on native Windows
 - **THEN** it exits with 2 after one line that names `UNSUPPORTED_PLATFORM` and no path, with no traceback
 
 #### Scenario: Forward mode on Windows
-- **WHEN** `agent-chat-mcp --forward` starts on native Windows with a usable URL
+- **WHEN** `sessionyard-mcp --forward` starts on native Windows with a usable URL
 - **THEN** the handshake succeeds, and the process exits with 0 at the end of stdin
 
 ### Requirement: The MCP service takes a connection key or an instance token
@@ -990,7 +990,7 @@ The instance client MUST treat a heartbeat reply as `INVALID_RESPONSE`, never as
 The native worker MUST contain only the Go standard library and code of this repository. It MUST apply the same rules to a value in a request frame as the server's request models do, except that it accepts a message or receipt ID only as a UUID with or without its hyphens. The server stays the authority for validation.
 
 #### Scenario: Modules of the native program
-- **WHEN** the build lists the modules in `agent-chat-session`
+- **WHEN** the build lists the modules in `sessionyard-session`
 - **THEN** it names no module other than this repository
 
 #### Scenario: A value that the server refuses
@@ -998,7 +998,7 @@ The native worker MUST contain only the Go standard library and code of this rep
 - **THEN** the worker answers `INVALID_REQUEST` and ends, and sends no request with that value
 
 ### Requirement: The native worker answers the worker protocol
-`agent-chat-session worker` MUST take one request frame at a time on stdin and answer each on stdout. Its answers, its HTTP requests, its binding record and its time limits MUST be those that the worker conformance suite expects. It MUST end its instance when stdin closes and on SIGTERM.
+`sessionyard-session worker` MUST take one request frame at a time on stdin and answer each on stdout. Its answers, its HTTP requests, its binding record and its time limits MUST be those that the worker conformance suite expects. It MUST end its instance when stdin closes and on SIGTERM.
 
 #### Scenario: Conformance suite
 - **WHEN** the worker conformance suite runs against the program of a packed tarball
@@ -1032,7 +1032,7 @@ The native worker MUST open one connection for each HTTP request and close it af
 - **THEN** no request goes to the new address
 
 ### Requirement: A package selects the native worker by its file
-A package MUST start `agent-chat-session worker` when `lib/native/` holds the program with the exact name for this system and machine, as a regular file with execute permission. Otherwise it MUST start no worker, report `CHAT_WORKER_UNAVAILABLE` and turn chat off, and the harness MUST go on. It MUST NOT run a probe for this selection.
+A package MUST start `sessionyard-session worker` when `lib/native/` holds the program with the exact name for this system and machine, as a regular file with execute permission. Otherwise it MUST start no worker, report `CHAT_WORKER_UNAVAILABLE` and turn chat off, and the harness MUST go on. It MUST NOT run a probe for this selection.
 
 #### Scenario: Program present
 - **WHEN** a session joins on a system for which the package has the program
@@ -1055,7 +1055,7 @@ A package MUST NOT start a second worker for a join, also when the operating sys
 - **THEN** no other worker starts for that join, and the package handles it as a worker that failed
 
 ### Requirement: The package tarballs carry the native session program
-Each package tarball of a release MUST carry `agent-chat-session` for each supported system and machine in `lib/native/`, as a static program with mode 0755, together with the licence of Go. Linux on amd64 and arm64 and macOS on arm64 MUST be supported. The release check MUST refuse a tarball without one of them.
+Each package tarball of a release MUST carry `sessionyard-session` for each supported system and machine in `lib/native/`, as a static program with mode 0755, together with the licence of Go. Linux on amd64 and arm64 and macOS on arm64 MUST be supported. The release check MUST refuse a tarball without one of them.
 
 #### Scenario: Program missing or with a wrong mode
 - **WHEN** a tarball lacks a program, or holds one without mode 0755
@@ -1088,7 +1088,7 @@ One command MUST build the programs of this host into the packages of a checkout
 - **THEN** no tarball holds a file of that build
 
 ### Requirement: `claude-code` selects the native receiver by a probe
-When a hook of `claude-code` starts a receiver, it MUST start `agent-chat-session receiver` only when the program for this system and machine answers its probe with exactly its name within 1 second and `AGENT_CHAT_NATIVE_RECEIVER` is not `0`. Otherwise it MUST start the Node receiver. Both MUST use the same socket, lock and frame formats.
+When a hook of `claude-code` starts a receiver, it MUST start `sessionyard-session receiver` only when the program for this system and machine answers its probe with exactly its name within 1 second and `AGENT_CHAT_NATIVE_RECEIVER` is not `0`. Otherwise it MUST start the Node receiver. Both MUST use the same socket, lock and frame formats.
 
 #### Scenario: Good probe
 - **WHEN** the first prompt of a session starts a receiver and the program answers its probe
@@ -1104,14 +1104,14 @@ When a hook of `claude-code` starts a receiver, it MUST start `agent-chat-sessio
 - **THEN** each new receiver is the Node receiver
 
 ### Requirement: The native receiver of `claude-code` is for Linux only
-The native receiver is for Linux only. On every other system the hook MUST start the Node receiver without a probe, and that receiver MUST select its worker as every package does. `agent-chat-session receiver` MUST exit with an error, before it reads the config or sends a request, on a system on which it has no clock that counts the time of a suspend.
+The native receiver is for Linux only. On every other system the hook MUST start the Node receiver without a probe, and that receiver MUST select its worker as every package does. `sessionyard-session receiver` MUST exit with an error, before it reads the config or sends a request, on a system on which it has no clock that counts the time of a suspend.
 
 #### Scenario: Session on macOS
 - **WHEN** a hook starts a receiver on macOS on Apple silicon and the package has the program
 - **THEN** the hook runs no probe, one Node receiver starts, and it starts the native worker
 
 #### Scenario: Receiver without its clock
-- **WHEN** `agent-chat-session receiver` starts on macOS
+- **WHEN** `sessionyard-session receiver` starts on macOS
 - **THEN** it exits with an error at once, sends no request and writes no file
 
 ### Requirement: A hook of `claude-code` starts at most one receiver
@@ -1247,7 +1247,7 @@ The native receiver MUST NOT put the host token or an instance token into an arg
 - **THEN** its probe fails, and the hook starts the Node receiver
 
 ### Requirement: `antigravity` selects the native receiver by a probe
-When a turn hook of `antigravity` starts a receiver on Linux, it MUST start `agent-chat-session antigravity-receiver` only when the program for this machine answers its probe with exactly its name within 1 second and `AGENT_CHAT_NATIVE_RECEIVER` is not `0`. Otherwise, and on every other system, it MUST start the Node receiver.
+When a turn hook of `antigravity` starts a receiver on Linux, it MUST start `sessionyard-session antigravity-receiver` only when the program for this machine answers its probe with exactly its name within 1 second and `AGENT_CHAT_NATIVE_RECEIVER` is not `0`. Otherwise, and on every other system, it MUST start the Node receiver.
 
 #### Scenario: Good probe
 - **WHEN** a turn hook on Linux starts a receiver and the program answers its probe
@@ -1323,7 +1323,7 @@ The native receiver of `antigravity` MUST put a copy of its program into the pri
 - **THEN** the receiver claims nothing for a wake, and the next turn delivers the message
 
 ### Requirement: The `idle` mode holds no credential
-`agent-chat-session idle` MUST read no config file, no state file, no credential and no variable of the product. It MUST connect only to the socket that it is given, and MUST print its fixed text and exit 0 only after the wake word. After any other end of the connection or a failed connect, it MUST print nothing and try again after 1 second.
+`sessionyard-session idle` MUST read no config file, no state file, no credential and no variable of the product. It MUST connect only to the socket that it is given, and MUST print its fixed text and exit 0 only after the wake word. After any other end of the connection or a failed connect, it MUST print nothing and try again after 1 second.
 
 #### Scenario: Wake
 - **WHEN** the receiver sends the wake word
@@ -1504,7 +1504,7 @@ A package MUST send `budget_ms` only to a worker whose join reply lists `claim-b
 - **THEN** its claim carries a `budget_ms` of at most 5,000
 
 ### Requirement: The `pi` footer reads `no live instance` when the instance lease lapses
-The `pi` package MUST show `Agent Chat: no live instance` once 90 seconds have passed on the monotonic clock or on the wall clock since it sent the last join or heartbeat request that the worker answered without `refused`, and the state text again only at the next such answer, even if the wall clock is set back. This text MUST come before every state text. The lapse itself MUST change the footer only: it MUST NOT begin a rejoin episode, withdraw the binding context or raise a fault.
+The `pi` package MUST show `SessionYard: no live instance` once 90 seconds have passed on the monotonic clock or on the wall clock since it sent the last join or heartbeat request that the worker answered without `refused`, and the state text again only at the next such answer, even if the wall clock is set back. This text MUST come before every state text. The lapse itself MUST change the footer only: it MUST NOT begin a rejoin episode, withdraw the binding context or raise a fault.
 
 #### Scenario: A brief outage
 - **WHEN** the worker answers a heartbeat or a pending read `refused` with `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or `REQUEST_UNCERTAIN`, and the lease has not lapsed
@@ -1513,7 +1513,7 @@ The `pi` package MUST show `Agent Chat: no live instance` once 90 seconds have p
 
 #### Scenario: The lease lapses during an outage
 - **WHEN** 90 seconds pass after the send of the last request that was answered without `refused`
-- **THEN** the footer reads `Agent Chat: no live instance` at that deadline, not at the next 30-second heartbeat
+- **THEN** the footer reads `SessionYard: no live instance` at that deadline, not at the next 30-second heartbeat
 - **AND** the lapse itself begins no rejoin episode, withdraws no binding context and raises no fault
 - **AND** the next heartbeat answered without `refused` shows the state text again
 
@@ -1523,22 +1523,22 @@ The `pi` package MUST show `Agent Chat: no live instance` once 90 seconds have p
 
 #### Scenario: A host suspend
 - **WHEN** the host is suspended for more than 90 seconds after the send of the last request that was answered without `refused`, so that the monotonic clock and its timer stand still and the wall clock runs on
-- **THEN** the footer reads `Agent Chat: no live instance` at the first poll tick after the resume, whatever request is in flight then
+- **THEN** the footer reads `SessionYard: no live instance` at the first poll tick after the resume, whatever request is in flight then
 - **AND** the lapse itself begins no rejoin episode, withdraws no binding context and raises no fault
 - **AND** the next heartbeat answered without `refused` shows the state text again
 
 #### Scenario: A wall clock set back after a lapse
 - **WHEN** 90 seconds have passed on either clock since the send of the last request that was answered without `refused`, and the wall clock is then set back to a time before its own deadline, while the monotonic clock may not yet have counted 90 seconds
-- **THEN** the footer keeps reading `Agent Chat: no live instance` at every poll tick and after every heartbeat that the worker answers `refused`
+- **THEN** the footer keeps reading `SessionYard: no live instance` at every poll tick and after every heartbeat that the worker answers `refused`
 - **AND** the next heartbeat answered without `refused` shows the state text again
 
 #### Scenario: The lapse comes first
 - **WHEN** the lease lapses while the session is busy, stopped, paused or in Plan Mode
-- **THEN** the footer reads `Agent Chat: no live instance` until a heartbeat is answered without `refused`, and then reads the text of that state
+- **THEN** the footer reads `SessionYard: no live instance` until a heartbeat is answered without `refused`, and then reads the text of that state
 
 #### Scenario: A rejoin episode
 - **WHEN** the adapter waits to rejoin after a failure that calls for it
-- **THEN** the footer reads `Agent Chat: reconnecting`, never `Agent Chat: no live instance`
+- **THEN** the footer reads `SessionYard: reconnecting`, never `SessionYard: no live instance`
 - **AND** the next successful join starts a new lease
 
 #### Scenario: A reply from an ended instance
@@ -1546,15 +1546,15 @@ The `pi` package MUST show `Agent Chat: no live instance` once 90 seconds have p
 - **THEN** that reply renews no lease
 
 ### Requirement: The `pi` footer is never blank after chat stops
-After chat fails closed, after `/agent-chat-off` and in a replacing runtime whose off latch holds, the `pi` footer MUST read `Agent Chat: no live instance`. Only `session_shutdown` MAY clear the footer. A Pi process with no valid chat configuration MUST register nothing, except the notice and the tool block for a hard-linked config file, and MUST never touch the footer.
+After chat fails closed, after `/sessionyard-off` and in a replacing runtime whose off latch holds, the `pi` footer MUST read `SessionYard: no live instance`. Only `session_shutdown` MAY clear the footer. A Pi process with no valid chat configuration MUST register nothing, except the notice and the tool block for a hard-linked config file, and MUST never touch the footer.
 
 #### Scenario: Chat fails closed
 - **WHEN** chat fails closed, for example with `REJOIN_BUDGET`, or the worker exits under a joined session
-- **THEN** the footer reads `Agent Chat: no live instance`
+- **THEN** the footer reads `SessionYard: no live instance`
 
 #### Scenario: The operator turns chat off
-- **WHEN** the operator runs `/agent-chat-off`
-- **THEN** the worker ends and the footer reads `Agent Chat: no live instance`
+- **WHEN** the operator runs `/sessionyard-off`
+- **THEN** the worker ends and the footer reads `SessionYard: no live instance`
 
 #### Scenario: Shutdown
 - **WHEN** Pi emits `session_shutdown`
@@ -1704,7 +1704,7 @@ A replacing `pi` runtime MUST start stopped, join with its own native session id
 
 #### Scenario: Chat is off
 - **WHEN** chat was turned off and Pi replaces the runtime
-- **THEN** the new runtime starts no worker, and its footer reads `Agent Chat: no live instance`
+- **THEN** the new runtime starts no worker, and its footer reads `SessionYard: no live instance`
 
 ### Requirement: A `pi` worker waits for every worker that the package stopped to close, for 6 seconds at most
 `connect` MUST start no worker while another joins or serves, and none until every worker that the package stopped has closed, a rejoin's included. A wait MUST end after 6 seconds at the latest, and the worker then starts. After a wait it MUST check again that its runtime was not shut down and chat was not turned off. A call that comes while another waits MUST wait for that one, so waits that end at different times start one worker. A call that finds a worker joining or serving MUST stop none.
@@ -1841,7 +1841,7 @@ With no `plan-mode` entry, `pi` MUST report Plan Mode once this runtime has seen
 - **THEN** `pi` does not ask it and takes no state from it, because Pi 1.7.0 answers `pi.getFlag` only for a flag that the asking extension registered
 
 ### Requirement: A peer message body is framed behind a per-notice nonce
-When a harness package passes message bodies to its session, the notice MUST carry a nonce of at least 64 bits from a cryptographic generator, drawn after the claim and never derived from message data. Each message MUST be a header line, an opening marker `<<<AGENT-CHAT-BODY NONCE`, the body and a closing marker `AGENT-CHAT-BODY NONCE>>>`. Every body line MUST start with `> `, added after the cut.
+When a harness package passes message bodies to its session, the notice MUST carry a nonce of at least 64 bits from a cryptographic generator, drawn after the claim and never derived from message data. Each message MUST be a header line, an opening marker `<<<SESSIONYARD-BODY NONCE`, the body and a closing marker `SESSIONYARD-BODY NONCE>>>`. Every body line MUST start with `> `, added after the cut.
 
 #### Scenario: A body is rendered inside its frame
 - **WHEN** a claimed question with the body `hello` is rendered
@@ -2003,10 +2003,10 @@ If a package claims a retry batch, or a batch for which the server reported no s
 The estimate assumes that a body renders to at most 3 bytes for each stored byte, as text with many line feeds does. A body whose escapes expand it further, such as carriage returns written as six bytes each, MAY make the renderer halve the body cap after the claim, and the halved cap applies to every body in the notice. Each body cut that way MUST carry its pointer line, and the notice MUST NOT exceed `bound`.
 
 #### Scenario: Two bodies of carriage returns
-- **WHEN** `pending` reports two bodies of 650 carriage returns each, with sizes, under a bound of 8137 bytes
+- **WHEN** `pending` reports two bodies of 650 carriage returns each, with sizes, under a bound of 8136 bytes
 - **THEN** the package claims both, because the estimate takes 3 bytes for each stored byte
 - **AND** the renderer, which writes each carriage return as six bytes, halves the cap and cuts both bodies
-- **AND** each cut body carries its pointer line, and the notice is at most 8137 bytes
+- **AND** each cut body carries its pointer line, and the notice is at most 8136 bytes
 
 ### Requirement: Every renderer passes the same vectors
 The Python reference (`agent_chat/notice.py`) and the shared JavaScript renderer (`integrations/shared/notice.js`) MUST both pass the vectors in `integrations/notice-vectors.json`. Each package that delivers notices MUST ship `lib/notice.js` as a byte-identical copy of the shared renderer, and its tests MUST fail when the copy differs. A package that never delivers a notice MAY ship that copy only for its binding text and tool-route names, and MUST NOT deliver a notice with it.
@@ -2522,13 +2522,13 @@ Each integration package MUST keep chat off when its private config file has a l
 - **AND** every other hook, except as the next scenario says, a delegated agent and a delegated child give nothing
 
 #### Scenario: An MCP call in Claude Code
-- **WHEN** a `claude-code` session with such a file calls a tool of the MCP server `agent-chat`
+- **WHEN** a `claude-code` session with such a file calls a tool of the MCP server `sessionyard`
 - **THEN** the hook denies the call, whatever the `session` argument is, because the refused record could have asked for the session check
 
 #### Scenario: The message in Pi
 - **WHEN** Pi starts with such a file
 - **THEN** the extension registers one `session_start` handler that shows the message as a notification
-- **AND** one `tool_call` handler that blocks each tool of the MCP server `agent-chat` and removes its `session` argument, and nothing else
+- **AND** one `tool_call` handler that blocks each tool of the MCP server `sessionyard` and removes its `session` argument, and nothing else
 
 #### Scenario: The message in DeepSeek Harness
 - **WHEN** the `deepseek` plugin loads with such a file
@@ -2671,7 +2671,7 @@ The next prompt or session start of a released `antigravity`, `claude-code`, `co
 - **THEN** the session waits for a free place as at any other join
 
 ### Requirement: An idle release is not a stop of chat
-An idle release MUST NOT latch chat off, give a failure message or start a rejoin timer. A package MUST NOT release a session whose chat is latched off; a latched `antigravity` receiver ends only as the next requirements permit. After a release, the `pi` footer MUST read `Agent Chat: no live instance`.
+An idle release MUST NOT latch chat off, give a failure message or start a rejoin timer. A package MUST NOT release a session whose chat is latched off; a latched `antigravity` receiver ends only as the next requirements permit. After a release, the `pi` footer MUST read `SessionYard: no live instance`.
 
 #### Scenario: Waiter at the release
 - **WHEN** a session with an idle-wake waiter is released

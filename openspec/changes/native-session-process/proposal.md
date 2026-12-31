@@ -8,14 +8,14 @@ The prototype left two problems open. After a kill of the single process, nothin
 
 ## What Changes
 
-- Add one static Go program, `agent-chat-session`, with a `worker` and a `receiver` subcommand. It ships in `lib/native/` of the package tarballs, and in the zip that the Claude Code marketplace installs.
+- Add one static Go program, `sessionyard-session`, with a `worker` and a `receiver` subcommand. It ships in `lib/native/` of the package tarballs, and in the zip that the Claude Code marketplace installs.
 - **Track A, native worker in every package:**
-  - `agent-chat-session worker` answers the worker protocol, and one conformance suite tests it.
+  - `sessionyard-session worker` answers the worker protocol, and one conformance suite tests it.
   - All six packages start the native worker. Without a program for the system, chat stays off.
   - The stdio MCP mode sends its requests in its own process and starts no worker.
   - **BREAKING:** the Python worker and `AGENT_CHAT_NATIVE_WORKER` are removed, under the conditions in `design.md`. 0.23.0 is the last version with them.
 - **Track B, native receiver for Claude Code:**
-  - `agent-chat-session receiver` replaces the Node receiver and has the worker inside it. `AGENT_CHAT_NATIVE_RECEIVER=0` selects the Node receiver.
+  - `sessionyard-session receiver` replaces the Node receiver and has the worker inside it. `AGENT_CHAT_NATIVE_RECEIVER=0` selects the Node receiver.
   - A pointer file lets the next process end the instance of a killed one.
   - An operation that has not returned after 22 seconds ends the process.
 
@@ -41,7 +41,7 @@ None.
 
 ## Impact
 
-- New Go code in `cmd/agent-chat-session/` and `internal/`, which needs a maintainer merge.
+- New Go code in `cmd/sessionyard-session/` and `internal/`, which needs a maintainer merge.
 - `integrations/shared/worker-core.js` and its six copies, the hooks that start a receiver, `agent_chat/mcp/stdio.py`, the release checks and CI.
 
 ## State

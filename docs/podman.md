@@ -1,6 +1,6 @@
 # Native Podman deployment with Quadlet
 
-This is the Linux/systemd deployment path for Agent Chat and its optional MCP
+This is the Linux/systemd deployment path for SessionYard and its optional MCP
 surface. It uses Podman's Quadlet generator, so systemd owns startup, ordering,
 restart and boot behaviour. It does not need a Compose provider. For systemd
 units without containers, use the [Ansible deployment](ansible.md).
@@ -10,7 +10,7 @@ It still uses two external dependencies:
 - an existing PostgreSQL server, owned and backed up by the deployer;
 - an existing Traefik edge, already terminating TLS.
 
-The stack does not bundle PostgreSQL or Traefik. Agent Chat supports PostgreSQL
+The stack does not bundle PostgreSQL or Traefik. SessionYard supports PostgreSQL
 only; its migrations and coordination semantics depend on PostgreSQL.
 
 The units start these services:
@@ -60,8 +60,8 @@ Traefik instance.
 
 ## Get the images
 
-Each release publishes `ghcr.io/mikomiel/agent-chat` (server and migration) and
-`ghcr.io/mikomiel/agent-chat-mcp` for `linux/amd64` and `linux/arm64`.
+Each release publishes `ghcr.io/mikomiel/sessionyard` (server and migration) and
+`ghcr.io/mikomiel/sessionyard-mcp` for `linux/amd64` and `linux/arm64`.
 The units name the version of the release that
 they come from, so check out the release tag `vX.Y.Z` and pull the same version.
 
@@ -69,8 +69,8 @@ Pull as the same user that will run the units; rootless and rootful Podman have
 separate image stores. Use `sudo podman` for rootful units.
 
 ```sh
-podman pull ghcr.io/mikomiel/agent-chat:X.Y.Z
-podman pull ghcr.io/mikomiel/agent-chat-mcp:X.Y.Z
+podman pull ghcr.io/mikomiel/sessionyard:X.Y.Z
+podman pull ghcr.io/mikomiel/sessionyard-mcp:X.Y.Z
 ```
 
 Pull before you start the units: a pull during the start counts against the start
@@ -82,8 +82,8 @@ To run other code than a release, build from the repository root, as the user
 that runs the units:
 
 ```sh
-podman build --target server -t localhost/agent-chat-server:local .
-podman build --target mcp -t localhost/agent-chat-mcp:local .
+podman build --target server -t localhost/sessionyard-server:local .
+podman build --target mcp -t localhost/sessionyard-mcp:local .
 ```
 
 Then set these names in the `Image=` lines of all three installed `.container`
@@ -97,7 +97,7 @@ units supply their own probes through `HealthCmd`.
 The units read fixed paths:
 
 ```text
-/etc/agent-chat/server.json   Agent Chat configuration
+/etc/agent-chat/server.json   SessionYard configuration
 /etc/agent-chat/mcp.json      MCP configuration, if the MCP unit is enabled
 ```
 
@@ -135,7 +135,7 @@ These files contain no credential. The DSN is handled separately below.
 
 ## Provide the PostgreSQL DSN
 
-Agent Chat does not read the DSN from the environment or argv. It reads
+SessionYard does not read the DSN from the environment or argv. It reads
 `CREDENTIALS_DIRECTORY/agent-chat-dsn`. The units mount a Podman secret at that
 path.
 
@@ -349,7 +349,7 @@ Choose the same Podman identity that owns the units:
 ```sh
 PODMAN=podman              # rootless
 # PODMAN="sudo podman"     # rootful
-IMAGE=ghcr.io/mikomiel/agent-chat:X.Y.Z   # the image that the units name
+IMAGE=ghcr.io/mikomiel/sessionyard:X.Y.Z   # the image that the units name
 ```
 
 Create an operator principal with the server image. The raw token is read from
@@ -430,7 +430,7 @@ $PODMAN run --rm \
   --secret=agent-chat-dsn,type=mount,target=/run/secrets/agent-chat-dsn,mode=0400,uid=10001,gid=10001 \
   --volume=/etc/agent-chat/server.json:/etc/agent-chat/config.json:ro \
   --env=CREDENTIALS_DIRECTORY=/run/secrets \
-  ghcr.io/mikomiel/agent-chat:<version> \
+  ghcr.io/mikomiel/sessionyard:<version> \
   migrate --config /etc/agent-chat/config.json --check
 ```
 
@@ -451,7 +451,7 @@ $PODMAN run --rm \
   --secret=agent-chat-dsn,type=mount,target=/run/secrets/agent-chat-dsn,mode=0400,uid=10001,gid=10001 \
   --volume=/etc/agent-chat/server.json:/etc/agent-chat/config.json:ro \
   --env=CREDENTIALS_DIRECTORY=/run/secrets \
-  ghcr.io/mikomiel/agent-chat:<version> \
+  ghcr.io/mikomiel/sessionyard:<version> \
   migrate --config /etc/agent-chat/config.json \
   --reviewed '<reviewed-sha256>'
 ```
@@ -536,7 +536,7 @@ checks, migration gate, upgrade, restart and reboot.
   only containers with `restart: always`, and these services use
   `unless-stopped`.
 
-Quadlet avoids the Compose provider's limits. Keep Traefik and Agent Chat
+Quadlet avoids the Compose provider's limits. Keep Traefik and SessionYard
 in the [same Podman context](#choose-the-podman-topology-first).
 
 The application containers bind only container-internal ports. Rootless Podman

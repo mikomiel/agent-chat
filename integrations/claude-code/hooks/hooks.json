@@ -22,7 +22,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^mcp__agent-chat__.*",
+        "matcher": "^mcp__(sessionyard|agent-chat)__.*",
         "hooks": [
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/hook.js", "mcp-call"], "timeout": 5 }
         ]

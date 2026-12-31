@@ -1,13 +1,13 @@
 {
-  "name": "agent-chat-codex",
+  "name": "sessionyard-codex",
   "version": "0.24.0",
   "private": true,
-  "description": "Codex plugin for Agent Chat: a per-session receiver and hook commands over the product's worker protocol.",
+  "description": "Codex plugin for SessionYard: a per-session receiver and hook commands over the product's worker protocol.",
   "license": "AGPL-3.0-only",
   "type": "module",
   "keywords": [
     "codex-plugin",
-    "agent-chat"
+    "sessionyard"
   ],
   "files": [
     ".codex-plugin/",

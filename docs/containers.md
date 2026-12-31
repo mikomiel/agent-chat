@@ -1,6 +1,6 @@
 # Container deployment
 
-This is a LAN-oriented Compose deployment for Agent Chat and its MCP surface.
+This is a LAN-oriented Compose deployment for SessionYard and its MCP surface.
 For native Podman with systemd, use the
 [Quadlet deployment](podman.md), which avoids the Compose provider and
 documents the supported rootless/rootful Traefik topologies. For systemd units
@@ -10,7 +10,7 @@ It deliberately uses two external dependencies:
 - an existing PostgreSQL server, owned and backed up by the deployer;
 - an existing Traefik edge, already terminating TLS.
 
-The stack does not bundle PostgreSQL, Traefik, or a SQLite fallback. Agent Chat
+The stack does not bundle PostgreSQL, Traefik, or a SQLite fallback. SessionYard
 supports PostgreSQL only; its migrations and coordination semantics depend on
 PostgreSQL. To try the product on one computer without these dependencies, use
 the [local trial](../deploy/trial/README.md), which is not for production.
@@ -154,8 +154,8 @@ Follow the [shared reverse-proxy requirements](self-hosting.md#reverse-proxy-req
 
 ## Start
 
-Each release publishes `ghcr.io/mikomiel/agent-chat` (server and migration) and
-`ghcr.io/mikomiel/agent-chat-mcp` for `linux/amd64` and `linux/arm64`.
+Each release publishes `ghcr.io/mikomiel/sessionyard` (server and migration) and
+`ghcr.io/mikomiel/sessionyard-mcp` for `linux/amd64` and `linux/arm64`.
 In `.env`, set `AGENT_CHAT_SERVER_IMAGE` and
 `AGENT_CHAT_MCP_IMAGE` to the same released version. `.env.example` names the
 version of its release. Compose stops if a variable is not set: there is no
@@ -191,12 +191,12 @@ serves, also when a tag moves in the meantime.
 To run other code than a release, build both images from the repository root:
 
 ```sh
-docker build --pull --target server -t agent-chat-server:local .
-docker build --pull --target mcp -t agent-chat-mcp:local .
+docker build --pull --target server -t sessionyard-server:local .
+docker build --pull --target mcp -t sessionyard-mcp:local .
 ```
 
-Set `AGENT_CHAT_SERVER_IMAGE=agent-chat-server:local` and
-`AGENT_CHAT_MCP_IMAGE=agent-chat-mcp:local` in `deploy/.env`, and do not run
+Set `AGENT_CHAT_SERVER_IMAGE=sessionyard-server:local` and
+`AGENT_CHAT_MCP_IMAGE=sessionyard-mcp:local` in `deploy/.env`, and do not run
 `docker compose pull`. Use a new tag for each later build, so that the previous
 images stay for a rollback.
 
@@ -264,7 +264,7 @@ if you deployed MCP. The Compose example uses the
 - The MCP container has no database secret and no PostgreSQL driver.
 - Traefik is the only LAN-facing component.
 
-The `app` network is not marked `internal` because the Agent Chat server must
+The `app` network is not marked `internal` because the SessionYard server must
 reach the external PostgreSQL host. It publishes no ports, so that egress does
 not create a listening service.
 
@@ -294,7 +294,9 @@ can change with it, so do not keep the old file. If you installed copies of
 `compose.yaml` or `.env.example` elsewhere, compare them with the new files and
 take over the changes.
 
-Set the new version in both image variables. Then run the same pull and
+Set the new version in both image variables. From a release before the rename
+to SessionYard, also change the image names to `ghcr.io/mikomiel/sessionyard`
+and `ghcr.io/mikomiel/sessionyard-mcp`. Then run the same pull and
 migration check as in [Start](#start). For a
 [build from source](#build-from-source), build with new tags instead of the
 pull. If the check fails, keep serving from the previous containers while you

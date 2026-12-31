@@ -211,7 +211,7 @@ class StdioSession:
         except ChatError as error:
             self._view = error.code
             if isinstance(error, HintedError):  # on stderr, because stdout carries the protocol
-                print(f"agent-chat-mcp: {error.code}: {error.hint}", file=sys.stderr)
+                print(f"sessionyard-mcp: {error.code}: {error.hint}", file=sys.stderr)
             return
         self._host_token = config.host_token
         # Also with chat off, so that the process stays a thin client.
@@ -225,10 +225,10 @@ class StdioSession:
         if service is not None:
             config = replace(config, connection_key_hash=connection_key_digest(self.key))
         operations = _SessionOperations(config.directory)
-        self._owner = Thread(target=self._run, args=(config, operations), name="agent-chat-session", daemon=True)
+        self._owner = Thread(target=self._run, args=(config, operations), name="sessionyard-session", daemon=True)
         self._owner.start()
         # It starts now and not in `close`, which can run in a signal handler, where a thread start is not safe.
-        self._ender = Thread(target=self._end, args=(operations, self._owner), name="agent-chat-end", daemon=True)
+        self._ender = Thread(target=self._end, args=(operations, self._owner), name="sessionyard-end", daemon=True)
         self._ender.start()
 
     def binding(self) -> InstanceSecret:
@@ -256,7 +256,7 @@ class StdioSession:
         )
 
     def hidden(self) -> tuple[str, ...]:
-        """What the join gave the Agent Chat service, as far as the binding of this moment says."""
+        """What the join gave the SessionYard service, as far as the binding of this moment says."""
         try:
             binding = self.binding()
         except ChatError:
@@ -374,7 +374,7 @@ def serve(session: StdioSession | ForwardSession | None = None) -> None:
         os.set_blocking(wake_write, False)
         signal.set_wakeup_fd(wake_write, warn_on_full_buffer=False)
         wire.register(wake_read, select.POLLIN)
-        Thread(target=_watch, args=(wire, lambda: stop(0, None)), name="agent-chat-hang-up", daemon=True).start()
+        Thread(target=_watch, args=(wire, lambda: stop(0, None)), name="sessionyard-hang-up", daemon=True).start()
     if session.service is not None:
         from . import thin
 

@@ -1,6 +1,6 @@
 package receiver
 
-import "github.com/mikomiel/agent-chat/internal/local"
+import "github.com/mikomiel/sessionyard/internal/local"
 
 // This file is what the receiver of integrations/antigravity/lib/receiver.js does in another way than the one of Claude Code:
 // its two operations, and its checks of the owner and of the idle time. The line numbers in this file are of that source.

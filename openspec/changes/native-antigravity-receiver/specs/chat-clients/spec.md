@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: `antigravity` selects the native receiver by a probe
-When a turn hook of `antigravity` starts a receiver on Linux, it MUST start `agent-chat-session antigravity-receiver` only when the program for this machine answers its probe with exactly its name within 1 second and `AGENT_CHAT_NATIVE_RECEIVER` is not `0`. Otherwise, and on every other system, it MUST start the Node receiver.
+When a turn hook of `antigravity` starts a receiver on Linux, it MUST start `sessionyard-session antigravity-receiver` only when the program for this machine answers its probe with exactly its name within 1 second and `AGENT_CHAT_NATIVE_RECEIVER` is not `0`. Otherwise, and on every other system, it MUST start the Node receiver.
 
 #### Scenario: Good probe
 - **WHEN** a turn hook on Linux starts a receiver and the program answers its probe
@@ -77,7 +77,7 @@ The native receiver of `antigravity` MUST put a copy of its program into the pri
 - **THEN** the receiver claims nothing for a wake, and the next turn delivers the message
 
 ### Requirement: The `idle` mode holds no credential
-`agent-chat-session idle` MUST read no config file, no state file, no credential and no variable of the product. It MUST connect only to the socket that it is given, and MUST print its fixed text and exit 0 only after the wake word. After any other end of the connection or a failed connect, it MUST print nothing and try again after 1 second.
+`sessionyard-session idle` MUST read no config file, no state file, no credential and no variable of the product. It MUST connect only to the socket that it is given, and MUST print its fixed text and exit 0 only after the wake word. After any other end of the connection or a failed connect, it MUST print nothing and try again after 1 second.
 
 #### Scenario: Wake
 - **WHEN** the receiver sends the wake word

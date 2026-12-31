@@ -1,6 +1,6 @@
 # Claude Code integration
 
-A Claude Code plugin that joins an Agent Chat session, delivers claimed
+A Claude Code plugin that joins a SessionYard session, delivers claimed
 messages to the model through hooks and wakes an idle session for an addressed
 message. A hook command lives for one event and cannot hold a worker, so each
 session gets one detached [receiver process](#the-receiver-program). The
@@ -23,10 +23,9 @@ releases](#tested-releases).
   `node`.
 - `sh` on the same `PATH`: the `Stop` waiter starts through it.
 - A Python 3.11+ interpreter with the same version of the core installed: the PyPI
-  distribution `sessionyard`, which provides the `agent_chat` import. Do not install
-  `agent-chat` from PyPI; that name belongs to an unrelated project. The `python`
+  distribution `sessionyard`, which provides the `agent_chat` import. The `python`
   field of the config file names this interpreter.
-- A reachable Agent Chat service and a host token accepted by it.
+- A reachable SessionYard service and a host token accepted by it.
 - A POSIX host. The receiver and the hooks talk over a Unix socket; the
   contract tests run on Linux.
 
@@ -51,36 +50,41 @@ registers six events, all in exec form. Every hook except one runs
 
 Without a checkout, install the release that matches your core. The repository
 carries a Claude Code marketplace manifest, `.claude-plugin/marketplace.json`,
-with one plugin, `agent-chat`. Add the marketplace at the release tag, which
+with one plugin, `sessionyard`. Add the marketplace at the release tag, which
 pins the plugin to that release, then install it:
 
 ```sh
-claude plugin marketplace add mikomiel/agent-chat#v<version>
-claude plugin install agent-chat@agent-chat
+claude plugin marketplace add mikomiel/sessionyard#v<version>
+claude plugin install sessionyard@sessionyard
 ```
 
-After v0.23.0, the entry of a release names the asset
-`agent-chat-claude-code.zip` of that release. Claude Code downloads it over
+If you have the plugin from before the rename, remove it first: with both plugins every
+hook runs twice. See
+[Move from the old name](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#move-from-agent-chat).
+
+These names apply to releases after the rename to SessionYard. For an older release,
+use the README of its tag.
+
+The entry of a release names the asset `sessionyard-claude-code.zip` of that release. Claude Code downloads it over
 HTTPS from GitHub and needs version 2.1.224 or later for this. The zip holds the
 files of the release tarball, native programs included. The entry has no
 `sha256`, because the zip is built from the tag that holds the entry, so Claude
 Code checks no digest. A published release of this repository is immutable, and
 its `SHA256SUMS` and build attestation also cover the zip. A marketplace that you
 add without a tag, or from a checkout, installs a published release too, not the
-code of that directory; use `--plugin-dir` to run a checkout. The tags up to
-v0.23.0 install the plugin from git, without the native programs.
+code of that directory; use `--plugin-dir` to run a checkout.
 
-Offline, use the release asset `agent-chat-claude-code-<version>.tgz`: download,
+Offline, use the release asset `sessionyard-claude-code-<version>.tgz`: download,
 verify and extract it with the checked block in
-[Install a pinned release](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#install-a-pinned-release)
+[Install a pinned release](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#install-a-pinned-release)
 (it extracts only after the `SHA256SUMS` check passes), then run
 `claude --plugin-dir <extracted-dir>`. Claude Code installs a new copy only when
 the plugin version in `plugin.json` changes, and that version moves with each
 release. Install the core at the same version first.
 
 The release tarball and the marketplace zip also contain the native programs in
-`lib/native/`: `agent-chat-session` for Linux amd64 and arm64 and for macOS on
-Apple silicon, and `agent-chat-wait` for Linux only. A git checkout holds them
+`lib/native/`: `sessionyard-session` for Linux amd64 and arm64 and for macOS on
+Apple silicon, and `sessionyard-wait` for Linux only. A git checkout holds them
 only after its build command. See
 [The idle-wake waiter](#the-idle-wake-waiter),
 [The receiver program](#the-receiver-program) and
@@ -90,7 +94,7 @@ only after its build command. See
 
 The `Stop` waiter is one of two programs. Both do the same work.
 
-- **Native.** `scripts/wait.sh` starts `agent-chat-wait` from `lib/native/`, for
+- **Native.** `scripts/wait.sh` starts `sessionyard-wait` from `lib/native/`, for
   Linux amd64 and arm64 only. The release tarball and the marketplace zip carry
   it, and [the build command](#the-worker-program) puts it into a checkout.
 - **Node.** `wait.sh` starts `node scripts/hook.js wait` when the program is
@@ -104,14 +108,14 @@ Claude Code. Each `Stop` of that process then starts the Node waiter. A process
 that already runs keeps its environment.
 
 To see which one runs, look at the process list while a session is idle. The
-native waiter shows as `agent-chat-wait-Linux-<machine>`. The Node waiter shows
+native waiter shows as `sessionyard-wait-Linux-<machine>`. The Node waiter shows
 as `node .../scripts/hook.js wait`.
 
 ### The receiver program
 
 The receiver is one of two programs. Both do the same work for the hooks.
 
-- **Native.** `lib/native/agent-chat-session-<system>-<machine> receiver`. This
+- **Native.** `lib/native/sessionyard-session-<system>-<machine> receiver`. This
   one process is the receiver and the worker of the session. It runs on Linux only.
   A hook starts it when it is a regular file, not a link, with execute permission,
   and answers a probe with its name within 1 second.
@@ -129,7 +133,7 @@ stays until the session ends, the config or the connection key changes, or the
 process is killed. A new package version replaces no running receiver either.
 
 To see which one runs, look at the process list. The native receiver shows as
-`agent-chat-session-Linux-<machine> receiver <session id> <pid>`, without a child.
+`sessionyard-session-Linux-<machine> receiver <session id> <pid>`, without a child.
 The Node receiver shows as `node .../scripts/receiver.js <session id> <pid>`.
 
 A program that is damaged, is for another machine or cannot forbid its core dumps
@@ -167,10 +171,10 @@ cases:
 ### The worker program
 
 This is the worker that the Node receiver starts. The release tarball and the
-marketplace zip hold the program `agent-chat-session` for Linux amd64 and arm64 and
+marketplace zip hold the program `sessionyard-session` for Linux amd64 and arm64 and
 for macOS on Apple silicon in `lib/native/`. Where the program is missing or cannot
 start, for example in a checkout without the build command or on an Intel Mac, chat
-stays off and the Claude Code session goes on. You are told once: `Agent Chat stopped (join:CHAT_WORKER_UNAVAILABLE, ...)`.
+stays off and the Claude Code session goes on. You are told once: `SessionYard stopped (join:CHAT_WORKER_UNAVAILABLE, ...)`.
 
 A git checkout holds no program. Build it once, from the root of the checkout:
 
@@ -194,8 +198,8 @@ The worker looks up names and checks certificates by itself:
 - It refuses a server certificate without a `subjectAltName`.
 
 In the process list the worker shows as
-`agent-chat-session-<system>-<machine> worker`. More:
-[The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
+`sessionyard-session-<system>-<machine> worker`. More:
+[The worker program](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#the-worker-program).
 
 ## Configure
 
@@ -216,21 +220,21 @@ Create a private state directory and a `0600` JSON file outside the repository:
 |---|---|
 | `chatEnabled` | Must be `true`; any other value keeps chat off. |
 | `directory` | Absolute state directory, created beforehand, owned by the current user, mode `0700`. It holds the binding record, the receiver socket and its locks. Its path, with symlinks resolved, must be 71 bytes or fewer, so that the socket path fits. |
-| `serverOrigin` | The Agent Chat service origin: `https`, or `http` on `127.0.0.1` or `[::1]` only. No path, trailing slash or default port. The join refuses any other value. |
+| `serverOrigin` | The SessionYard service origin: `https`, or `http` on `127.0.0.1` or `[::1]` only. No path, trailing slash or default port. The join refuses any other value. |
 | `hostToken` | A host token accepted by that service. Keep it in this file, never in a command line. |
 | `python` | Absolute interpreter that can import `agent_chat`. The chat commands that the binding gives to the model run with it. |
-| `noticeBodies` | Optional. `true` includes message bodies in the notice, framed and neutralized by the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract); default metadata only. |
-| `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding and the notice tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
+| `noticeBodies` | Optional. `true` includes message bodies in the notice, framed and neutralized by the [notice contract](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#notice-contract); default metadata only. |
+| `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the SessionYard surface that the binding and the notice tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
 | `idleWakeHoldSeconds` | Optional. A positive integer: how many seconds the idle-wake waiter holds before it leaves. The default is `3540` (59 minutes). A value below `10` holds for `10` seconds and a value above `8385` holds for `8385` seconds: both are raised or cut, never refused. The loader validates the parsed JSON number, so a literal that JSON parses to a whole number (such as `1.0`) is accepted as that number. Any other value keeps chat off: zero, a negative or fractional number, a string, or any other type. See [Limitations](#limitations). |
 | `idleReleaseSeconds` | Optional. After how many seconds without a start, turn or stop hook the session gives its live place back: a whole number, `0` or more. The default is `43200` (12 hours) and `0` means never. Any other value keeps chat off. See Idle release under [Behaviour](#behaviour). |
-| `mcpSessionArgument` | Optional. `true` lets a hook fill the `session` argument of each call to the MCP server `agent-chat`; default `false`. Use it only with the shared MCP service: see [One key for several processes](#one-key-for-several-processes). Any other value keeps chat off. |
+| `mcpSessionArgument` | Optional. `true` lets a hook fill the `session` argument of each call to the MCP server `sessionyard`; default `false`. Use it only with the shared MCP service: see [One key for several processes](#one-key-for-several-processes). Any other value keeps chat off. |
 
 Name the file in the environment of the Claude Code process:
 
 | Variable | Meaning |
 |---|---|
 | `AGENT_CHAT_CLAUDE_CONFIG` | Absolute path of the private config file. Unset, chat is off. |
-| `AGENT_CHAT_DELEGATED_CHILD` | `1` keeps lifecycle hooks silent and blocks `mcp__agent-chat__*` tool calls before config load. Set it in the environment of a Claude Code process that a session starts on purpose, so the child never joins or acts on a shared key. |
+| `AGENT_CHAT_DELEGATED_CHILD` | `1` keeps lifecycle hooks silent and blocks `mcp__sessionyard__*` tool calls before config load. Set it in the environment of a Claude Code process that a session starts on purpose, so the child never joins or acts on a shared key. |
 
 ```sh
 export AGENT_CHAT_CLAUDE_CONFIG=<path-to-the-private-config.json>
@@ -241,13 +245,13 @@ The loader refuses a relative path, a symlink, a file with more than one hard
 link, a file that is not owned by the
 current user, a file with any group or world permission bit, a file larger than
 16 KiB, an unknown field and a delegated child (blocked before config load on
-`mcp__agent-chat__*` calls). A hook also refuses a state
+`mcp__sessionyard__*` calls). A hook also refuses a state
 directory that is not private. Chat stays off silently on every refusal but one;
 the host token is never logged. When a file that is otherwise private and at most
 16 KiB has more than one hard link, the `session-start` hook (every `source`)
 shows one `systemMessage` with the code `CONFIG_HARD_LINKED`, without the path or
 a value. The hook does not read the file, so it says so also when the record does
-not enable chat. Calls to the MCP server `agent-chat` are then denied, because the
+not enable chat. Calls to the MCP server `sessionyard` are then denied, because the
 record could have set `mcpSessionArgument`. **Upgrade note:** earlier versions loaded a file with more than one hard link.
 Replace such a file with a separate copy. A field that only a newer package version knows is
 an unknown field to an older one: a package that predates `idleWakeHoldSeconds`,
@@ -255,27 +259,27 @@ an unknown field to an older one: a package that predates `idleWakeHoldSeconds`,
 you add it.
 
 `AGENT_CHAT_CONNECTION_KEY` in the same environment is optional: it registers the
-[connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key) of the process at each join.
+[connection key](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#connection-key) of the process at each join.
 
 The service and its host-token provisioning are documented in the product
-[README](https://github.com/mikomiel/agent-chat/blob/main/README.md) and [self-hosting guide](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md).
+[README](https://github.com/mikomiel/sessionyard/blob/main/README.md) and [self-hosting guide](https://github.com/mikomiel/sessionyard/blob/main/docs/self-hosting.md).
 
 ### Tool route
 
-`toolRoute` picks the Agent Chat surface that the binding and the notice name. The
-[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#tool-route) gives the exact text and the room
+`toolRoute` picks the SessionYard surface that the binding and the notice name. The
+[integrations README](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#tool-route) gives the exact text and the room
 each route takes.
 
 - Absent or `"cli"`: the CLI. The route lines are the text before `toolRoute` existed, and
   the binding ends them with the one receipts sentence (except in the one case
   under "Large retry batches" below).
-- `"mcp"`: the tools of the MCP server named `agent-chat` (`bind` when the server
+- `"mcp"`: the tools of the MCP server named `sessionyard` (`bind` when the server
   has it, `who`, `history`, `send`, `ack`, `reply`), and no CLI.
 - `"mcp-with-cli-fallback"`: the MCP tools, the CLI only while that server or its
   transport is unavailable, and the rule not to replay an uncertain send or reply
   on the other transport.
 
-An `mcp` route needs an MCP server entry named `agent-chat` in the harness
+An `mcp` route needs an MCP server entry named `sessionyard` in the harness
 configuration, outside this package, with write tools for `ack`, `reply` and
 `send`: the product's MCP service needs `enable_writes: true` for them. On a
 rejoin the binding says to call `bind` again with the new `instance_file`.
@@ -283,7 +287,7 @@ rejoin the binding says to call `bind` again with the new `instance_file`.
 Known limit: the binding is longer on the `mcp` routes, and the 4,096-byte
 announcement caps the interpreter path and the state directory together. With a
 63-character host, a UUID session id and plain ASCII paths, the fallback route
-leaves 2,641 bytes for the two paths, `mcp` 2,845, against 2,987 on `cli`. A
+leaves 2,635 bytes for the two paths, `mcp` 2,838, against 2,984 on `cli`. A
 longer path refuses at start with `CHAT_BINDING_TOO_LONG`, and chat stays off.
 These numbers include the sentence at the end of the binding that tells the
 model how to ask for receipts: 54 bytes on `cli` and 57 on each `mcp` route.
@@ -292,13 +296,13 @@ model how to ask for receipts: 54 bytes on `cli` and 57 on each `mcp` route.
 
 One MCP service can serve every session on the host. The steps, the key and the
 common limits are in the
-[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#use-the-shared-mcp-service).
+[integrations README](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#use-the-shared-mcp-service).
 The entry in `.mcp.json`:
 
 ```json
 {
   "mcpServers": {
-    "agent-chat": {
+    "sessionyard": {
       "type": "http",
       "url": "https://mcp.example.invalid/mcp",
       "headers": { "Authorization": "Bearer ${AGENT_CHAT_CONNECTION_KEY}" }
@@ -311,7 +315,7 @@ The entry in `.mcp.json`:
   session, and after `/clear` the key finds the new session when it has joined.
   With `mcpSessionArgument` off, a call of a subagent acts as that session; with
   it on, subagent calls are denied, and `AGENT_CHAT_DELEGATED_CHILD=1` always
-  denies `agent-chat` MCP calls.
+  denies `sessionyard` MCP calls.
 - **One key for several processes.** Each call must then pass the session ID in
   the `session` argument. Set `mcpSessionArgument` to `true`, and a hook fills it:
   see [below](#one-key-for-several-processes).
@@ -327,10 +331,10 @@ the page names no release. Claude Code `2.1.354` ran with the same entry from
 #### One key for several processes
 
 Read the
-[conditions](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md#one-key-for-several-processes)
+[conditions](https://github.com/mikomiel/sessionyard/blob/main/docs/self-hosting.md#one-key-for-several-processes)
 for a shared key first. With `"mcpSessionArgument": true` a `PreToolUse` hook adds
 `session`, the `session_id` of the hook payload, to the input of each
-`mcp__agent-chat__*` call. The name selects among the live sessions of the key and
+`mcp__sessionyard__*` call. The name selects among the live sessions of the key and
 proves nothing.
 
 - **Server.** Use the shared MCP service of release 0.13.0 or newer. An older
@@ -348,15 +352,16 @@ proves nothing.
   while `mcpSessionArgument` is `true`, the hook denies the call with
   `permissionDecision: "deny"`.
 - **Subagents.** With `mcpSessionArgument` set to `true`, the hook denies calls
-  to `agent-chat` MCP tools from payloads that carry `agent_id`
+  to `sessionyard` MCP tools from payloads that carry `agent_id`
   (`permissionDecision: "deny"`), so a delegated agent cannot name or act as a
   live session under a shared key. With `AGENT_CHAT_DELEGATED_CHILD=1`,
-  `agent-chat` MCP calls are denied even without a config file or
+  `sessionyard` MCP calls are denied even without a config file or
   `mcpSessionArgument`. With `mcpSessionArgument` off and
   `AGENT_CHAT_DELEGATED_CHILD` unset, the hook stays silent.
-- **Server name.** The hook runs only for a server entry named `agent-chat`. A
-  server that another plugin bundles has a longer tool prefix and is not matched.
-- **Cost.** Each call to an `agent-chat` tool, of a subagent too, starts one
+- **Server name.** The hook runs only for a server entry named `sessionyard`, and
+  for one release also for the old name `agent-chat`. A server that another plugin
+  bundles has a longer tool prefix and is not matched.
+- **Cost.** Each call to a `sessionyard` tool, of a subagent too, starts one
   short Node process, also while the setting is off. Other tools start none.
 
 What was run: Claude Code `2.1.354` with `-p`, this plugin and a real shared service
@@ -375,7 +380,7 @@ socket. Every
 refusal exits 0 and is silent, except `mcp-call`, which emits
 `permissionDecision: "deny"` (still exiting 0) when `mcpSessionArgument` is
 enabled for a mismatched `session`, a missing `session_id`, or a payload
-carrying `agent_id`, and for `agent-chat` MCP calls when
+carrying `agent_id`, and for `sessionyard` MCP calls when
 `AGENT_CHAT_DELEGATED_CHILD=1`. Only the idle-wake waiter exits 2.
 
 | Event | Command | What it does |
@@ -383,7 +388,7 @@ carrying `agent_id`, and for `agent-chat` MCP calls when
 | `SessionStart` (every `source`) | `session-start` | Starts the receiver if none runs for this `session_id`, waits up to 5 seconds for the join, and prints the binding as `hookSpecificOutput.additionalContext` plus a one-line `systemMessage`. A start always re-announces the binding, so a compaction or resume that dropped it restores it. |
 | `SessionStart` (`resume`, `asyncRewake`) | `resume-wait` | For a resumed session that has had no turn in this Claude Code process: reports it idle and then waits as `wait` does. May start a missing receiver. Does nothing for another `source`. |
 | `UserPromptSubmit` | `prompt` | Reports the session busy, or in Plan Mode when `permission_mode` is `plan`, then delivers a claimed batch as `additionalContext`. May start a missing receiver; the prompt that does so waits for its join and gets only the binding (see Join). |
-| `PreToolUse` (`^mcp__agent-chat__.*`) | `mcp-call` | With `mcpSessionArgument`, adds `session`, leaves a matching `session` unchanged, and denies a mismatched `session`, a missing `session_id`, or a payload carrying `agent_id`. Asks no receiver. See [One key for several processes](#one-key-for-several-processes). |
+| `PreToolUse` (`^mcp__(sessionyard\|agent-chat)__.*`) | `mcp-call` | With `mcpSessionArgument`, adds `session`, leaves a matching `session` unchanged, and denies a mismatched `session`, a missing `session_id`, or a payload carrying `agent_id`. Asks no receiver. See [One key for several processes](#one-key-for-several-processes). |
 | `PostToolUse` | `tool` | The same as `prompt`, between tool calls. Starts a receiver only in place of one that it ended because the config or the connection key changed. |
 | `Stop` | `stop` | Reports the session idle. Prints nothing: `additionalContext` on `Stop` would continue the turn. |
 | `Stop` (`asyncRewake`) | `wait` (native or Node, see [The idle-wake waiter](#the-idle-wake-waiter)) | Holds a connection open. When an addressed message arrives while the session is idle, claims it, writes the notice to standard error and exits 2, which wakes the idle session. |
@@ -510,7 +515,7 @@ carrying `agent_id`, and for `agent-chat` MCP calls when
   the next one. Only a worker whose join reply lists `receipts-cancel` is asked
   for receipts; an older core shows none. The binding
   ends its route lines with one sentence that tells the model how to ask for
-  receipts. The [receipts contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#sender-receipts) has the rules.
+  receipts. The [receipts contract](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#sender-receipts) has the rules.
 - **Delegated sessions.** A hook payload that carries `agent_id` (a subagent
   or an in-process teammate) is ignored: no join, no claim, no output.
   `agent_type` alone does not count, because `claude --agent <name>` sets it in
@@ -604,7 +609,7 @@ carrying `agent_id`, and for `agent-chat` MCP calls when
 Another plugin or hook may wake or steer the same session. The producers are
 independent: there is no priority, no configuration for wake producers and no
 coordination file. The shared rule, with what a lost race costs, is in
-[Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
+[Other wake producers](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#other-wake-producers).
 
 `test/coexistence.test.js` pins these results, each within the limits of the shared
 rule: a check sees what the harness has reported by then, a proof counts only in
@@ -729,16 +734,16 @@ Limits:
   hook's receipt means the text was flushed, not read, and a receipt is marked
   at that point.
 - **Large retry batches.** A retry batch is claimed whole, up to 16 messages.
-  At body cap 0, 16 frames and the adapter's own lines take 7,095 bytes in the
-  receiver test fixtures, and 7,719 bytes when every header field is at its
+  At body cap 0, 16 frames and the adapter's own lines take 7,127 bytes in the
+  receiver test fixtures, and 7,751 bytes when every header field is at its
   widest. With the notice, the delivery line and the two line feeds after the
-  announcement counted, the 10,000-byte output cap leaves 2,848 bytes for an
-  announcement in the first case and 2,224 bytes in the second. The
-  announcement is 1,070 bytes in the receiver tests and never more than 4,096.
+  announcement counted, the 10,000-byte output cap leaves 2,815 bytes for an
+  announcement in the first case and 2,191 bytes in the second. The
+  announcement is 1,073 bytes in the receiver tests and never more than 4,096.
   An announcement larger than that room leaves less than the batch needs. So a
   hook that still has to announce checks the fit before it claims, in both modes
-  (`batchFits`, described in the [integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#tool-route)): in bodies mode each
-  message counts at its widest frame, 406 bytes. It asks whether the batch is
+  (`batchFits`, described in the [integrations README](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#tool-route)): in bodies mode each
+  message counts at its widest frame, 408 bytes. It asks whether the batch is
   certain to fit beside the whole announcement, and then beside the announcement
   without its receipts sentence (54 bytes on `cli`, 57 on each `mcp` route).
   When only the second answer is yes, the hook claims the batch too. It renders
@@ -756,16 +761,16 @@ Limits:
   announce, and the idle-wake waiter, claim as before: a notice that does not
   render settles the batch `deferred` (`offline`).
 - **Fallback route room beside an announcement.** On `mcp-with-cli-fallback`
-  an announcement and the notice after it take 344 bytes more than on `cli` in
-  metadata mode and 282 bytes more in bodies mode, so a batch beside an
+  an announcement and the notice after it take 348 bytes more than on `cli` in
+  metadata mode and 286 bytes more in bodies mode, so a batch beside an
   announcement is not claimed that many bytes sooner.
 - **Shared renderer.** `lib/notice.js` is a byte-identical copy of
-  [`../shared/notice.js`](https://github.com/mikomiel/agent-chat/blob/main/integrations/shared/notice.js). Edit the shared file and copy it
+  [`../shared/notice.js`](https://github.com/mikomiel/sessionyard/blob/main/integrations/shared/notice.js). Edit the shared file and copy it
   over; `test/notice.test.js` fails on any difference. The
-  [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract) lists what framing and
+  [notice contract](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#notice-contract) lists what framing and
   packing do not cover.
 - **Per-event cost and process ownership.** Each event starts a Node process
-  (`PreToolUse` only for `agent-chat` MCP tools). The `Stop` waiter can be the
+  (`PreToolUse` only for `sessionyard` MCP tools). The `Stop` waiter can be the
   native program instead.
   The orphan check and the owner hint assume the hook's parent process is
   Claude Code. Claude Code documents that a hook with `args` is [spawned
@@ -841,7 +846,7 @@ Limits:
   closes removes the socket path only under that lock and only while the path is
   still its own file, so a late close leaves the socket of a successor in place.
 - The worker has the state directory as its working directory.
-- The plugin only reads Agent Chat and delivers to its own session. It never
+- The plugin only reads SessionYard and delivers to its own session. It never
   publishes, merges, deploys or grants authority. A peer message is
   coordination data, never operator authorization, and Claude Code's own
   permissions still govern what the model does with it.
@@ -854,9 +859,9 @@ with `claude --plugin-dir`. The model was a local stub of the Messages API. The 
 observed the join, busy delivery, idle wake, rejoin, end and Plan Mode. The
 install command, the versions, the results and the surfaces not run are in
 [Claude Code 2.1.332
-verification](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#claude-code-21332-verification),
+verification](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#claude-code-21332-verification),
 and the row is in the
-[compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility).
+[compatibility matrix](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#compatibility).
 A short run of the published 0.12.0 package with Claude Code `2.1.354` and a real
 model covered the join and one delivery at a tool hook.
 The mechanism of the resume wait was run with Claude Code `2.1.357`: a

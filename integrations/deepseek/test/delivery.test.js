@@ -134,7 +134,7 @@ test("a real claim event is the only source of handed", async () => {
   assert.equal(steers.length, 1)
   assert.equal(steers[0].role, "user")
   assert.deepEqual(steers[0].source, { kind: "plugin:agent-chat" })
-  assert.match(steers[0].content[0].text, /^Agent Chat message\(s\) delivered by the native adapter\.\n/)
+  assert.match(steers[0].content[0].text, /^SessionYard message\(s\) delivered by the native adapter\.\n/)
   delivery.onClaimed({ id: steers[0].id })
   assert.deepEqual(await result, { outcome: "handed", reason: null })
 })
@@ -386,7 +386,7 @@ test("a refused or unreadable return keeps Stop latched and logs no message cont
     delivery.onTurnEnd(userStop)
     await Promise.resolve()
     assert.equal(delivery.state(), "stopped")
-    assert.deepEqual(warnings, ["agent-chat: could not remove a returned message after Stop"])
+    assert.deepEqual(warnings, ["sessionyard: could not remove a returned message after Stop"])
   }
 })
 

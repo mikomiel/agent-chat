@@ -4,7 +4,7 @@
 //
 // This module owns process lifetime, one in-flight request and frame validation.
 // It owns no chat policy: join, heartbeat, pending, claim and settle are requests
-// of the worker, which is the native program `agent-chat-session worker`.
+// of the worker, which is the native program `sessionyard-session worker`.
 // Nothing starts on import.
 import { createHash } from "node:crypto"
 import { spawn } from "node:child_process"
@@ -45,7 +45,7 @@ export const claimBudget = (joined, ms = WORKER_MS) =>
 // digest leaves this function: the key goes into no frame, file, log line or other process. `notice` is what a package
 // tells the user, once, about a value that is not a key, an unexpanded `${...}` included; the join then has no key.
 // The format is `connection_key_digest` in agent_chat/protocol.py.
-const CONNECTION_KEY_NOTICE = "Agent Chat: AGENT_CHAT_CONNECTION_KEY is malformed, so this session joins without a connection key. A key is ack_ and 43 to 128 base64url characters."
+const CONNECTION_KEY_NOTICE = "SessionYard: AGENT_CHAT_CONNECTION_KEY is malformed, so this session joins without a connection key. A key is ack_ and 43 to 128 base64url characters."
 export function connectionKey(env = process.env) {
   const key = env.AGENT_CHAT_CONNECTION_KEY
   if (key === undefined) return { hash: null, notice: null }
@@ -70,7 +70,7 @@ const SAFE_CODES = new Set([
 ])
 
 // What the notice adds to the code when nothing was started because the package has no program to start.
-const NO_PROGRAM = "lib/native has no usable agent-chat-session program for this system"
+const NO_PROGRAM = "lib/native has no usable sessionyard-session program for this system"
 
 export function describeFailure(error) {
   const code = typeof error?.code === "string" ? error.code : "CHAT_LIFECYCLE_FAILED"
@@ -98,7 +98,7 @@ export function workerFor(expected, operations = OPERATIONS) {
 // claude-code and antigravity: launchReceiver in process.js selects that one here too, and then probes it.
 export function nativeWorker() {
   try {
-    const program = fileURLToPath(new URL(`native/agent-chat-session-${type()}-${machine()}`, import.meta.url))
+    const program = fileURLToPath(new URL(`native/sessionyard-session-${type()}-${machine()}`, import.meta.url))
     if (!lstatSync(program).isFile()) return null
     accessSync(program, constants.X_OK)
     return program

@@ -4,7 +4,7 @@
 //
 // The notice reaches the model, when delivery is on, as one synthetic session input. It is data from the adapter, never
 // a user prompt.
-export const CHAT_PREFIX = "Agent Chat message(s) delivered by the native adapter.\n"
+export const CHAT_PREFIX = "SessionYard message(s) delivered by the native adapter.\n"
 export const MAX_CONTEXT_BYTES = 8 * 1024
 // The notice may use what is left of the limit: the admission counts the prefix and the notice together.
 export const NOTICE_BOUND = MAX_CONTEXT_BYTES - Buffer.byteLength(CHAT_PREFIX, "utf8")

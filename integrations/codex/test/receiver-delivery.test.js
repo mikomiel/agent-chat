@@ -50,7 +50,7 @@ test("an unannounced binding and a notice share one output under the 6,000-byte 
   })
   const hook = await r.op(turn())
   const [frame] = hook.sent
-  assert.ok(frame.context.startsWith("Agent Chat is available to this session."), "the binding leads")
+  assert.ok(frame.context.startsWith("SessionYard is available to this session."), "the binding leads")
   assert.ok(frame.context.includes(CHAT_PREFIX))
   assert.ok(bytes(frame.context) <= MAX_OUTPUT_BYTES, `${bytes(frame.context)} bytes`)
   assert.ok(r.worker.ops("claim")[0].messages.length < ids.length, "the claim is the prefix one notice can carry")
@@ -369,7 +369,7 @@ test("a server with delivery switched off is named to the user once, and a messa
   assert.equal(r.worker.bootIds.length, 2, "rejoined")
   answer = { refused: "DELIVERY_DISABLED" }
   const rejoined = await r.op(turn())
-  assert.match(rejoined.sent[0].context, /Agent Chat is available to this session/)
+  assert.match(rejoined.sent[0].context, /SessionYard is available to this session/)
   assert.equal(rejoined.sent[0].message, undefined, "a rejoin does not repeat it")
   answer = { messages: ["m1"] }
   assert.match((await r.op(turn())).sent[0].context, /"id":"m1"/)

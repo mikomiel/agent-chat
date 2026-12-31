@@ -7,7 +7,7 @@ groups:
         labels:
           severity: page
         annotations:
-          summary: Agent Chat server scrape is down
+          summary: SessionYard server scrape is down
           description: Check first that the server process runs, then its journal and the scrape network.
 
       - alert: AgentChatMCPDown
@@ -16,7 +16,7 @@ groups:
         labels:
           severity: page
         annotations:
-          summary: Agent Chat MCP scrape is down
+          summary: SessionYard MCP scrape is down
           description: Check first that the MCP process runs, then its journal and the scrape network.
 
       - alert: AgentChatNotReady
@@ -25,7 +25,7 @@ groups:
         labels:
           severity: page
         annotations:
-          summary: Agent Chat readiness probe is failing
+          summary: SessionYard readiness probe is failing
           description: Check first agent_chat_database_up, then the server journal for a schema or database error.
 
       - alert: AgentChatMCPNotReady
@@ -34,8 +34,8 @@ groups:
         labels:
           severity: page
         annotations:
-          summary: Agent Chat MCP readiness probe is failing
-          description: Check first the readiness of the Agent Chat server, which the MCP process needs.
+          summary: SessionYard MCP readiness probe is failing
+          description: Check first the readiness of the SessionYard server, which the MCP process needs.
 
       - alert: AgentChatDatabaseDown
         expr: agent_chat_database_up == 0
@@ -43,7 +43,7 @@ groups:
         labels:
           severity: page
         annotations:
-          summary: Agent Chat cannot read its database
+          summary: SessionYard cannot read its database
           description: Check first agent_chat_pool_slots_in_use. Near pool_max_size (default 16) the pool is full; near 0 PostgreSQL does not answer.
 
       # The hold is shorter than the longest retry delay (15 minutes), because a claim hides the delivery for a moment.
@@ -53,7 +53,7 @@ groups:
         labels:
           severity: ticket
         annotations:
-          summary: A delivery has waited more than 1 hour for a live Agent Chat session
+          summary: A delivery has waited more than 1 hour for a live SessionYard session
           description: Check first whether that session is busy, stopped or in plan mode, then its adapter and wake budget.
 
       # A gauge, so not increase(): that function reads each decrease as a counter reset.
@@ -62,7 +62,7 @@ groups:
         labels:
           severity: ticket
         annotations:
-          summary: Agent Chat has new uncertain deliveries
+          summary: SessionYard has new uncertain deliveries
           description: Check first the adapter journal of the recipient session, then ask it whether the message arrived.
 
       # A daily prune keeps this below 1 day, so 3 days leave room for a missed run.
@@ -71,7 +71,7 @@ groups:
         labels:
           severity: ticket
         annotations:
-          summary: Agent Chat still stores a message body more than 3 days after its retention ended
+          summary: SessionYard still stores a message body more than 3 days after its retention ended
           description: Check first that the host schedules prune, then its last run, then whether its batch limit is too small.
 
       - alert: AgentChatPoolTimeouts
@@ -79,7 +79,7 @@ groups:
         labels:
           severity: ticket
         annotations:
-          summary: Agent Chat requests got no database connection within 1 second
+          summary: SessionYard requests got no database connection within 1 second
           description: Check first agent_chat_pool_slots_in_use, then PostgreSQL for slow statements and lock waits.
 
       # The server exports the series of these two codes from its start, so the first error is an increase too.
@@ -88,7 +88,7 @@ groups:
         labels:
           severity: ticket
         annotations:
-          summary: Agent Chat had an unhandled error on {{ $labels.route }}
+          summary: SessionYard had an unhandled error on {{ $labels.route }}
           description: Check first the traceback in the server journal at the time of the error.
 
       - alert: AgentChatInstanceLimit
@@ -96,7 +96,7 @@ groups:
         labels:
           severity: ticket
         annotations:
-          summary: Agent Chat refused a session because its principal is at the live-instance limit
+          summary: SessionYard refused a session because its principal is at the live-instance limit
           description: Check first agent_chat_instances_principal_max, then the hosts of that principal for sessions that did not end.
 
       - alert: AgentChatPrincipalNearInstanceLimit
@@ -105,5 +105,5 @@ groups:
         labels:
           severity: ticket
         annotations:
-          summary: An Agent Chat principal uses at least 80 % of its live-instance limit
+          summary: A SessionYard principal uses at least 80 % of its live-instance limit
           description: Check first which host and harness has the most live sessions, then whether old sessions there did not end.

@@ -1,4 +1,4 @@
-// The config core: reads and checks the private JSON record that opts a host process into Agent Chat. Node builtins
+// The config core: reads and checks the private JSON record that opts a host process into SessionYard. Node builtins
 // only. Each package ships a byte-identical copy as lib/config-core.js; its lib/config.js names the variable, keeps the
 // delegated-child opt-out and fixes the optional keys its record takes with readerFor (#250).
 //
@@ -12,7 +12,7 @@ const MAX_BYTES = 16 * 1024
 // The property of a record that holds the path that the reader opened. worker-core.js gives it to the worker on macOS. No
 // file can set a symbol, and the setup hash and JSON leave it out. A copy such as `{ ...record }` loses it, and the worker
 // then refuses the join there: change the record in place.
-export const CONFIG_FILE = Symbol.for("agent-chat.configFile")
+export const CONFIG_FILE = Symbol.for("sessionyard.configFile")
 // How long a session has no native activity before its package ends the instance, for a record without idleReleaseSeconds:
 // 12 hours. 0 in the record means never.
 export const IDLE_RELEASE_SECONDS = 43_200
@@ -25,7 +25,7 @@ const SHARED = new Map([
   ["toolRoute", value => TOOL_ROUTES.includes(value)],
 ])
 
-const HARD_LINKED = "Agent Chat is off (CONFIG_HARD_LINKED): the config file has more than one hard link. Use a separate copy of the file."
+const HARD_LINKED = "SessionYard is off (CONFIG_HARD_LINKED): the config file has more than one hard link. Use a separate copy of the file."
 
 // The text for the user when the record that `env[name]` names is private and is refused for its hard links, else null.
 // It judges the file's metadata only and never opens it, so it does not know whether the record enables chat.

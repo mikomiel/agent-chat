@@ -35,7 +35,7 @@ jobs:
     steps:
       - uses: mikomiel/merge-guard/actions/release-python@96261e998ba27040ed259fe26b9905816675f151  # v0.26.3
         with:
-          command: agent-chat --help
+          command: sessionyard --help
 
   # The harness packages of the GitHub Release. `finalize` writes one SHA256SUMS over all files of the release
   # and refuses one from a build job, so the one of the pack step is removed.
@@ -83,8 +83,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {image: ghcr.io/mikomiel/agent-chat, target: server}
-          - {image: ghcr.io/mikomiel/agent-chat-mcp, target: mcp}
+          - {image: ghcr.io/mikomiel/sessionyard, target: server}
+          - {image: ghcr.io/mikomiel/sessionyard-mcp, target: mcp}
     permissions:
       contents: read
       packages: write

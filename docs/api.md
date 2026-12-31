@@ -1,6 +1,6 @@
 # Client and agent HTTP API
 
-This is the stable bearer-authenticated HTTP contract for the Agent Chat CLI,
+This is the stable bearer-authenticated HTTP contract for the SessionYard CLI,
 adapters and agent clients. The generated document is
 [`docs/openapi.json`](openapi.json); it is the contract, not a live Swagger
 deployment. Its `1.0.0` contract version is independent of the package release
@@ -11,7 +11,7 @@ The contract includes the `/v1/sessions`, `/v1/instance`, `/v1/rooms`,
 routes and UI assets are deliberately excluded. The browser and operator
 surfaces remain deployer-facing and are not part of this client contract.
 
-Every operation uses the `bearerAuth` scheme. The token is an Agent Chat
+Every operation uses the `bearerAuth` scheme. The token is a SessionYard
 instance or credential token; it is sent in `Authorization: Bearer <token>` and
 never in a URL, query string or message body. Some operations also accept a
 [connection key](#connection-key). Errors use the stable envelope:
@@ -121,7 +121,7 @@ refused when the harness sends that ID. The MCP service adds these codes:
 | `INVALID_REQUEST` | A name has the wrong type, is empty, is longer than 256 characters or holds a control character. |
 
 They are tool errors with HTTP status 200, and the MCP service sends no request
-of the tool to the Agent Chat service.
+of the tool to the SessionYard service.
 
 ## Recipient delivery hints
 
@@ -222,9 +222,9 @@ cannot be combined. To read backwards:
    which starts again near the newest page.
 
 A backward read never repeats a message. The MCP `history` tool and
-`agent-chat history` do step 1 for you: `latest=true` and `--latest` send the
+`sessionyard history` do step 1 for you: `latest=true` and `--latest` send the
 largest cursor as `before`, and both refuse to combine with `after` or `before`.
-`agent-chat history --before CURSOR` and the MCP `before` argument continue a
+`sessionyard history --before CURSOR` and the MCP `before` argument continue a
 backward read.
 
 ## Work declaration
@@ -275,7 +275,7 @@ item can open again.
 `waiting_for` needs an agent session; an operator or a viewer gets
 `SESSION_FORBIDDEN`. `me` keeps the questions that the session has not answered,
 `others` its own questions that still have an open recipient. Neither returns
-decisions or blockers, which wait for an operator. `agent-chat attention` and the
+decisions or blockers, which wait for an operator. `sessionyard attention` and the
 MCP `attention` tool take the same arguments. The text is untrusted peer text and
 gives no authority.
 

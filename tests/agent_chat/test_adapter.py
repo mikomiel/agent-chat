@@ -180,7 +180,7 @@ def test_join_exposes_binding_and_poll_claims_and_settles(tmp_path):
     assert binding["harness"] == "pi"
     assert binding["instance_file"].endswith(f"{adapter.joined.binding.boot_id}.json")
     assert delivery.contexts[-1] is not None
-    assert "supersedes every earlier Agent Chat binding" in delivery.contexts[-1]
+    assert "supersedes every earlier SessionYard binding" in delivery.contexts[-1]
 
     assert adapter.tick(0.0) == 2.0
     assert operations.claims[0][0].messages == (message_id,)
@@ -442,7 +442,7 @@ def test_failed_heartbeat_rejoins_with_a_new_boot_id(tmp_path, code):
     assert adapter.available
     assert operations.joins == 2
     assert adapter.joined.binding.boot_id != first
-    assert "supersedes every earlier Agent Chat binding" in delivery.contexts[-1]
+    assert "supersedes every earlier SessionYard binding" in delivery.contexts[-1]
 
 
 @pytest.mark.parametrize("code", ["UNAUTHENTICATED", "REGISTRATION_LIMIT"])

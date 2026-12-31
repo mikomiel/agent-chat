@@ -1,6 +1,6 @@
 """Wire-format helpers shared by the server and the CLI client.
 
-This module must never import `psycopg`: the `agent-chat` CLI runs without the
+This module must never import `psycopg`: the `sessionyard` CLI runs without the
 optional `server` extra; a test pins that client-only import boundary.
 """
 

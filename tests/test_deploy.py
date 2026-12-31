@@ -330,7 +330,7 @@ def test_trial_runs_the_released_server_image_with_a_valid_configuration():
     # One container migrates and serves, so both steps run one image. release-please rewrites the default version.
     server = _trial()["services"]["agent-chat"]
     version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
-    assert server["image"] == f"ghcr.io/mikomiel/agent-chat:{version}"
+    assert server["image"] == f"ghcr.io/mikomiel/sessionyard:{version}"
     assert f":-{version}}} # x-release-please-version\n" in (DEPLOY / "trial" / "compose.yaml").read_text()
     assert "ProxyHandler({})" in server["healthcheck"]["test"][1]
     assert "timeout=5" in server["healthcheck"]["test"][1]
@@ -726,7 +726,7 @@ def test_ansible_playbook_supports_hash_pinned_requirements_file(tmp_path):
     checksum_stat = _task("Check the requirements lockfile when set")["ansible.builtin.stat"]
     assert checksum_stat["follow"] is False and checksum_stat["get_checksum"] is True
     assert checksum_stat["checksum_algorithm"] == "sha256"
-    cmd = _task("Install Agent Chat into its versioned virtual environment")["ansible.builtin.shell"]["cmd"]
+    cmd = _task("Install SessionYard into its versioned virtual environment")["ansible.builtin.shell"]["cmd"]
     copy_pos = cmd.index(
         "/usr/bin/python3 -I -c {{ agent_chat_requirements_copy | quote }} "
         "{{ agent_chat_requirements_file | quote }} {{ agent_chat_requirements_stat.stat.checksum | quote }} "
@@ -763,7 +763,7 @@ def test_ansible_playbook_supports_hash_pinned_requirements_file(tmp_path):
         < names.index("Require the requirements lockfile to be root-owned and closed to other writers")
         < names.index("Check the requirements lockfile when set")
         < names.index("Look for the release virtual environment")
-        < names.index("Install Agent Chat into its versioned virtual environment")
+        < names.index("Install SessionYard into its versioned virtual environment")
         < names.index("Require the installed sessionyard version to match agent_chat_version")
         < names.index("Create the directory for the staged configuration")
     )
@@ -884,7 +884,7 @@ def test_ansible_playbook_applies_only_a_reviewed_migration_set_before_the_switc
     play = _playbook()
     names = [task["name"] for task in play["tasks"]]
     order = [
-        "Install Agent Chat into its versioned virtual environment",
+        "Install SessionYard into its versioned virtual environment",
         "Stage the server configuration",
         "List the pending migrations",
         "Require the reviewed digest before the schema changes",
@@ -946,7 +946,7 @@ def test_ansible_playbook_changes_nothing_live_before_the_migration_gate():
         "Create the service group",
         "Create the service user",
         "Create the missing install directories",
-        "Install Agent Chat into its versioned virtual environment",
+        "Install SessionYard into its versioned virtual environment",
         "Create the directory for the staged configuration",
         "Stage the server configuration",
         "Stage the MCP configuration",
@@ -1020,7 +1020,7 @@ def test_ansible_playbook_installs_one_immutable_environment_per_install_variant
     # The stamp is one file inside its environment, with no extras in the name: the directory is the variant. It is
     # written last, so an interrupted install runs again, and a stamped environment is never installed into again.
     assert play["vars"]["agent_chat_stamp"] == "{{ agent_chat_venv }}/.installed"
-    install = _task("Install Agent Chat into its versioned virtual environment")["ansible.builtin.shell"]
+    install = _task("Install SessionYard into its versioned virtual environment")["ansible.builtin.shell"]
     assert install["creates"] == "{{ agent_chat_stamp }}"
     assert install["cmd"].strip().splitlines()[-1] == "touch {{ agent_chat_stamp | quote }}"
     assert "{{ agent_chat_venv | quote }}/bin/pip install" in install["cmd"]
@@ -1112,7 +1112,7 @@ def test_ansible_playbook_refuses_an_install_directory_the_service_user_cannot_e
         names.index(look["name"]),
         names.index(check["name"]),
         names.index("Create the missing install directories"),
-        names.index("Install Agent Chat into its versioned virtual environment"),
+        names.index("Install SessionYard into its versioned virtual environment"),
         first_run,
         gate,
     ]
@@ -1281,7 +1281,7 @@ def test_ansible_playbook_refuses_an_install_tree_that_another_user_can_write_be
         for index, task in enumerate(tasks)
         if task["name"] not in {check["name"] for check in checks} and uses_environment.search(json.dumps(task))
     ]
-    assert names[users[0]] == "Install Agent Chat into its versioned virtual environment"
+    assert names[users[0]] == "Install SessionYard into its versioned virtual environment"
     chain = [
         *(names.index(check["name"]) for check in checks),
         names.index("Create the missing install directories"),
@@ -1291,7 +1291,7 @@ def test_ansible_playbook_refuses_an_install_tree_that_another_user_can_write_be
     assert chain == sorted(chain)
     # Every task that validates a staged file with the environment's python, or runs the admin command, comes after.
     assert {names[index] for index in users if index < gate} == {
-        "Install Agent Chat into its versioned virtual environment",
+        "Install SessionYard into its versioned virtual environment",
         "Require the installed sessionyard version to match agent_chat_version",
         "Create the directory for the staged configuration",
         "Stage the server configuration",
@@ -1354,11 +1354,11 @@ def test_ansible_playbook_never_reads_the_dsn_and_passes_it_as_a_credential():
         ("ansible.builtin.script", "Check ownership, modes and links throughout the existing release"),
         ("ansible.builtin.command", "Read the Python version of the target"),
         ("ansible.builtin.command", "Resolve the DSN path without reading the file"),
-        ("ansible.builtin.shell", "Install Agent Chat into its versioned virtual environment"),
+        ("ansible.builtin.shell", "Install SessionYard into its versioned virtual environment"),
         ("ansible.builtin.command", "Require the installed sessionyard version to match agent_chat_version"),
         ("ansible.builtin.command", "List the pending migrations"),
         ("ansible.builtin.command", "Apply the reviewed migrations"),
-        ("ansible.builtin.command", "Restart Agent Chat"),
+        ("ansible.builtin.command", "Restart SessionYard"),
     }
     # Only the stat task, its checks, the path resolution and the defaults name the DSN file; agent_chat_admin passes
     # it as a credential. The resolution is pinned argument by argument in the DSN path test below.
@@ -1407,7 +1407,7 @@ def test_ansible_playbook_reports_no_change_on_a_rerun_and_restarts_on_a_config_
                 assert task.get("changed_when") is False or "creates" in task[module], task["name"]
     for name in ("Install the server configuration", "Install the MCP configuration", "Install the systemd units"):
         notify = _task(name)["notify"]
-        assert "Restart Agent Chat" in ([notify] if isinstance(notify, str) else notify), name
+        assert "Restart SessionYard" in ([notify] if isinstance(notify, str) else notify), name
     # One environment per release, extras and lockfile digest: the rollback and the install stamp both depend on it.
     assert _playbook()["vars"]["agent_chat_venv"].endswith(
         "/venvs/{{ agent_chat_version }}-{{ agent_chat_extras | replace(',', '-') }}{{ agent_chat_venv_suffix }}"
@@ -1428,9 +1428,9 @@ def test_ansible_playbook_stops_and_disables_the_mcp_service_while_it_is_turned_
 
 def test_ansible_playbook_restarts_on_new_code_and_waits_for_readiness():
     handlers = {handler["name"]: handler for handler in _playbook()["handlers"]}
-    restart = handlers["Restart Agent Chat"]["ansible.builtin.command"]["argv"]
+    restart = handlers["Restart SessionYard"]["ansible.builtin.command"]["argv"]
     assert restart.startswith("{{ ['systemctl', 'try-restart']")
-    assert _task("Point current at this release")["notify"] == "Restart Agent Chat"
+    assert _task("Point current at this release")["notify"] == "Restart SessionYard"
     assert _task("Run the queued restarts")["ansible.builtin.meta"] == "flush_handlers"
     ready = _task("Wait for the server to be ready")
     assert ready["ansible.builtin.uri"]["url"] == "http://127.0.0.1:{{ agent_chat_port }}/readyz"
@@ -1463,8 +1463,8 @@ def test_ansible_playbook_finishes_an_interrupted_activation_on_the_next_run():
     assert resume["changed_when"] is True  # a reported change is what queues the handlers
     # The restart is the one that the unit and configuration tasks queue. The reload comes with it, in handler order:
     # an earlier run may have written a unit file and stopped before systemd read it.
-    assert resume["notify"] == ["Reload systemd", "Restart Agent Chat"]
-    assert [handler["name"] for handler in play["handlers"]] == ["Reload systemd", "Restart Agent Chat"]
+    assert resume["notify"] == ["Reload systemd", "Restart SessionYard"]
+    assert [handler["name"] for handler in play["handlers"]] == ["Reload systemd", "Restart SessionYard"]
     written = mark["ansible.builtin.copy"]
     assert (written["dest"], written["owner"], written["group"], written["mode"]) == (
         "{{ agent_chat_marker }}",

@@ -19,7 +19,7 @@ const entries = Object.entries(hooks).flatMap(([event, groups]) => groups.flatMa
 const timeoutMs = (event, command) => entries.find(entry => entry.event === event && entry.command === command).hook.timeout * 1000
 
 test("the manifest names the plugin and holds nothing else Claude Code would load", () => {
-  assert.equal(manifest.name, "agent-chat")
+  assert.equal(manifest.name, "sessionyard")
   assert.match(manifest.name, /^[a-z0-9]+(-[a-z0-9]+)*$/)
   assert.equal(manifest.name.split("-").includes("claude"), false, "the name may not contain `claude` as a word")
   assert.equal(manifest.version, pkg.version)
@@ -64,11 +64,12 @@ test("every hook runs a packaged script in exec form from the plugin root", () =
 })
 
 // Claude Code reads a matcher with a character such as `.` as an unanchored regular expression, and a plain one as an exact name.
-test("the hook before a tool runs only for the tools of the agent-chat MCP server", () => {
-  assert.deepEqual(hooks.PreToolUse.map(group => group.matcher), ["^mcp__agent-chat__.*"])
+const OLD_SERVER = "agent-chat" // the hook accepts the old name of the server entry for one release
+test("the hook before a tool runs only for the tools of the sessionyard MCP server", () => {
+  assert.deepEqual(hooks.PreToolUse.map(group => group.matcher), [`^mcp__(sessionyard|${OLD_SERVER})__.*`])
   const matcher = new RegExp(hooks.PreToolUse[0].matcher)
-  for (const tool of ["mcp__agent-chat__send", "mcp__agent-chat__status"]) assert.equal(matcher.test(tool), true, tool)
-  for (const tool of ["Bash", "mcp__github__send", "mcp__agent-chat-other__send", "mcp__other__mcp__agent-chat__send"]) assert.equal(matcher.test(tool), false, tool)
+  for (const tool of ["mcp__sessionyard__send", "mcp__sessionyard__status", `mcp__${OLD_SERVER}__send`]) assert.equal(matcher.test(tool), true, tool)
+  for (const tool of ["Bash", "mcp__github__send", "mcp__sessionyard-other__send", `mcp__${OLD_SERVER}-other__send`, "mcp__sessionyard|agent__send", "mcp__other__mcp__sessionyard__send"]) assert.equal(matcher.test(tool), false, tool)
 })
 
 test("a resumed session, and no other SessionStart source, gets an idle-wake waiter", () => {

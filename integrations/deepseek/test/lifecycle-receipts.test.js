@@ -454,7 +454,7 @@ test("a worker that is already gone when a receipts request is made fails chat c
   const s = await session({ rows: [row(1)] })
   s.server.fail = { receipts: () => Object.assign(new Error("CHAT_WORKER_CLOSED"), { code: "CHAT_WORKER_CLOSED", operation: "receipts" }) }
   await s.tick(0)
-  assert.match(s.notices.join("\n"), /Agent Chat stopped/)
+  assert.match(s.notices.join("\n"), /SessionYard stopped/)
 })
 
 test("nothing is staged when the lifecycle stopped while the poll was in flight", async () => {

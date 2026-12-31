@@ -102,13 +102,13 @@ const silent = result => {
 
 test("session start prints the binding as additionalContext and acknowledges only after the write", async () => {
   const result = await run("session-start", { ...base, hook_event_name: "SessionStart", source: "startup" }, {
-    reply: { context: "Agent Chat is available to this session.", ack: true, message: "Agent Chat: joined as s in room r." },
+    reply: { context: "SessionYard is available to this session.", ack: true, message: "SessionYard: joined as s in room r." },
     writeDelay: 20,
   })
   assert.equal(result.code, 0)
   assert.deepEqual(json(result.stdout), {
-    systemMessage: "Agent Chat: joined as s in room r.",
-    hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "Agent Chat is available to this session." },
+    systemMessage: "SessionYard: joined as s in room r.",
+    hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "SessionYard is available to this session." },
   })
   assert.equal(result.stdout.length, 1, "one JSON object, written once")
   assert.deepEqual(result.calls, [{ op: "start", wait_ms: 5000, owner_pid: 100, setup_hash: result.setup_hash }])
@@ -119,11 +119,11 @@ test("session start prints the binding as additionalContext and acknowledges onl
 test("a prompt and a tool event deliver through their own hookEventName", async () => {
   for (const [name, event] of [["prompt", "UserPromptSubmit"], ["tool", "PostToolUse"]]) {
     const result = await run(name, { ...base, permission_mode: "acceptEdits", hook_event_name: event }, {
-      reply: { context: "Agent Chat message(s) delivered by the native adapter.\n{}", ack: true },
+      reply: { context: "SessionYard message(s) delivered by the native adapter.\n{}", ack: true },
     })
     assert.equal(result.code, 0)
     assert.deepEqual(json(result.stdout), {
-      hookSpecificOutput: { hookEventName: event, additionalContext: "Agent Chat message(s) delivered by the native adapter.\n{}" },
+      hookSpecificOutput: { hookEventName: event, additionalContext: "SessionYard message(s) delivered by the native adapter.\n{}" },
     })
     assert.deepEqual(result.calls, [{ op: "turn", permission_mode: "acceptEdits", patience_ms: 6000, owner_pid: 100, setup_hash: result.setup_hash }])
     assert.deepEqual(result.sent, [{ op: "done", outcome: "written" }])
@@ -188,8 +188,8 @@ test("output is never over the 10,000-character cap, and a refused write is neve
   const fits = await run("prompt", base, { reply: { context: "y".repeat(MAX_OUTPUT_BYTES), ack: true } })
   assert.equal(json(fits.stdout).hookSpecificOutput.additionalContext.length, MAX_OUTPUT_BYTES)
   assert.deepEqual(fits.sent, [{ op: "done", outcome: "written" }])
-  const message = await run("prompt", base, { reply: { context: over, ack: true, message: "Agent Chat stopped." } })
-  assert.deepEqual(json(message.stdout), { systemMessage: "Agent Chat stopped." })
+  const message = await run("prompt", base, { reply: { context: over, ack: true, message: "SessionYard stopped." } })
+  assert.deepEqual(json(message.stdout), { systemMessage: "SessionYard stopped." })
   assert.deepEqual(message.sent, [{ op: "done", outcome: "refused" }])
 })
 
@@ -240,7 +240,7 @@ test("a session start says that a config file with a second hard link keeps chat
     assert.deepEqual(result.stderr, [])
     assert.equal(result.stdout.length, 1)
     assert.deepEqual(json(result.stdout), {
-      systemMessage: "Agent Chat is off (CONFIG_HARD_LINKED): the config file has more than one hard link. Use a separate copy of the file.",
+      systemMessage: "SessionYard is off (CONFIG_HARD_LINKED): the config file has more than one hard link. Use a separate copy of the file.",
     })
     for (const value of [w.root, "synthetic-host-token"]) assert.equal(result.stdout[0].includes(value), false, value)
   } finally { rmSync(w.root, { recursive: true, force: true }) }
@@ -260,7 +260,7 @@ test("only a main session start speaks for a hard-linked config", async () => {
 
 // The refused record could have asked for the session check, and nobody reads it. Under a shared key, a call that passes here
 // could name another live session.
-test("a hard-linked config denies every agent-chat MCP call, and no other call", async () => {
+test("a hard-linked config denies every sessionyard MCP call, and no other call", async () => {
   const w = world()
   try {
     linkSync(w.file, join(w.root, "second.json"))
@@ -269,7 +269,7 @@ test("a hard-linked config denies every agent-chat MCP call, and no other call",
       assert.equal(result.code, 0)
       const { hookSpecificOutput: output } = json(result.stdout)
       assert.deepEqual([output.hookEventName, output.permissionDecision], ["PreToolUse", "deny"])
-      assert.match(output.permissionDecisionReason, /^Agent Chat is off \(CONFIG_HARD_LINKED\)/)
+      assert.match(output.permissionDecisionReason, /^SessionYard is off \(CONFIG_HARD_LINKED\)/)
     }
     silent(await run("mcp-call", { ...mcpCall, tool_name: "mcp__other__send" }, { env: w.env }))
   } finally { rmSync(w.root, { recursive: true, force: true }) }
@@ -387,9 +387,9 @@ test("a receiver that never answers cannot hold a hook past its budget", async (
 })
 
 test("the waiter acknowledges the write only after stderr is flushed, then exits 2", async () => {
-  const result = await run("wait", base, { frames: [{ context: "Agent Chat notice.", ack: true }], writeDelay: 20 })
+  const result = await run("wait", base, { frames: [{ context: "SessionYard notice.", ack: true }], writeDelay: 20 })
   assert.equal(result.code, 2)
-  assert.deepEqual(result.stderr, ["Agent Chat notice."])
+  assert.deepEqual(result.stderr, ["SessionYard notice."])
   assert.deepEqual(result.stdout, [])
   assert.deepEqual(result.log, ["send:wait", "write:stderr:start", "write:stderr:end", "send:done", "close"])
   assert.deepEqual(result.sent, [{ op: "wait", hold_ms: 50, started_at: 0, owner_pid: 100, setup_hash: result.setup_hash }, { op: "done", outcome: "written" }])
@@ -550,10 +550,11 @@ test("a bad idleWakeHoldSeconds keeps the waiter silent: no connection, no wait,
 })
 
 // Issue #345: a call to the shared MCP service names the session of this hook's payload.
-const mcpCall = { ...base, hook_event_name: "PreToolUse", tool_name: "mcp__agent-chat__send", tool_input: { room: "r", body: "synthetic body" } }
+const mcpCall = { ...base, hook_event_name: "PreToolUse", tool_name: "mcp__sessionyard__send", tool_input: { room: "r", body: "synthetic body" } }
 const naming = { config: { mcpSessionArgument: true } }
+const OLD_SERVER = "agent-chat" // the hook accepts the old name of the server entry for one release
 
-test("an agent-chat MCP call gets the session beside its whole input, with no permission decision and no receiver", async () => {
+test("a sessionyard MCP call gets the session beside its whole input, with no permission decision and no receiver", async () => {
   const result = await run("mcp-call", mcpCall, naming)
   assert.equal(result.code, 0)
   assert.deepEqual(json(result.stdout), {
@@ -563,6 +564,15 @@ test("an agent-chat MCP call gets the session beside its whole input, with no pe
   assert.deepEqual(result.started, [])
 })
 
+test("a call under the old name of the MCP server gets the session, and is denied for a delegated child", async () => {
+  const old = { ...mcpCall, tool_name: `mcp__${OLD_SERVER}__send` }
+  assert.equal(json((await run("mcp-call", old, naming)).stdout).hookSpecificOutput.updatedInput.session, "session-1")
+  assert.equal(json((await run("mcp-call", { ...old, agent_id: "agent-7" }, naming)).stdout).hookSpecificOutput.permissionDecision, "deny")
+  const child = await run("mcp-call", old, { env: { AGENT_CHAT_DELEGATED_CHILD: "1" } })
+  assert.equal(json(child.stdout).hookSpecificOutput.permissionDecision, "deny")
+  silent(await run("mcp-call", { ...old, tool_name: `mcp__${OLD_SERVER}-other__send` }, naming))
+})
+
 test("an MCP call keeps its input when the setting is off, the tool is another one, the session matches or input is not an object", async () => {
   for (const config of [{}, { mcpSessionArgument: false }]) {
     silent(await run("mcp-call", mcpCall, { config }))
@@ -570,7 +580,7 @@ test("an MCP call keeps its input when the setting is off, the tool is another o
   }
   silent(await run("mcp-call", mcpCall, { ...naming, env: {} }))
   for (const change of [
-    { tool_name: "mcp__other__send" }, { tool_name: "mcp__agent-chat-other__send" }, { tool_name: "Bash" }, { tool_name: undefined },
+    { tool_name: "mcp__other__send" }, { tool_name: "mcp__sessionyard-other__send" }, { tool_name: "Bash" }, { tool_name: undefined },
     { tool_input: { session: "session-1" } }, { tool_input: null }, { tool_input: undefined }, { tool_input: [] },
   ]) silent(await run("mcp-call", { ...mcpCall, ...change }, naming))
 })
@@ -611,7 +621,7 @@ test("an MCP call with mcpSessionArgument denies a mismatched session, a delegat
   } finally { rmSync(w.root, { recursive: true, force: true }) }
 })
 
-test("AGENT_CHAT_DELEGATED_CHILD=1 denies agent-chat MCP calls even without config or mcpSessionArgument", async () => {
+test("AGENT_CHAT_DELEGATED_CHILD=1 denies sessionyard MCP calls even without config or mcpSessionArgument", async () => {
   for (const env of [{ AGENT_CHAT_DELEGATED_CHILD: "1" }, { ...naming.env, AGENT_CHAT_DELEGATED_CHILD: "1" }]) {
     for (const tool_input of [{ body: "synthetic body" }, { body: "synthetic body", session: "another" }]) {
       const result = await run("mcp-call", { ...mcpCall, tool_input }, { env })
@@ -632,10 +642,10 @@ test("AGENT_CHAT_DELEGATED_CHILD=1 denies agent-chat MCP calls even without conf
 const resumed = { session_id: "session-1", hook_event_name: "SessionStart", source: "resume" }
 
 test("a resume wait starts a missing receiver, waits as the Stop waiter does and exits 2 with the notice", async () => {
-  const result = await run("resume-wait", resumed, { up: false, frames: [{ context: "Agent Chat notice.", ack: true }] })
+  const result = await run("resume-wait", resumed, { up: false, frames: [{ context: "SessionYard notice.", ack: true }] })
   assert.equal(result.code, 2)
   assert.deepEqual(result.started, ["session-1"])
-  assert.deepEqual(result.stderr, ["Agent Chat notice."])
+  assert.deepEqual(result.stderr, ["SessionYard notice."])
   assert.deepEqual(result.stdout, [])
   assert.deepEqual(result.sent, [
     { op: "wait", hold_ms: 50, started_at: 0, owner_pid: 100, setup_hash: result.setup_hash, resume: true },
@@ -661,7 +671,7 @@ test("a resume wait does nothing for any other SessionStart source", async () =>
 })
 
 test("a resume wait that a replaced receiver refuses asks once more", async () => {
-  const result = await run("resume-wait", resumed, { frames: [{ retired: true }, { context: "Agent Chat notice.", ack: true }] })
+  const result = await run("resume-wait", resumed, { frames: [{ retired: true }, { context: "SessionYard notice.", ack: true }] })
   assert.equal(result.code, 2)
   assert.deepEqual(result.sent.map(frame => frame.op), ["wait", "wait", "done"])
   const twice = await run("resume-wait", resumed, { frames: [{ retired: true }, { retired: true }] })

@@ -46,7 +46,7 @@ The checks:
 * the wheel holds no path with an ``integrations`` segment anywhere, because a
   Node package inside the Python import tree is never a harness install
   source;
-* there is exactly one ``agent-chat-<harness>-<version>.tgz`` per directory,
+* there is exactly one ``sessionyard-<harness>-<version>.tgz`` per directory,
   and every artifact is a regular file, not a link;
 * ``SHA256SUMS`` has one line per tarball in the GNU text form
   ``<64 lowercase hex digits><two spaces><tarball name>``, with LF line
@@ -120,7 +120,7 @@ HEADER_ONLY = (b"1", b"2", b"3", b"4", b"5", b"6")
 # The packages that the Claude Code marketplace installs from a zip of the release, with the name of that asset.
 # The name holds no version: the URL in .claude-plugin/marketplace.json has it in the tag, and the json updater of
 # release-please replaces the first version inside a string and keeps the rest of the string.
-ARCHIVES = {"claude-code": "agent-chat-claude-code.zip"}
+ARCHIVES = {"claude-code": "sessionyard-claude-code.zip"}
 # One time for every zip entry, so that one tarball gives one zip. A zip cannot hold an earlier one.
 ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 # The "made by" system of a zip entry whose attributes hold a Unix mode.
@@ -155,11 +155,11 @@ def programs_for(command: str, *systems: str) -> tuple[Program, ...]:
     )
 
 
-SESSION = programs_for("agent-chat-session", "linux", "darwin")
+SESSION = programs_for("sessionyard-session", "linux", "darwin")
 # The native programs of each package.
 NATIVE_PROGRAMS = {
     "antigravity": SESSION,
-    "claude-code": (*SESSION, *programs_for("agent-chat-wait", "linux")),
+    "claude-code": (*SESSION, *programs_for("sessionyard-wait", "linux")),
     "codex": SESSION,
     "deepseek": SESSION,
     "opencode": SESSION,
@@ -196,7 +196,7 @@ def _check_core_metadata(
 
 
 WHEEL_DIST_INFO_FILES = frozenset({"METADATA", "WHEEL", "entry_points.txt", "RECORD", "licenses/LICENSE"})
-WHEEL_REQUIRED_ASSETS = ("agent_chat/web/index.html", "agent_chat/skills/agent-chat/SKILL.md")
+WHEEL_REQUIRED_ASSETS = ("agent_chat/web/index.html", "agent_chat/skills/sessionyard/SKILL.md")
 PYTHON_PACKAGE = "agent_chat"
 
 
@@ -229,7 +229,7 @@ def tracked_integration_files(root: Path) -> list[str]:
 
 
 def tarball_name(harness: str, version: str) -> str:
-    return f"agent-chat-{harness}-{version}.tgz"
+    return f"sessionyard-{harness}-{version}.tgz"
 
 
 def refuse_special_files(directory: Path) -> None:
@@ -357,7 +357,7 @@ def build_checkout(root: Path) -> list[Path]:
             if (directory / path).exists():
                 require_regular(directory / path)
     written: list[Path] = []
-    with tempfile.TemporaryDirectory(prefix="agent-chat-native-") as built:
+    with tempfile.TemporaryDirectory(prefix="sessionyard-native-") as built:
         build_programs(root, wanted, Path(built))
         for directory, own in native.items():
             if own:
@@ -455,8 +455,8 @@ def pack(root: Path, dist: Path) -> None:
     directories = package_directories(root)
     native = {directory.name: NATIVE_PROGRAMS.get(directory.name, ()) for directory in directories}
     with (
-        tempfile.TemporaryDirectory(prefix="agent-chat-pack-") as scratch,
-        tempfile.TemporaryDirectory(prefix="agent-chat-native-") as built,
+        tempfile.TemporaryDirectory(prefix="sessionyard-pack-") as scratch,
+        tempfile.TemporaryDirectory(prefix="sessionyard-native-") as built,
     ):
         if programs := {program for own in native.values() for program in own}:
             build_programs(root, programs, Path(built))
@@ -830,8 +830,8 @@ def check_tarball(
         files, directories, package, shipped_license, modes, payloads = read_tarball(path, errors)
     except UNREADABLE as error:
         return [f"{path.name}: cannot read the archive: {error}"]
-    if package.get("name") != f"agent-chat-{harness}":
-        errors.append(f"{path.name}: package name is {package.get('name')!r}, not agent-chat-{harness}")
+    if package.get("name") != f"sessionyard-{harness}":
+        errors.append(f"{path.name}: package name is {package.get('name')!r}, not sessionyard-{harness}")
     if package.get("version") != version:
         errors.append(f"{path.name}: package version is {package.get('version')!r}, not {version}")
     prefix = f"{INTEGRATIONS}/{harness}/"

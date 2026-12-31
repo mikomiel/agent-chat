@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/mikomiel/agent-chat/internal/local"
+	"github.com/mikomiel/sessionyard/internal/local"
 )
 
 // This file is the sender receipts of integrations/claude-code/lib/receiver.js. receipts.go has their rules.

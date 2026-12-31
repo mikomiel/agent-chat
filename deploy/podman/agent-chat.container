@@ -1,5 +1,5 @@
 [Unit]
-Description=Agent Chat HTTP API, SSE feed and browser UI
+Description=SessionYard HTTP API, SSE feed and browser UI
 After=network-online.target agent-chat-migrate.service
 Wants=network-online.target
 Requires=agent-chat-migrate.service
@@ -7,7 +7,7 @@ Requires=agent-chat-migrate.service
 [Container]
 # The version of this release. Use one version in all units.
 # x-release-please-start-version
-Image=ghcr.io/mikomiel/agent-chat:0.24.0
+Image=ghcr.io/mikomiel/sessionyard:0.24.0
 # x-release-please-end
 ContainerName=agent-chat
 Exec=serve --config /etc/agent-chat/config.json

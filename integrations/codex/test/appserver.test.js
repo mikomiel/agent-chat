@@ -52,7 +52,7 @@ test("the client upgrades once, declares experimentalApi, acknowledges and close
     const [init] = server.log
     assert.equal(init.method, "initialize")
     assert.equal(init.params.capabilities.experimentalApi, true)
-    assert.equal(init.params.clientInfo.name, "agent-chat-codex")
+    assert.equal(init.params.clientInfo.name, "sessionyard-codex")
     assert.equal(typeof init.params.clientInfo.version, "string")
     await link.request("thread/loaded/list", {})
     assert.equal(server.state.initialized, 1, "the initialized notification went out before any other request")

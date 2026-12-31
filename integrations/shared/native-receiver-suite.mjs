@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url"
 
 // As the pack step names it, from uname itself: the package asks Node.
 const uname = option => execFileSync("uname", [option], { encoding: "utf8" }).trim()
-const NAME = `agent-chat-session-${uname("-s")}-${uname("-m")}`
+const NAME = `sessionyard-session-${uname("-s")}-${uname("-m")}`
 const KEY = "synthetic-connection-key"
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
@@ -24,7 +24,7 @@ if (process.argv[2] === "probe") {
   ${record("native")}${start}
 }
 `
-const ANSWER = 'process.stdout.write("agent-chat-session\\n")'
+const ANSWER = 'process.stdout.write("sessionyard-session\\n")'
 const NATIVE = double(ANSWER)
 // The first page of a program of this system, with the number of another machine in its ELF header.
 function foreign() {
@@ -113,8 +113,8 @@ export function nativeReceiverSuite({ packageRoot, command, config }) {
     ["the program is a link", { arrange: program => { renameSync(program, `${program}.real`); symlinkSync(`${program}.real`, program) } }],
     ["the program is a directory", { arrange: program => { rmSync(program); mkdirSync(program) } }],
     ["the program has no execute permission", { mode: 0o644 }],
-    ["only the program of another machine exists", { name: `agent-chat-session-${uname("-s")}-other` }],
-    ["only the program of another system exists", { name: `agent-chat-session-Other-${uname("-m")}` }],
+    ["only the program of another machine exists", { name: `sessionyard-session-${uname("-s")}-other` }],
+    ["only the program of another system exists", { name: `sessionyard-session-Other-${uname("-m")}` }],
     ["AGENT_CHAT_NATIVE_RECEIVER is 0", { env: { AGENT_CHAT_NATIVE_RECEIVER: "0" } }],
   ]) {
     test(`the Node receiver starts once, without a probe, when ${name}`, async t => {

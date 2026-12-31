@@ -63,7 +63,7 @@ test("the queued turn delivers what is pending through its own prompt hook", asy
   await idleSession(r)
   await r.clock.advance(WAKE_POLL_MS)
   const hook = await r.op(turn({ queued_wake: true }))
-  assert.match(hook.sent[0].context, /Agent Chat message\(s\) delivered by the native adapter/)
+  assert.match(hook.sent[0].context, /SessionYard message\(s\) delivered by the native adapter/)
   assert.deepEqual(r.worker.ops("settle")[0].result, { outcome: "handed", reason: null })
 })
 

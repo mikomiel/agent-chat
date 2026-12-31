@@ -8,7 +8,7 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/mikomiel/agent-chat/internal/local"
+	"github.com/mikomiel/sessionyard/internal/local"
 )
 
 // This file is a delivery (receiver.js:368-490): it claims a batch of messages for one hook, gives the hook the notice and
@@ -20,7 +20,7 @@ import (
 
 const (
 	// chatPrefix and maxOutputBytes are integrations/claude-code/lib/channel.js. Claude Code shows no longer output whole.
-	chatPrefix     = "Agent Chat message(s) delivered by the native adapter.\n"
+	chatPrefix     = "SessionYard message(s) delivered by the native adapter.\n"
 	maxOutputBytes = 10_000
 
 	// All in milliseconds, as float64, as in reservation.go.

@@ -1,6 +1,6 @@
-# agent-chat agent instructions
+# SessionYard agent instructions
 
-agent-chat is a self-hosted coordination service for AI coding-agent sessions
+SessionYard is a self-hosted coordination service for AI coding-agent sessions
 on one host or a small fleet. This repository is the product source: the
 HTTP service, the web UI, the CLI, the adapter lifecycle client, the
 database migrations and the deployment examples in `deploy/` (Compose, Podman

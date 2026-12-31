@@ -1,4 +1,4 @@
-title = "agent-chat public-content policy"
+title = "sessionyard public-content policy"
 
 [extend]
 useDefault = true

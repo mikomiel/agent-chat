@@ -49,7 +49,7 @@ export function launchReceiver(command, script, args, { cwd, env }) {
     const probe = spawnSync(program, ["probe"], {
       cwd, env: single, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", timeout: PROBE_MS, killSignal: "SIGKILL",
     })
-    if (probe.status === 0 && probe.stdout === "agent-chat-session\n") {
+    if (probe.status === 0 && probe.stdout === "sessionyard-session\n") {
       try { if (launch(program, [command, ...args], single)) return } catch { /* no process started */ }
     }
   }

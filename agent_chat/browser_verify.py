@@ -333,7 +333,7 @@ def supervise(request: Request, binding: Binding, *, test_trust: FixtureTrust | 
     try:
         if request.screenshot and binding.artifact_policy is not None:
             artifacts = Artifacts.create(binding.artifact_policy)
-        with tempfile.TemporaryDirectory(prefix="agent-chat-verify-") as directory:
+        with tempfile.TemporaryDirectory(prefix="sessionyard-verify-") as directory:
             root = Path(directory)
             os.chmod(root, 0o700)
             env = {"PATH": os.defpath, "LANG": "C.UTF-8", "HOME": directory, "TMPDIR": directory}

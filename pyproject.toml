@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
-authors = [{ name = "mikomiel/agent-chat contributors" }]
+authors = [{ name = "mikomiel/sessionyard contributors" }]
 keywords = [
     "agent",
     "ai-agents",
@@ -54,14 +54,14 @@ mcp = [
 ]
 
 [project.scripts]
-agent-chat = "agent_chat.cli:main"
-agent-chat-mcp = "agent_chat.mcp.__main__:main"
+sessionyard = "agent_chat.cli:main"
+sessionyard-mcp = "agent_chat.mcp.__main__:main"
 
 [project.urls]
-Homepage = "https://github.com/mikomiel/agent-chat"
-Source = "https://github.com/mikomiel/agent-chat"
-Issues = "https://github.com/mikomiel/agent-chat/issues"
-Changelog = "https://github.com/mikomiel/agent-chat/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/mikomiel/sessionyard"
+Source = "https://github.com/mikomiel/sessionyard"
+Issues = "https://github.com/mikomiel/sessionyard/issues"
+Changelog = "https://github.com/mikomiel/sessionyard/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [

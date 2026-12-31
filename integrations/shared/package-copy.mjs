@@ -5,7 +5,7 @@ import { machine, tmpdir, type } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-const PROGRAM = `agent-chat-session-${type()}-${machine()}`
+const PROGRAM = `sessionyard-session-${type()}-${machine()}`
 const source = name => fileURLToPath(new URL(`../${name}`, import.meta.url))
 
 // The program that this checkout has built for the package. A missing one is a failure, not a skip.

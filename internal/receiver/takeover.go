@@ -13,7 +13,7 @@ import (
 	"time"
 	"uuid"
 
-	core "github.com/mikomiel/agent-chat/internal/worker"
+	core "github.com/mikomiel/sessionyard/internal/worker"
 )
 
 // This file is the recovery after a kill, which the Node receiver does not need: its worker is another process, and ends the

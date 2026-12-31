@@ -206,8 +206,8 @@ PREPARE = """(root, input) => {
       [...n.childNodes].some(c => c.nodeType === Node.TEXT_NODE && c.textContent.trim()))) return {safe:false};
   const masked = allowed.length ? nodes.filter(n => !keep(n)) : [root];
   if (!masked.length) return {safe:false};
-  root.setAttribute('data-agent-chat-verify-component', input.nonce);
-  for (const node of masked) node.setAttribute('data-agent-chat-verify-mask', input.nonce);
+  root.setAttribute('data-sessionyard-verify-component', input.nonce);
+  for (const node of masked) node.setAttribute('data-sessionyard-verify-mask', input.nonce);
   const state = {root, masked, dirty:false, nonce:input.nonce};
   state.observer = new MutationObserver(() => { state.dirty = true; });
   state.observer.observe(root, {subtree:true, childList:true, characterData:true, attributes:true});
@@ -217,13 +217,13 @@ PREPARE = """(root, input) => {
 VERIFY = """(root, nonce) => {
   const s = window.__agentChatCapture;
   return Boolean(s && s.root === root && s.nonce === nonce && !s.dirty && !s.observer.takeRecords().length &&
-    s.masked.every(n => n.isConnected && n.getAttribute('data-agent-chat-verify-mask') === nonce));
+    s.masked.every(n => n.isConnected && n.getAttribute('data-sessionyard-verify-mask') === nonce));
 }"""
 REMOVE = """() => {
   const s = window.__agentChatCapture;
   if (!s) return;
-  s.observer.disconnect(); s.root.removeAttribute('data-agent-chat-verify-component');
-  for (const n of s.masked) n.removeAttribute('data-agent-chat-verify-mask');
+  s.observer.disconnect(); s.root.removeAttribute('data-sessionyard-verify-component');
+  for (const n of s.masked) n.removeAttribute('data-sessionyard-verify-mask');
   delete window.__agentChatCapture;
 }"""
 
@@ -248,12 +248,12 @@ async def capture(request: Request, page: Any, artifacts: Artifacts, number: int
             raise Stop("ARTIFACT_LIMIT", "UNAVAILABLE")
         prepared = await component.evaluate(PREPARE, {"kind": request.scenario,
                                                     "title": request.expected_title, "nonce": nonce})
-        masks = page.locator(f'[data-agent-chat-verify-mask="{nonce}"]')
+        masks = page.locator(f'[data-sessionyard-verify-mask="{nonce}"]')
         if not prepared.get("safe") or await masks.count() != prepared["count"]:
             raise Stop("CAPTURE_MASK_FAILED")
         # Exclude unrelated overlays outside the selected component as well as
         # masking private descendants with opaque black rectangles, never blur.
-        visible = f'[data-agent-chat-verify-component="{nonce}"]'
+        visible = f'[data-sessionyard-verify-component="{nonce}"]'
         style = ("body * {visibility:hidden !important; background-image:none !important} "
                  f"{visible}, {visible} * {{visibility:visible !important}} "
                  "*::before,*::after,*::marker {content:none !important}")

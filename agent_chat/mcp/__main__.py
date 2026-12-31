@@ -1,4 +1,4 @@
-"""Launch the optional Agent Chat MCP service over Streamable HTTP, or one of its two stdio modes."""
+"""Launch the optional SessionYard MCP service over Streamable HTTP, or one of its two stdio modes."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ KEY_VARIABLE = "AGENT_CHAT_CONNECTION_KEY"
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="agent-chat-mcp",
-        description="Agent Chat MCP service: Streamable HTTP (bearer connection keys or instance tokens) or stdio.",
+        prog="sessionyard-mcp",
+        description="SessionYard MCP service: Streamable HTTP (bearer connection keys or instance tokens) or stdio.",
     )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--config", metavar="PATH", help="serve Streamable HTTP with this JSON configuration file")
@@ -43,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
             session = ForwardSession(args.forward, os.environ.get(KEY_VARIABLE, ""))
         except (ValueError, ChatError):
             print(
-                "agent-chat-mcp: CONFIG_INVALID: --forward must be an HTTPS or loopback HTTP URL without a query or "
+                "sessionyard-mcp: CONFIG_INVALID: --forward must be an HTTPS or loopback HTTP URL without a query or "
                 "fragment", file=sys.stderr,
             )
             return 2
@@ -58,10 +58,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = load_config(args.config)
     except OSError:
-        print("agent-chat-mcp: CONFIG_UNREADABLE", file=sys.stderr)
+        print("sessionyard-mcp: CONFIG_UNREADABLE", file=sys.stderr)
         return 2
     except ValueError as error:  # `load_config` names the code, the field and the rule, never a value
-        print(f"agent-chat-mcp: {error}", file=sys.stderr)
+        print(f"sessionyard-mcp: {error}", file=sys.stderr)
         return 2
     uvicorn.run(
         create_app(config),

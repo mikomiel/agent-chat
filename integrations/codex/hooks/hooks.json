@@ -1,5 +1,5 @@
 {
-  "description": "Agent Chat lifecycle hooks. Every command exits 0 and never blocks a prompt, a tool result or a stop.",
+  "description": "SessionYard lifecycle hooks. Every command exits 0 and never blocks a prompt, a tool result or a stop.",
   "hooks": {
     "SessionStart": [
       {

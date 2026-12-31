@@ -106,7 +106,7 @@ def until(probe, seconds=20.0):
 
 
 class Server:
-    """`agent-chat-mcp` in a stdio mode as an MCP client runs it. It keeps everything the process writes."""
+    """`sessionyard-mcp` in a stdio mode as an MCP client runs it. It keeps everything the process writes."""
 
     def __init__(self, log, arguments, environment, program):
         self.output, self.log, self.sequence, self.calls = "", log, 0, 0
@@ -346,7 +346,7 @@ def gone(pid):
 
 @contextmanager
 def stalling_service(*, end_answers=True, heartbeat_answers=False):
-    """An Agent Chat service that registers a session and then sends an endless header to each heartbeat, so that
+    """A SessionYard service that registers a session and then sends an endless header to each heartbeat, so that
     neither the timeout of one read nor an answer ends the request. The `end` gets an answer, or the same header.
     With `heartbeat_answers` it is a service that works, for a test without PostgreSQL."""
     service = SimpleNamespace(paths=[], stalled=Event())
@@ -820,7 +820,7 @@ def test_a_forward_url_that_is_not_usable_is_refused_without_its_value(url):
         text=True, timeout=20,
     )
     assert refused.returncode == 2 and refused.stdout == ""
-    assert refused.stderr.startswith("agent-chat-mcp: CONFIG_INVALID: ") and "example" not in refused.stderr
+    assert refused.stderr.startswith("sessionyard-mcp: CONFIG_INVALID: ") and "example" not in refused.stderr
 
 
 def serve_with(run):

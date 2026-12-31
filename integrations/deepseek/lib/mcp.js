@@ -18,7 +18,7 @@ export function connectMcp(webCtx, agent, { url, env }) {
     const client = await webCtx.get("loader").import(MCP_CLIENT)
     if (ended) return
     fiber = agent.ctx.plugin(client, {
-      serverName: "agent-chat",
+      serverName: "sessionyard",
       transport: "streamable-http",
       url,
       headers: {

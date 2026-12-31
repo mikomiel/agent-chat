@@ -13,7 +13,7 @@ const pkg = read("package.json")
 const hooks = read("hooks.json")
 
 test("the manifest holds only keys of the plugin schema and the package version", () => {
-  assert.equal(manifest.name, "agent-chat")
+  assert.equal(manifest.name, "sessionyard")
   assert.equal(manifest.version, pkg.version)
   assert.deepEqual(Object.keys(manifest).sort(), ["$schema", "author", "description", "keywords", "license", "name", "version"])
 })
@@ -22,7 +22,7 @@ test("the manifest holds only keys of the plugin schema and the package version"
 // the harness process that the receiver watches. A hook runs with the plugin root as its working directory.
 test("the two hooks run the packaged script with exec, below their timeouts", () => {
   assert.deepEqual(hooks, {
-    "agent-chat": {
+    "sessionyard": {
       PreInvocation: [{ type: "command", command: "exec node ./scripts/hook.js turn", timeout: 10 }],
       Stop: [{ type: "command", command: "exec node ./scripts/hook.js stop", timeout: 5 }],
     },

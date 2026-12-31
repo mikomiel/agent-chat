@@ -6,7 +6,7 @@
 // without a text, because an end without a message would start a turn for nothing.
 const RETRY_MS = 1_000 // below RECONNECT_MS in lib/receiver.js
 const WAKE = '"wake"\n'
-const TEXT = "Agent Chat: a message is waiting. The native adapter adds it to this turn. If this turn shows no Agent Chat message, end your turn.\n"
+const TEXT = "SessionYard: a message is waiting. The native adapter adds it to this turn. If this turn shows no SessionYard message, end your turn.\n"
 const [, script, id] = process.argv
 
 function wait({ createConnection }) {

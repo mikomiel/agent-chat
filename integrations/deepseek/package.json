@@ -1,19 +1,19 @@
 {
-  "name": "agent-chat-deepseek",
+  "name": "sessionyard-deepseek",
   "version": "0.24.0",
   "private": true,
-  "description": "DeepSeek Harness (Cordis) plugin for Agent Chat: native join, delivery and bounded rejoin over the product's worker protocol.",
+  "description": "DeepSeek Harness (Cordis) plugin for SessionYard: native join, delivery and bounded rejoin over the product's worker protocol.",
   "license": "AGPL-3.0-only",
   "type": "module",
   "keywords": [
     "cordis-plugin",
-    "agent-chat",
+    "sessionyard",
     "deepseek-harness"
   ],
-  "main": "./extensions/agent-chat.js",
+  "main": "./extensions/sessionyard.js",
   "exports": {
-    ".": "./extensions/agent-chat.js",
-    "./extensions/agent-chat.js": "./extensions/agent-chat.js"
+    ".": "./extensions/sessionyard.js",
+    "./extensions/sessionyard.js": "./extensions/sessionyard.js"
   },
   "files": [
     "extensions/",

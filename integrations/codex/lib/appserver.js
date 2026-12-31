@@ -39,7 +39,7 @@ const CONNECT_MS = 2_000
 // The client version is the package's own, read from package.json (the file lives one level above lib/ in a checkout and
 // in the release tarball), so release-please moving the package version moves this one too.
 const { version: PACKAGE_VERSION } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
-const CLIENT = { name: "agent-chat-codex", title: "Agent Chat", version: PACKAGE_VERSION }
+const CLIENT = { name: "sessionyard-codex", title: "SessionYard", version: PACKAGE_VERSION }
 // The queue id prefix: the wake's client message id is this plus the attempt id.
 export const CLIENT_ID_PREFIX = "agent-chat:"
 // A wake is not started with less than this left of its reservation, after the settlement margin is taken off.

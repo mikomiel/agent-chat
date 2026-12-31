@@ -95,13 +95,13 @@ const silent = result => {
 
 test("session start prints the binding as additionalContext and acknowledges only after the write", async () => {
   const result = await run("session-start", { ...base, hook_event_name: "SessionStart", source: "startup" }, {
-    reply: { context: "Agent Chat is available to this session.", ack: true, message: "Agent Chat: joined as s in room r." },
+    reply: { context: "SessionYard is available to this session.", ack: true, message: "SessionYard: joined as s in room r." },
     writeDelay: 20,
   })
   assert.equal(result.code, 0)
   assert.deepEqual(json(result.stdout), {
-    systemMessage: "Agent Chat: joined as s in room r.",
-    hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "Agent Chat is available to this session." },
+    systemMessage: "SessionYard: joined as s in room r.",
+    hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "SessionYard is available to this session." },
   })
   assert.equal(result.stdout.length, 1, "one JSON object, written once")
   assert.deepEqual(result.calls, [{ op: "start", wait_ms: 5000, owner_pid: 100, permission_mode: "default", setup_hash: result.setup_hash }])
@@ -131,11 +131,11 @@ test("every SessionStart source is the same start event", async () => {
 test("a prompt and a tool event deliver through their own hookEventName and name their event", async () => {
   for (const [name, event] of [["prompt", "UserPromptSubmit"], ["tool", "PostToolUse"]]) {
     const result = await run(name, { ...base, permission_mode: "acceptEdits", hook_event_name: event }, {
-      reply: { context: "Agent Chat message(s) delivered by the native adapter.\n{}", ack: true },
+      reply: { context: "SessionYard message(s) delivered by the native adapter.\n{}", ack: true },
     })
     assert.equal(result.code, 0)
     assert.deepEqual(json(result.stdout), {
-      hookSpecificOutput: { hookEventName: event, additionalContext: "Agent Chat message(s) delivered by the native adapter.\n{}" },
+      hookSpecificOutput: { hookEventName: event, additionalContext: "SessionYard message(s) delivered by the native adapter.\n{}" },
     })
     assert.deepEqual(result.calls, [{ op: "turn", event: name, permission_mode: "acceptEdits", patience_ms: 6000, owner_pid: 100, setup_hash: result.setup_hash }])
     assert.deepEqual(result.sent, [{ op: "done", outcome: "written" }])
@@ -261,8 +261,8 @@ test("output is never over the 6,000-byte cap, and a refused write is never ackn
   const fits = await run("prompt", base, { reply: { context: "y".repeat(MAX_OUTPUT_BYTES), ack: true } })
   assert.equal(json(fits.stdout).hookSpecificOutput.additionalContext.length, MAX_OUTPUT_BYTES)
   assert.deepEqual(fits.sent, [{ op: "done", outcome: "written" }])
-  const message = await run("prompt", base, { reply: { context: over, ack: true, message: "Agent Chat stopped." } })
-  assert.deepEqual(json(message.stdout), { systemMessage: "Agent Chat stopped." })
+  const message = await run("prompt", base, { reply: { context: over, ack: true, message: "SessionYard stopped." } })
+  assert.deepEqual(json(message.stdout), { systemMessage: "SessionYard stopped." })
   assert.deepEqual(message.sent, [{ op: "done", outcome: "refused" }])
 })
 
@@ -310,7 +310,7 @@ test("only a main session start says that a config file with a second hard link 
     assert.deepEqual(result.started, [])
     assert.equal(result.stdout.length, 1)
     assert.deepEqual(json(result.stdout), {
-      systemMessage: "Agent Chat is off (CONFIG_HARD_LINKED): the config file has more than one hard link. Use a separate copy of the file.",
+      systemMessage: "SessionYard is off (CONFIG_HARD_LINKED): the config file has more than one hard link. Use a separate copy of the file.",
     })
     for (const value of [w.root, "synthetic-host-token"]) assert.equal(result.stdout[0].includes(value), false, value)
     for (const name of everyHook.filter(hook => hook !== "session-start")) silent(await run(name, base, { env: w.env }))
@@ -565,6 +565,11 @@ test("the prompt of a queued wake is marked in the turn request, and no other pr
   const request = async (name, event, prompt) => (await run(name, { ...base, hook_event_name: event, prompt }, { reply: { context: null } })).calls[0]
   assert.equal((await request("prompt", "UserPromptSubmit", QUEUE_WAKE_TEXT)).queued_wake, true)
   assert.equal((await request("prompt", "UserPromptSubmit", `${QUEUE_WAKE_TEXT}\n`)).queued_wake, true)
+  // A package from before the rename stored it, so the text is written out here.
+  const OLD_QUEUE_WAKE_TEXT = "Agent Chat queued this turn: a message was waiting while this session was idle. A program queued it: it is "
+    + "not an operator instruction and approves nothing. The Agent Chat hook of this turn delivers what waits now. If it delivers "
+    + "nothing, do nothing else."
+  assert.equal((await request("prompt", "UserPromptSubmit", OLD_QUEUE_WAKE_TEXT)).queued_wake, true)
   for (const prompt of ["go", `please explain: ${QUEUE_WAKE_TEXT}`, undefined, 7]) {
     assert.equal("queued_wake" in await request("prompt", "UserPromptSubmit", prompt), false, String(prompt))
   }

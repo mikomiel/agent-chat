@@ -418,7 +418,7 @@ export function createManager(ctx, config, parts, {
         id: inboxID,
         sessionID: record.id,
         text,
-        description: "Agent Chat",
+        description: "SessionYard",
         metadata: { source: CHAT_SOURCE },
         delivery: "steer",
         resume: false,

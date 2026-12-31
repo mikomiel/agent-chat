@@ -84,7 +84,7 @@ class Parser(argparse.ArgumentParser):
     command_name: str | None = None
 
     def _see_help(self) -> str:
-        return f"see `agent-chat {self.command_name + ' ' if self.command_name else ''}--help`"
+        return f"see `sessionyard {self.command_name + ' ' if self.command_name else ''}--help`"
 
     def _choices(self, name: str) -> str | None:
         for action in self._actions:
@@ -157,7 +157,8 @@ def error_details(error: ChatError) -> dict[str, Any]:
 
 def parser() -> Parser:
     root = Parser(
-        prog="agent-chat", description="Instance-bound chat; JSON output, message bodies on stdin.", allow_abbrev=False
+        prog="sessionyard", description="Instance-bound chat; JSON output, message bodies on stdin.",
+        allow_abbrev=False,
     )
     commands = root.add_subparsers(dest="command", required=True, parser_class=Parser)
     for name in COMMANDS:
@@ -653,7 +654,7 @@ def main() -> int:
         if args.command == "produce":
             # argparse cannot require a flag for one choice only; refuse before the credential is read.
             if args.producer == "validation-lease" and args.lease_script is None:
-                raise invalid_arguments("missing required arguments: --lease-script; see `agent-chat produce --help`")
+                raise invalid_arguments("missing required arguments: --lease-script; see `sessionyard produce --help`")
             if sys.platform == "win32" and args.producer == "validation-lease":
                 raise HintedError("UNSUPPORTED_PLATFORM", "validation-lease needs the file checks of Linux or macOS")
             if args.producer == "state" and (args.lease_script is not None or args.lock_file is not None):

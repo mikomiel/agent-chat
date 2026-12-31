@@ -233,7 +233,7 @@ def test_the_review_relay_holds_no_permission_and_wakes_on_a_new_base() -> None:
 def test_the_merge_guard_policy_is_exactly_the_intended_one() -> None:
     """The whole file, so that no value, path or new field changes without this test."""
     assert merge_guard_policy() == {
-            "repository": {"name": "mikomiel/agent-chat", "base_branch": "main", "forge": "github"},
+            "repository": {"name": "mikomiel/sessionyard", "base_branch": "main", "forge": "github"},
             "review": {
                 "reviewer_id": 351676210,
                 "reviewer_login": "ecomwizards-gandalf[bot]",
@@ -663,7 +663,7 @@ def test_ci_tests_the_native_worker_on_apple_silicon() -> None:
         "tests/agent_chat/test_worker_conformance.py",
     ):
         assert command in runs
-    program = "integrations/codex/lib/native/agent-chat-session-Darwin-arm64"
+    program = "integrations/codex/lib/native/sessionyard-session-Darwin-arm64"
     assert job["env"]["AGENT_CHAT_TEST_WORKER"] == "${{ github.workspace }}/" + program
     assert 'AGENT_CHAT_WORKER_CMD="$AGENT_CHAT_TEST_WORKER worker"' in runs
 

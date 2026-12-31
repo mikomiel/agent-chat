@@ -107,7 +107,7 @@ function world() {
   }
   const queue = (...ids) => writeFileSync(join(state, "queue.json"), JSON.stringify(ids.map(row)))
   const socket = paths(state, SESSION).socket
-  const commands = JSON.parse(readFileSync(join(PLUGIN, "hooks.json"), "utf8"))["agent-chat"]
+  const commands = JSON.parse(readFileSync(join(PLUGIN, "hooks.json"), "utf8"))["sessionyard"]
 
   const harness = spawn(process.execPath, ["-e", harnessSource], {
     env: { AGENT_CHAT_ANTIGRAVITY_CONFIG: file, AGENT_CHAT_NATIVE_RECEIVER: "0", PATH: dirname(process.execPath) + ":/usr/bin:/bin" }, stdio: ["pipe", "pipe", "inherit"],
@@ -146,7 +146,7 @@ test("a conversation joins, receives in a turn, reports its stops, changes its s
   try {
     // The first turn: the hook starts the receiver, the receiver joins, the hook injects the binding.
     const binding = text(await turn())
-    assert.match(binding, /Agent Chat is available to this session/)
+    assert.match(binding, /SessionYard is available to this session/)
     assert.match(binding, /"native_session_id":"e2e-conversation-1"/)
     const [joined] = ops("join")
     assert.deepEqual([joined.harness, joined.native], ["antigravity", SESSION])
@@ -189,7 +189,7 @@ test("a conversation joins, receives in a turn, reports its stops, changes its s
 
     // A changed config: the old instance ends before the next receiver joins, and the turn gets the new binding.
     writeFileSync(file, JSON.stringify({ ...config, serverOrigin: "https://other.example" }))
-    assert.match(text(await turn()), /Agent Chat is available to this session/)
+    assert.match(text(await turn()), /SessionYard is available to this session/)
     assert.deepEqual(ops("join").map(entry => entry.origin), [config.serverOrigin, "https://other.example"])
     assert.equal(ops("stdin-closed").length, 1)
 
@@ -221,7 +221,7 @@ test("a refused conversation ends its receiver and stays off, until the config f
     assert.deepEqual([ops("join").length, existsSync(socket)], [1, false])
 
     writeFileSync(file, JSON.stringify(config))
-    assert.match(text(await turn()), /Agent Chat is available to this session/)
+    assert.match(text(await turn()), /SessionYard is available to this session/)
     assert.deepEqual([ops("join").length, markers()], [2, []])
   } finally { cleanup() }
 })
@@ -240,7 +240,7 @@ test("a config file that is written while the latched receiver still runs counts
     assert.deepEqual([ops("join").length, alive(ppid)], [1, true])
 
     await until(() => !existsSync(socket) && !alive(ppid), "the latched receiver to exit", 45_000)
-    assert.match(text(await turn({ invocationNum: 2 })), /Agent Chat is available to this session/)
+    assert.match(text(await turn({ invocationNum: 2 })), /SessionYard is available to this session/)
     assert.equal(ops("join").length, 2)
     assert.deepEqual(readdirSync(state).filter(name => name.endsWith(".off")), [])
   } finally { cleanup() }

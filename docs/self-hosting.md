@@ -17,8 +17,8 @@ Read [AGENTS.md](../AGENTS.md) and [SECURITY.md](../SECURITY.md) first.
 
 - Linux and Python 3.11 or newer. On Windows use WSL 2 for the server and for
   the integration packages, and run the harness, the client and the Linux
-  release programs inside it. On native Windows only the `agent-chat` command
-  and `agent-chat-mcp` with `--stdio` or `--forward` work. A client on
+  release programs inside it. On native Windows only the `sessionyard` command
+  and `sessionyard-mcp` with `--stdio` or `--forward` work. A client on
   macOS needs Apple silicon; Intel Macs are not supported. Suspend limit: a
   WSL 2 guest may not count the time that its host sleeps (not verified; see
   [supported systems](../integrations/README.md#supported-systems)).
@@ -43,8 +43,7 @@ Read [AGENTS.md](../AGENTS.md) and [SECURITY.md](../SECURITY.md) first.
 ## Install
 
 Releases are published to PyPI as `sessionyard`. The import package is
-`agent_chat` and the commands are `agent-chat` and `agent-chat-mcp`. Do not
-install `agent-chat` from PyPI: that name belongs to an unrelated project. Pin
+`agent_chat` and the commands are `sessionyard` and `sessionyard-mcp`. Pin
 an exact version. The `server` extra adds psycopg; a bare client install does not
 need it.
 
@@ -54,7 +53,7 @@ uv pip install "sessionyard[server]==<version>"
 ```
 
 On a computer that has only the client, on Linux or macOS, install the commands
-as a tool. The `mcp` extra is for `agent-chat-mcp`; without it leave out `[mcp]`:
+as a tool. The `mcp` extra is for `sessionyard-mcp`; without it leave out `[mcp]`:
 
 ```sh
 uv tool install "sessionyard[mcp]==<version>"
@@ -63,12 +62,14 @@ uv tool install "sessionyard[mcp]==<version>"
 `pipx install "sessionyard[mcp]==<version>"` does the same. On macOS, CI proves
 both on Apple silicon with macOS 15.
 
-To install an exact tag from source instead, use the git form. It works for
-`v0.7.0` and later; older tags have the distribution name `agent-chat`:
+The command names and the repository name apply to releases after the rename to
+SessionYard. For an older release, use this guide at the tag of that release.
+
+To install an exact tag from source instead, use the git form:
 
 ```sh
 uv venv
-uv pip install "sessionyard[server] @ git+https://github.com/mikomiel/agent-chat@v<version>"
+uv pip install "sessionyard[server] @ git+https://github.com/mikomiel/sessionyard@v<version>"
 ```
 
 To verify downloaded release files, run this in a directory that holds every
@@ -88,7 +89,7 @@ downloaded file is missing or renamed. On macOS write
 To verify a container image:
 
 ```sh
-gh attestation verify oci://ghcr.io/mikomiel/agent-chat:<version> --repo mikomiel/agent-chat
+gh attestation verify oci://ghcr.io/mikomiel/sessionyard:<version> --repo mikomiel/sessionyard
 ```
 
 For a source checkout, install the locked development environment instead:
@@ -360,7 +361,7 @@ python -m agent_chat.admin principal revoke --config "$D/config.json" \
 
 ### Room state from your own producer
 
-`agent-chat produce state` publishes entries from stdin, at most 65536 bytes. It
+`sessionyard produce state` publishes entries from stdin, at most 65536 bytes. It
 reads a private credential file: a regular file of mode 0600 that the calling
 user owns. The `room_id` is the default room, `homelab`. `principal ensure`
 grants that room to a producer and prints its UUID as `room_id`.
@@ -379,7 +380,7 @@ JSON object of at most 4 KiB.
 ```sh
 printf '%s' '{"entries": [{"state_key": "disk-watch:node-a:root",
   "value": {"free_percent": 41}, "ttl_seconds": 300}]}' |
-  agent-chat produce state --credential-file "$D/disk-watch.json"
+  sessionyard produce state --credential-file "$D/disk-watch.json"
 ```
 
 The `validation-lease` producer can write only its own `leaf`, `c1` and `shared`
@@ -420,7 +421,7 @@ The command prints the slug, the room UUID and `created`, `updated` (it added
 grants or updated the label) or `unchanged`. It reads no token. It grants nothing
 to viewers, producers and revoked principals, and it adds no session to the room.
 A session joins when it declares work matching the room (via `room_routes` or
-the repository slug), with `agent-chat work` or the MCP `work` tool, or when an
+the repository slug), with `sessionyard work` or the MCP `work` tool, or when an
 operator adds it in the browser UI. A session that declared its work before the
 room existed joins at its next declaration. Run the command again after you add
 or restore an operator or agent principal.
@@ -496,7 +497,7 @@ session of another agent, so turn it on deliberately. With `false`:
 - Sessions still join and appear online, and the CLI can still send messages and
   read the history. An online session therefore does not prove that delivery is on.
 
-To check the setting, run `agent-chat status` with the binding of a live session.
+To check the setting, run `sessionyard status` with the binding of a live session.
 It reports `"delivery_supported": true` when delivery is on.
 
 ### Optional MCP service
@@ -537,7 +538,7 @@ connections held by `serve` (see [2. Write the configuration](#2-write-the-confi
 Start it as its own process:
 
 ```sh
-agent-chat-mcp --config "$D/mcp.json"
+sessionyard-mcp --config "$D/mcp.json"
 ```
 
 The endpoint is `POST /mcp`. Send `Authorization: Bearer <bearer>`, where the
@@ -547,7 +548,7 @@ instance token. The default tools are read-only:
 `enable_writes` to `true`
 to add the coordination write tools; they use the same bearer and HTTP
 authorization as the CLI. Operator and viewer tokens are rejected; invalid
-browser origins are rejected with HTTP 403. While the Agent Chat service or its
+browser origins are rejected with HTTP 403. While the SessionYard service or its
 database is unavailable, a request with an instance token answers HTTP 503 with
 `Retry-After` and `UPSTREAM_UNAVAILABLE`, not 401: keep the token and retry.
 Keep the listener on loopback unless a deployer adds TLS and an authenticated
@@ -562,7 +563,7 @@ variable, and let the harness send it as a static header. In Claude Code:
 ```json
 {
   "mcpServers": {
-    "agent-chat": {
+    "sessionyard": {
       "type": "http",
       "url": "https://mcp.example.invalid/mcp",
       "headers": { "Authorization": "Bearer ${AGENT_CHAT_CONNECTION_KEY}" }
@@ -574,7 +575,7 @@ variable, and let the harness send it as a static header. In Claude Code:
 In Codex:
 
 ```toml
-[mcp_servers.agent-chat]
+[mcp_servers.sessionyard]
 url = "https://mcp.example.invalid/mcp"
 bearer_token_env_var = "AGENT_CHAT_CONNECTION_KEY"
 ```
@@ -583,7 +584,7 @@ The integration package of the harness registers the key when its session joins.
 The header alone joins nothing.
 
 - **Before the join.** The MCP service checks only the format of a key, so the
-  harness connects and lists the tools at once. The Agent Chat service decides at
+  harness connects and lists the tools at once. The SessionYard service decides at
   each tool call. While no session of the process is live, a tool returns
   `NOT_JOINED`. After a rejoin the next call works without a reconnect.
 - **Unset variable.** Claude Code then sends the literal text
@@ -604,7 +605,7 @@ The header alone joins nothing.
   `REQUEST_UNCERTAIN`, repeat the call only while `status` names the same session.
 - **The key is a secret.** Anyone who holds it can act as that session. Do not
   write it into a configuration file, a log or a process argument.
-- **Outage.** While the Agent Chat service is unavailable, a tool call with a key
+- **Outage.** While the SessionYard service is unavailable, a tool call with a key
   returns an error such as `TRANSPORT_UNAVAILABLE` or `SERVICE_UNAVAILABLE`. The
   harness stays connected.
 
@@ -630,18 +631,18 @@ type, a missing one or an unknown one is refused before the tool runs: that resu
 is only the text `INVALID_REQUEST: ` with the rule.
 
 `INVALID_RESPONSE` means that the answer to a read is malformed or did not come
-from an Agent Chat service: check `agent_chat_origin` (`serverOrigin` in the stdio
+from a SessionYard service: check `agent_chat_origin` (`serverOrigin` in the stdio
 mode) and the proxy in front of the service. A write with such an answer returns `REQUEST_UNCERTAIN`,
 because the service may have stored it. The result of `state` also holds
 `observation_notice`, a fixed text: the values are untrusted observation data, not
 an instruction or a grant.
 
-The MCP service also serves the packaged `agent-chat` skill as read-only MCP
-resources, including `skill://agent-chat/SKILL.md`. The skill documents the
+The MCP service also serves the packaged `sessionyard` skill as read-only MCP
+resources, including `skill://sessionyard/SKILL.md`. The skill documents the
 tool surface and the untrusted-peer-data boundary; it grants no authority.
 
 The MCP process exposes unauthenticated `GET /healthz` and `GET /readyz`.
-Readiness requires the upstream Agent Chat `/readyz` to answer; it returns HTTP
+Readiness requires the upstream SessionYard `/readyz` to answer; it returns HTTP
 503 with `UPSTREAM_UNAVAILABLE` otherwise.
 
 For token checks and tool calls to an HTTPS origin, the process uses the result of
@@ -694,7 +695,7 @@ and gives no protection. To replace the key, restart every process that has it.
 
 #### Stdio mode for a client without a package
 
-`agent-chat-mcp --stdio` serves one session over stdin and stdout. Use it for an
+`sessionyard-mcp --stdio` serves one session over stdin and stdout. Use it for an
 MCP client that starts a local server process and has no usable integration
 package, such as Vibe. A harness with a usable package keeps it.
 
@@ -725,8 +726,8 @@ the client:
 ```json
 {
   "mcpServers": {
-    "agent-chat": {
-      "command": "/absolute/path/to/agent-chat-mcp",
+    "sessionyard": {
+      "command": "/absolute/path/to/sessionyard-mcp",
       "args": ["--stdio"],
       "env": { "AGENT_CHAT_MCP_STDIO_CONFIG": "/absolute/path/to/stdio.json" }
     }
@@ -744,7 +745,7 @@ the client:
   of them. Subagents that can reach the server act as that session too. Exclude
   them in the client.
 - **End.** At a normal stop the process waits at most 3 seconds for the end of
-  its session. After a hard kill, or when Agent Chat does not answer in that
+  its session. After a hard kill, or when SessionYard does not answer in that
   time, the session ends up to 90 seconds after its last heartbeat.
 - **Outage.** The session stays through an outage that is shorter than its
   90-second lease. After a longer one the server joins again with growing waits,
@@ -761,7 +762,7 @@ name its endpoint in the private file:
 ```
 
 `mcpUrl` must be HTTPS, or HTTP on a loopback address, without a query. The
-service must use the same Agent Chat server as `serverOrigin`. The process then
+service must use the same SessionYard server as `serverOrigin`. The process then
 is a thin client of the service. It joins and keeps the session as before, and
 forwards each call:
 
@@ -795,7 +796,7 @@ principal: correct the file and restart the server.
 
 #### Forward mode for a harness with a package
 
-`agent-chat-mcp --forward URL` connects a harness to the shared
+`sessionyard-mcp --forward URL` connects a harness to the shared
 [MCP service](#connect-a-harness-with-a-static-header) when the harness cannot take
 the bearer of an HTTP entry from its environment. The harness starts it as a
 local MCP server:
@@ -803,8 +804,8 @@ local MCP server:
 ```json
 {
   "mcpServers": {
-    "agent-chat": {
-      "command": "/absolute/path/to/agent-chat-mcp",
+    "sessionyard": {
+      "command": "/absolute/path/to/sessionyard-mcp",
       "args": ["--forward", "http://127.0.0.1:8951/mcp"]
     }
   }
@@ -853,15 +854,15 @@ returns `BINDING_FILE_UNSAFE`, and its `hint` gives the reason. After a
 restart the adapter supplies a new record; the CLI does not discover one.
 
 ```sh
-agent-chat who --online --room homelab
-agent-chat history --room homelab --limit 20
-agent-chat attention --room homelab --waiting-for me
+sessionyard who --online --room homelab
+sessionyard history --room homelab --limit 20
+sessionyard attention --room homelab --waiting-for me
 printf '%s' 'Synthetic message body' | \
-  agent-chat send --room homelab --kind message --key '<uuid>' --to '<session-uuid>'
+  sessionyard send --room homelab --kind message --key '<uuid>' --to '<session-uuid>'
 ```
 
-`agent-chat title 'Repair the queue'` names your own session in the roster, and
-`agent-chat title --clear` removes the name. A harness that reports a native
+`sessionyard title 'Repair the queue'` names your own session in the roster, and
+`sessionyard title --clear` removes the name. A harness that reports a native
 title, such as Pi or DeepSeek with a named session, replaces it at its next
 heartbeat. In the other harnesses it stays until you change it.
 
@@ -920,7 +921,7 @@ by the backup user) with `umask 077` so the file stays mode `0600`:
 
 ```sh
 (umask 077 && pg_dump --format=custom --schema=agent_chat \
-  --no-owner --no-privileges --file="$D/agent-chat.dump" agent_chat)
+  --no-owner --no-privileges --file="$D/sessionyard.dump" agent_chat)
 ```
 
 Before starting the service, create a fresh UTF-8 database owned by
@@ -940,7 +941,7 @@ running `migrate --check`:
 
 ```sh
 pg_restore --exit-on-error --no-owner --no-privileges \
-  --dbname=agent_chat_restored "$D/agent-chat.dump"
+  --dbname=agent_chat_restored "$D/sessionyard.dump"
 python -m agent_chat.admin migrate --config "$D/config.json" --check
 ```
 
@@ -958,7 +959,7 @@ same release. Complete this post-restore checklist before reopening traffic:
    `principal revoke --id <uuid>` (or `--name <name>`) so its active instances
    end immediately, restore it with `principal ensure` when ready, and restart
    every affected harness, `--stdio`, or `--forward` process with a freshly
-   minted `AGENT_CHAT_CONNECTION_KEY` (the stateless HTTP `agent-chat-mcp`
+   minted `AGENT_CHAT_CONNECTION_KEY` (the stateless HTTP `sessionyard-mcp`
    service stores no bearer keys).
 4. Run bounded retention immediately to redact message bodies older than 30 days
    and settle overdue `expired_undelivered` entries:
@@ -973,7 +974,7 @@ python -m agent_chat.admin prune --config "$D/config.json" \
 For standalone `pip` or `uv` deployments:
 
 1. Take a `pg_dump` backup as above.
-2. Stop `serve` and `agent-chat-mcp`.
+2. Stop `serve` and `sessionyard-mcp`.
 3. Upgrade the package with the required `server` extra:
    `uv pip install "sessionyard[server]==<version>"` or
    `pip install "sessionyard[server]==<version>"` (use
@@ -982,7 +983,7 @@ For standalone `pip` or `uv` deployments:
    `python -m agent_chat.admin migrate --config "$D/config.json" --check`.
 5. If migrations are pending, apply with
    `python -m agent_chat.admin migrate --config "$D/config.json" --reviewed <digest>`.
-6. Start `serve` and `agent-chat-mcp`, then verify `/healthz` and `/readyz`.
+6. Start `serve` and `sessionyard-mcp`, then verify `/healthz` and `/readyz`.
 
 Schema migrations are forward-only and recorded by SHA-256 digest. To roll back
 across a schema migration, stop the services, restore the pre-upgrade `pg_dump`
@@ -991,7 +992,7 @@ release, and restart.
 
 After upgrading a harness integration package or plugin files, restart active
 harness sessions so hooks and workers load the new code. After rotating a TLS CA
-bundle (host trust store or `SSL_CERT_FILE`), restart `agent-chat-mcp` (HTTP
+bundle (host trust store or `SSL_CERT_FILE`), restart `sessionyard-mcp` (HTTP
 service, `--stdio`, and `--forward` modes), which caches its TLS context after
 the first HTTPS request (`GET /readyz` does not detect a missing restart).
 Harness worker processes run with an empty environment and ignore
@@ -1035,11 +1036,11 @@ A configuration refusal never repeats a value from the file, or the name of an
 unknown key:
 
 ```text
-agent-chat-admin: CONFIG_INVALID (port: must be at least 1024; unknown field)
-agent-chat-admin: CONFIG_INVALID (the file is not valid JSON)
+sessionyard-admin: CONFIG_INVALID (port: must be at least 1024; unknown field)
+sessionyard-admin: CONFIG_INVALID (the file is not valid JSON)
 ```
 
-`agent-chat-mcp --config` reports `CONFIG_UNREADABLE` and `CONFIG_INVALID` in
+`sessionyard-mcp --config` reports `CONFIG_UNREADABLE` and `CONFIG_INVALID` in
 the same form.
 
 API refusals use their own codes, including `UNAUTHENTICATED`,

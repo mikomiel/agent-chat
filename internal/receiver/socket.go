@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/mikomiel/agent-chat/internal/local"
+	"github.com/mikomiel/sessionyard/internal/local"
 )
 
 // This file is the server half of integrations/shared/ipc-core.js: JSON objects, one on each line, over a Unix socket in the

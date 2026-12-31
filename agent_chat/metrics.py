@@ -1,4 +1,4 @@
-"""Bounded, dependency-free Prometheus metrics for Agent Chat."""
+"""Bounded, dependency-free Prometheus metrics for SessionYard."""
 
 from __future__ import annotations
 

@@ -3,7 +3,7 @@
 // prints at most one documented output. Only `mcp-call` needs no receiver.
 //
 // Every refusal exits 0, and is silent except with a hard-linked config file:
-// a session start then says so, and a call to the agent-chat MCP server is
+// a session start then says so, and a call to the sessionyard MCP server is
 // denied. A hook must never block a prompt, a tool result or a stop. Only the idle-wake waiter exits 2, and only after the
 // notice is written, because that is the documented way for an asyncRewake hook
 // to wake the model. A delegated agent never joins and never receives a
@@ -12,7 +12,7 @@
 // With `mcpSessionArgument` enabled, `mcp-call` exits 0 and emits
 // `permissionDecision: "deny"` for a mismatched `session`, a missing
 // `session_id`, or a delegated payload carrying `agent_id`. With
-// `AGENT_CHAT_DELEGATED_CHILD=1`, `mcp-call` also denies `mcp__agent-chat__*`
+// `AGENT_CHAT_DELEGATED_CHILD=1`, `mcp-call` also denies `mcp__sessionyard__*`
 // calls while exiting 0.
 import { fileURLToPath } from "node:url"
 import { CLAUDE_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
@@ -158,10 +158,12 @@ async function waitForWake(link, io, config, setup, resume = {}, spent = 0) {
   }
 }
 
-// With `mcpSessionArgument`, a call to the agent-chat MCP server names this session. `updatedInput` replaces the whole input, so
+// With `mcpSessionArgument`, a call to the sessionyard MCP server names this session. `updatedInput` replaces the whole input, so
 // it repeats what the model sent. There is no `permissionDecision` on allowed calls: the hook must not grant the call. A
 // matching `session` stays unchanged; a mismatched `session`, a missing `session_id` or a delegated call (`agent_id`) is denied.
-const MCP_TOOLS = "mcp__agent-chat__"
+// The old name `agent-chat` of the server entry still works for one release.
+const MCP_TOOLS = ["mcp__sessionyard__", "mcp__agent-chat__"]
+const isChatTool = tool => typeof tool === "string" && MCP_TOOLS.some(prefix => tool.startsWith(prefix))
 
 async function denyToolCall(io, reason) {
   const output = { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason }
@@ -171,12 +173,12 @@ async function denyToolCall(io, reason) {
 
 async function nameSession(payload, config, io) {
   const { tool_name: tool, tool_input: input } = payload
-  if (config.mcpSessionArgument !== true || typeof tool !== "string" || !tool.startsWith(MCP_TOOLS)) return 0
+  if (config.mcpSessionArgument !== true || !isChatTool(tool)) return 0
   if ("agent_id" in payload) {
-    return denyToolCall(io, "Delegated sessions cannot call agent-chat MCP tools when mcpSessionArgument is enabled.")
+    return denyToolCall(io, "Delegated sessions cannot call sessionyard MCP tools when mcpSessionArgument is enabled.")
   }
   if (typeof payload.session_id !== "string" || !payload.session_id) {
-    return denyToolCall(io, "Cannot verify the calling session ID for this agent-chat MCP call.")
+    return denyToolCall(io, "Cannot verify the calling session ID for this sessionyard MCP call.")
   }
   if (input === null || typeof input !== "object" || Array.isArray(input)) return 0
   if (Object.hasOwn(input, "session")) {
@@ -247,10 +249,10 @@ export async function runHook(name, io) {
   const payload = await readPayload(io.stdin)
   if (!payload) return 0
   if (name === "mcp-call" && io.env.AGENT_CHAT_DELEGATED_CHILD === "1") {
-    if (typeof payload.tool_name !== "string" || !payload.tool_name.startsWith(MCP_TOOLS)) return 0
+    if (!isChatTool(payload.tool_name)) return 0
     try {
       return await Promise.race([
-        denyToolCall(io, "Delegated child sessions cannot call agent-chat MCP tools."),
+        denyToolCall(io, "Delegated child sessions cannot call sessionyard MCP tools."),
         io.sleep(limit).then(() => 0),
       ])
     } catch { return 0 }
@@ -261,7 +263,7 @@ export async function runHook(name, io) {
     if (!refusal) return 0
     // The refused record may ask for `mcpSessionArgument`: without that check, a call could name another session.
     if (name === "mcp-call") {
-      return typeof payload.tool_name === "string" && payload.tool_name.startsWith(MCP_TOOLS) ? denyToolCall(io, refusal) : 0
+      return isChatTool(payload.tool_name) ? denyToolCall(io, refusal) : 0
     }
     if (name === "session-start" && !("agent_id" in payload)) {
       await io.write("stdout", `${JSON.stringify({ systemMessage: refusal })}\n`)

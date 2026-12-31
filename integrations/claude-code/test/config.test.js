@@ -26,7 +26,7 @@ const base = {
 }
 
 function fixture(value, mode = 0o600, text) {
-  const dir = mkdtempSync(join(tmpdir(), "agent-chat-config-"))
+  const dir = mkdtempSync(join(tmpdir(), "sessionyard-config-"))
   const file = join(dir, "chat.json")
   writeFileSync(file, text ?? JSON.stringify(value))
   chmodSync(file, mode)

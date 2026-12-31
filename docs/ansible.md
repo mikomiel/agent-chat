@@ -1,6 +1,6 @@
 # Native deployment with Ansible
 
-This page installs Agent Chat as systemd services on one Linux host. It is the
+This page installs SessionYard as systemd services on one Linux host. It is the
 supported native path. The example playbook in `deploy/ansible/` creates the
 service users, installs a tagged release from PyPI into a versioned virtual environment,
 checks and applies reviewed migrations, writes the configuration and the units,
@@ -295,7 +295,7 @@ arguments.
 
 ## Reverse proxy
 
-Agent Chat does not terminate TLS. [deploy/traefik/dynamic.example.yml](../deploy/traefik/dynamic.example.yml)
+SessionYard does not terminate TLS. [deploy/traefik/dynamic.example.yml](../deploy/traefik/dynamic.example.yml)
 shows the routes and the header handling. For this path change the two `url`
 values from the container names to an address of this host that Traefik can
 reach:

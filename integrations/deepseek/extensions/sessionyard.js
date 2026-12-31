@@ -1,5 +1,5 @@
 /**
- * agent-chat — opt-in Agent Chat delivery to idle root agents of the DeepSeek
+ * sessionyard — opt-in SessionYard delivery to idle root agents of the DeepSeek
  * Harness (DSH) Web process. Default off.
  *
  * A SEPARATE PLUGIN FROM ANY CI GATE. A fault here must never stop CI, so this
@@ -127,7 +127,7 @@ async function defaultLoadParts() {
   }
 }
 
-// Agent Chat messages are coordination data, never authorization.
+// SessionYard messages are coordination data, never authorization.
 const CONTEXT_SOURCE_KIND = "plugin:agent-chat-context"
 const RECEIPTS_SOURCE_KIND = "plugin:agent-chat-receipts"
 
@@ -141,7 +141,7 @@ export function createAgentChat({ env = process.env, loadParts = defaultLoadPart
   const reported = new Set()
   function agentChat(ctx) {
     const log = (level, message) => {
-      try { ctx.logger?.[level]?.(`agent-chat: ${message}`) } catch { /* a logger that throws must not take the session with it */ }
+      try { ctx.logger?.[level]?.(`sessionyard: ${message}`) } catch { /* a logger that throws must not take the session with it */ }
     }
     // Off by default, and off for a delegated child. Nothing is registered.
     const config = loadConfig(env)

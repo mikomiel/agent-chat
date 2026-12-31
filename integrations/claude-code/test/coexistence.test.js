@@ -201,7 +201,7 @@ async function session(t, name, extra = {}) {
     if (Number.isInteger(first?.ppid) && alive(first.ppid)) t.diagnostic("the receiver had not ended 5 seconds after SessionEnd")
     rmSync(root, { recursive: true, force: true })
   })
-  assert.match((await s.hook("session-start")).stdout, /Agent Chat is available to this session/)
+  assert.match((await s.hook("session-start")).stdout, /SessionYard is available to this session/)
   await s.hook("prompt")
   return s
 }

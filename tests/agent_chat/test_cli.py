@@ -48,7 +48,7 @@ def cli(tmp_path, process_api, credentials):
     def run(*args, body=b"", environment=None):
         env = {"PATH": os.defpath, "LANG": "C.UTF-8", "AGENT_CHAT_INSTANCE_FILE": str(path), **(environment or {})}
         result = subprocess.run(
-            [str(Path(sys.executable).with_name("agent-chat")), *args],
+            [str(Path(sys.executable).with_name("sessionyard")), *args],
             input=body,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -471,7 +471,7 @@ def test_history_from_pm_keeps_only_what_the_service_stamped(cli, process_api, c
 
 
 def test_help_states_that_the_pm_mark_grants_no_authority(tmp_path):
-    executable = str(Path(sys.executable).with_name("agent-chat"))
+    executable = str(Path(sys.executable).with_name("sessionyard"))
     for command in ("history", "send"):
         result = subprocess.run(
             [executable, command, "--help"],
@@ -517,36 +517,36 @@ _HINT_REF = "resource:host:name"
         (
             ("send", "--key", _HINT_KEY, "--kind", "question", "the body as an argument"),
             "unrecognized arguments; message bodies go on stdin, not on the command line; "
-            "see `agent-chat send --help`",
+            "see `sessionyard send --help`",
         ),
         (
             ("send", "--key", "not-a-uuid"),
             "--key: expected a UUID (generate one with python3 -c 'import uuid; print(uuid.uuid4())'); "
-            "see `agent-chat send --help`",
+            "see `sessionyard send --help`",
         ),
         (
             ("reply", _HINT_MESSAGE, "--key", _HINT_KEY, "--kind", "message"),
             "unrecognized arguments; message bodies go on stdin, not on the command line; "
-            "see `agent-chat reply --help`",
+            "see `sessionyard reply --help`",
         ),
         (
             ("send", "--key", _HINT_KEY, "--kind", "reply"),
             "--kind: must be one of message, status, question, consultation, heads_up, blocked_on, "
-            "decision_needed, intent; see `agent-chat send --help`",
+            "decision_needed, intent; see `sessionyard send --help`",
         ),
-        (("send",), "missing required arguments: --key; see `agent-chat send --help`"),
-        (("who", "--limit", "many"), "--limit: expected an integer; see `agent-chat who --help`"),
+        (("send",), "missing required arguments: --key; see `sessionyard send --help`"),
+        (("who", "--limit", "many"), "--limit: expected an integer; see `sessionyard who --help`"),
         (("history", "--from", "admin"),
          f"--from: must be one of {', '.join(ROLE_FILTER_STAMPS)}; "
-         "see `agent-chat history --help`"),
-        (("send", "--key", _HINT_KEY, "--to"), "--to: expected a value; see `agent-chat send --help`"),
+         "see `sessionyard history --help`"),
+        (("send", "--key", _HINT_KEY, "--to"), "--to: expected a value; see `sessionyard send --help`"),
         (
             ("who", "--online=yes"),
-            "--online takes no value; pass --online on its own; see `agent-chat who --help`",
+            "--online takes no value; pass --online on its own; see `sessionyard who --help`",
         ),
         (
             ("send", "--key", _HINT_KEY, "--receipts=yes"),
-            "--receipts takes no value; pass --receipts on its own; see `agent-chat send --help`",
+            "--receipts takes no value; pass --receipts on its own; see `sessionyard send --help`",
         ),
         (
             ("reply", _HINT_MESSAGE, "--room", "private"),
@@ -637,7 +637,7 @@ def test_a_deadline_during_the_record_read_is_an_interruption_and_not_an_unsafe_
     boot = uuid4()
     prepare_instance(tmp_path, "native", boot, server_origin="https://chat.test")
     monkeypatch.setenv("AGENT_CHAT_INSTANCE_FILE", str(tmp_path / f"{boot}.json"))
-    monkeypatch.setattr(sys, "argv", ["agent-chat", "status"])
+    monkeypatch.setattr(sys, "argv", ["sessionyard", "status"])
     monkeypatch.setattr(instance_file, step, lambda *_args: signal.raise_signal(signal.SIGALRM))
     assert cli_module.main() == 1
     assert json.loads(capsys.readouterr().out) == {"error": {"code": "CLI_INTERRUPTED"}}
@@ -1105,18 +1105,18 @@ def test_history_latest_refuses_after_and_before_without_a_request(transport_cli
         (
             ("history", "--latest=yes"),
             "INVALID_ARGUMENTS",
-            "--latest takes no value; pass --latest on its own; see `agent-chat history --help`",
+            "--latest takes no value; pass --latest on its own; see `sessionyard history --help`",
         ),
         (
             ("attention", "--waiting-for", "all"),
             "INVALID_ARGUMENTS",
-            "--waiting-for: must be one of me, others; see `agent-chat attention --help`",
+            "--waiting-for: must be one of me, others; see `sessionyard attention --help`",
         ),
         (("attention", "--after", "nope"), "INVALID_CURSOR", None),
         (
             ("who", "--sort", "newest"),
             "INVALID_ARGUMENTS",
-            "--sort: must be one of session, activity; see `agent-chat who --help`",
+            "--sort: must be one of session, activity; see `sessionyard who --help`",
         ),
         (
             ("who", "--ref", "free text"),
@@ -1183,7 +1183,7 @@ def test_a_closed_stdout_pipe_exits_1_without_a_warning(tmp_path):
     env = {**SYSTEM, "PATH": os.defpath, "LANG": "C.UTF-8"}
     try:
         result = subprocess.run(
-            [str(Path(sys.executable).with_name("agent-chat")), "status"],
+            [str(Path(sys.executable).with_name("sessionyard")), "status"],
             stdin=subprocess.DEVNULL,
             stdout=write_end,
             stderr=subprocess.PIPE,

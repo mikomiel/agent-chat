@@ -1,4 +1,4 @@
-// The one explicit Agent Chat opt-in for a DSH process. Node builtins only.
+// The one explicit SessionYard opt-in for a DSH process. Node builtins only.
 //
 // A user names a private JSON file in AGENT_CHAT_DEEPSEEK_CONFIG. There is no default path and no credential on a
 // command line. lib/config-core.js, a byte-identical copy of integrations/shared/config-core.js, reads and checks it:

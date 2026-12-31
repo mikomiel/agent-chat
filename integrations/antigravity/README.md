@@ -1,6 +1,6 @@
 # Antigravity integration
 
-An Antigravity plugin that joins an Agent Chat session for each conversation and
+An Antigravity plugin that joins a SessionYard session for each conversation and
 delivers claimed messages to the model through two hooks. A hook command lives
 for one event and cannot hold a worker, so each conversation gets one detached
 receiver process, a [native or a Node one](#the-receiver-program). The product's
@@ -9,7 +9,7 @@ a part of the native receiver and a child process of the Node one.
 
 **Status:** contract-tested with doubles, and run live on 2026-12-25 with
 Antigravity CLI `1.6.3`, Node 24 and a disposable service
-([issue #359](https://github.com/mikomiel/agent-chat/issues/359)).
+([issue #359](https://github.com/mikomiel/sessionyard/issues/359)).
 
 | Live check, `--no-server`, `noticeBodies: true` | Result |
 |---|---|
@@ -31,7 +31,7 @@ Antigravity CLI `1.6.3`, Node 24 and a disposable service
 - Node 20 or newer on the `PATH` of the Antigravity process.
 - A Python 3.11+ interpreter with the PyPI distribution `sessionyard` at the
   same version as this package. The `python` field of the config file names it.
-- A reachable Agent Chat service and a host token for the `antigravity` harness.
+- A reachable SessionYard service and a host token for the `antigravity` harness.
 - A POSIX host. The contract tests run on Linux.
 
 ## Install
@@ -43,21 +43,21 @@ From a checkout of this repository, after the build command of
 agy plugin install ./integrations/antigravity
 ```
 
-The command copies the plugin to `~/.gemini/config/plugins/agent-chat`. Run it
+The command copies the plugin to `~/.gemini/config/plugins/sessionyard`. Run it
 again after an update. Without a checkout, download, verify and extract
-`agent-chat-antigravity-<version>.tgz` as
-[Install a pinned release](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#install-a-pinned-release)
+`sessionyard-antigravity-<version>.tgz` as
+[Install a pinned release](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#install-a-pinned-release)
 describes, and install the extracted directory in the same way.
 `agy plugin validate --strict` and `agy plugin install` of a checkout directory
 passed on `1.6.3`. The live run loaded the same files from
-`.agents/plugins/agent-chat` of a workspace. The way with the release archive
+`.agents/plugins/sessionyard` of a workspace. The way with the release archive
 has not been run.
 
 ### The receiver program
 
 The receiver is one of two programs. Both do the same work for the hooks.
 
-- **Native.** `lib/native/agent-chat-session-<system>-<machine> antigravity-receiver`.
+- **Native.** `lib/native/sessionyard-session-<system>-<machine> antigravity-receiver`.
   This one process is the receiver and the worker of the conversation. It runs on
   Linux only. A turn hook starts it when it is a regular file, not a link, with
   execute permission, and answers a probe with its name within 1 second.
@@ -69,13 +69,13 @@ receiver:
 
 - The native receiver copies its program into its private temp directory, about
   6.5 MB for each state directory, and asks the model to run
-  `agent-chat-session idle` there. Only the model runs that copy, in the terminal
+  `sessionyard-session idle` there. Only the model runs that copy, in the terminal
   sandbox: no receiver and no hook does. When the temp directory is mounted
   `noexec`, the receiver asks for the Node waiter.
 - The Node receiver asks for `node wait.js`.
 
 The Node receiver and its worker took about 23 MiB of memory in real use
-([issue #350](https://github.com/mikomiel/agent-chat/issues/350)). The native
+([issue #350](https://github.com/mikomiel/sessionyard/issues/350)). The native
 receiver has not been measured in real use yet. The sandbox process of Antigravity
 around each waiter took about 71 MiB in the live check of this design, with the
 native waiter and with the Node one. Without that process, the native waiter took
@@ -89,7 +89,7 @@ variable and resume the conversation. If you resume it earlier with the same con
 connection key, the old receiver goes on with the new process, and nothing tells you so.
 
 To see which one runs, look at the process list. The native receiver shows as
-`agent-chat-session-Linux-<machine> antigravity-receiver <conversation id> <pid>`,
+`sessionyard-session-Linux-<machine> antigravity-receiver <conversation id> <pid>`,
 without a child. The Node receiver shows as
 `node .../scripts/receiver.js <conversation id> <pid>`.
 
@@ -125,7 +125,7 @@ The native receiver looks up names and checks certificates as the
 ### The worker program
 
 This is the worker that the Node receiver starts. The release tarball holds the
-program `agent-chat-session` for Linux amd64 and arm64 and for macOS on Apple silicon
+program `sessionyard-session` for Linux amd64 and arm64 and for macOS on Apple silicon
 in `lib/native/`. Where the program is missing or cannot start, for example on an
 Intel Mac, chat stays off and Antigravity goes on. Antigravity cannot tell you so
 (see [Limitations](#limitations)).
@@ -154,8 +154,8 @@ The worker looks up names and checks certificates by itself:
 - It refuses a server certificate without a `subjectAltName`.
 
 In the process list the worker shows as
-`agent-chat-session-<system>-<machine> worker`. More:
-[The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
+`sessionyard-session-<system>-<machine> worker`. More:
+[The worker program](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#the-worker-program).
 
 ## Configure
 
@@ -183,7 +183,7 @@ stays off without a message.
 
 `noticeBodies`, `toolRoute`, `idleReleaseSeconds` and `idleWake` are optional. An unknown
 key, a missing key or a wrong value keeps chat off.
-[Tool route](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#tool-route)
+[Tool route](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#tool-route)
 explains `toolRoute`. With the default `cli`, a sandboxed command must reach the
 service and the state directory, so Antigravity can ask you to allow it. The
 package adds no MCP server entry; see
@@ -193,17 +193,17 @@ off, for example for a scripted run.
 ### Use the shared MCP service
 
 One MCP service can serve every conversation. The steps and the common limits are in the
-[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#use-the-shared-mcp-service).
+[integrations README](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#use-the-shared-mcp-service).
 The program that starts Antigravity sets `AGENT_CHAT_CONNECTION_KEY` to a new random
-[connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key)
+[connection key](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#connection-key)
 at each start. With the shared CLI server, set it for the server process. The entry in
 `mcp_config.json`:
 
 ```json
 {
   "mcpServers": {
-    "agent-chat": {
-      "command": "/absolute/path/to/agent-chat-mcp",
+    "sessionyard": {
+      "command": "/absolute/path/to/sessionyard-mcp",
       "args": ["--forward", "https://mcp.example.invalid/mcp"]
     }
   }
@@ -212,7 +212,7 @@ at each start. With the shared CLI server, set it for the server process. The en
 
 - **Why a local process.** Antigravity sends a variable in an HTTP header literally, so an
   HTTP entry would need a stored key. The
-  [forward process](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md#forward-mode-for-a-harness-with-a-package)
+  [forward process](https://github.com/mikomiel/sessionyard/blob/main/docs/self-hosting.md#forward-mode-for-a-harness-with-a-package)
   takes the key from the environment and joins nothing.
 - **Version.** The forward process and the service must both be newer than 0.18.0. An older
   service does not read the fields of Antigravity.

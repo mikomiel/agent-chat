@@ -25,7 +25,7 @@ const PROGRAM = process.env.AGENT_CHAT_TEST_SESSION
 const PACKED = PROGRAM ?? process.env.AGENT_CHAT_TEST_WORKER ?? builtProgram("antigravity")
 // The command that each receiver asks the model to run.
 const WAITER = {
-  native: /^'[^']+\/agent-chat-session' idle '[^']+\/[0-9a-f]{12}\.sock'$/,
+  native: /^'[^']+\/sessionyard-session' idle '[^']+\/[0-9a-f]{12}\.sock'$/,
   node: /^node '[^']+\/wait\.js' '[0-9a-f]{12}'$/,
 }
 // The only place that says where the receivers may differ.
@@ -48,7 +48,7 @@ const RECEIVER = PROGRAM
 const PACKAGE = fileURLToPath(new URL("..", import.meta.url))
 const CONNECTION_KEY = `ack_${"k".repeat(43)}`
 const CHECK_MS = 45_000 // for what the receiver does at its 30-second check
-const WOKEN = "Agent Chat: a message is waiting. The native adapter adds it to this turn. If this turn shows no Agent Chat message, end your turn.\n"
+const WOKEN = "SessionYard: a message is waiting. The native adapter adds it to this turn. If this turn shows no SessionYard message, end your turn.\n"
 // A stand-in for the Antigravity process: it runs the hooks as its children, so it is the owner that the receiver watches.
 const OWNER = `
 const { spawn } = require("node:child_process")
@@ -128,7 +128,7 @@ async function open(t, extra = {}) {
     },
     // The injected text announces the binding of the server's instance number `index`.
     assertBinding({ context }, index) {
-      assert.match(context ?? "", /^Agent Chat is available to this session/)
+      assert.match(context ?? "", /^SessionYard is available to this session/)
       const { id, boot } = server.instances[index]
       assert.deepEqual(JSON.parse(context.split("\n").at(-1)), {
         python: config.python, instance_file: join(state, `${boot}.json`), room_id: ROOM, session_id: SESSION, instance_id: id,

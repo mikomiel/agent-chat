@@ -26,7 +26,7 @@ const base = {
 }
 
 function fixture(value, mode = 0o600, text) {
-  const dir = mkdtempSync(join(tmpdir(), "agent-chat-config-"))
+  const dir = mkdtempSync(join(tmpdir(), "sessionyard-config-"))
   const file = join(dir, "chat.json")
   writeFileSync(file, text ?? JSON.stringify(value))
   chmodSync(file, mode)
@@ -45,7 +45,7 @@ test("the variable name and the harness are the documented ones", () => {
 })
 
 test("the optional appServer is a unix:// absolute path and nothing else", () => {
-  const socket = "unix:///tmp/agent-chat-app-server.sock"
+  const socket = "unix:///tmp/sessionyard-app-server.sock"
   assert.equal(withConfig({ ...base, appServer: socket }).appServer, socket)
   for (const bad of ["unix://relative.sock", "unix://", "ws://127.0.0.1:1", "http://127.0.0.1:1", "/tmp/a.sock", "unix:///tmp/a\u0000b", "", 7, null]) {
     assert.equal(withConfig({ ...base, appServer: bad }), null, String(bad))
@@ -70,7 +70,7 @@ test("appServerPath returns the socket path or null", () => {
 // the lookup at another private record of this user. The record's own name, and its directory's, are not followed; a link
 // further up is resolved and the directories it reaches are judged.
 function nested(mode = 0o700) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-chat-config-")))
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "sessionyard-config-")))
   const dir = join(root, "d")
   mkdirSync(dir)
   chmodSync(dir, mode)
@@ -179,7 +179,7 @@ test("a directory swapped between the check of the way and the look at the recor
 // An alias on the way to the record (team/profile -> real) is followed only when the directory that holds it is one that nobody
 // else can change: in one that its group can write, the alias could be repointed at another private record of the user.
 test("a record reached through an alias in a directory that its group can write is refused; in a private one it loads", () => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "agent-chat-config-")))
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "sessionyard-config-")))
   try {
     for (const name of ["team", "real", "real/cfg"]) { mkdirSync(join(root, name)); chmodSync(join(root, name), 0o700) }
     writeFileSync(join(root, "real", "cfg", "chat.json"), JSON.stringify(base))

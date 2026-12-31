@@ -60,14 +60,14 @@ def initialize(command: list[str], environment: dict[str, str], work: Path) -> s
 
 def main(directory: str) -> int:
     commands = Path(directory).resolve()
-    chat, mcp = str(commands / "agent-chat"), str(commands / "agent-chat-mcp")
+    chat, mcp = str(commands / "sessionyard"), str(commands / "sessionyard-mcp")
     environment = {name: os.environ[name] for name in ("PATH", "HOME", "TMPDIR") if name in os.environ}
     with tempfile.TemporaryDirectory() as temporary:
         work = Path(temporary)
         shown = subprocess.run(
             [chat, "--help"], cwd=work, env=environment, capture_output=True, text=True, timeout=SECONDS
         )
-        check(shown.returncode == 0 and "usage: agent-chat" in shown.stdout, "agent-chat --help failed")
+        check(shown.returncode == 0 and "usage: sessionyard" in shown.stdout, "sessionyard --help failed")
 
         state, config = work / "state", work / "stdio.json"
         state.mkdir(mode=0o700)
@@ -81,7 +81,7 @@ def main(directory: str) -> int:
         check("CONFIG_INVALID" not in written, f"--stdio refused a private file: {written}")
         config.chmod(0o644)
         written = initialize([mcp, "--stdio"], named, work)
-        refused = "agent-chat-mcp: CONFIG_INVALID: the file gives access" in written
+        refused = "sessionyard-mcp: CONFIG_INVALID: the file gives access" in written
         check(refused, "--stdio took a file that others can read")
         initialize([mcp, "--forward", "http://127.0.0.1:1/mcp"], environment, work)
     print(f"the commands in {commands} work")

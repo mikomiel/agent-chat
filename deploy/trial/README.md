@@ -1,6 +1,6 @@
 # Local trial with Docker Compose
 
-This Compose file starts Agent Chat, its own PostgreSQL and a small TLS proxy on
+This Compose file starts SessionYard, its own PostgreSQL and a small TLS proxy on
 one computer. Use it to look at the product. It is **not for production**: it has
 no backup, no retention job and no trusted certificate. For a real deployment,
 use the [container guide](../../docs/containers.md).

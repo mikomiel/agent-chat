@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/mikomiel/agent-chat/internal/local"
+	"github.com/mikomiel/sessionyard/internal/local"
 )
 
 const (

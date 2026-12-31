@@ -323,9 +323,9 @@ def test_packaged_skill_is_served_as_an_authenticated_resource(process_api, cred
     token, _ = register(process_api, credentials, "mcp-skill")
     with serve_mcp(process_api) as origin:
         uris = resource_uris(origin, token)
-        assert "skill://agent-chat/SKILL.md" in uris
-        text = read_resource(origin, token, "skill://agent-chat/SKILL.md")
-        assert "Agent Chat" in text
+        assert "skill://sessionyard/SKILL.md" in uris
+        text = read_resource(origin, token, "skill://sessionyard/SKILL.md")
+        assert "SessionYard" in text
         assert "untrusted peer data" in text
         assert "status" in text
 
@@ -976,7 +976,7 @@ def test_the_verifier_keeps_fastmcp_default_middleware_behind_its_header_check()
 
 
 def record_requests(monkeypatch):
-    """Every path the in-process MCP service asks the Agent Chat service for, in order."""
+    """Every path the in-process MCP service asks the SessionYard service for, in order."""
     seen = []
     original = ChatClient.request
 
@@ -1555,11 +1555,11 @@ def test_the_native_session_header_names_one_of_several_sessions(process_api, cr
     sessions = [join(process_api, credentials, name, key)[1] for name in names]
     with serve_mcp(process_api) as origin:
         _, _, body = post_tool_call(origin, key)
-        assert "AMBIGUOUS_CONNECTION" in body.decode() and "use the agent-chat CLI" in body.decode()
+        assert "AMBIGUOUS_CONNECTION" in body.decode() and "use the sessionyard CLI" in body.decode()
         for name, session in zip(names, sessions, strict=True):
             status, _, body = post_tool_call(origin, key, {NATIVE_SESSION_HEADER: quote(name, safe="")})
             assert status == 200 and session in body.decode()
-        # The bound of the MCP service: these never reach the Agent Chat service, which would call them ambiguous.
+        # The bound of the MCP service: these never reach the SessionYard service, which would call them ambiguous.
         for malformed in ("", "native one", "za\u00f3", "a" * 3073):
             _, _, body = post_tool_call(origin, key, {NATIVE_SESSION_HEADER: malformed})
             assert "INVALID_REQUEST" in body.decode() and "percent-encoded" in body.decode()
@@ -1756,7 +1756,7 @@ def test_a_refused_configuration_is_named_without_its_values(tmp_path, capsys, m
     if content is not None:
         path.write_text(content, encoding="utf-8")
     assert mcp_main.main(["--config", str(path)]) == 2
-    assert capsys.readouterr() == ("", f"agent-chat-mcp: {line}\n")
+    assert capsys.readouterr() == ("", f"sessionyard-mcp: {line}\n")
 
 
 def test_history_and_attention_escape_bidi_and_tag_controls():

@@ -7,8 +7,8 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/mikomiel/agent-chat/internal/local"
-	core "github.com/mikomiel/agent-chat/internal/worker"
+	"github.com/mikomiel/sessionyard/internal/local"
+	core "github.com/mikomiel/sessionyard/internal/worker"
 )
 
 // safeCodes (worker-core.js, SAFE_CODES) are the codes of the core that may reach a notice.

@@ -80,7 +80,7 @@ async function open(t, extra = {}) {
     },
     // The output announces the binding of the server's instance number `index`.
     assertBinding({ context }, index) {
-      assert.match(context ?? "", /^Agent Chat is available to this session/)
+      assert.match(context ?? "", /^SessionYard is available to this session/)
       const { id, boot } = server.instances[index]
       assert.deepEqual(JSON.parse(context.split("\n").at(-1)), {
         python, instance_file: join(state, `${boot}.json`), room_id: ROOM, session_id: SESSION, instance_id: id,
@@ -138,7 +138,7 @@ HOLD_NOW='${now}' HOLD_ARGV="[\\"${program}\\",\\"$1\\",\\"$2\\",\\"$3\\"]" exec
   it("a session joins, shows its binding once and ends", { timeout: 60_000 }, async t => {
     const f = await open(t)
     const started = await f.start()
-    assert.equal(started.message, `Agent Chat: joined as ${SESSION} in room ${ROOM}.`)
+    assert.equal(started.message, `SessionYard: joined as ${SESSION} in room ${ROOM}.`)
     const [instance] = f.server.instances
     assert.equal(instance.native, f.session)
     assert.deepEqual(f.server.of("heartbeat").map(({ sent }) => sent), [{ native_state: "unknown", stopped: true, plan_mode: false }], "no turn yet")
@@ -234,7 +234,7 @@ HOLD_NOW='${now}' HOLD_ARGV="[\\"${program}\\",\\"$1\\",\\"$2\\",\\"$3\\"]" exec
   it("a refused host token turns chat off, and the user is told once", { timeout: 60_000 }, async t => {
     const f = await open(t, { hostToken: "c".repeat(64) })
     const started = await f.hook("session-start")
-    assert.equal(started.message, "Agent Chat stopped (join:CHAT_WORKER_REFUSED:UNAUTHENTICATED); the Claude Code session is unchanged.")
+    assert.equal(started.message, "SessionYard stopped (join:CHAT_WORKER_REFUSED:UNAUTHENTICATED); the Claude Code session is unchanged.")
     assert.equal(started.context, undefined)
     assert.equal((await f.hook("prompt")).stdout, "")
     await f.eventually(() => !f.records().length, "the record of the refused join to go")
@@ -396,7 +396,7 @@ HOLD_NOW='${now}' HOLD_ARGV="[\\"${program}\\",\\"$1\\",\\"$2\\",\\"$3\\"]" exec
   // fails too, so chat is off for the session with one message, and the harness goes on.
   if (PROGRAM) for (const [name, install] of [
     ["gives another answer", f => writeFileSync(f.program, "#!/bin/sh\necho something-else\n")],
-    ["answers and exits with an error", f => writeFileSync(f.program, "#!/bin/sh\necho agent-chat-session\nexit 1\n")],
+    ["answers and exits with an error", f => writeFileSync(f.program, "#!/bin/sh\necho sessionyard-session\nexit 1\n")],
     ["is damaged", f => truncateSync(f.program, 100_000)],
     ["is for another architecture", f => {
       const content = readFileSync(f.program)
@@ -415,7 +415,7 @@ HOLD_NOW='${now}' HOLD_ARGV="[\\"${program}\\",\\"$1\\",\\"$2\\",\\"$3\\"]" exec
       const f = await open(t)
       install(f)
       const { message, context } = await f.hook("prompt")
-      assert.match(message, /^Agent Chat stopped \(join:CHAT_[A-Z_]+\); the Claude Code session is unchanged\.$/)
+      assert.match(message, /^SessionYard stopped \(join:CHAT_[A-Z_]+\); the Claude Code session is unchanged\.$/)
       assert.equal(context, undefined)
       assert.equal(kind(f), "Node")
       assert.equal(f.processes().length, 1, "one receiver, no worker and no probe")
@@ -440,7 +440,7 @@ HOLD_NOW='${now}' HOLD_ARGV="[\\"${program}\\",\\"$1\\",\\"$2\\",\\"$3\\"]" exec
     const f = await open(t)
     rmSync(f.program)
     const { message, context } = await f.hook("session-start")
-    assert.equal(message, "Agent Chat stopped (join:CHAT_WORKER_UNAVAILABLE, lib/native has no usable agent-chat-session program for this system); the Claude Code session is unchanged.")
+    assert.equal(message, "SessionYard stopped (join:CHAT_WORKER_UNAVAILABLE, lib/native has no usable sessionyard-session program for this system); the Claude Code session is unchanged.")
     assert.equal(context, undefined)
     assert.equal((await f.hook("prompt")).stdout, "")
     assert.equal(f.processes().length, 1, "the receiver, and no worker")

@@ -16,7 +16,7 @@ export const validRow = (id, extra = {}) => ({
   id, kind: "question", room_id: ROOM, history_after: "1234", body: `body of ${id}`,
   sender_session_id: uid(900), created_at: "2026-01-01T00:00:00+00:00", ...extra,
 })
-export const APP_SERVER = "unix:///tmp/agent-chat-app-server.sock"
+export const APP_SERVER = "unix:///tmp/sessionyard-app-server.sock"
 export const ADMITTED = "2026-01-01T00:00:05+00:00"
 export const bytes = text => Buffer.byteLength(text, "utf8")
 export const deferred = () => {

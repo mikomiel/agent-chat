@@ -36,7 +36,7 @@ A probe of codex-cli 0.180.0 on 2026-12-31 ran the command by hand:
 The hooks give no knowledge of either.
 
 - The hooks never report Plan Mode, so the mode comes from the session file. Its format is not a stable interface: a change can stop the wake, or let it run in Plan Mode. A switch to Plan Mode after the command, or one during a turn that a later record of that turn hides, is not seen. The queued turn then runs and its hook can deliver a peer message in Plan Mode. A peer message grants no authority. The route is off by default, and the README names the case.
-- The receiver wakes only while the Codex process that it watches runs. A session that outlives its TUI in a daemon can still run a turn with nobody attached ([#219](https://github.com/mikomiel/agent-chat/issues/219)).
+- The receiver wakes only while the Codex process that it watches runs. A session that outlives its TUI in a daemon can still run a turn with nobody attached ([#219](https://github.com/mikomiel/sessionyard/issues/219)).
 - A wake stored just before a session closes runs at its next resume. It claims nothing by itself.
 
 The alternatives were no queue wake at all, or a wake that ignores Plan Mode. The explicit key leaves the rest of the choice to the operator of the host.

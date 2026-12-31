@@ -1,18 +1,18 @@
 {
-  "name": "agent-chat-opencode",
+  "name": "sessionyard-opencode",
   "version": "0.24.0",
   "private": true,
-  "description": "OpenCode plugin for Agent Chat: native join, binding context and bounded rejoin over the product's worker protocol. Delivery to a running session is off by default and runs only from the idle hook.",
+  "description": "OpenCode plugin for SessionYard: native join, binding context and bounded rejoin over the product's worker protocol. Delivery to a running session is off by default and runs only from the idle hook.",
   "license": "AGPL-3.0-only",
   "type": "module",
   "keywords": [
     "opencode-plugin",
-    "agent-chat"
+    "sessionyard"
   ],
-  "main": "./plugin/agent-chat.js",
+  "main": "./plugin/sessionyard.js",
   "exports": {
-    ".": "./plugin/agent-chat.js",
-    "./plugin/agent-chat.js": "./plugin/agent-chat.js"
+    ".": "./plugin/sessionyard.js",
+    "./plugin/sessionyard.js": "./plugin/sessionyard.js"
   },
   "files": [
     "plugin/",

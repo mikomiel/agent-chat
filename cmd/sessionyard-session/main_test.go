@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/mikomiel/agent-chat/internal/local"
+	"github.com/mikomiel/sessionyard/internal/local"
 )
 
 const asProgram = "AGENT_CHAT_TEST_PROGRAM"
@@ -53,7 +53,7 @@ func TestCommands(t *testing.T) {
 		code              int
 		usage             bool
 	}{
-		{"probe", "agent-chat-session\n", 0, false},
+		{"probe", "sessionyard-session\n", 0, false},
 		{"worker", "", 0, false}, // stdin is at its end
 		{"", "", 2, true},
 		{"other", "", 2, true},

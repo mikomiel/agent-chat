@@ -10,7 +10,7 @@ const row = id => ({
   id, kind: "question", room_id: ROOM, history_after: `cursor-${id}`, body: `body of ${id}`,
   sender_session_id: "peer-1", created_at: "2026-01-01T00:00:00Z",
 })
-const BINDING = /Agent Chat is available to this session/
+const BINDING = /SessionYard is available to this session/
 const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setImmediate(resolve)) }
 const joinRefusal = workerCode => Object.assign(new Error("x"), { code: "CHAT_WORKER_REFUSED", workerCode, operation: "join" })
 

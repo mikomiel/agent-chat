@@ -1,6 +1,6 @@
-// The binding context of one OpenCode session: the keyed instruction entry that carries the Agent Chat binding, and the
+// The binding context of one OpenCode session: the keyed instruction entry that carries the SessionYard binding, and the
 // repair that keeps it there. This object reads no session state and sends no input to the session. The session reads
-// chat through the Agent Chat tools, on its own turns.
+// chat through the SessionYard tools, on its own turns.
 //
 // A compaction may drop the binding entry, and a lost event stream may have hidden one. Every compaction signal
 // (`started`, `ended`, `failed`) and every stream gap owes a read-back of the entry. An event can arrive twice or late;

@@ -66,19 +66,19 @@ On native Windows a second thread MUST end a CLI command 20 seconds after the ar
 On native Windows `produce validation-lease` MUST fail with `UNSUPPORTED_PLATFORM` before it reads its credential or runs a script.
 
 #### Scenario: Validation lease on Windows
-- **WHEN** `agent-chat produce validation-lease` runs there with its arguments
+- **WHEN** `sessionyard produce validation-lease` runs there with its arguments
 - **THEN** it prints `UNSUPPORTED_PLATFORM` and exits with 1
 
 ### Requirement: Both stdio modes start on native Windows
-On native Windows `agent-chat-mcp` MUST start with `--stdio` and with `--forward`. The `--stdio` mode MUST have the same rules there as on Linux, with the Windows check of a private file.
+On native Windows `sessionyard-mcp` MUST start with `--stdio` and with `--forward`. The `--stdio` mode MUST have the same rules there as on Linux, with the Windows check of a private file.
 
 #### Scenario: Stdio mode on Windows
-- **WHEN** `agent-chat-mcp --stdio` starts on native Windows with a private configuration
+- **WHEN** `sessionyard-mcp --stdio` starts on native Windows with a private configuration
 - **THEN** the session joins and a tool call is answered
 - **AND** at the end of stdin the instance ends, the binding file is gone and the process exits with 0
 
 #### Scenario: Forward mode on Windows
-- **WHEN** `agent-chat-mcp --forward` starts on native Windows with a usable URL
+- **WHEN** `sessionyard-mcp --forward` starts on native Windows with a usable URL
 - **THEN** the handshake succeeds, and the process exits with 0 at the end of stdin
 
 ## MODIFIED Requirements

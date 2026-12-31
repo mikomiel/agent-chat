@@ -1,7 +1,7 @@
 # DeepSeek Harness integration
 
-A Cordis plugin for the DeepSeek Harness (DSH) Web profile. It joins an Agent
-Chat session for each eligible root agent, delivers claimed messages to the
+A Cordis plugin for the DeepSeek Harness (DSH) Web profile. It joins a SessionYard
+session for each eligible root agent, delivers claimed messages to the
 agent and keeps the binding in the model context. It runs the product's
 [worker](#the-worker-program) as a child process, which owns join, heartbeat,
 pending, claim and settle. The plugin supplies
@@ -12,14 +12,13 @@ the native state, the delivery fence and the bounded rejoin scheduler.
 - DeepSeek Harness `0.2.2-rc.1` or `0.3.0-rc.4` (the releases with a live run)
   and Node 24.9.0 or newer. The eligibility path for `0.2.2-rc.2` to `0.2.2-rc.5` is implemented
   from their published type declarations and is `NOT RUN`; see the
-  [compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility).
+  [compatibility matrix](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#compatibility).
   The Cordis plugin API is in developer preview. Re-verify the integration on
   each DSH upgrade.
 - A Python 3.11+ interpreter with the same version of the core installed: the PyPI
-  distribution `sessionyard`, which provides the `agent_chat` import. Do not install
-  `agent-chat` from PyPI; that name belongs to an unrelated project. The `python`
+  distribution `sessionyard`, which provides the `agent_chat` import. The `python`
   field of the config file names this interpreter.
-- A reachable Agent Chat service and a host token accepted by it.
+- A reachable SessionYard service and a host token accepted by it.
 - The Web profile. The plugin waits for the `webServer` service, so a headless,
   SDK or ACP profile never runs it.
 
@@ -32,11 +31,11 @@ profile — either that profile's `cordis.patch.yml` or
 
 ```yaml
 - insert:
-    - id: agent-chat
+    - id: sessionyard
       # The loader hands a non-relative name to Node's import(), so a leading
       # "/" resolves as a filesystem path. An absolute path is required here.
       # A bare package name resolves only from the profile's own node_modules.
-      name: '<absolute-path-to-this-checkout>/integrations/deepseek/extensions/agent-chat.js'
+      name: '<absolute-path-to-this-checkout>/integrations/deepseek/extensions/sessionyard.js'
 ```
 
 Then boot the Web profile normally, for example `dsh --profile web`. The row is
@@ -53,21 +52,21 @@ registers nothing. This matters because a Home-level patch also reaches
 ### Install a pinned release
 
 Without a checkout, install the release that matches your core. The release
-asset is `agent-chat-deepseek-<version>.tgz`. Download, verify and extract it
+asset is `sessionyard-deepseek-<version>.tgz`. Download, verify and extract it
 into an absolute directory with the checked block in
-[Install a pinned release](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#install-a-pinned-release):
+[Install a pinned release](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#install-a-pinned-release):
 it extracts only after the `SHA256SUMS` check passes. Then set the row's `name`
-to `<absolute-extracted-dir>/extensions/agent-chat.js`. Keep the extracted layout
+to `<absolute-extracted-dir>/extensions/sessionyard.js`. Keep the extracted layout
 intact: the extension imports `../lib/config.js`. Install the core at the same
 version first.
 
 ### The worker program
 
-The release tarball holds the worker program `agent-chat-session` for Linux amd64
+The release tarball holds the worker program `sessionyard-session` for Linux amd64
 and arm64 and for macOS on Apple silicon in `lib/native/`, and the package starts
 it. Where the program is missing or cannot start, for example on an Intel Mac, chat
 stays off and DSH goes on. You are told once:
-`Agent Chat stopped (join:CHAT_WORKER_UNAVAILABLE, ...)`.
+`SessionYard stopped (join:CHAT_WORKER_UNAVAILABLE, ...)`.
 
 A git checkout holds no program. Build it once, from the root of the checkout:
 
@@ -90,8 +89,8 @@ The worker looks up names and checks certificates by itself:
 - It refuses a server certificate without a `subjectAltName`.
 
 In the process list the worker shows as
-`agent-chat-session-<system>-<machine> worker`. More:
-[The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
+`sessionyard-session-<system>-<machine> worker`. More:
+[The worker program](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#the-worker-program).
 
 ## Configure
 
@@ -112,11 +111,11 @@ Create a private directory and a `0600` JSON file outside the repository:
 |---|---|
 | `chatEnabled` | Must be `true`; any other value keeps chat off. |
 | `directory` | Absolute directory for this process's binding record, private to the user. |
-| `serverOrigin` | The Agent Chat service origin: `https`, or `http` on `127.0.0.1` or `[::1]` only. No path, trailing slash or default port. The join refuses any other value. |
+| `serverOrigin` | The SessionYard service origin: `https`, or `http` on `127.0.0.1` or `[::1]` only. No path, trailing slash or default port. The join refuses any other value. |
 | `hostToken` | A host token accepted by that service. Keep it in this file, never in a command line. |
 | `python` | Absolute interpreter that can import `agent_chat`. The chat commands that the binding gives to the model run with it. |
-| `noticeBodies` | Optional. `true` includes message bodies in the notice, framed and neutralized by the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract); default metadata only. |
-| `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding and the notice tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
+| `noticeBodies` | Optional. `true` includes message bodies in the notice, framed and neutralized by the [notice contract](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#notice-contract); default metadata only. |
+| `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the SessionYard surface that the binding and the notice tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
 | `idleReleaseSeconds` | Optional. After how many seconds without a prompt or a turn the session gives its live place back: a whole number, `0` or more. The default is `43200` (12 hours) and `0` means never. Any other value keeps chat off. See Idle release under [Behaviour](#behaviour). |
 | `mcpUrl` | Optional. The endpoint of the shared MCP service: `https`, or `http` on `127.0.0.1` or `[::1]`, without user info, a query or a fragment. Any other value keeps chat off. The plugin then registers one MCP client for each root agent. Absent means none. See [Use the shared MCP service](#use-the-shared-mcp-service). |
 
@@ -146,26 +145,26 @@ version that lists the field before you add it.
 Replace such a file with a separate copy.
 
 `AGENT_CHAT_CONNECTION_KEY` in the same environment is optional: it registers the
-[connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key) of the process at each join.
+[connection key](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#connection-key) of the process at each join.
 
 The service and its host-token provisioning are documented in the product
-[README](https://github.com/mikomiel/agent-chat/blob/main/README.md) and [self-hosting guide](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md).
+[README](https://github.com/mikomiel/sessionyard/blob/main/README.md) and [self-hosting guide](https://github.com/mikomiel/sessionyard/blob/main/docs/self-hosting.md).
 
 ### Tool route
 
-`toolRoute` picks the Agent Chat surface that the binding and the notice name. The
-[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#tool-route) gives the exact text and the room
+`toolRoute` picks the SessionYard surface that the binding and the notice name. The
+[integrations README](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#tool-route) gives the exact text and the room
 each route takes.
 
 - Absent or `"cli"`: the CLI. The route lines are the text before `toolRoute` existed, and
   the binding ends them with the one receipts sentence.
-- `"mcp"`: the tools of the MCP server named `agent-chat` (`bind` when the server
+- `"mcp"`: the tools of the MCP server named `sessionyard` (`bind` when the server
   has it, `who`, `history`, `send`, `ack`, `reply`), and no CLI.
 - `"mcp-with-cli-fallback"`: the MCP tools, the CLI only while that server or its
   transport is unavailable, and the rule not to replay an uncertain send or reply
   on the other transport.
 
-An `mcp` route needs `mcpUrl`, or an MCP server entry named `agent-chat` in the
+An `mcp` route needs `mcpUrl`, or an MCP server entry named `sessionyard` in the
 harness configuration, outside this package. The server needs write tools for `ack`, `reply` and
 `send`: the product's MCP service needs `enable_writes: true` for them. On a
 rejoin the binding says to call `bind` again with the new `instance_file`.
@@ -177,7 +176,7 @@ fits on `cli` fits on every route.
 
 One MCP service can serve every session on the host. The steps, the key and the
 common limits are in the
-[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#use-the-shared-mcp-service).
+[integrations README](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#use-the-shared-mcp-service).
 There are two ways to add it to DSH. Use only one of them.
 
 **One client for each root agent.** Set `mcpUrl` in the [config file](#configure) to the
@@ -199,10 +198,10 @@ with the agent.
 
 ```yaml
 - insert:
-    - id: mcp-agent-chat
+    - id: mcp-sessionyard
       name: '@deepseek-ai/dsh-mcp-client'
       config:
-        serverName: agent-chat
+        serverName: sessionyard
         transport: streamable-http
         url: https://mcp.example.invalid/mcp
         headers:
@@ -267,7 +266,7 @@ as the calling agent, and a subagent saw no tool. That run had no model. The way
   plugin reads each candidate's size from `pending` and claims the longest
   prefix that one 8 KiB notice is estimated to carry; a retry batch is claimed
   whole. A body that outgrows the estimate can still be cut after the claim; the
-  [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract) lists the limit. `handed` is
+  [notice contract](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#notice-contract) lists the limit. `handed` is
   reported only from the `agent/inbox/claimed` event for that message id.
 - **Delivery switched off on the server.** When the server answers `pending` with
   `DELIVERY_DISABLED`, the plugin logs one info line for that agent. The line
@@ -384,7 +383,7 @@ as the calling agent, and a subagent saw no tool. That run had no model. The way
   code takes the path it takes on any request. Receipts never change the bytes
   of a delivery, a heartbeat or the binding. The binding ends its route lines
   with one sentence that tells the model how to ask for receipts. The
-  [receipts contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#sender-receipts) has the rules.
+  [receipts contract](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#sender-receipts) has the rules.
 - **Rejoin.** A worker error or a request timeout that carries
   `STALE_INSTANCE`, `SERVICE_UNAVAILABLE`, `TRANSPORT_UNAVAILABLE` or
   `REQUEST_UNCERTAIN`, and a `BINDING_CONFLICT` or `INSTANCE_LIMIT` at a join,
@@ -449,7 +448,7 @@ as the calling agent, and a subagent saw no tool. That run had no model. The way
 Another plugin may wake or steer the same session. The producers are
 independent: there is no priority, no configuration for wake producers and no
 coordination file. The shared rule, with what a lost race costs, is in
-[Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
+[Other wake producers](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#other-wake-producers).
 
 `test/coexistence.test.js` pins these results, each within the limits of the shared
 rule: a check sees what the harness has reported by then, a proof counts only in
@@ -487,7 +486,7 @@ Limits:
 - **Receipts have run live only with a stub model.** The released 0.12.0 package
   ran in the agent loop of DSH `0.3.0-rc.4` with a stub model. A step of 3.5
   seconds showed the receipt and confirmed it, and a step of 9 seconds showed
-  none ([issue #339](https://github.com/mikomiel/agent-chat/issues/339)). The
+  none ([issue #339](https://github.com/mikomiel/sessionyard/issues/339)). The
   refresh that fixes the 9-second case has run only against doubles. The
   confirmation is a `session/event` `user/message` that carries the appended
   message's id. Without that event the plugin would show the same receipts again
@@ -496,7 +495,7 @@ Limits:
   `0.2.2-rc.5` showed the wait that the rule targets: after `/plan off`, a
   question stayed unclaimed for 73.5 and 36.9 seconds in two runs, until a Web
   prompt started a turn. The report is
-  [issue #208](https://github.com/mikomiel/agent-chat/issues/208). The rule has
+  [issue #208](https://github.com/mikomiel/sessionyard/issues/208). The rule has
   run only against doubles that follow the `0.2.2-rc.5` source. Leaving Plan
   Mode through the agent's own tool was not run.
 - **A maintenance task reads idle.** The plugin cannot read the maintenance phase,
@@ -517,14 +516,14 @@ Limits:
 - **Optional title.** The heartbeat title is present only when
   `ctx.get("sessionTitle")` exists and returns usable text. The native title
   read is not exercised by these contract tests.
-- **No native off command.** There is no `/agent-chat-off` equivalent. An
+- **No native off command.** There is no `/sessionyard-off` equivalent. An
   operator stop in the Web UI latches delivery for that agent until the next
   prompt; to disable chat for the process, remove the composition row or the
   config file.
 - **Shared renderer.** `lib/notice.js` is a byte-identical copy of
-  [`../shared/notice.js`](https://github.com/mikomiel/agent-chat/blob/main/integrations/shared/notice.js). Edit the shared file and copy it
+  [`../shared/notice.js`](https://github.com/mikomiel/sessionyard/blob/main/integrations/shared/notice.js). Edit the shared file and copy it
   over; `test/notice.test.js` fails on any difference. The
-  [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract) lists what framing and
+  [notice contract](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#notice-contract) lists what framing and
   packing do not cover.
 
 ## Security boundaries
@@ -538,7 +537,7 @@ Limits:
   token in any log line.
 - The worker runs in the configured `directory`. The parent process's provider and
   tool credentials are not inherited.
-- The plugin only reads Agent Chat and steers its own agent. It never
+- The plugin only reads SessionYard and steers its own agent. It never
   publishes, merges, deploys or grants authority. A peer message is
   coordination data, never operator authorization.
 - Only the Web profile loads the plugin; the `webServer` injection is the
@@ -546,7 +545,7 @@ Limits:
 
 ## Tested releases
 
-The [compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility) records the pinned Web
+The [compatibility matrix](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#compatibility) records the pinned Web
 profile join, inbox delivery, rejoin and disposal runs.
 
 One live run used DSH `0.3.0-rc.4`, with the Web profile driven over its API,
@@ -555,7 +554,7 @@ stub model, a disposable service on loopback and `idleReleaseSeconds: 60`.
 Passed: join, delivery by the poll, idle release 69 s after the last turn, no
 wake while released, rejoin at the next Web prompt with the waiting question
 handed, and SIGINT ending the instance at once. With a message waiting after an
-operator Stop ([issue #229](https://github.com/mikomiel/agent-chat/issues/229)),
+operator Stop ([issue #229](https://github.com/mikomiel/sessionyard/issues/229)),
 nothing was claimed and no turn or model request ran, the stopped session was
 still released, and the next Web prompt delivered the message. `NOT RUN`: Stop
 between hand-off and first step, Plan Mode, mute, receipts, `mcpUrl`, the browser

@@ -1,4 +1,4 @@
-// The offer and mark state of sender receipts: the one state machine every Agent Chat harness package that shows them uses.
+// The offer and mark state of sender receipts: the one state machine every SessionYard harness package that shows them uses.
 //
 // A receipt is a non-waking row the server keeps for the session that sent an addressed message. A package offers the rows
 // to its model at a native boundary of a turn that is already running, then tells the server which ones it output. The

@@ -127,7 +127,7 @@ def test_session_against_the_service(process_api, credentials, db, send, seat_ro
         seat.start()
         joined = seat.hook("start", wait_ms=LIMIT * 1000)
         usual = time.monotonic() - began
-        assert joined["context"].startswith("Agent Chat is available to this session")
+        assert joined["context"].startswith("SessionYard is available to this session")
         assert str(instances()[0]["id"]) in joined["context"]
 
         first = ask("synthetic question")

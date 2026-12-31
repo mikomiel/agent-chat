@@ -21,7 +21,7 @@ test("deepseek: mcpUrl is optional and takes HTTPS, or HTTP on a loopback addres
     chatEnabled: true, directory: "/tmp/agent-chat-state", serverOrigin: "https://chat.example",
     hostToken: "synthetic-host-token", python: "/usr/bin/python3",
   }
-  const dir = mkdtempSync(join(tmpdir(), "agent-chat-config-"))
+  const dir = mkdtempSync(join(tmpdir(), "sessionyard-config-"))
   const file = join(dir, "chat.json")
   const load = mcpUrl => {
     writeFileSync(file, JSON.stringify({ ...record, mcpUrl }), { mode: 0o600 })
@@ -71,7 +71,7 @@ test("deepseek: a reader's locate hook must return the file to open; anything el
     hostToken: "synthetic-host-token",
     python: "/usr/bin/python3",
   }
-  const dir = mkdtempSync(join(tmpdir(), "agent-chat-config-"))
+  const dir = mkdtempSync(join(tmpdir(), "sessionyard-config-"))
   const file = join(dir, "chat.json")
   try {
     writeFileSync(file, JSON.stringify(record))

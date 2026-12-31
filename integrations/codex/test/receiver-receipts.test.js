@@ -15,11 +15,11 @@ import { startWorker } from "../lib/worker.js"
 // settle. The doubles are those of receiver-doubles.js, with a worker that answers the receipts operations.
 
 const ROOM = "33333333-3333-4333-8333-333333333333"
-const APP_SERVER = "unix:///tmp/agent-chat-app-server.sock"
+const APP_SERVER = "unix:///tmp/sessionyard-app-server.sock"
 const baseConfig = { python: "/usr/bin/python3", directory: "/tmp/agent-chat-state", serverOrigin: "https://chat.example", hostToken: "synthetic-host-token" }
 const VECTORS = JSON.parse(readFileSync(new URL("../../receipt-vectors.json", import.meta.url), "utf8")).receipts
-const NOTICE_HEAD = "Agent Chat delivery receipts for messages this session sent"
-const DELIVERY_HEAD = "Agent Chat message(s) delivered by the native adapter."
+const NOTICE_HEAD = "SessionYard delivery receipts for messages this session sent"
+const DELIVERY_HEAD = "SessionYard message(s) delivered by the native adapter."
 const isNoticeText = context => typeof context === "string" && context.startsWith(NOTICE_HEAD)
 const isDeliveryText = context => typeof context === "string" && context.startsWith(DELIVERY_HEAD)
 const bytes = text => Buffer.byteLength(text, "utf8")
@@ -226,7 +226,7 @@ async function rig({ config = {}, rows = [], tweak = () => {}, thread } = {}) {
     marks: () => worker.ops("receipts_delivered").map(entry => ({ receipts: entry.receipts })),
   }
   const announced = await r.op({ op: "start", wait_ms: 5000 })
-  assert.match(announced.sent[0].context, /Agent Chat is available/)
+  assert.match(announced.sent[0].context, /SessionYard is available/)
   events.length = 0
   worker.log.length = 0
   return r
@@ -404,7 +404,7 @@ test("a notice is shown only by an event that has nothing else to carry: never i
   // An announcement: a start event carries the binding alone.
   const s = await staged({ rows: [rcpt(1)] })
   const start = await s.op({ op: "start", wait_ms: 0 })
-  assert.match(start.sent[0].context, /^Agent Chat is available to this session/)
+  assert.match(start.sent[0].context, /^SessionYard is available to this session/)
   assert.ok(!start.sent[0].context.includes(NOTICE_HEAD), "no receipts in an announcement")
   assert.equal(s.count("receipts_delivered"), 0)
 })
@@ -660,7 +660,7 @@ test("a staged notice is not handed while chat is down, and is shown and marked 
   assert.equal(r.worker.bootIds.length, 2, "rejoined")
   const binding = (await r.op(turn())).sent
   assert.equal(binding.length, 1)
-  assert.match(binding[0].context, /^Agent Chat is available to this session/)
+  assert.match(binding[0].context, /^SessionYard is available to this session/)
   assert.ok(!binding[0].context.includes(NOTICE_HEAD), "the binding goes alone")
   // The notice staged before the outage was released with the retired worker (review 6057736618), so the pass of the event
   // that carried the binding asks the new instance, and the next event shows what it answered.
@@ -1002,7 +1002,7 @@ for (const toolRoute of [undefined, "mcp", "mcp-with-cli-fallback"]) {
     assert.ok(withReceipts.r.count("receipts_delivered") >= 1, "the receipts path ran to a mark")
     assert.equal(without.r.count("receipts_delivered"), 0)
     assert.ok(withReceipts.frames.filter(frame => frame.includes(DELIVERY_HEAD.slice(0, 30))).length >= 3, "the deliveries are in the comparison")
-    const announcements = withReceipts.frames.filter(frame => frame.startsWith('{"context":"Agent Chat is available'))
+    const announcements = withReceipts.frames.filter(frame => frame.startsWith('{"context":"SessionYard is available'))
     assert.equal(announcements.length, 2, "and so are the announcements: the start event's, and the new binding after the rejoin")
     assert.equal(announcements.filter(frame => frame.includes(DELIVERY_HEAD)).length, 1, "the second goes out with the delivery that followed the rejoin")
     assert.deepEqual(withReceipts.frames, without.frames, "every frame a hook received")
@@ -1625,7 +1625,7 @@ for (const capable of [false, true]) {
     await r.clock.advance(500) // the heartbeat finds the lease lost: the worker is stopped and a rejoin waits
     await r.clock.advance(3750)
     assert.equal(r.worker.bootIds.length, 2, "rejoined")
-    assert.match((await r.op(turn())).sent[0].context, /^Agent Chat is available to this session/, "the binding goes first")
+    assert.match((await r.op(turn())).sent[0].context, /^SessionYard is available to this session/, "the binding goes first")
     assert.deepEqual((await r.op(turn())).sent, [{ context: null }], "4.25 s after its answer, the retired worker's notice is not shown")
     assert.equal(r.count("receipts_delivered"), 0, "and nothing is marked")
     await r.clock.advance(POLL_MS)
@@ -1930,7 +1930,7 @@ test("a prompt that cancels a mark retry before the worker read it still claims:
   core.server.mark = () => ({ refused: "SERVICE_UNAVAILABLE" }) // every mark is refused, after the deadline a stall takes
   const receiver = createReceiver(baseConfig, { sessionId: "session-1", ownerPid: 4242 }, {
     startProcess: (config, identity) => startWorker(config, identity, {
-      program: "/synthetic/agent-chat-session", spawnImpl: () => core.child,
+      program: "/synthetic/sessionyard-session", spawnImpl: () => core.child,
       setIntervalImpl: clock.setIntervalImpl, clearIntervalImpl: clock.clearIntervalImpl,
     }),
     now: clock.now, wall: clock.now, random: () => 0.5,
@@ -1950,7 +1950,7 @@ test("a prompt that cancels a mark retry before the worker read it still claims:
     await settle()
     return hook
   }
-  assert.match((await drive({ op: "start", wait_ms: 5000 }, 0)).sent[0].context, /Agent Chat is available/)
+  assert.match((await drive({ op: "start", wait_ms: 5000 }, 0)).sent[0].context, /SessionYard is available/)
   await drive(turn(), 0)
   await clock.advance(POLL_MS)
   await drive(turn(), 0) // its pass reads the feed: a notice is staged

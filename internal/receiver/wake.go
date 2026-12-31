@@ -22,7 +22,7 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/mikomiel/agent-chat/internal/local"
+	"github.com/mikomiel/sessionyard/internal/local"
 )
 
 // This file is the wake of an idle Antigravity session: integrations/antigravity/lib/wake.js, and lines 343-378 of its
@@ -45,8 +45,8 @@ const (
 	placeWait  = lastEnd + 2*time.Second // for the receiver before this one, which can hold the place until its last end is sent
 	placePause = 50 * time.Millisecond
 
-	waiterProgram = "agent-chat-session" // the copy of this program
-	waiterScript  = "wait.js"            // the copy of the Node waiter
+	waiterProgram = "sessionyard-session" // the copy of this program
+	waiterScript  = "wait.js"             // the copy of the Node waiter
 )
 
 var (
@@ -377,11 +377,11 @@ func isCopy(path string, source *os.File, mode fs.FileMode) bool {
 // armText (integrations/antigravity/lib/channel.js) asks the model to start the waiter.
 func armText(command string) string {
 	return strings.Join([]string{
-		"Agent Chat can wake this idle session only while its waiter runs in the background.",
+		"SessionYard can wake this idle session only while its waiter runs in the background.",
 		"Call run_command once with CommandLine exactly `" + command + "`, IsDaemon true and WaitMsBeforeAsync 500.",
 		"Do not set BypassSandbox or NotificationTimeoutSeconds.",
 		"Do not change, poll or mention the command. Then end your turn.",
-		"When the command ends, a new turn starts: read the new Agent Chat messages in it. Start the command again only when you are asked again.",
+		"When the command ends, a new turn starts: read the new SessionYard messages in it. Start the command again only when you are asked again.",
 		"If the command is refused or fails, do not try it again or in another way.",
 	}, " ")
 }

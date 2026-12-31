@@ -1,17 +1,17 @@
 {
-  "name": "agent-chat",
+  "name": "sessionyard",
   "owner": {
-    "name": "Agent Chat"
+    "name": "SessionYard"
   },
-  "description": "Agent Chat plugins for Claude Code. Add this repository at a release tag to pin the plugin to that release.",
+  "description": "SessionYard plugins for Claude Code. Add this repository at a release tag to pin the plugin to that release.",
   "plugins": [
     {
-      "name": "agent-chat",
+      "name": "sessionyard",
       "source": {
         "source": "archive",
-        "url": "https://github.com/mikomiel/agent-chat/releases/download/v0.24.0/agent-chat-claude-code.zip"
+        "url": "https://github.com/mikomiel/sessionyard/releases/download/v0.24.0/sessionyard-claude-code.zip"
       },
-      "description": "Joins a Claude Code session to Agent Chat and delivers claimed messages through hooks, over the product's worker protocol."
+      "description": "Joins a Claude Code session to SessionYard and delivers claimed messages through hooks, over the product's worker protocol."
     }
   ]
 }

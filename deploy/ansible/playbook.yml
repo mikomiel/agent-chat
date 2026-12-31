@@ -1,5 +1,5 @@
 ---
-# Example native deployment of Agent Chat: systemd units on one Linux host.
+# Example native deployment of SessionYard: systemd units on one Linux host.
 # Guide: docs/ansible.md. Run it from a checkout of the release that agent_chat_version
 # names, so that the templates and the product match.
 #
@@ -20,7 +20,7 @@
 # move `current`, restarts nothing and queues no handler, so a refusal leaves the running version exactly as it
 # was. Every change to the live host comes after the gate. The first tasks after it record an activation marker
 # and the last task removes it, so that a run which stops in between is finished by the next run.
-- name: Deploy Agent Chat under systemd
+- name: Deploy SessionYard under systemd
   hosts: agent_chat
   become: true
   gather_facts: false
@@ -218,7 +218,7 @@
     - name: Require Python 3.11 or newer
       ansible.builtin.assert:
         that: agent_chat_python.stdout is version('3.11', '>=')
-        fail_msg: "Agent Chat needs python3 3.11 or newer on the target; python3 is {{ agent_chat_python.stdout }}."
+        fail_msg: "SessionYard needs python3 3.11 or newer on the target; python3 is {{ agent_chat_python.stdout }}."
         quiet: true
 
     # The stat module reads metadata only; the checksum, MIME and attribute probes would open the file.
@@ -346,7 +346,7 @@
         shell: /usr/sbin/nologin
         home: /nonexistent
         create_home: false
-        comment: Agent Chat service
+        comment: SessionYard service
 
     # Before the gate the play creates an install directory only when it does not exist. It never changes the
     # owner or mode of one that does, which a deployer may have hardened, so a refused upgrade leaves it as it
@@ -544,7 +544,7 @@
     # runs in the environment again: turning MCP on or off installs a new environment instead of running pip in
     # the one that `current` points at. The PyPI install needs outbound HTTPS to pypi.org and
     # files.pythonhosted.org, and no git. The old release keeps serving: nothing points at this directory yet.
-    - name: Install Agent Chat into its versioned virtual environment
+    - name: Install SessionYard into its versioned virtual environment
       ansible.builtin.shell:
         cmd: |
           set -eu
@@ -660,7 +660,7 @@
       changed_when: true
       notify:
         - Reload systemd
-        - Restart Agent Chat
+        - Restart SessionYard
 
     # Bookkeeping, not a change of the host, so a clean rerun still reports changed=0. The content is the
     # environment that this run activates; it holds no secret.
@@ -679,7 +679,7 @@
           {{ agent_chat_admin + ['migrate', '--config', agent_chat_staged + '/server.json',
                                  '--reviewed', agent_chat_migrate_reviewed] }}
       when: agent_chat_pending | int > 0
-      notify: Restart Agent Chat
+      notify: Restart SessionYard
 
     # The play declares root:root 0755 for the install tree and for the release environment that it activates. It
     # applies that only now, after the review: before the gate it left an existing directory as the deployer made it.
@@ -726,7 +726,7 @@
         shell: /usr/sbin/nologin
         home: /nonexistent
         create_home: false
-        comment: Agent Chat MCP service
+        comment: SessionYard MCP service
       when: agent_chat_mcp_enabled
 
     # copy compares checksums, so a run with the same variables changes nothing.
@@ -738,7 +738,7 @@
         owner: root
         group: agent-chat
         mode: "0640"
-      notify: Restart Agent Chat
+      notify: Restart SessionYard
 
     - name: Install the MCP configuration
       ansible.builtin.copy:
@@ -749,7 +749,7 @@
         group: agent-chat-mcp
         mode: "0640"
       when: agent_chat_mcp_enabled
-      notify: Restart Agent Chat
+      notify: Restart SessionYard
 
     - name: Install the systemd units
       ansible.builtin.template:
@@ -761,7 +761,7 @@
       loop: "{{ agent_chat_unit_files }}"
       notify:
         - Reload systemd
-        - Restart Agent Chat
+        - Restart SessionYard
 
     # Turning MCP off stops and disables an installed unit, or it would keep serving the code of an earlier
     # release. The unit file and mcp.json stay on disk. The stat guard keeps a host that never had the unit
@@ -785,7 +785,7 @@
         src: "{{ agent_chat_venv }}"
         dest: "{{ agent_chat_root }}/current"
         state: link
-      notify: Restart Agent Chat
+      notify: Restart SessionYard
 
     # Restart onto the new code before the readiness checks, or they would probe the old process.
     - name: Run the queued restarts
@@ -835,6 +835,6 @@
 
     # try-restart leaves a stopped unit stopped. The start task above owns the first start, after
     # `current` exists.
-    - name: Restart Agent Chat
+    - name: Restart SessionYard
       ansible.builtin.command:
         argv: "{{ ['systemctl', 'try-restart'] + agent_chat_runtime_units }}"

@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mikomiel/agent-chat/internal/local"
+	"github.com/mikomiel/sessionyard/internal/local"
 )
 
 // This file is what the receiver needs from integrations/shared/worker-core.js.

@@ -1,6 +1,6 @@
 # Codex integration
 
-A Codex plugin that joins an Agent Chat session and delivers claimed messages to
+A Codex plugin that joins a SessionYard session and delivers claimed messages to
 the model through hooks. When an app-server control socket is configured, the
 receiver also checks that the session's thread is a main thread before it joins,
 reads the thread's state for the heartbeat, and wakes an idle session by
@@ -26,10 +26,9 @@ is woken only by its own next hook (a prompt or a tool event).
   documented (see [Known limits](#known-limits)).
 - Node 20 or newer on the `PATH` of the Codex process: the hooks run `node`.
 - A Python 3.11+ interpreter with the same version of the core installed: the PyPI
-  distribution `sessionyard`, which provides the `agent_chat` import. Do not install
-  `agent-chat` from PyPI; that name belongs to an unrelated project. The `python`
+  distribution `sessionyard`, which provides the `agent_chat` import. The `python`
   field of the config file names this interpreter.
-- A reachable Agent Chat service and a host token accepted by it.
+- A reachable SessionYard service and a host token accepted by it.
 - A POSIX host. The receiver and the hooks talk over a Unix socket; the
   contract tests run on Linux.
 - Optional, for the thread check and the thread read: a Codex app-server control
@@ -65,9 +64,9 @@ separate argument list, so the string form is the only one used.
 ### Install a pinned release
 
 Without a checkout, install the release that matches your core. The release
-asset is `agent-chat-codex-<version>.tgz`. Download, verify and extract it into
+asset is `sessionyard-codex-<version>.tgz`. Download, verify and extract it into
 an absolute directory with the checked block in
-[Install a pinned release](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#install-a-pinned-release):
+[Install a pinned release](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#install-a-pinned-release):
 it extracts only after the `SHA256SUMS` check passes. Then point the local
 marketplace entry at the extracted directory instead of a checkout, enable the
 plugin and trust its hooks as above. Keep the extracted layout intact: the
@@ -76,11 +75,11 @@ same version first. The install from the tarball has not been run.
 
 ### The worker program
 
-The release tarball holds the worker program `agent-chat-session` for Linux amd64
+The release tarball holds the worker program `sessionyard-session` for Linux amd64
 and arm64 and for macOS on Apple silicon in `lib/native/`, and the package starts
 it. Where the program is missing or cannot start, for example on an Intel Mac, chat
 stays off and the Codex session goes on. You are told once:
-`Agent Chat stopped (join:CHAT_WORKER_UNAVAILABLE, ...)`.
+`SessionYard stopped (join:CHAT_WORKER_UNAVAILABLE, ...)`.
 
 A git checkout holds no program. Build it once, from the root of the checkout:
 
@@ -104,8 +103,8 @@ The worker looks up names and checks certificates by itself:
 - It refuses a server certificate without a `subjectAltName`.
 
 In the process list the worker shows as
-`agent-chat-session-<system>-<machine> worker`. More:
-[The worker program](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#the-worker-program).
+`sessionyard-session-<system>-<machine> worker`. More:
+[The worker program](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#the-worker-program).
 
 ## Configure
 
@@ -127,13 +126,13 @@ Create a private state directory and a `0600` JSON file outside the repository:
 |---|---|
 | `chatEnabled` | Must be `true`; any other value keeps chat off. |
 | `directory` | Absolute state directory, created beforehand, owned by the current user, mode `0700`, and below directories that only the current user or root can change (see [App-server control socket](#app-server-control-socket); `/tmp`, which is sticky, counts). It holds the receiver socket and its locks. The hook and the receiver each resolve it once and use its canonical path (every link above it resolved) for everything they keep there, and that path must be 75 bytes or fewer, so that the socket path fits (see [App-server control socket](#app-server-control-socket)). |
-| `serverOrigin` | The Agent Chat service origin: `https`, or `http` on `127.0.0.1` or `[::1]` only. No path, trailing slash or default port. The join refuses any other value. |
+| `serverOrigin` | The SessionYard service origin: `https`, or `http` on `127.0.0.1` or `[::1]` only. No path, trailing slash or default port. The join refuses any other value. |
 | `hostToken` | A host token accepted by that service. Keep it in this file, never in a command line. |
 | `python` | Absolute interpreter that can import `agent_chat`. The chat commands that the binding gives to the model run with it. |
-| `noticeBodies` | Optional. `true` includes message bodies in a notice delivered by a hook, framed and neutralized by the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract); default metadata only. |
+| `noticeBodies` | Optional. `true` includes message bodies in a notice delivered by a hook, framed and neutralized by the [notice contract](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#notice-contract); default metadata only. |
 | `appServer` | Optional. `unix://` followed by the absolute path of the Codex app-server control socket. Without it the package is hook-only: no thread check and no thread read. Set it if you use Plan Mode: without it, a question can be delivered in Plan Mode. A session can stay joined after its TUI ends, with or without it; with it, that session can also be woken. See [Known limits](#known-limits) for both. Any other form is a refused config. The socket must also pass the [trust check](#app-server-control-socket) before every connection: a socket that does not is refused with `CHAT_APPSERVER_UNTRUSTED`. |
 | `codexProgram` | Optional, off by default. Absolute path of the `codex` executable. It turns on the queue wake for a session with no control socket (see Queue wake under [Behaviour](#behaviour)). With `appServer` set it is not used. The wake reads Plan Mode from the Codex session file, with limits (see [Known limits](#known-limits)). Name the executable itself, not a link and not a launcher script, outside every directory that the commands of a session can write (the workspace, `/tmp`, `TMPDIR`): the owner and mode checks do not stop your own command from replacing it. A value that is not an absolute path is a refused config. A path that fails the program check starts nothing, and chat works as without the key. |
-| `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding, the notice and the idle wake tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
+| `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the SessionYard surface that the binding, the notice and the idle wake tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
 | `idleReleaseSeconds` | Optional. After how many seconds without a start, turn, stop or interrupt hook the session gives its live place back: a whole number, `0` or more. The default is `43200` (12 hours) and `0` means never. Any other value keeps chat off. See Idle release under [Behaviour](#behaviour). |
 
 For the queue wake, set `codexProgram` in place of `appServer`:
@@ -185,27 +184,27 @@ a record that sets it: install the version that lists the field before you add i
 Replace such a file with a separate copy.
 
 `AGENT_CHAT_CONNECTION_KEY` in the same environment is optional: it registers the
-[connection key](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#connection-key) of the process at each join.
+[connection key](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#connection-key) of the process at each join.
 
 The service and its host-token provisioning are documented in the product
-[README](https://github.com/mikomiel/agent-chat/blob/main/README.md) and [self-hosting guide](https://github.com/mikomiel/agent-chat/blob/main/docs/self-hosting.md).
+[README](https://github.com/mikomiel/sessionyard/blob/main/README.md) and [self-hosting guide](https://github.com/mikomiel/sessionyard/blob/main/docs/self-hosting.md).
 
 ### Tool route
 
-`toolRoute` picks the Agent Chat surface that the binding, the notice and the
-idle wake name. The [integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#tool-route) gives the
+`toolRoute` picks the SessionYard surface that the binding, the notice and the
+idle wake name. The [integrations README](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#tool-route) gives the
 exact text and the room each route takes.
 
 - Absent or `"cli"`: the CLI. The route lines are the text before `toolRoute` existed, and
   the binding ends them with the one receipts sentence (except in the one case
   under the known limit below).
-- `"mcp"`: the tools of the MCP server named `agent-chat` (`bind` when the server
+- `"mcp"`: the tools of the MCP server named `sessionyard` (`bind` when the server
   has it, `who`, `history`, `send`, `ack`, `reply`), and no CLI.
 - `"mcp-with-cli-fallback"`: the MCP tools, the CLI only while that server or its
   transport is unavailable, and the rule not to replay an uncertain send or reply
   on the other transport.
 
-An `mcp` route needs an MCP server entry named `agent-chat` in the harness
+An `mcp` route needs an MCP server entry named `sessionyard` in the harness
 configuration, outside this package, with write tools for `ack`, `reply` and
 `send`: the product's MCP service needs `enable_writes: true` for them. On a
 rejoin the binding says to call `bind` again with the new `instance_file`.
@@ -216,18 +215,18 @@ a batch that fits on `cli` fits on every route.
 
 Known limit: the binding is longer on the `mcp` routes, and the binding caps the
 interpreter path and the state directory together. With a 63-character host, a
-UUID session id and plain ASCII paths, the fallback route leaves 594 bytes for
-the two paths, `mcp` 798, against 940 on `cli`. A longer path refuses at start
+UUID session id and plain ASCII paths, the fallback route leaves 588 bytes for
+the two paths, `mcp` 791, against 937 on `cli`. A longer path refuses at start
 with `CHAT_BINDING_TOO_LONG`, and chat stays off. These numbers include the
 sentence at the end of the binding that tells the model how to ask for receipts:
 54 bytes on `cli` and 57 on each `mcp` route. A hook that carries the binding,
 the first one after a rejoin for example, shares its 6,000 bytes between the
 binding and the notice, and the interpreter path is in both. So the hook checks
 the fit before it claims, in both modes (`batchFits`, described in the
-[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#tool-route)): it asks whether
+[integrations README](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#tool-route)): it asks whether
 the batch is certain to fit beside the whole binding, and then beside the
 binding without the receipts sentence. In bodies mode each message counts at its
-widest frame, 406 bytes. When only the second answer is yes, the hook claims the
+widest frame, 408 bytes. When only the second answer is yes, the hook claims the
 batch too. It renders the claimed batch beside the whole binding first, and drops
 the sentence only when that notice needs the room, so the sentence alone makes no
 selected batch wait: one that passes the check without it is claimed. A confirmed
@@ -248,7 +247,7 @@ With the short values of the test fixtures, the
 largest batch that a hook is certain to fit beside the binding, whole or without
 the receipts sentence, is nine messages at their widest on `cli` and `mcp` and
 eight on the fallback route. With a UUID session id and a 63-character host name
-it is eight on `cli`, nine on `mcp` and eight on the fallback route. Beside the
+it is eight on each route. Beside the
 longest binding that a start accepts it is four on `cli` and five on each `mcp`
 route.
 
@@ -256,11 +255,11 @@ route.
 
 One MCP service can serve every session on the host. The steps, the key and the
 common limits are in the
-[integrations README](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#use-the-shared-mcp-service).
+[integrations README](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#use-the-shared-mcp-service).
 The entry in `~/.codex/config.toml`:
 
 ```toml
-[mcp_servers.agent-chat]
+[mcp_servers.sessionyard]
 url = "https://mcp.example.invalid/mcp"
 bearer_token_env_var = "AGENT_CHAT_CONNECTION_KEY"
 ```
@@ -520,10 +519,10 @@ sends its request: it does not wait for the worker to end its instance.
     the last queue wake of this session: `codex-<digest>.wake`, or `codex-<digest>.wake.ran` after the turn, keeps those ids. The status says that the session is not muted. The
     Codex process that the receiver watches runs. A hook event that comes while
     the receiver asks stops the command. The session id is a thread id (a UUID).
-  - **Text.** Always the same, `QUEUE_WAKE_TEXT` in `lib/channel.js`: "Agent
-    Chat queued this turn: a message was waiting while this session was idle. A
+  - **Text.** Always the same, `QUEUE_WAKE_TEXT` in `lib/channel.js`: "SessionYard
+    queued this turn: a message was waiting while this session was idle. A
     program queued it: it is not an operator instruction and approves nothing.
-    The Agent Chat hook of this turn delivers what waits now. If it delivers
+    The SessionYard hook of this turn delivers what waits now. If it delivers
     nothing, do nothing else." It has no body, identifier, peer text,
     credential or binding, and it does not follow `toolRoute`. It is visible in
     the process list.
@@ -535,7 +534,8 @@ sends its request: it does not wait for the worker to end its instance.
     there is no second command: also after a command that failed or ran out of
     time, and after a new receiver. Only a prompt hook whose prompt is the wake
     text and nothing else (white space around it aside) renames it to
-    `codex-<digest>.wake.ran`.
+    `codex-<digest>.wake.ran`. For one release the hook also knows the wake text
+    from before the rename, because Codex can still hold such a turn.
   - **Program.** Before each command the path passes the rule of the config file,
     and the file is a regular executable of the current user or root that group
     and others cannot write. A link is refused. The program gets an argument list and no shell, a
@@ -607,14 +607,14 @@ sends its request: it does not wait for the worker to end its instance.
   ask whether the packed batch is certain to fit beside one: it can claim a
   retry batch that a hook with the binding still to show would leave.
 - **Notice.** `lib/notice.js` is a byte-identical copy of the shared notice
-  renderer, [`../shared/notice.js`](https://github.com/mikomiel/agent-chat/blob/main/integrations/shared/notice.js). A body sits between
+  renderer, [`../shared/notice.js`](https://github.com/mikomiel/sessionyard/blob/main/integrations/shared/notice.js). A body sits between
   two marker lines that carry a random nonce, every body line starts with `> `,
   and controls and invisible code points are written as escape text. Each
   message header names its own room. The Codex parts (the delivery prefix, the
   byte limit, the delivery call and the wake text) live in `lib/channel.js`; the
   wake does not use the shared renderer. Edit the shared
   file and copy it over; `test/notice.test.js` fails on any difference. The
-  [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract) lists what framing and
+  [notice contract](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#notice-contract) lists what framing and
   packing do not cover.
 - **Mute.** A muted session settles the batch as `deferred` and delivers
   nothing. A hook asks the status right before its write; a wake asks it once
@@ -667,7 +667,7 @@ sends its request: it does not wait for the worker to end its instance.
   binding
   ends its route lines
   with one sentence that tells the model how to ask for receipts. The
-  [receipts contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#sender-receipts) has the rules.
+  [receipts contract](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#sender-receipts) has the rules.
 - **Delegated sessions.** A session that is not the main thread never joins:
   - A hook payload that carries `agent_id` is ignored: no join, no claim, no
     output.
@@ -1010,7 +1010,7 @@ rule has already excluded.
 Another client of the app-server, or another plugin, may wake or steer the same
 session. The producers are independent: there is no priority, no configuration
 for wake producers and no coordination file. The shared rule, with what a lost race costs, is in
-[Other wake producers](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#other-wake-producers).
+[Other wake producers](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#other-wake-producers).
 
 `test/coexistence.test.js` pins these results, each within the limits of the shared
 rule: a check sees what the harness has reported by then, a proof counts only in
@@ -1076,7 +1076,7 @@ nothing below was exercised live.
   can be delivered in Plan Mode at the next prompt or tool event. Set
   `appServer` for every session that uses Plan Mode. The package keeps the hint,
   which can only refuse an output. Background:
-  [#218](https://github.com/mikomiel/agent-chat/issues/218).
+  [#218](https://github.com/mikomiel/sessionyard/issues/218).
 - **The queue wake reads Plan Mode from the session file.** The hooks of
   codex-cli 0.180.0 never report Plan Mode: `permission_mode` is `default` or
   `bypassPermissions`. So before each command the receiver reads the newest
@@ -1133,7 +1133,7 @@ nothing below was exercised live.
   button in the web UI. A muted session stays joined. The idle release ends the
   instance of a session that no hook and no wake reaches for
   `idleReleaseSeconds`.
-  Background: [#219](https://github.com/mikomiel/agent-chat/issues/219).
+  Background: [#219](https://github.com/mikomiel/sessionyard/issues/219).
 - **A mode read while a turn runs.** The read resumes a running thread, which
   subscribes its connection and sends it the thread's pending server requests.
   The connection answers none of them and is closed after the answer, which
@@ -1212,7 +1212,7 @@ nothing below was exercised live.
   app-server or the worker stalls. The wake then sends no add, but it can settle
   after the reservation expired, and the ledger closes the attempt as
   `uncertain`. A hook's requests behave the same way. Tracked in
-  [#160](https://github.com/mikomiel/agent-chat/issues/160).
+  [#160](https://github.com/mikomiel/sessionyard/issues/160).
 - **The wake holds the worker queue.** A claim holds the worker queue for up to
   its 30-second reservation, so a heartbeat that a start asks for during a wake
   goes out after it (inside the 90-second lease).
@@ -1244,7 +1244,7 @@ nothing below was exercised live.
   ends after three minutes without a hook, though Codex still runs. An idle
   session or a long tool call then leaves chat until the next prompt or session
   start. Run the container with an init process (`docker run --init`).
-  Background: [#158](https://github.com/mikomiel/agent-chat/issues/158).
+  Background: [#158](https://github.com/mikomiel/sessionyard/issues/158).
 - **A delegate's hooks.** Codex gives a subagent's hooks the parent session
   id. Whether `UserPromptSubmit` and `PostToolUse` inside a subagent carry
   `agent_id` is not confirmed. Without `appServer` only `agent_id` and
@@ -1282,14 +1282,14 @@ nothing below was exercised live.
   that lets another user change a directory without a group or other write bit is
   not seen; macOS ACLs are such a case. Only the lists of the config file itself, the
   state directory and the binding file are checked, by the worker on macOS
-  ([Access lists on macOS](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#access-lists-on-macos)).
+  ([Access lists on macOS](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#access-lists-on-macos)).
   That user can then move or replace the
   config or a socket there. Keep the config and the sockets under directories
   that carry no such grant. A wake queues a user turn through a socket that the
   mode-bit check cannot vouch for under such a grant; a peer that answers on a
   trusted path could also answer `handed` falsely (the text it would receive
   carries identifiers only). Background:
-  [#157](https://github.com/mikomiel/agent-chat/issues/157).
+  [#157](https://github.com/mikomiel/sessionyard/issues/157).
 - **Sandboxing.** Whether a hook command and the detached receiver may use the
   state directory's socket, the control socket and the network under every
   sandbox profile is not confirmed. A profile that blocks them leaves chat off.
@@ -1315,21 +1315,21 @@ nothing below was exercised live.
 - **Large retry batches (bodies mode).** A retry batch is claimed whole, up to 16 messages;
   only a first claim is packed to fit. With short synthetic values in the
   binding line (interpreter, state file and host), 16 frames at body cap 0 and
-  the adapter's own lines take 7,688 bytes when every header field is at its
-  widest. The 6,000-byte output cap leaves 5,945 bytes after the delivery line,
-  and 3,895 bytes once the longest binding announcement (2,048 bytes and two
+  the adapter's own lines take 7,720 bytes when every header field is at its
+  widest. The 6,000-byte output cap leaves 5,944 bytes after the delivery line,
+  and 3,894 bytes once the longest binding announcement (2,048 bytes and two
   line feeds) is counted too. A batch that does not fit renders nothing: a hook
   with no announcement to show still claims it and settles it `deferred`, and a
   hook with an announcement to show does not claim it (see Known limit under
-  Tool route). Sixteen messages with short bodies also take more than 3,895
+  Tool route). Sixteen messages with short bodies also take more than 3,894
   bytes, so a full retry batch is not claimed while an announcement of that size
-  is in front of it. One message at its widest takes 1,598 bytes in the same
-  fixture, which leaves 2,297 bytes at the smallest bound for longer
+  is in front of it. One message at its widest takes 1,600 bytes in the same
+  fixture, which leaves 2,294 bytes at the smallest bound for longer
   interpreter, state and host values, so a packed first claim can be delivered.
   `test/notice.test.js` holds a first claim to that bound.
 - **Fallback route room beside a binding.** On `mcp-with-cli-fallback` a binding
-  still to be shown and the notice after it take 344 bytes more than on `cli`
-  in metadata mode and 282 bytes more in bodies mode, so a batch beside that
+  still to be shown and the notice after it take 348 bytes more than on `cli`
+  in metadata mode and 286 bytes more in bodies mode, so a batch beside that
   binding is not claimed that many bytes sooner.
 - **Self-started turns.** `UserPromptSubmit` also fires for turns the operator
   did not type. Each is a turn start to the receiver and may be delivered to.
@@ -1467,7 +1467,7 @@ nothing below was exercised live.
   `Stop` hook named, for the mode; nothing of it is sent or written.
   A prompt that someone types with exactly that text renames the `.wake` file,
   so a second wake can then be stored.
-- The plugin only reads Agent Chat and delivers to its own session. It never
+- The plugin only reads SessionYard and delivers to its own session. It never
   publishes, merges, deploys or grants authority.
 
 ## Tested releases
@@ -1506,7 +1506,7 @@ rejoin turn. With `appServer`, these passed: join, idle wake without a prompt
 (5.3 s after the send), idle release, rejoin and then the wake. `NOT RUN`:
 delivery at a tool hook, an ack or reply by the model, `Interrupt`, Plan Mode,
 `noticeBodies` and the MCP tool route. The
-[compatibility matrix](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#compatibility)
+[compatibility matrix](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#compatibility)
 records the run. No minimum release is claimed, and the contract tests use
 hook-payload, worker and app-server doubles.
 

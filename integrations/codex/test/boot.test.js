@@ -18,7 +18,7 @@ test("the thread is checked after the old worker has closed, and a check that fi
   let binds = 0
   const thread = { route: false, bind: async () => ({ status: answers[binds++] }), observe: async () => ({ observed: { status: "offline" }, reason: "offline" }) }
   const r = await bootRig(t, receiver, {
-    answers: ["lost"], held: 0, config: { appServer: "unix:///tmp/agent-chat-app-server.sock" }, impls: { openThread: () => thread },
+    answers: ["lost"], held: 0, config: { appServer: "unix:///tmp/sessionyard-app-server.sock" }, impls: { openThread: () => thread },
   })
   await r.retry()
   assert.equal(binds, 1, "the retry waits for the process first")

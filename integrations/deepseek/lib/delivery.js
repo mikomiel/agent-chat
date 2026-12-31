@@ -1,4 +1,4 @@
-// The DSH native half of one Agent Chat lifecycle: eligibility, the stop latch,
+// The DSH native half of one SessionYard lifecycle: eligibility, the stop latch,
 // Plan Mode, the optional native title and the delivery fence.
 //
 // THE FENCE. JavaScript is single-threaded, so one synchronous block can check
@@ -162,7 +162,7 @@ export function createDelivery(ctx, agent, {
   // a Web prompt clears the latch.
   function warnUnclassifiable(error) {
     const cause = String(error?.message ?? error).slice(0, 120)
-    try { ctx.logger?.warn?.(`agent-chat: chat stopped for one agent, state unclassifiable (${cause})`) } catch { /* advisory */ }
+    try { ctx.logger?.warn?.(`sessionyard: chat stopped for one agent, state unclassifiable (${cause})`) } catch { /* advisory */ }
   }
 
   // The classification, with no side effect: null means "eligible right now". A state this cannot read is `unknown`, and
@@ -270,7 +270,7 @@ export function createDelivery(ctx, agent, {
         if (!returned || agent.inbox.remove(id) === true) return
       }
     } catch { /* warn without reporting inbox contents */ }
-    try { ctx.logger?.warn?.("agent-chat: could not remove a returned message after Stop") } catch { /* advisory */ }
+    try { ctx.logger?.warn?.("sessionyard: could not remove a returned message after Stop") } catch { /* advisory */ }
   }
 
   function onTurnEnd(reason) {

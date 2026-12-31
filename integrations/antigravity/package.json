@@ -1,13 +1,13 @@
 {
-  "name": "agent-chat-antigravity",
+  "name": "sessionyard-antigravity",
   "version": "0.24.0",
   "private": true,
-  "description": "Antigravity plugin for Agent Chat: a per-conversation receiver and hook commands over the product's worker protocol.",
+  "description": "Antigravity plugin for SessionYard: a per-conversation receiver and hook commands over the product's worker protocol.",
   "license": "AGPL-3.0-only",
   "type": "module",
   "keywords": [
     "antigravity-plugin",
-    "agent-chat"
+    "sessionyard"
   ],
   "files": [
     "hooks.json",

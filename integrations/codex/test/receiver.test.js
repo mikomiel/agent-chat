@@ -19,9 +19,9 @@ test("a session start joins, reports unknown and stopped, and announces the bind
   const hook = await r.op({ op: "start", wait_ms: 5000 })
   const reply = hook.sent[0]
   assert.equal(reply.ack, true)
-  assert.match(reply.message, /^Agent Chat: joined as 11111111-1111-4111-8111-111111111111 in room 33333333-/)
-  assert.match(reply.context, /Agent Chat is available to this session/)
-  assert.match(reply.context, /supersedes every earlier Agent Chat binding/)
+  assert.match(reply.message, /^SessionYard: joined as 11111111-1111-4111-8111-111111111111 in room 33333333-/)
+  assert.match(reply.context, /SessionYard is available to this session/)
+  assert.match(reply.context, /supersedes every earlier SessionYard binding/)
   const binding = JSON.parse(reply.context.split("\n").at(-1))
   assert.equal(binding.harness, "codex")
   assert.equal(binding.native_session_id, "session-1")
@@ -50,7 +50,7 @@ test("an interpreter path that makes the longest binding too long starts no work
     assert.equal(r.worker.bootIds.length, 0, `no worker for a ${length}-byte interpreter path`)
     assert.equal(r.receiver.state(), "offline")
     const start = await r.op({ op: "start", wait_ms: 5000 })
-    assert.deepEqual(start.sent, [{ disabled: true, message: "Agent Chat stopped (CHAT_BINDING_TOO_LONG); the Codex session is unchanged." }])
+    assert.deepEqual(start.sent, [{ disabled: true, message: "SessionYard stopped (CHAT_BINDING_TOO_LONG); the Codex session is unchanged." }])
   }
 })
 
@@ -73,7 +73,7 @@ test("a join whose own binding does not fit, or lacks a field, is ended at once 
     assert.deepEqual(double.ops("heartbeat"), [], code)
     assert.equal(r.receiver.state(), "offline", code)
     const start = await r.op({ op: "start", wait_ms: 5000 })
-    assert.deepEqual(start.sent, [{ disabled: true, message: `Agent Chat stopped (${code}); the Codex session is unchanged.` }])
+    assert.deepEqual(start.sent, [{ disabled: true, message: `SessionYard stopped (${code}); the Codex session is unchanged.` }])
   }
 })
 
@@ -96,7 +96,7 @@ test("metadata rows that do not fit beside a long unannounced binding are not cl
   assert.deepEqual(r.worker.ops("claim"), [], "nothing is claimed")
   assert.deepEqual(r.worker.ops("settle"), [], "no attempt is spent")
   assert.deepEqual(first.sent.map(frame => frame.context), [first.sent[0].context])
-  assert.match(first.sent[0].context, /^Agent Chat is available/)
+  assert.match(first.sent[0].context, /^SessionYard is available/)
   assert.equal(first.sent[0].context.includes(uid(1)), false, "the binding goes alone")
   const next = await r.op(turn())
   assert.deepEqual(r.worker.ops("claim").map(entry => entry.messages), [ids], "the batch is claimed whole")
@@ -135,7 +135,7 @@ test("beside an unannounced binding, widest metadata rows are claimed exactly wh
   assert.ok(bytes(last.sent[0].context) <= MAX_OUTPUT_BYTES)
   const over = await hook(hi)
   assert.deepEqual(over.settled, [], "one byte longer spends no attempt")
-  assert.match(over.sent[0].context, /^Agent Chat is available/)
+  assert.match(over.sent[0].context, /^SessionYard is available/)
 })
 
 // A start drops the earlier receipt before it announces: a compaction may have removed the text, so a start whose write is
@@ -146,7 +146,7 @@ test("a start whose announcement is not confirmed leaves the binding to the next
     await r.begin() // the first start is confirmed
     await r.op({ op: "start", wait_ms: 0 }, hookDouble({ events: r.events, ...hook })) // a compaction: no confirmed write
     const tool = await r.op(turn({ event: "tool" }))
-    assert.match(tool.sent[0].context ?? "", /Agent Chat is available/, JSON.stringify(hook))
+    assert.match(tool.sent[0].context ?? "", /SessionYard is available/, JSON.stringify(hook))
   }
 })
 
@@ -156,14 +156,14 @@ test("the binding is announced once, then re-announced by every later start even
   const quiet = await r.op(turn())
   assert.deepEqual(quiet.sent, [{ context: null }], "a turn after the announcement adds nothing")
   const compact = await r.op({ op: "start", wait_ms: 0 })
-  assert.match(compact.sent[0].context, /Agent Chat is available/, "a compaction may have dropped the earlier text")
+  assert.match(compact.sent[0].context, /SessionYard is available/, "a compaction may have dropped the earlier text")
 })
 
 test("a binding whose write was not confirmed is announced again", async () => {
   const r = await rig()
   await r.op({ op: "start", wait_ms: 5000 }, hookDouble({ events: r.events, receipt: "failed" }))
   const next = await r.op(turn())
-  assert.match(next.sent[0].context, /Agent Chat is available/)
+  assert.match(next.sent[0].context, /SessionYard is available/)
 })
 
 test("a start event does not wait past its budget for a join that is still pending", async () => {
@@ -180,7 +180,7 @@ test("a start event does not wait past its budget for a join that is still pendi
   open()
   await settle()
   const later = await r.op(turn())
-  assert.match(later.sent[0].context, /Agent Chat is available/, "the next event announces what the start could not")
+  assert.match(later.sent[0].context, /SessionYard is available/, "the next event announces what the start could not")
 })
 
 // Issue #193: the prompt whose hook started the receiver carries `wait_ms`, and its own reply announces the new binding.
@@ -197,12 +197,12 @@ test("a prompt that started the receiver waits for the join, then announces the 
   open()
   await answered
   assert.equal(hook.sent.length, 1)
-  assert.match(hook.sent[0].context, /Agent Chat is available/)
+  assert.match(hook.sent[0].context, /SessionYard is available/)
   assert.equal(r.worker.ops("pending").length, 0)
   pending = calls.pending
   const next = await r.op(turn())
   assert.ok(next.sent[0].context.includes(uid(1)), "the next hook delivers")
-  assert.doesNotMatch(next.sent[0].context, /Agent Chat is available/, "and does not repeat the binding")
+  assert.doesNotMatch(next.sent[0].context, /SessionYard is available/, "and does not repeat the binding")
 })
 
 test("a prompt that started the receiver still reports busy when the first heartbeat left before it arrived", async () => {
@@ -211,7 +211,7 @@ test("a prompt that started the receiver still reports busy when the first heart
   const states = () => r.worker.ops("heartbeat").map(entry => entry.state.native_state)
   assert.ok(states().length > 0 && !states().includes("busy"), "the join reported the state before the prompt")
   const hook = await r.op(turn({ wait_ms: 6000 }))
-  assert.match(hook.sent[0].context, /Agent Chat is available/)
+  assert.match(hook.sent[0].context, /SessionYard is available/)
   await settle()
   assert.equal(states().at(-1), "busy")
 })
@@ -229,7 +229,7 @@ test("a prompt's wait for the join ends with its patience, and a prompt that fou
   assert.deepEqual(hook.sent, [{ context: null }], "the turn goes on without a binding")
   open()
   await settle()
-  assert.match((await r.op(turn())).sent[0].context, /Agent Chat is available/, "the next hook announces it")
+  assert.match((await r.op(turn())).sent[0].context, /SessionYard is available/, "the next hook announces it")
 })
 
 async function idle(r) {
@@ -355,7 +355,7 @@ function realWorkers(t) {
   t.after(() => { globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout })
   const children = []
   const start = (workerConfig, identity) => startWorker(workerConfig, identity, {
-    program: "/synthetic/agent-chat-session",
+    program: "/synthetic/sessionyard-session",
     spawnImpl: () => {
       const child = Object.assign(new EventEmitter(), { pid: 4242 })
       child.stdin = new PassThrough()
@@ -407,7 +407,7 @@ test("a worker that exits with a heartbeat in flight latches chat off and starts
   workers.children[0].emit("close", 1, null)
   await settle()
   assert.equal(r.receiver.state(), "offline")
-  assert.match((await r.op(turn())).sent[0].message, /Agent Chat stopped \(heartbeat:CHAT_REQUEST_UNCERTAIN\)/)
+  assert.match((await r.op(turn())).sent[0].message, /SessionYard stopped \(heartbeat:CHAT_REQUEST_UNCERTAIN\)/)
   await r.clock.advance(120_000)
   assert.equal(workers.children.length, 1, "no rejoin")
 })
@@ -419,12 +419,12 @@ test("a spawn that makes no pipes latches chat off, and the receiver's end settl
   child.stdout = null
   child.kill = () => {}
   const spawnImpl = () => { process.nextTick(() => child.emit("error", Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" }))); return child }
-  const r = await rig({ start: (workerConfig, identity) => startWorker(workerConfig, identity, { spawnImpl, program: "/synthetic/agent-chat-session" }) })
+  const r = await rig({ start: (workerConfig, identity) => startWorker(workerConfig, identity, { spawnImpl, program: "/synthetic/sessionyard-session" }) })
   assert.equal(r.receiver.state(), "offline")
   const first = await r.op({ op: "start", wait_ms: 5000 })
   assert.deepEqual(first.sent, [{
     disabled: true,
-    message: "Agent Chat stopped (join:CHAT_WORKER_UNAVAILABLE); the Codex session is unchanged.",
+    message: "SessionYard stopped (join:CHAT_WORKER_UNAVAILABLE); the Codex session is unchanged.",
   }]) // no binding for a worker that never joined
   await r.receiver.shutdown() // settles
   assert.equal(r.exitCode, 0)
@@ -462,7 +462,7 @@ test("a refused join latches chat off, and the session start says so once", asyn
   const first = await r.op({ op: "start", wait_ms: 5000 })
   assert.deepEqual(first.sent, [{
     disabled: true,
-    message: "Agent Chat stopped (join:CHAT_WORKER_REFUSED:UNAUTHENTICATED); the Codex session is unchanged.",
+    message: "SessionYard stopped (join:CHAT_WORKER_REFUSED:UNAUTHENTICATED); the Codex session is unchanged.",
   }])
   const second = await r.op({ op: "start", wait_ms: 0 })
   assert.deepEqual(second.sent, [{ disabled: true }])
@@ -478,7 +478,7 @@ test("a malformed worker answer fails closed once and the hooks fall silent", as
   assert.equal(r.worker.state.stops, 1)
   const first = await r.op(turn())
   assert.deepEqual(first.sent, [{
-    disabled: true, message: "Agent Chat stopped (claim:CHAT_PROTOCOL_INVALID); the Codex session is unchanged.",
+    disabled: true, message: "SessionYard stopped (claim:CHAT_PROTOCOL_INVALID); the Codex session is unchanged.",
   }])
   const second = await r.op(turn())
   assert.deepEqual(second.sent, [{ disabled: true }], "the user is told once")
@@ -630,12 +630,12 @@ test("a receipt that lands after a start reset does not mark the binding announc
   }
   const tool = r.op(turn({ event: "tool" }), held) // its announcement is in flight
   await settle()
-  assert.match(held.sent[0]?.context ?? "", /Agent Chat is available/)
+  assert.match(held.sent[0]?.context ?? "", /SessionYard is available/)
   await r.op({ op: "start", wait_ms: 0 }, hookDouble({ events: r.events, answer: false })) // a compaction, not confirmed
   land() // the old receipt lands as written
   await tool
   const next = await r.op(turn({ event: "tool" }))
-  assert.match(next.sent[0].context ?? "", /Agent Chat is available/, "the binding is still announced")
+  assert.match(next.sent[0].context ?? "", /SessionYard is available/, "the binding is still announced")
 })
 
 // A turn's receipts belong to the start generation the turn arrived in. A turn that arrived before a start, and makes its
@@ -653,9 +653,9 @@ test("a turn that arrived before a start does not mark the binding announced, ev
   await r.op({ op: "start", wait_ms: 0 }, hookDouble({ events: r.events, answer: false })) // a compaction, not confirmed
   release()
   const first = await tool
-  assert.match(first.sent[0]?.context ?? "", /Agent Chat is available/, "the turn announced after the start, and its write was confirmed")
+  assert.match(first.sent[0]?.context ?? "", /SessionYard is available/, "the turn announced after the start, and its write was confirmed")
   const next = await r.op(turn({ event: "tool" }))
-  assert.match(next.sent[0].context ?? "", /Agent Chat is available/, "the binding is still announced")
+  assert.match(next.sent[0].context ?? "", /SessionYard is available/, "the binding is still announced")
 })
 
 // A start that waits for the join (its first heartbeat is out) has dropped the receipts when it arrived. A turn that arrives
@@ -674,9 +674,9 @@ test("a turn that arrives while a start still waits for the join marks the bindi
   }
   const tool = r.op(turn({ event: "tool" }), held) // newer than the start, and its announcement is in flight
   await settle()
-  assert.match(held.sent[0]?.context ?? "", /Agent Chat is available/)
+  assert.match(held.sent[0]?.context ?? "", /SessionYard is available/)
   release()
-  assert.match((await start).sent[0].context, /Agent Chat is available/, "the start still announces")
+  assert.match((await start).sent[0].context, /SessionYard is available/, "the start still announces")
   land()
   await tool
   assert.deepEqual((await r.op(turn({ event: "tool" }))).sent, [{ context: null }], "the binding was confirmed by the turn")

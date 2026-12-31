@@ -1,8 +1,8 @@
 """Server launcher and administration: `python -m agent_chat.admin <subcommand> --config PATH`.
 
-Every expected failure prints one `agent-chat-admin: <CODE>` line to stderr and exits nonzero
+Every expected failure prints one `sessionyard-admin: <CODE>` line to stderr and exits nonzero
 (2 for configuration or usage, 1 for operational). A `migrate` that applies waits for a database that does not
-answer, and prints one `agent-chat-admin: WAITING_FOR_DATABASE (attempt N)` line per retry before that line.
+answer, and prints one `sessionyard-admin: WAITING_FOR_DATABASE (attempt N)` line per retry before that line.
 Nothing here prints a DSN, token, digest, message body or raw database exception text. The DSN comes only from the
 systemd credential named by the configuration; there is no argv or environment fallback.
 """
@@ -52,7 +52,7 @@ from .storage import (
     wrong_encoding,
 )
 
-PROGRAM = "agent-chat-admin"
+PROGRAM = "sessionyard-admin"
 USAGE_EXIT = 2
 OPERATIONAL_EXIT = 1
 MAX_CONFIG_BYTES = 65536
@@ -219,7 +219,7 @@ def _reviewed_digest(value: str) -> str:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = _Parser(prog="python -m agent_chat.admin", description="Agent Chat server launcher and administration.")
+    parser = _Parser(prog="python -m agent_chat.admin", description="SessionYard server launcher and administration.")
     commands = parser.add_subparsers(dest="command", required=True)
     for name, text in (
         ("serve", "Run the HTTP server. Inert unless the configuration sets enabled=true."),

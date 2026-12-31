@@ -350,7 +350,7 @@ test("a binding still to be announced goes out alone when the hook's read confir
   assert.deepEqual(r.worker.ops("claim"), [], "nothing is claimed")
   assert.deepEqual(r.worker.ops("settle"), [], "and nothing is settled")
   assert.equal(hook.sent.length, 1)
-  assert.match(hook.sent[0].context ?? "", /^Agent Chat is available/, "the binding goes out")
+  assert.match(hook.sent[0].context ?? "", /^SessionYard is available/, "the binding goes out")
   assert.equal(hook.sent[0].context.includes(uid(1)), false, "and nothing else")
 })
 

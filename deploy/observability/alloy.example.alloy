@@ -1,4 +1,4 @@
-// Example Alloy configuration for Agent Chat.
+// Example Alloy configuration for SessionYard.
 // The deployer owns the real Alloy, remote-write, Blackbox, Grafana and alert
 // routing configuration. Replace the example endpoints and labels before use.
 // Scrape /metrics on the private container network; never expose it through the

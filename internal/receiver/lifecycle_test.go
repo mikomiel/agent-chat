@@ -13,7 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/mikomiel/agent-chat/internal/local"
+	"github.com/mikomiel/sessionyard/internal/local"
 )
 
 func startOf(pid int, more string) string {
@@ -41,7 +41,7 @@ const (
 )
 
 func stopped(reason string) string {
-	return `{"disabled":true,"message":"Agent Chat stopped (` + reason + `); the Claude Code session is unchanged."}`
+	return `{"disabled":true,"message":"SessionYard stopped (` + reason + `); the Claude Code session is unchanged."}`
 }
 
 func TestLeaseGoneRejoins(t *testing.T) {

@@ -13,7 +13,7 @@ import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { performance } from "node:perf_hooks"
 import { fileURLToPath } from "node:url"
-import { MAX_OUTPUT_BYTES, QUEUE_WAKE_TEXT } from "./channel.js"
+import { MAX_OUTPUT_BYTES, OLD_QUEUE_WAKE_TEXT, QUEUE_WAKE_TEXT } from "./channel.js"
 import { linkRefusal } from "./config-core.js"
 import { CODEX_CHAT_CONFIG_ENV, CONNECTION_KEY_DIGEST_ENV, loadConfig } from "./config.js"
 import { assertPrivateDirectory, connect, connectOrStart, paths, setupHash } from "./ipc.js"
@@ -115,7 +115,8 @@ async function dispatch(name, { payload, config, where, io, deadline, now }) {
     const waitMs = Math.max(0, Math.min(REPLY_MS, deadline - now() - EXIT_MS))
     const patience = Math.max(0, Math.min(PATIENCE_MS, waitMs - REPLY_MARGIN_MS))
     // The prompt of a queued wake is the proof that it ran, so the receiver may store the next one.
-    const queued = event === "prompt" && typeof payload.prompt === "string" && payload.prompt.trim() === QUEUE_WAKE_TEXT
+    const queued = event === "prompt" && typeof payload.prompt === "string"
+      && [QUEUE_WAKE_TEXT, OLD_QUEUE_WAKE_TEXT].includes(payload.prompt.trim())
     const request = {
       op: "turn", event, permission_mode: mode, patience_ms: patience, owner_pid: owner, ...setup,
       ...(startedReceiver ? { wait_ms: patience } : {}), ...(queued ? { queued_wake: true } : {}),

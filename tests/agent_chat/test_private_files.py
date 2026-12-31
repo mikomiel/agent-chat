@@ -204,7 +204,7 @@ def test_a_lease_script_that_others_can_change_does_not_run(tmp_path, monkeypatc
 
 
 def status(monkeypatch, capsys, path):
-    monkeypatch.setattr(sys, "argv", ["agent-chat", "status"])
+    monkeypatch.setattr(sys, "argv", ["sessionyard", "status"])
     monkeypatch.setenv("AGENT_CHAT_INSTANCE_FILE", str(path))
     code = cli.main()
     output = capsys.readouterr()
@@ -221,7 +221,7 @@ def test_the_cli_and_the_stdio_mode_say_why_they_refuse_a_file(tmp_path, monkeyp
     }})
     stdio.StdioSession(str(path))
     assert capsys.readouterr() == (
-        "", "agent-chat-mcp: CONFIG_INVALID: the file gives access to its group or to others\n"
+        "", "sessionyard-mcp: CONFIG_INVALID: the file gives access to its group or to others\n"
     )
     path.chmod(0o600)
     stdio.StdioSession(str(path))  # private, but no configuration: the code alone, in the answer of a tool
@@ -329,7 +329,7 @@ def test_each_reader_refuses_a_file_or_directory_that_a_real_list_opens(tmp_path
         read_credential(credential)
     assert refused.value.hint == f"the file {ALLOWS}"
     stdio.StdioSession(str(credential))
-    assert capsys.readouterr() == ("", f"agent-chat-mcp: CONFIG_INVALID: the file {ALLOWS}\n")
+    assert capsys.readouterr() == ("", f"sessionyard-mcp: CONFIG_INVALID: the file {ALLOWS}\n")
 
     scripts = tmp_path / "scripts"
     scripts.mkdir(mode=0o700)
