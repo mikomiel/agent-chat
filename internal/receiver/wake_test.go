@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -317,8 +318,18 @@ func TestWakePlace(t *testing.T) {
 	}
 }
 
+// linuxWake skips a test of the whole openWake: the native receiver runs only on Linux, and without it the waiter is the script
+// of the package, which is not beside a test program.
+func linuxWake(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("the native receiver runs only on Linux")
+	}
+}
+
 // The receiver before this one still has the place, because its end is not complete.
 func TestWakePlaceOfEarlierReceiver(t *testing.T) {
+	linuxWake(t)
 	s := newSource(t)
 	t.Setenv("TMPDIR", s.temporary)
 	earlier := mustOpen(t, s)
@@ -344,6 +355,7 @@ func TestWakePlaceOfEarlierReceiver(t *testing.T) {
 
 // TestAntigravityRun has the real clocks, the real sockets and a config file.
 func TestAntigravityRun(t *testing.T) {
+	linuxWake(t)
 	s := newSource(t)
 	config := filepath.Join(filepath.Dir(s.state), "config.json")
 	write(t, config, `{"chatEnabled":true,"directory":"`+s.state+`","serverOrigin":"https://chat.example","hostToken":"synthetic-host-token","python":"/usr/bin/python3"}`)
