@@ -390,6 +390,14 @@ def test_join_takes_a_boot_id_in_braces(tmp_path: Path) -> None:
     assert code == 0 and "result" in reply and seen[0]["body"]["boot_id"] == BOOT
 
 
+def test_join_names_its_file_with_the_directory_as_pathlib_spells_it(tmp_path: Path) -> None:
+    for prefix, root in (("/", "/"), ("//", "")):
+        own = tmp_path / str(len(prefix))
+        own.mkdir()
+        reply, _, code, _ = _join_once(own, {}, directory=f"{prefix}{own}/./binding/")
+        assert code == 0 and reply["result"]["instance_file"] == f"{root}{own}/binding/{BOOT}.json"
+
+
 def test_join_asks_for_names_on_the_registration_only(tmp_path: Path) -> None:
     reply, seen, code, stderr = _join_once(tmp_path, {})
     assert "result" in reply and code == 0 and stderr == ""
