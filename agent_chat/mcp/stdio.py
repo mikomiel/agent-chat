@@ -33,7 +33,7 @@ from uuid import UUID, uuid4
 from .. import instance_client
 from ..adapter import Adapter, AdapterConfig, AdapterOperations
 from ..client import Client, Upstream
-from ..contract import HARNESS_PATTERN, LEASE_SECONDS, ChatError, HintedError
+from ..contract import HARNESS_PATTERN, LEASE_SECONDS, ChatError, HintedError, closed_windows_pipe
 from ..instance_client import JoinedInstance
 from ..instance_file import InstanceSecret, discard_instance, read_instance
 from ..private_files import open_private
@@ -328,12 +328,14 @@ class ForwardSession:
         pass
 
 
-def _watch(wire: select.poll, hung_up: Callable[[], None]) -> None:
+def _watch(wire: Any, hung_up: Callable[[], None]) -> None:
     """Call `hung_up` at the first input, error or hang-up that a descriptor of `wire` reports.
 
-    Any other answer, such as POLLNVAL for a device on macOS, says nothing about the client and comes again at every
-    call. Its descriptor leaves `wire` and the wait goes on, because it also wakes for a signal.
+    `wire` is a `select.poll`, which Windows does not have. Any other answer, such as POLLNVAL for a device on macOS,
+    says nothing about the client and comes again at every call. Its descriptor leaves `wire` and the wait goes on,
+    because it also wakes for a signal.
     """
+    assert sys.platform != "win32"
     while True:
         for descriptor, event in wire.poll():
             if event & (select.POLLIN | select.POLLERR | select.POLLHUP):
@@ -353,7 +355,8 @@ def serve(session: StdioSession | ForwardSession | None = None) -> None:
         session.close()
         os._exit(0)
 
-    # On Windows stdin is read until EOF and a failed write ends the process. There is no other watch there.
+    # On Windows stdin is read until EOF, and a failed write ends the process: the thin client at once, and the full
+    # server when the thread that reads stdin gets its next line or EOF. There is no other watch there.
     if not WINDOWS:
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
@@ -387,6 +390,10 @@ def serve(session: StdioSession | ForwardSession | None = None) -> None:
             transport="stdio", show_banner=False
         )
     except* ConnectionError:  # an answer could not be written, and the thread above has not ended the process yet
+        hung_up = True
+    except* OSError as failed:
+        if failed.subgroup(lambda error: isinstance(error, OSError) and not closed_windows_pipe(error)) is not None:
+            raise
         hung_up = True
     finally:
         session.close()

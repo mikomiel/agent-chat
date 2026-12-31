@@ -292,7 +292,7 @@ def test_a_retry_drops_a_pending_record_that_a_paused_sweep_is_about_to_remove(t
     os.utime(record, (old, old))
     held = []
     with monkeypatch.context() as patch:  # the sweep read the old time and stops before its unlink
-        patch.setattr(os, "unlink", lambda name, *, dir_fd: held.append(name))
+        patch.setattr(os, "unlink", lambda name, *, dir_fd: held.append(Path(name).name))
         instance_file.sweep_stale(tmp_path, uuid4())
     assert held == [record.name]
 
@@ -321,9 +321,9 @@ def test_replacement_boot_starts_a_new_heartbeat_interval(tmp_path, reason):
     assert not operations.heartbeats
 
 
-def test_unsafe_pending_record_stops_the_retry(tmp_path):
+def test_unsafe_pending_record_stops_the_retry(tmp_path, open_to_others):
     adapter, _operations, record = _pending_join(tmp_path)
-    record.chmod(0o644)
+    open_to_others(record)
 
     assert adapter.tick(2.5) is None
     assert adapter.failed == "BINDING_FILE_UNSAFE"

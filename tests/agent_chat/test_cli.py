@@ -22,6 +22,9 @@ from agent_chat import instance_file
 from agent_chat.instance_file import prepare_instance, read_instance
 from agent_chat.models import ROLE_FILTER_STAMPS, ChatError
 
+#: What every child needs of this environment: without SYSTEMROOT a Windows process opens no socket.
+SYSTEM = {name: os.environ[name] for name in ("SYSTEMROOT",) if name in os.environ}
+
 
 @pytest.fixture
 def cli(tmp_path, process_api, credentials):
@@ -626,6 +629,7 @@ def test_cli_never_rebinds_an_ended_process(cli, process_api, credentials, regis
     assert cli.path.read_bytes() == saved
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no alarm; test_cli_windows.py has its bound")
 @pytest.mark.parametrize("step", ["_directory", "_open", "_read"])
 def test_a_deadline_during_the_record_read_is_an_interruption_and_not_an_unsafe_record(
     tmp_path, monkeypatch, capsys, step
@@ -746,6 +750,7 @@ def transport_cli(tmp_path):
             stderr=subprocess.PIPE,
             cwd=tmp_path,
             env={
+                **SYSTEM,
                 "PATH": os.defpath,
                 "LANG": "C.UTF-8",
                 "AGENT_CHAT_INSTANCE_FILE": str(directory / f"{boot}.json"),
@@ -1175,7 +1180,7 @@ def test_a_closed_stdout_pipe_exits_1_without_a_warning(tmp_path):
     # The reader is gone before the CLI writes: the write fails with EPIPE, deterministically.
     read_end, write_end = os.pipe()
     os.close(read_end)
-    env = {"PATH": os.defpath, "LANG": "C.UTF-8"}
+    env = {**SYSTEM, "PATH": os.defpath, "LANG": "C.UTF-8"}
     try:
         result = subprocess.run(
             [str(Path(sys.executable).with_name("agent-chat")), "status"],
