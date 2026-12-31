@@ -1,6 +1,8 @@
 package local
 
 import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +38,8 @@ func TestConfigHold(t *testing.T) {
 		with(`"idleWakeHoldSeconds":8385`):                 8385 * time.Second,
 		with(`"idleWakeHoldSeconds":8386`):                 8385 * time.Second,
 		with(`"idleWakeHoldSeconds":1e21`):                 8385 * time.Second,
+		with(`"idleWakeHoldSeconds":1.0000000000000001`):   10 * time.Second, // the nearest double is 1
+		with(`"idleWakeHoldSeconds":60.000000000000001`):   60 * time.Second,
 		with(`"hostToken":"\ud800"`):                       3540 * time.Second,
 		minimal + strings.Repeat(" ", 16<<10-len(minimal)): 3540 * time.Second,
 	} {
@@ -61,12 +65,25 @@ func TestConfigRefusesContent(t *testing.T) {
 		with(`"serverOrigin":""`),
 		with(`"hostToken":5`),
 		with(`"idleReleaseSeconds":-1`),
+		with(`"idleReleaseSeconds":0.5`),
+		with(`"idleReleaseSeconds":"3600"`),
+		with(`"idleReleaseSeconds":null`),
+		with(`"idleReleaseSeconds":true`),
 		with(`"idleWakeHoldSeconds":0`),
 		with(`"idleWakeHoldSeconds":1.5`),
 		with(`"idleWakeHoldSeconds":"9"`),
 		with(`"idleWakeHoldSeconds":null`),
+		with(`"idleWakeHoldSeconds":-0`),
+		with(`"idleWakeHoldSeconds":1e400`), // more than a double holds
+		with(`"idleWakeHoldSeconds":-1e400`),
 		with(`"noticeBodies":"yes"`),
+		with(`"noticeBodies":1`),
+		with(`"noticeBodies":0`),
+		with(`"noticeBodies":null`),
 		with(`"mcpSessionArgument":1`),
+		with(`"mcpSessionArgument":"true"`),
+		with(`"mcpSessionArgument":""`),
+		with(`"mcpSessionArgument":null`),
 		with(`"toolRoute":"http"`),
 		strings.Replace(minimal, `"hostToken":"synthetic",`, "", 1),
 		with("\"hostToken\":\"\xff\""),
@@ -75,6 +92,29 @@ func TestConfigRefusesContent(t *testing.T) {
 		configFile(t, text)
 		if Load() != nil {
 			t.Errorf("%.200q was accepted", text)
+		}
+	}
+}
+
+func TestConfigRequires(t *testing.T) {
+	for _, name := range []string{"chatEnabled", "directory", "serverOrigin", "hostToken", "python"} {
+		for _, value := range []string{"", `""`, "1", "null", "false", `["/usr/bin/python3"]`, "{}"} { // "" is no such key
+			var record map[string]jsontext.Value
+			if err := json.Unmarshal([]byte(minimal), &record); err != nil {
+				t.Fatal(err)
+			}
+			delete(record, name)
+			if value != "" {
+				record[name] = jsontext.Value(value)
+			}
+			text, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			configFile(t, string(text))
+			if Load() != nil {
+				t.Errorf("%s was accepted", text)
+			}
 		}
 	}
 }
@@ -122,6 +162,45 @@ func TestConfigRefusesPlace(t *testing.T) {
 		if Load() != nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestConfigDelegatedChild(t *testing.T) {
+	configFile(t, minimal)
+	t.Setenv("AGENT_CHAT_DELEGATED_CHILD", "0") // only 1 names a delegated child
+	if Load() == nil {
+		t.Error("the value 0 turned chat off")
+	}
+}
+
+func TestConfigRefusesMode(t *testing.T) {
+	path := configFile(t, minimal)
+	for mode, accepted := range map[os.FileMode]bool{
+		0o600: true, 0o400: true,
+		0o640: false, 0o620: false, 0o610: false, 0o604: false, 0o602: false, 0o601: false, 0o644: false, 0o666: false,
+	} {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		if got := Load() != nil; got != accepted {
+			t.Errorf("mode %o: accepted is %v", mode, got)
+		}
+	}
+}
+
+func TestConfigRefusesOwner(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("only root can give a file away")
+	}
+	path := configFile(t, minimal)
+	if Load() == nil {
+		t.Fatal("the own file was refused")
+	}
+	if err := os.Chown(path, 1, -1); err != nil {
+		t.Fatal(err)
+	}
+	if Load() != nil {
+		t.Error("the file of another user was accepted")
 	}
 }
 

@@ -935,3 +935,180 @@ def test_worker_shutdown_ends_instance_and_removes_binding_file(tmp_path: Path, 
             process.kill()
             process.wait(timeout=5)
         server.close()
+
+
+OLD_TOKEN = "c" * 64
+# A boot identifier with letters, so that its upper case is another file name.
+OTHER = "abcdef00-0000-4000-8000-00000000000a"
+RECORD = f"{BOOT}.json"
+
+
+def _age(path: Path, seconds: int) -> None:
+    then = time.time() - seconds
+    os.utime(path, (then, then), follow_symlinks=False)
+
+
+def _record(path: Path, origin: str, *, mode: int = 0o600, age: int = 0, pad: int = 0, **changes: str) -> None:
+    """A binding record as an earlier worker leaves it, `age` seconds old and followed by `pad` spaces."""
+    data = {"native_session_id": "native", "boot_id": path.stem, "token": OLD_TOKEN, "server_origin": origin}
+    path.write_text(json.dumps(data | changes) + " " * pad, encoding="utf-8")
+    path.chmod(mode)
+    _age(path, age)
+
+
+def _record_link(directory: Path, origin: str) -> None:
+    _record(directory / "target", origin, boot_id=BOOT)
+    (directory / RECORD).symlink_to("target")
+
+
+def _record_hard_link(directory: Path, origin: str) -> None:
+    _record(directory / RECORD, origin)
+    os.link(directory / RECORD, directory / "second-name")
+
+
+def _files(directory: Path) -> dict[str, tuple[int, int, int, bytes | str | None]]:
+    """Every entry of a directory: type and mode, links, mtime and the content or the target of a link."""
+    found = {}
+    for path in directory.iterdir():
+        info = path.lstat()
+        content = os.readlink(path) if path.is_symlink() else path.read_bytes() if path.is_file() else None
+        found[path.name] = (info.st_mode, info.st_nlink, info.st_mtime_ns, content)
+    return found
+
+
+@pytest.mark.parametrize(
+    ("plant", "code"),
+    [
+        # A retry takes a record for 30 minutes, half of the age at which a sweep removes it.
+        pytest.param(lambda d, o: _record(d / RECORD, o, age=2000), "STALE_INSTANCE", id="stale"),
+        pytest.param(lambda d, o: _record(d / RECORD, o, native_session_id="other"), "BINDING_FILE_CONFLICT",
+                     id="other-session"),
+        pytest.param(lambda d, o: _record(d / RECORD, "http://127.0.0.1:1"), "BINDING_FILE_CONFLICT",
+                     id="other-origin"),
+        pytest.param(lambda d, o: _record(d / RECORD, o, boot_id=OTHER), "BINDING_FILE_CONFLICT", id="other-boot"),
+        pytest.param(lambda d, o: _record(d / RECORD, o, mode=0o644), "BINDING_FILE_UNSAFE", id="mode-0644"),
+        pytest.param(lambda d, o: _record(d / RECORD, o, mode=0o400), "BINDING_FILE_UNSAFE", id="mode-0400"),
+        pytest.param(_record_hard_link, "BINDING_FILE_UNSAFE", id="hard-link"),
+        pytest.param(lambda d, o: os.mkfifo(d / RECORD, 0o600), "BINDING_FILE_UNSAFE", id="fifo"),
+        pytest.param(_record_link, "REQUEST_UNCERTAIN", id="symlink"),
+        pytest.param(lambda d, o: (d / RECORD).symlink_to("nothing"), "REQUEST_UNCERTAIN", id="dangling-symlink"),
+        pytest.param(lambda d, o: (d / RECORD).mkdir(mode=0o700), "REQUEST_UNCERTAIN", id="directory"),
+        pytest.param(lambda d, o: _record(d / RECORD, o, pad=4096), "BINDING_FILE_INVALID", id="oversized"),
+        pytest.param(lambda d, o: _record(d / RECORD, o, extra="x"), "BINDING_FILE_INVALID", id="extra-member"),
+        pytest.param(lambda d, o: _record(d / RECORD, o, token="C" * 64), "UNAUTHENTICATED", id="bad-token"),
+        pytest.param(lambda d, o: d.chmod(0o755), "BINDING_FILE_UNSAFE", id="directory-mode-0755"),
+        pytest.param(lambda d, o: (d.parent / "link").symlink_to(d), "REQUEST_UNCERTAIN", id="directory-is-a-symlink"),
+    ],
+)
+def test_a_join_refuses_an_unsafe_or_stale_record_and_changes_nothing(
+    tmp_path: Path, plant: Callable[[Path, str], object], code: str
+) -> None:
+    directory = tmp_path / "binding"
+    directory.mkdir(mode=0o700)
+    server = _ScriptedServer([])
+    # The record of a dead process: only a join that succeeds sweeps it.
+    _record(directory / f"{OTHER}.json", server.origin, age=7200)
+    plant(directory, server.origin)
+    link = tmp_path / "link"
+    before = _files(directory)
+    process = _start(directory)
+    try:
+        reply = _ask(process, _join_frame(server.origin, link if link.is_symlink() else directory))
+        assert reply == {"id": 0} | _error(code)
+        assert process.communicate(timeout=30) == ("", "") and process.returncode == 1
+        assert server.seen == [] and _files(directory) == before
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        server.close()
+
+
+def test_a_retry_of_a_boot_takes_the_secret_of_its_record_and_refreshes_it(tmp_path: Path) -> None:
+    directory = tmp_path / "binding"
+    directory.mkdir(mode=0o700)
+    server = _ScriptedServer([(200, WHO)])
+    record = directory / RECORD
+    _record(record, server.origin, age=1500)
+    before = _files(directory)[RECORD]
+    process = _start(directory)
+    try:
+        reply = _ask(process, _join_frame(server.origin, directory))
+        assert reply["result"]["instance_file"] == str(record)
+        after = _files(directory)
+        assert list(after) == [RECORD] and after[RECORD][3] == before[3]
+        assert after[RECORD][2] > before[2]
+        assert _finish(process, directory) == 0
+        assert server.seen == _requests(OLD_TOKEN)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        server.close()
+
+
+def _sibling(name: str, age: int = 7200, **record: Any) -> Callable[[Path, str], None]:
+    return lambda directory, origin: _record(directory / name, origin, age=age, **record)
+
+
+def _old(name: str, create: Callable[[Path], object]) -> Callable[[Path, str], None]:
+    def plant(directory: Path, _origin: str) -> None:
+        create(directory / name)
+        _age(directory / name, 7200)
+
+    return plant
+
+
+def _old_hard_link(directory: Path, origin: str) -> None:
+    _record(directory / f"{OTHER}.json", origin, age=7200)
+    os.link(directory / f"{OTHER}.json", directory / "second-name")
+
+
+@pytest.mark.parametrize(
+    ("plant", "removed"),
+    [
+        pytest.param(_sibling(f"{OTHER}.json"), [f"{OTHER}.json"], id="dead-process"),
+        # A record says that its process lives by its age alone.
+        pytest.param(_sibling(f"{OTHER}.json", age=3000), [], id="live-process"),
+        pytest.param(_sibling(f"{OTHER}.json", mode=0o644), [f"{OTHER}.json"], id="stale-wrong-mode"),
+        pytest.param(_sibling(f"{OTHER}.json", pad=8192), [f"{OTHER}.json"], id="stale-oversized"),
+        pytest.param(_old(f"{OTHER}.json", lambda path: path.write_text("{", encoding="utf-8")), [f"{OTHER}.json"],
+                     id="stale-malformed"),
+        pytest.param(_old_hard_link, [f"{OTHER}.json"], id="stale-hard-link"),
+        pytest.param(_old(f"{OTHER}.json", lambda path: path.symlink_to("nothing")), [], id="symlink"),
+        pytest.param(_old(f"{OTHER}.json", lambda path: path.mkdir(mode=0o700)), [], id="directory"),
+        pytest.param(_old(f"{OTHER}.json", lambda path: os.mkfifo(path, 0o600)), [], id="fifo"),
+        pytest.param(_sibling("notes.txt"), [], id="unrelated-name"),
+        pytest.param(_sibling(OTHER), [], id="no-suffix"),
+        pytest.param(_sibling(f"{OTHER}.json.tmp"), [], id="second-suffix"),
+        pytest.param(_sibling(f"{OTHER.upper()}.json"), [], id="upper-case"),
+        pytest.param(_sibling(f"{OTHER.replace('-', '')}.json"), [], id="no-hyphens"),
+    ],
+)
+def test_a_join_sweeps_only_stale_records_of_other_boots(
+    tmp_path: Path, plant: Callable[[Path, str], None], removed: list[str]
+) -> None:
+    directory = tmp_path / "binding"
+    directory.mkdir(mode=0o700)
+    server = _ScriptedServer([(200, WHO)])
+    plant(directory, server.origin)
+    before = _files(directory)
+    process = _start(directory)
+    try:
+        assert "result" in _ask(process, _join_frame(server.origin, directory))
+        # The sweep follows the join answer and ends before the next request is read.
+        assert _ask(process, {"id": 1, "op": "status"}) == {"id": 1, "result": WHO}
+        after = _files(directory)
+        assert RECORD in after
+        del after[RECORD]
+        assert sorted(before.keys() - after.keys()) == removed and after.keys() <= before.keys()
+        # A link count falls when the other name of a hard link goes, so it is left out.
+        assert all((mode, mtime, content) == (before[name][0], before[name][2], before[name][3])
+                   for name, (mode, _, mtime, content) in after.items())
+        assert process.communicate(timeout=30) == ("", "") and process.returncode == 0
+        assert _files(directory).keys() == after.keys()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        server.close()
