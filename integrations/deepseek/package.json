@@ -1,6 +1,6 @@
 {
   "name": "sessionyard-deepseek",
-  "version": "0.24.0",
+  "version": "0.25.0",
   "private": true,
   "description": "DeepSeek Harness (Cordis) plugin for SessionYard: native join, delivery and bounded rejoin over the product's worker protocol.",
   "license": "AGPL-3.0-only",

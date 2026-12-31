@@ -5,6 +5,21 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.25.0](https://github.com/mikomiel/agent-chat/compare/v0.24.0...v0.25.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* rename the public product to SessionYard ([#640](https://github.com/mikomiel/agent-chat/issues/640))
+
+### Features
+
+* **antigravity:** add the native receiver and its idle waiter ([#637](https://github.com/mikomiel/agent-chat/issues/637)) ([8115f04](https://github.com/mikomiel/agent-chat/commit/8115f04ee03993036477ec9191ef773de20d3f33))
+* **antigravity:** select the native receiver in the turn hook ([#639](https://github.com/mikomiel/agent-chat/issues/639)) ([de36222](https://github.com/mikomiel/agent-chat/commit/de36222788a25aa6ba3f02fd86aaacbaaf5c15fa))
+* **client:** refuse private files that macOS opens to other users ([#633](https://github.com/mikomiel/agent-chat/issues/633)) ([b87f4ab](https://github.com/mikomiel/agent-chat/commit/b87f4ab2f293cd084bc57088e6f7e6e7525318aa))
+* **client:** support the CLI and the stdio mode on native Windows ([#638](https://github.com/mikomiel/agent-chat/issues/638)) ([b054c88](https://github.com/mikomiel/agent-chat/commit/b054c88ed7b4b61ccefa9b1a059d38c33425fbbe))
+* rename the public product to SessionYard ([#640](https://github.com/mikomiel/agent-chat/issues/640)) ([a0519f1](https://github.com/mikomiel/agent-chat/commit/a0519f1682c4dc7d8c9061b84bcbfd14ff4445e5))
+
 ## [0.24.0](https://github.com/mikomiel/agent-chat/compare/v0.23.0...v0.24.0) (2026-12-31)
 
 

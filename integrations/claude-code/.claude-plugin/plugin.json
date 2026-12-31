@@ -1,6 +1,6 @@
 {
   "name": "sessionyard",
-  "version": "0.24.0",
+  "version": "0.25.0",
   "description": "SessionYard for Claude Code: joins a session and delivers claimed messages through hooks, over the product's worker protocol.",
   "author": {
     "name": "SessionYard"
