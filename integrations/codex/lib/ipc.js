@@ -20,12 +20,13 @@ export { MAX_LINE, setupHash } from "./ipc-core.js"
 
 const fitting = path => fittingSocketPath(path, "CHAT_SOCKET_PATH")
 
-// The socket and the start lock of one session, inside `directory`: the canonical path that `assertPrivateDirectory` returned.
+// The socket, the start lock and the queue-wake mark of one session, inside `directory`: the canonical path that
+// `assertPrivateDirectory` returned.
 // A socket name that would not fit a Unix socket path (the limit of lib/trust.js) is refused as CHAT_SOCKET_PATH.
 export function paths(directory, sessionId) {
   const digest = createHash("sha256").update(sessionId).digest("hex").slice(0, 16)
   const socket = fitting(join(directory, `${HARNESS}-${digest}.sock`))
-  return { socket, lock: join(directory, `${HARNESS}-${digest}.lock`) }
+  return { socket, lock: join(directory, `${HARNESS}-${digest}.lock`), wake: join(directory, `${HARNESS}-${digest}.wake`) }
 }
 
 // The state directory must be the user's own, mode 0700, not a symlink, and below directories that nobody else can change

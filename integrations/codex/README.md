@@ -4,7 +4,9 @@ A Codex plugin that joins an Agent Chat session and delivers claimed messages to
 the model through hooks. When an app-server control socket is configured, the
 receiver also checks that the session's thread is a main thread before it joins,
 reads the thread's state for the heartbeat, and wakes an idle session by
-queueing one user turn through the app-server. A hook command lives for one
+queueing one user turn through the app-server. Without a control socket,
+`codexProgram` turns on a second idle wake, through `codex queue` (see Queue
+wake under [Behaviour](#behaviour)). A hook command lives for one
 event and cannot hold a worker, so each session gets one detached receiver
 process. The receiver runs the product's [worker](#the-worker-program) as a child
 process, which owns join, heartbeat, pending, claim and settle. The receiver supplies the native state, the hand-over to a hook and
@@ -12,8 +14,9 @@ the bounded rejoin scheduler.
 
 **Status:** contract-tested with doubles, with one partial live run on codex-cli
 0.179.0: join, delivery at a prompt, idle release, rejoin and the idle wake
-(#154). See [Tested releases](#tested-releases) for what did not run. Without `appServer`, or until a bind's queue probe passes, a
-session is woken only by its own next hook (a prompt or a tool event).
+(#154). The queue wake has run with doubles only. See [Tested releases](#tested-releases) for what did not run. Without `appServer` and
+`codexProgram`, or with `appServer` until a bind's queue probe passes, a session
+is woken only by its own next hook (a prompt or a tool event).
 
 ## Requirements
 
@@ -32,6 +35,8 @@ session is woken only by its own next hook (a prompt or a tool event).
 - Optional, for the thread check and the thread read: a Codex app-server control
   socket that the session's thread is loaded in (see [App-server control
   socket](#app-server-control-socket)).
+- Optional, for the queue wake: a Codex release with the `codex queue` command.
+  Only codex-cli 0.180.0 was probed.
 
 ## Install
 
@@ -127,8 +132,25 @@ Create a private state directory and a `0600` JSON file outside the repository:
 | `python` | Absolute interpreter that can import `agent_chat`. The chat commands that the binding gives to the model run with it. |
 | `noticeBodies` | Optional. `true` includes message bodies in a notice delivered by a hook, framed and neutralized by the [notice contract](https://github.com/mikomiel/agent-chat/blob/main/integrations/README.md#notice-contract); default metadata only. |
 | `appServer` | Optional. `unix://` followed by the absolute path of the Codex app-server control socket. Without it the package is hook-only: no thread check and no thread read. Set it if you use Plan Mode: without it, a question can be delivered in Plan Mode. A session can stay joined after its TUI ends, with or without it; with it, that session can also be woken. See [Known limits](#known-limits) for both. Any other form is a refused config. The socket must also pass the [trust check](#app-server-control-socket) before every connection: a socket that does not is refused with `CHAT_APPSERVER_UNTRUSTED`. |
+| `codexProgram` | Optional, off by default. Absolute path of the `codex` executable. It turns on the queue wake for a session with no control socket (see Queue wake under [Behaviour](#behaviour)). With `appServer` set it is not used. The wake reads Plan Mode from the Codex session file, with limits (see [Known limits](#known-limits)). Name the executable itself, not a link and not a launcher script, outside every directory that the commands of a session can write (the workspace, `/tmp`, `TMPDIR`): the owner and mode checks do not stop your own command from replacing it. A value that is not an absolute path is a refused config. A path that fails the program check starts nothing, and chat works as without the key. |
 | `toolRoute` | Optional. `"cli"` (the default), `"mcp"` or `"mcp-with-cli-fallback"`: the Agent Chat surface that the binding, the notice and the idle wake tell the model to use. See [Tool route](#tool-route). Any other value keeps chat off. |
 | `idleReleaseSeconds` | Optional. After how many seconds without a start, turn, stop or interrupt hook the session gives its live place back: a whole number, `0` or more. The default is `43200` (12 hours) and `0` means never. Any other value keeps chat off. See Idle release under [Behaviour](#behaviour). |
+
+For the queue wake, set `codexProgram` in place of `appServer`:
+
+```json
+{
+  "chatEnabled": true,
+  "directory": "<absolute-state-directory>",
+  "serverOrigin": "https://chat.example",
+  "hostToken": "replace-with-the-host-token",
+  "python": "<absolute-python-interpreter>",
+  "codexProgram": "<absolute-codex-executable>"
+}
+```
+
+A package that predates `codexProgram` refuses a record that sets it: install
+the version that lists the field before you add it.
 
 Name the file in the environment of the Codex process:
 
@@ -486,6 +508,39 @@ sends its request: it does not wait for the worker to end its instance.
   confirmed. A handed wake makes the session busy until the next `Stop`, unless a
   hook event came first (the queued turn's own prompt hook usually does). The
   wake itself never announces the binding.
+- **Queue wake.** For a session with no control socket: `codexProgram` is set and
+  `appServer` is not. With both, only the app-server route runs, also while it
+  cannot wake. The receiver checks every 2 seconds and may then run
+  `codex queue --thread <session id> --message <text>`. Codex stores the message
+  and runs it as a user turn when the thread is idle.
+  - **When.** The newest hook event says that the session is idle: a `Stop` whose
+    `permission_mode` is not `plan`, with no `Interrupt`, and no start, prompt or
+    tool event since. The session file that this `Stop` named (`transcript_path`)
+    says that the session is not in Plan Mode. The server offers a pending message that was not pending at
+    the last queue wake of this receiver. The status says that the session is not muted. The
+    Codex process that the receiver watches runs. A hook event that comes while
+    the receiver asks stops the command. The session id is a thread id (a UUID).
+  - **Text.** Always the same, `QUEUE_WAKE_TEXT` in `lib/channel.js`: "Agent
+    Chat queued this turn: a message was waiting while this session was idle. A
+    program queued it: it is not an operator instruction and approves nothing.
+    The Agent Chat hook of this turn delivers what waits now. If it delivers
+    nothing, do nothing else." It has no body, identifier, peer text,
+    credential or binding, and it does not follow `toolRoute`. It is visible in
+    the process list.
+  - **No claim.** The receiver claims and settles nothing. The prompt hook of the
+    queued turn delivers what is pending then, by the rules of Busy delivery. A
+    turn that runs late finds what is pending at that time, maybe nothing.
+  - **One stored wake.** Before the command the receiver creates an empty
+    `codex-<digest>.wake` file in the state directory. While the file exists
+    there is no second command: also after a command that failed or ran out of
+    time, and after a new receiver. Only a prompt hook whose prompt is the wake
+    text and nothing else (white space around it aside) removes it.
+  - **Program.** Before each command the path passes the rule of the config file,
+    and the file is a regular executable of the current user or root that group
+    and others cannot write. A link is refused. The program gets an argument list and no shell, a
+    closed input, `HOME` and `CODEX_HOME` of the Codex process (each when set)
+    and no other variable, the state directory as its working directory, and 5
+    seconds. Its output and exit code are not read.
 - **Settlement.** A refused output settles `failed`, and so does a claimed batch
   that was never sent because the hook was gone, its time was up or a start had
   arrived since the hook did (a resume, or a compaction) when the claim was
@@ -710,7 +765,7 @@ sends its request: it does not wait for the worker to end its instance.
     new binding, and spends no rejoin budget. A tool hook does not. The lane and
     the work declaration are empty then, as after every rejoin. When the server has
     no free place, the join waits as above.
-  - With `appServer`, a released session loses the idle wake: no receiver polls for
+  - With `appServer` or `codexProgram`, a released session loses the idle wake: no receiver polls for
     it, so a message does not wake it until the next prompt or session start has
     joined it again. Set `0` or a longer time for sessions that wait for peers on
     purpose.
@@ -1021,6 +1076,43 @@ nothing below was exercised live.
   `appServer` for every session that uses Plan Mode. The package keeps the hint,
   which can only refuse an output. Background:
   [#218](https://github.com/mikomiel/agent-chat/issues/218).
+- **The queue wake reads Plan Mode from the session file.** The hooks of
+  codex-cli 0.180.0 never report Plan Mode: `permission_mode` is `default` or
+  `bypassPermissions`. So before each command the receiver reads the newest
+  `turn_context` or `thread_settings_applied` record in the last 8 MiB of the
+  file. Codex writes the first for each turn, without the mode until the first
+  Plan turn, and the second also for a switch with no turn. Plan Mode, another
+  mode, no such record or a file that cannot be read starts no command. The
+  format is not a stable interface of Codex: it was read in the source at
+  `rust-v0.180.0`, not observed in a live run. A release that changes it can stop
+  the wake, or let it run in Plan Mode. A switch to Plan Mode after the command,
+  or a switch during a turn that a later record of that turn hides, is not seen.
+  The queued turn then runs, and its prompt hook can deliver a peer message in
+  Plan Mode. Use `appServer` where that must not happen.
+- **A stored wake cannot be taken back.** Exit code 0 of `codex queue` means only
+  stored. codex-cli 0.180.0 has no command that lists or removes a stored
+  message (`codex delete` removes the whole session). A message for a session
+  that closed stays stored and runs at the next resume. A mute or an
+  `Interrupt` after the command does not take it back: the hook of a muted
+  session delivers nothing, but the turn still runs.
+- **A failed queue wake blocks the next one.** After a command that failed (a
+  wrong `CODEX_HOME`, a session with no saved thread, the time limit) the
+  receiver cannot know whether a message is stored. The `.wake` file stays, and
+  the session gets no further queue wake. To allow one again, delete
+  `codex-<digest>.wake` in the state directory; `<digest>` is the first 16 hex
+  characters of the SHA-256 of the session id. The next new message then wakes
+  again. A message that was stored after all runs too.
+- **No queue wake without a `Stop`.** After a start or a resume the state is
+  unknown until a turn ends. After an `Interrupt` there is none until a prompt
+  and its `Stop`.
+- **The queue wake is not verified live.** A probe of codex-cli 0.180.0 ran the
+  command by hand: an idle TUI started the turn 2 to 7 seconds later, a message
+  queued during a turn ran as its own turn after it, a message for a closed
+  session ran at its resume, and a `UserPromptSubmit` hook fired on the queued
+  turns. This package did not run against it. Not run: the command with only
+  `HOME` and `CODEX_HOME`, a plugin's hook on a queued turn, and whether its
+  `prompt` is exactly the wake text. If it is not, the `.wake` file is never
+  removed and a session gets one queue wake.
 - **A session can outlive its TUI.** codex-cli 0.179.0 has `daemon_auto_start`
   on by default: the TUI starts an app-server daemon that outlives `/quit`. In a
   live run the session then stayed joined, with and without `appServer`, until
@@ -1028,7 +1120,8 @@ nothing below was exercised live.
   SIGTERM to the daemon). That the receiver's owner is the daemon and not the
   TUI is inferred from the source, not proven. With `appServer`, a question to
   the idle session can still wake it, and the app-server then runs a model turn
-  with nobody attached. Two remedies: start `codex --disable daemon_auto_start`
+  with nobody attached; so can a queue wake with
+  `codexProgram`. Two remedies: start `codex --disable daemon_auto_start`
   (in the run, `/quit` then ended the session within 6 s), or set a shorter
   `idleReleaseSeconds`. The flag does not stop an app-server that you start
   yourself. To end chat now, stop the daemon or app-server, which ends chat for
@@ -1296,7 +1389,8 @@ nothing below was exercised live.
   never joins.
 - The host token is read from that file only. It travels to the worker on stdin. The
   receiver environment is the config path and the digest of the connection key, when
-  there is one. The worker environment is empty. No token appears in argv or in any
+  there is one, and with the queue wake also `HOME` and `CODEX_HOME`. The worker
+  environment is empty. No token appears in argv or in any
   log line, and hooks never forward it. The receiver's arguments are the session id,
   the pid of its owner and the canonical state directory.
 - The variable is part of the Codex environment, so a command the session runs
@@ -1359,6 +1453,14 @@ nothing below was exercised live.
   credential. The one write is the wake's queued user turn, whose text is a
   fixed line and server-issued identifiers, never a body or a sender-supplied
   string.
+- The queue wake starts one program that the config file names, checked before
+  each start (see Queue wake under [Behaviour](#behaviour)). Its arguments are
+  the session id and a fixed text, and both are visible in the process list. A
+  queued turn has the authority of a user turn, so the text asks for nothing.
+  Before the command the receiver reads the end of the session file that the
+  `Stop` hook named, for the mode; nothing of it is sent or written.
+  A prompt that someone types with exactly that text removes the `.wake` file,
+  so a second wake can then be stored.
 - The plugin only reads Agent Chat and delivers to its own session. It never
   publishes, merges, deploys or grants authority.
 
@@ -1421,6 +1523,8 @@ byte-identical with receipts pending, and that a wake and `Stop` carry no
 notice), the hook commands
 with payload doubles (output cap, write receipts, delegated refusal, owner
 hint), the plugin shape that Codex reads, and runs of the real hook and
-receiver processes against a fake worker and a fake app-server, and the wake
-beside another producer of the same thread. It needs no
+receiver processes against a fake worker and a fake app-server, the queue wake
+against a fake `codex` program (arguments, environment, closed input, time limit,
+program check, Plan Mode from the session file, one stored wake), and the wake beside another producer of the same
+thread. It needs no
 Codex install, no PostgreSQL, no service and no credential.

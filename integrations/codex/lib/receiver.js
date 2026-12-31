@@ -29,6 +29,7 @@ import { assertPrivateDirectory, paths, serve, setupHash } from "./ipc.js"
 import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTICE, joinNotice, packCandidates, receiptsHint, renderNotice, renderReceiptNotice, WIDEST_METADATA_ROW } from "./notice.js"
 import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import { ownerAlive, processStartTime } from "./process.js"
+import { codexEnv, createQueueWake } from "./queue-wake.js"
 import * as receipts from "./receipts.js"
 import { cancelsReceipts, claimBudget, describeFailure, startWorker } from "./worker.js"
 
@@ -74,9 +75,10 @@ const CANCELLED = Object.freeze({ refused: "CLI_INTERRUPTED" })
 // a notice. A flag that is not a boolean is an unknown flag: nothing is shown until a later answer carries one.
 const statusMute = answer => ({ muted: typeof answer?.muted === "boolean" ? answer.muted : null })
 
-export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash = null }, {
+export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash = null, env = {} }, {
   startProcess = startWorker,
   openThread = createThread,
+  openQueue = createQueueWake,
   now = monotonic,
   wall = () => Date.now(), // a wake's second check before its add, and the age of a staged receipts notice: the monotonic clock stops during a suspend
   random = Math.random,
@@ -95,6 +97,13 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // The hook session id is looked up in the app-server's loaded threads before it is trusted as a thread id. The thread
   // measures a wake's deadlines on this receiver's clock, the one that times the reservation, and checks them on its wall clock.
   const thread = socket ? openThread({ path: socket, threadId: sessionId, now, wall }) : null
+  // The queue wake is the route of a session with no control socket: with `appServer` it is never used. `env` is what codex needs.
+  const queue = !socket && config.codexProgram
+    ? openQueue({ program: config.codexProgram, sessionId, mark: paths(config.directory, sessionId).wake, cwd: config.directory, env })
+    : null
+  let woken = new Set() // the ids that were pending at the last queue wake: only an id that is not among them wakes again
+  let sending = null // the queue command that runs, if any
+  let transcript = null // the session file that the newest Stop named: the queue wake reads the mode there
   let live = null // { worker } while a worker runs
   let joined = null
   let bootId = null
@@ -500,7 +509,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // first, whose newest turn is still the interrupted one.
   const idleLimit = (config.idleReleaseSeconds ?? IDLE_RELEASE_SECONDS) * 1_000
   const idleTooLong = () => idleLimit > 0 && now() - active >= idleLimit
-  const releasable = () => idleTooLong() && !inflight && !waking && !receiptsReading && observed?.status !== "busy"
+  const releasable = () => idleTooLong() && !inflight && !waking && !sending && !receiptsReading && observed?.status !== "busy"
 
   // One heartbeat tick: bind the thread again when the newest bind left it unbound, or when the route is off and its probe
   // was taken on a socket that is not the one at the path now (the bind probes the socket that is there); read the thread
@@ -824,6 +833,53 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     }
   }
 
+  // The ids of the messages that a woken turn could deliver now, or null: the server offers none that the last queue wake did
+  // not see, delivery is off, or the session is not certainly unmuted.
+  async function offered(record) {
+    if (live !== record || closed) return null
+    const candidates = await ask("pending", {})
+    if (live !== record || brief(candidates)) return null
+    const refusal = check(candidates, "pending")
+    deliveryOff = refusal === "DELIVERY_DISABLED"
+    if (refusal) return null
+    const ids = Array.isArray(candidates.messages) ? candidates.messages.filter(value => typeof value === "string") : []
+    if (!ids.some(id => !woken.has(id))) return null
+    const state = await ask("status")
+    if (live !== record) return null
+    receiptState = receipts.muteSeen(receiptState, statusMute(state))
+    if (!brief(state) && !check(state, "status") && state.muted === false) return ids
+    wakeAfter = now() + WAKE_RETRY_MS
+    return null
+  }
+
+  // The queue wake, on the same timer, for a session with `codexProgram` and no control socket. It claims nothing: the command
+  // stores a fixed text, and the prompt hook of the turn that runs it delivers what is pending then. Only hooks say what the
+  // session does, so a wake needs a Stop as the newest event (`chatState() === null`). The mark on disk allows one stored wake.
+  async function queuePoll() {
+    const calm = () => !closed && !failure && !outdated && !inflight && !delivering && chatState() === null
+    if (waking || sending || !live || !joined || !calm() || now() < wakeAfter || queue.stored()) return
+    const record = live
+    const cleared = epoch
+    let finish
+    // A hook that arrives now waits for the report and the two requests, as for the other wake, never for the command.
+    waking = { queued: true, claimed: false, done: new Promise(resolve => { finish = resolve }) }
+    let ids = null
+    try {
+      if (await report()) ids = await guard(exclusive(() => offered(record), { atOnce: true }))
+      else wakeAfter = now() + WAKE_RETRY_MS
+    } finally {
+      waking = null
+      finish()
+    }
+    // No await from here to the command, so no hook event comes between these checks and it. A Codex process that is gone
+    // gets no wake: the message would stay stored and run at the next resume.
+    if (!ids || live !== record || epoch !== cleared || !calm() || !ownerRunning()) return
+    const command = queue.send(transcript)
+    if (command === null) { wakeAfter = now() + WAKE_RETRY_MS; return }
+    woken = new Set(ids)
+    sending = command.finally(() => { sending = null })
+  }
+
   // The server has delivery switched off. Said once in the life of this receiver, to the user only: the reply of a turn hook
   // carries it as `message`, never as context.
   function offMessage(link) {
@@ -1001,10 +1057,13 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     active = now()
     const mode = request.permission_mode
     planHint = mode === "plan"
+    transcript = request.transcript_path
     native = typeof mode === "string" && mode ? running : "unknown"
     observed = null
     epoch += 1
     if (event === "prompt") stopped = false
+    // The queued turn runs: nothing of this session is stored any more. The state is busy by now, so no poll wakes it here.
+    if (request.queued_wake === true) queue?.ran()
   }
 
   async function onTurn(request, link) {
@@ -1079,6 +1138,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     clearTimeoutImpl(rejoinTimer)
     stopLive()
     await within(boot.drop(), STOP_GRACE_MS) // the worker's exit, then the removal of a binding file that it left
+    if (sending) await within(sending, STOP_GRACE_MS) // a queue command ends within its own time limit
     await answer?.()
     exit(0)
   }
@@ -1190,7 +1250,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
       if (!ownerRunning() && now() - contact > QUIET_MS) void shutdown()
     }, OWNER_CHECK_MS)
     if (!bindingFits(longestBinding())) return Promise.resolve(disable("CHAT_BINDING_TOO_LONG"))
-    wakeTimer = setIntervalImpl(() => { void wakePoll(); refreshReceipts() }, WAKE_POLL_MS)
+    wakeTimer = setIntervalImpl(() => { void (queue ? queuePoll() : wakePoll()); refreshReceipts() }, WAKE_POLL_MS)
     return connect().catch(error => disable(describeFailure(error)))
   }
 
@@ -1210,7 +1270,8 @@ export async function runReceiver(argv, env) {
   if (config.directory !== directory) return 1
   const where = paths(config.directory, sessionId)
   let listener = null
-  const receiver = createReceiver(config, { sessionId, ownerPid: Number(owner), connectionKeyHash: env[CONNECTION_KEY_DIGEST_ENV] ?? null }, {
+  const identity = { sessionId, ownerPid: Number(owner), connectionKeyHash: env[CONNECTION_KEY_DIGEST_ENV] ?? null, env: codexEnv(env) }
+  const receiver = createReceiver(config, identity, {
     release: () => listener?.close(),
     exit: code => process.exit(code),
   })
