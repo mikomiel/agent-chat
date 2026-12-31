@@ -98,6 +98,7 @@ export function createLifecycle(bus, delivery, config, {
   setIntervalImpl = setInterval,
   clearIntervalImpl = clearInterval,
   notice = () => {},
+  onJoined = () => {}, // after each join: the worker has then accepted the config file
 } = {}) {
   let nativeSessionId = null
   let live = null
@@ -532,6 +533,7 @@ export function createLifecycle(bus, delivery, config, {
       joined = result
       policy.succeeded()
       fullSaid = false
+      try { onJoined() } catch { /* its fault is not chat's */ }
       notify(joinNotice(joined))
       if (key.notice) { notify(key.notice); key.notice = null }
       publishContext()

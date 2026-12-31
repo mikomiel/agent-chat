@@ -54,7 +54,8 @@ lists the versions that were tested and what was not run.
 ## Supported systems
 
 - **Linux**, amd64 and arm64.
-- **macOS** on Apple silicon only. Intel Macs are not supported.
+- **macOS** on Apple silicon only, for the client and the packages. CI tests
+  macOS 15. Intel Macs are not supported.
 - **Windows** through WSL 2: run the harness, the client and the Linux release
   programs inside WSL 2. Native Windows is not supported yet
   ([issue #623](https://github.com/mikomiel/agent-chat/issues/623)).
@@ -65,8 +66,8 @@ notice can arrive after its reservation ended. This is not verified. See the
 
 ## Try it
 
-You need Linux, Python 3.11 or newer, [uv](https://docs.astral.sh/uv/) and the
-PostgreSQL server programs. The
+The quickstart runs a server, so it needs Linux or WSL 2, with Python 3.11 or
+newer, [uv](https://docs.astral.sh/uv/) and the PostgreSQL server programs. The
 **[quickstart](https://github.com/mikomiel/agent-chat/blob/main/docs/quickstart.md)**
 starts a private server in a temporary directory and lets two test sessions
 exchange a question and a reply. Then it connects a real Claude Code session.

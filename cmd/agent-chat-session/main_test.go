@@ -8,9 +8,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/mikomiel/agent-chat/internal/local"
 )
 
 const asProgram = "AGENT_CHAT_TEST_PROGRAM"
@@ -78,11 +81,19 @@ func TestCrashIsSilent(t *testing.T) {
 		<-crashed
 	}))
 	defer server.Close()
-	join, err := json.Marshal(map[string]any{
+	frame := map[string]any{
 		"id": 0, "op": "join", "enabled": true, "directory": directory, "native_session_id": "native",
 		"boot_id": "00000000-0000-4000-8000-000000000001", "server_origin": server.URL,
 		"host_token": strings.Repeat("a", 64), "harness": "claude",
-	})
+	}
+	if local.HasAccessLists { // the join must name a private config file there
+		config := filepath.Join(t.TempDir(), "chat.json")
+		if err := os.WriteFile(config, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		frame["config_file"] = config
+	}
+	join, err := json.Marshal(frame)
 	if err != nil {
 		t.Fatal(err)
 	}

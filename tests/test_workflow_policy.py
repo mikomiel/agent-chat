@@ -682,10 +682,25 @@ def test_ci_runs_the_client_tests_on_macos_and_windows(name: str) -> None:
     tests = {path.relative_to(ROOT).as_posix() for pattern in patterns for path in ROOT.glob(pattern)}
     for layer in ("cli", "client", "instance_client", "instance_file", "config_file", "adapter", "mcp_stdio"):
         assert f"tests/agent_chat/test_{layer}.py" in tests, layer
+    # Only macOS has the access lists. The checks of these modules need POSIX.
+    for layer in ("private_files", "producer"):
+        assert (f"tests/agent_chat/test_{layer}.py" in tests) == (name == "macos"), layer
     # A change of one of these files alone must start the job.
     (step,) = [step for step in workflow("ci.yml")["jobs"]["path-filter"]["steps"] if step.get("id") == "filter"]
     for pattern in [*patterns, "tests/agent_chat/conftest.py"]:
         assert f"{pattern}|" in step["run"] or f"{pattern})" in step["run"], pattern
+
+
+def test_ci_proves_the_documented_install_on_macos() -> None:
+    steps = {step.get("name"): step.get("run", "") for step in workflow("ci.yml")["jobs"]["macos"]["steps"]}
+    block = steps["Run the documented download and check block"]
+    assert "-rs " in block and "tests/test_release_artifacts.py -k install_block" in block
+    install = steps["Install the wheel as a user does, and run its commands"]
+    assert install.startswith("set -euo pipefail\n")
+    for command in ("uv build --wheel", "uv tool install", "pipx install", '"sessionyard[mcp] @ file://'):
+        assert command in install, command
+    for commands in ("uv-bin", "pipx-bin"):
+        assert f'python -I scripts/check_installed_client.py "$RUNNER_TEMP/{commands}"' in install
 
 
 def test_a_change_of_a_helper_of_the_client_tests_starts_their_jobs() -> None:
@@ -937,6 +952,7 @@ def test_ci_builds_each_image_that_a_release_publishes() -> None:
         ("agent_chat/contract.py", {"python", "go", "build"}),
         ("agent_chat/instance_client.py", {"python", "go", "build"}),
         ("agent_chat/instance_file.py", {"python", "go", "build"}),
+        ("agent_chat/private_files.py", {"python", "go", "build"}),
         ("agent_chat/protocol.py", {"python", "go", "build"}),
         ("agent_chat/storage.py", {"python", "build"}),
         ("tests/agent_chat/test_worker_conformance.py", {"python", "build"}),
@@ -946,6 +962,10 @@ def test_ci_builds_each_image_that_a_release_publishes() -> None:
         ("tests/agent_chat/test_mcp_stdio.py", {"python", "build"}),
         ("tests/agent_chat/conftest.py", {"python", "build"}),
         ("tests/agent_chat/test_mcp.py", {"python", "build"}),
+        ("tests/agent_chat/test_private_files.py", {"python", "build"}),
+        ("tests/agent_chat/test_producer.py", {"python", "build"}),
+        ("tests/test_release_artifacts.py", {"python", "build"}),
+        ("scripts/check_installed_client.py", {"python", "build"}),
     ],
 )
 def test_path_filter_runs_go_for_the_sources_that_go_tests_read(tmp_path: Path, changed: str, jobs: set[str]) -> None:

@@ -494,7 +494,7 @@ export async function runReceiver(argv, env) {
   const identity = configIdentity(env[ANTIGRAVITY_CHAT_CONFIG_ENV])
   const loaded = loadConfig(env)
   if (!loaded || typeof sessionId !== "string" || !sessionId) return 1
-  const config = { ...loaded, directory: assertPrivateDirectory(loaded.directory) }
+  const config = Object.assign(loaded, { directory: assertPrivateDirectory(loaded.directory) }) // in place: CONFIG_FILE
   const where = paths(config.directory, sessionId)
   let listener = null
   let wake = null

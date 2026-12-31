@@ -880,7 +880,7 @@ export async function runReceiver(argv, env) {
   const [sessionId, owner] = argv
   const loaded = loadConfig(env)
   if (!loaded || typeof sessionId !== "string" || !sessionId) return 1
-  const config = { ...loaded, directory: assertPrivateDirectory(loaded.directory) }
+  const config = Object.assign(loaded, { directory: assertPrivateDirectory(loaded.directory) }) // in place: CONFIG_FILE
   const where = paths(config.directory, sessionId)
   let listener = null
   const receiver = createReceiver(config, { sessionId, ownerPid: Number(owner), connectionKeyHash: env[CONNECTION_KEY_DIGEST_ENV] ?? null }, {

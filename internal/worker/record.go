@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/mikomiel/agent-chat/internal/local"
 )
 
 const (
@@ -69,12 +71,31 @@ func openDirectory(path string) (*os.Root, error) {
 	if err == nil {
 		if owned, _ := ownership(info); !owned || !exactMode(info, 0o700) || !os.SameFile(link, info) {
 			err = codeError("BINDING_FILE_UNSAFE")
+		} else if local.HasAccessLists {
+			err = checkDirectoryList(root)
 		}
 	}
 	if err != nil {
 		return nil, errors.Join(err, root.Close())
 	}
 	return root, nil
+}
+
+// checkDirectoryList refuses a directory that an access list opens. New records can inherit from such a list.
+func checkDirectoryList(root *os.Root) error {
+	directory, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer directory.Close() // only read
+	return checkList(directory)
+}
+
+func checkList(file *os.File) error {
+	if local.CheckAccess(file) != nil {
+		return codeError("BINDING_FILE_UNSAFE")
+	}
+	return nil
 }
 
 func syncDirectory(root *os.Root) error {
@@ -118,6 +139,9 @@ func readRecord(file *os.File, info fs.FileInfo, name string) (record, error) {
 	}
 	if !info.Mode().IsRegular() || !owned || !exactMode(info, 0o600) || links != 1 {
 		return record{}, codeError("BINDING_FILE_UNSAFE")
+	}
+	if err := checkList(file); err != nil {
+		return record{}, err
 	}
 	content, err := io.ReadAll(io.LimitReader(file, maxRecord+1))
 	if err != nil {
@@ -338,7 +362,7 @@ func readSweepCursor(root *os.Root) string {
 	}
 	defer file.Close()
 	owned, links := ownership(info)
-	if !info.Mode().IsRegular() || !owned || info.Mode().Perm()&0o077 != 0 || links != 1 {
+	if !info.Mode().IsRegular() || !owned || info.Mode().Perm()&0o077 != 0 || links != 1 || checkList(file) != nil {
 		return ""
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, 129))

@@ -317,7 +317,9 @@ def test_cli_rejects_unsafe_credentials_without_running_script_or_sending(tmp_pa
     credential.chmod(0o644)
     path = script(tmp_path, f"from pathlib import Path\nPath({str(marker)!r}).touch()")
     code, output = invoke(monkeypatch, capsys, credential, path)
-    assert (code, output) == (1, {"error": {"code": "PRODUCER_CREDENTIAL_UNSAFE"}})
+    assert (code, output) == (1, {"error": {
+        "code": "PRODUCER_CREDENTIAL_UNSAFE", "hint": "the file must have mode 0600",
+    }})
     assert not marker.exists()
 
 

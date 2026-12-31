@@ -126,6 +126,28 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
     assert.deepEqual(await started.ready, joinedRecord)
   })
 
+  it("the join frame names the config file on macOS only, where the worker checks its access list", async () => {
+    const file = "/tmp/synthetic/chat.json"
+    const record = Object.defineProperty({ ...config }, Symbol.for("agent-chat.configFile"), { value: file })
+    const joinFrame = (platform, from) => {
+      const { child, frames } = fakeChild()
+      startWorker(from, identity, { spawnImpl: () => child, platform }).ready.catch(() => {})
+      child.emit("close", 0, null)
+      return frames[0]
+    }
+    const { config_file: named, ...rest } = joinFrame("darwin", record)
+    assert.equal(named, file)
+    assert.deepEqual(joinFrame("linux", record), rest, "the frame on Linux does not change")
+    assert.equal("config_file" in joinFrame("darwin", config), false, "the worker refuses such a join")
+  })
+
+  it("the refusal of the config file is named", async () => {
+    const { child } = fakeChild()
+    const started = startWorker(config, identity, { spawnImpl: () => child })
+    child.stdout.write(`${JSON.stringify({ id: 0, error: { code: "CONFIG_FILE_UNSAFE" } })}\n`)
+    await assert.rejects(started.ready, error => describeFailure(error) === "join:CHAT_WORKER_REFUSED:CONFIG_FILE_UNSAFE")
+  })
+
   // The digest is the one that `connection_key_digest` in agent_chat/protocol.py gives; tests/agent_chat/test_worker_e2e.py
   // has the same pair.
   it("a connection key reaches the join frame as its digest only, and a malformed one is named without its value", async () => {

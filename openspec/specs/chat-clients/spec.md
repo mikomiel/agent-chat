@@ -636,9 +636,9 @@ With `--forward URL`, under the URL rule of `mcpUrl`, the stdio process MUST joi
 - **THEN** the process exits with 2 and prints `CONFIG_INVALID` without the URL
 
 ### Requirement: The stdio mode ends when its client hangs up
-The stdio mode of the MCP service MUST end its session and exit with 0 when the client closes the server's stdin, stdout or both, also while a call is open, without a traceback. Any other failure of the server MUST stay visible, with another exit code.
+The stdio mode of the MCP service MUST end its session and exit with 0 when the client closes the server's stdin, also while a call is open, without a traceback. Any other failure of the server MUST stay visible, with another exit code.
 
-On Linux and macOS one SIGTERM or SIGINT MUST end the session and exit with 0, also while stdin stays open and whichever thread gets the signal. On native Windows the mode MUST end at the end of stdin, and at the latest at a failed write.
+On Linux and macOS a closed stdout, one SIGTERM or one SIGINT MUST have the same result, also while stdin stays open and whichever thread gets the signal. On native Windows a closed stdout MUST end the mode at a failed write.
 
 #### Scenario: Client closes stdout only
 - **WHEN** a client on Linux or macOS closes the server's stdout and keeps its stdin open
