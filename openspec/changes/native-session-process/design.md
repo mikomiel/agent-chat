@@ -34,6 +34,7 @@ Each requirement of the delta belongs to one track:
 | A | A package selects the native worker by its file |
 | A | A package starts at most one worker for a join |
 | A | The package tarballs carry the native session program |
+| A | The marketplace entry installs the release archive |
 | A | The stdio mode sends its requests in its own process |
 | A | All MODIFIED, REMOVED and RENAMED requirements |
 | B | `claude-code` selects the native receiver by a probe |
@@ -104,7 +105,20 @@ This is a regression: the Node receiver stops its worker and rejoins by itself, 
 
 The program ships in `lib/native/` of each package tarball, as `agent-chat-wait` does, with mode 0755 and the Go licence. This replaces the rule of 2026-12-25 for platform wheels. The targets are Linux amd64 and arm64, and macOS arm64 for the worker only. Intel Macs keep the Python worker until the removal. The native receiver has no suspend-aware clock on macOS, so the hook starts the Node receiver there, with the native worker, and `agent-chat-session receiver` refuses to run.
 
-A marketplace install at a git tag has no native program. The entry can move to an `archive` source, a zip of the release, only after a test proves two things: the install keeps the executable mode, and the checksum can be in the tagged manifest although the zip is built from that tag. Until then these installs use Node and Python.
+A marketplace install from git has no native program, so the marketplace entry is an `archive` source: the zip `agent-chat-claude-code.zip` of the release, at the URL of its tag. The pack step writes it from the `claude-code` tarball, and release-please moves the version in the URL. Claude Code has this source since 2.1.224.
+
+A trial on 2026-12-31 with Claude Code 2.1.358, in an empty configuration directory and against a local HTTPS server, showed:
+
+- An install keeps the mode of a Unix zip entry. The programs had mode 0755, and both probes answered from the installed place. A zip without Unix attributes gave mode 0644.
+- Claude Code takes a zip, not a `.tgz`, and refuses a plain HTTP or loopback URL.
+- `sha256` is optional. With a wrong value the install fails.
+- An update whose download fails keeps the installed version.
+
+The entry has no `sha256`. The zip is built from the tag that holds the entry, so the digest would have to be known before the tag exists. That needs a reproducible zip and a step that writes the digest into the release pull request after each rebuild of it. A published release of this repository is immutable and its tag cannot move, so the URL of a tag keeps one file. A marketplace that names the previous release was rejected, because a tag then does not pin its own version. An `npm` source with a link to the tarball is not possible: Claude Code refuses a tarball link on github.com.
+
+Two limits stay. Claude Code checks no digest of the download. From the merge of a release pull request until the release is public, the URL on `main` does not exist; the same holds on `main` from the merge of this entry until the first release with the zip. Tags up to v0.23.0 keep the install from git.
+
+References: [plugin sources](https://code.claude.com/docs/en/plugins/marketplace-reference#plugin-sources), [download limits](https://code.claude.com/docs/en/plugins/host-marketplace#stay-within-the-download-limits-for-hosted-files), [versions](https://code.claude.com/docs/en/plugins/loading#versions-and-updates).
 
 Each package README also documents a start from a checkout, which has no native program either. One build command, with the Go version of `go.mod`, writes the program for this machine into `lib/native/` of a package. That directory stays out of git. The pack step leaves it out of the copy that it packs and fills that copy with programs that it builds itself, so no locally built file gets into a tarball. Until the removal, a checkout without this build uses Python.
 
@@ -183,5 +197,4 @@ The main specification describes shipped behaviour. Each pull request that ships
 ## Open Questions
 
 - Which measured saving counts as "far below the prototype" at stop point 2?
-- Does an `archive` install keep the executable mode, which Claude Code version does it need, and how does the checksum get into the tagged manifest? This blocks the removal only.
 - Does a downloaded program for macOS need more than the ad hoc signature of the Go linker, for example a notarization? No test covers a downloaded tarball on macOS yet. This blocks the removal.

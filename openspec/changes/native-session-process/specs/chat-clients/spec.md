@@ -75,6 +75,17 @@ Each package tarball of a release MUST carry `agent-chat-session` for each suppo
 - **WHEN** the release build runs twice on one commit with one Go version
 - **THEN** the programs have equal digests
 
+### Requirement: The marketplace entry installs the release archive
+The Claude Code marketplace entry MUST name the zip of its own release at the URL of the tag. The zip MUST hold the files of the `claude-code` tarball with the same bytes and Unix modes, so a marketplace install has the native programs. The release check MUST refuse a zip that differs.
+
+#### Scenario: Install from the marketplace
+- **WHEN** Claude Code installs the plugin from the entry of a published release
+- **THEN** each native program in `lib/native/` has mode 0755 and answers its probe
+
+#### Scenario: Zip without the mode of a program
+- **WHEN** the zip lacks a file of the tarball, or holds one without its Unix mode
+- **THEN** the release check fails and names the file
+
 ### Requirement: One command builds the programs of a checkout
 One command MUST build the programs of this host into the packages of a checkout. The pack step MUST build its own programs and MUST NOT take a file from `lib/native/` of the checkout.
 
