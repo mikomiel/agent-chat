@@ -13,7 +13,16 @@ import (
 	"testing"
 )
 
+// The kernel is a second source of the same clock. In a container, lxcfs mounts a file of its own on /proc/uptime with the
+// uptime of the container, and then the two sources differ without a defect.
 func TestSinceIsHostUptime(t *testing.T) {
+	mounts, err := os.ReadFile("/proc/self/mounts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(mounts), " /proc/uptime ") {
+		t.Skip("/proc/uptime is a mount of its own, so it does not show the uptime of the kernel")
+	}
 	since, err := SinceMS()
 	if err != nil {
 		t.Fatal(err)
