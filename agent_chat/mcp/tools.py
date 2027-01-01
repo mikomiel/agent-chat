@@ -355,6 +355,9 @@ Clear = Annotated[bool, Field(description="Remove the declared value")]
 
 def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -> None:
     """Register the tools. `connect` gives each call its own client, or raises the `ChatError` that it returns."""
+    # When writes are enabled, who/history/attention join granted room slugs on use, so they are no longer read-only.
+    query_annotations = _RECORD if enable_writes else _READ
+
     @mcp.tool(annotations=_READ)
     def rooms(
         include_sessions: Annotated[bool, Field(description="Include live sessions per granted room")] = False,
@@ -365,7 +368,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
         path = "/v1/rooms?include_sessions=true" if include_sessions else "/v1/rooms"
         return _run(connect, lambda client: _escape_value(_read(client, path, "rooms")))
 
-    @mcp.tool(annotations=_READ)
+    @mcp.tool(annotations=query_annotations)
     def who(
         room: OptionalRoom = None,
         online: Annotated[bool, Field(description="Only live sessions")] = False,
@@ -430,7 +433,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
                 raise _with_room_forbidden_hint(client, error, mcp=True) from None
         return _run(connect, call)
 
-    @mcp.tool(annotations=_READ)
+    @mcp.tool(annotations=query_annotations)
     def history(
         room: Room = DEFAULT_ROOM,
         after: Annotated[str | None, Field(description="Cursor to read forward from")] = None,
@@ -469,7 +472,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
                 raise _with_room_forbidden_hint(client, error, mcp=True) from None
         return _run(connect, call)
 
-    @mcp.tool(annotations=_READ)
+    @mcp.tool(annotations=query_annotations)
     def attention(
         room: Room = DEFAULT_ROOM,
         waiting_for: Annotated[

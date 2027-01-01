@@ -158,6 +158,8 @@ def test_join_two_rooms_is_additive_and_refuses_ungranted_and_unknown_identicall
 ) -> None:
     _make_room(db, "room-a", "Room A", credentials.principal)
     _make_room(db, "room-b", "Room B", credentials.principal)
+    hex_slug = uuid4().hex
+    _make_room(db, hex_slug, "Hex Slug Room", credentials.principal)
     _make_room(db, "secret", "Secret")
     app = create_app(database, enabled=True)
     with TestClient(app) as client:
@@ -169,18 +171,18 @@ def test_join_two_rooms_is_additive_and_refuses_ungranted_and_unknown_identicall
         resp = client.post(
             "/v1/instance/rooms",
             headers={"Authorization": f"Bearer {token}"},
-            json={"rooms": ["room-a", "room-b", "secret", "does-not-exist", "INVALID NAME!"]},
+            json={"rooms": ["room-a", "room-b", hex_slug, "secret", "does-not-exist", "INVALID NAME!"]},
         )
         assert resp.status_code == 200
         body = resp.json()
-        assert body["joined"] == ["room-a", "room-b"]
+        assert body["joined"] == ["room-a", "room-b", hex_slug]
         assert body["already_joined"] == []
         assert body["refused"] == [
             {"room": "secret", "reason": "ROOM_FORBIDDEN"},
             {"room": "does-not-exist", "reason": "ROOM_FORBIDDEN"},
             {"room": "INVALID NAME!", "reason": "INVALID_ROOM"},
         ]
-        assert [row["slug"] for row in body["rooms"]] == ["homelab", "room-a", "room-b"]
+        assert set(row["slug"] for row in body["rooms"]) == {"homelab", "room-a", "room-b", hex_slug}
 
         repeat = client.post(
             "/v1/instance/rooms",
@@ -190,7 +192,7 @@ def test_join_two_rooms_is_additive_and_refuses_ungranted_and_unknown_identicall
         assert repeat.status_code == 200
         assert repeat.json()["joined"] == []
         assert repeat.json()["already_joined"] == ["room-a", "homelab"]
-        assert [row["slug"] for row in repeat.json()["rooms"]] == ["homelab", "room-a", "room-b"]
+        assert set(row["slug"] for row in repeat.json()["rooms"]) == {"homelab", "room-a", "room-b", hex_slug}
 
         grants_after = db.execute(
             "SELECT room_id FROM agent_chat.principal_rooms WHERE principal_id = %s ORDER BY room_id",

@@ -378,7 +378,9 @@ def join_rooms(db: Connection[dict[str, Any]], actor: Actor, request: RoomJoin) 
             if not is_uuid and not re.fullmatch(ROOM_SLUG_PATTERN, raw):
                 refused.append({"room": raw, "reason": "INVALID_ROOM"})
                 continue
-            target = by_id.get(str(UUID(raw))) if is_uuid else by_slug.get(raw)
+            target = by_slug.get(raw)
+            if target is None and is_uuid:
+                target = by_id.get(str(UUID(raw)))
             if target is None:
                 refused.append({"room": raw, "reason": "ROOM_FORBIDDEN"})
                 continue

@@ -337,14 +337,14 @@ def _room_rows(client: Client) -> list[dict[str, Any]]:
 
 def _room_forbidden_hint(rows: list[dict[str, Any]] | None, *, mcp: bool = False) -> str:
     rooms_cmd = "rooms" if mcp else "sessionyard rooms"
-    join_cmd = "join/work" if mcp else "sessionyard join/work"
+    join_cmd = "`join` or `work`" if mcp else "`sessionyard join` or `sessionyard work`"
     if rows is None:
-        return f"call {rooms_cmd} to list your granted rooms, or {join_cmd} for a granted room"
+        return f"call {rooms_cmd} to list your granted rooms, or use {join_cmd} for a granted room"
     slugs = [row["slug"] for row in rows if isinstance(row.get("slug"), str)]
     if not slugs:
         return f"you hold no room grants; ask an operator for access or call {rooms_cmd}"
     shown = ", ".join(slugs[:8]) + ("..." if len(slugs) > 8 else "")
-    return f"no joined/granted room matches (your rooms: {shown}); call {rooms_cmd} to inspect them, or {join_cmd}"
+    return f"no joined/granted room matches (your rooms: {shown}); call {rooms_cmd} to inspect them, or use {join_cmd}"
 
 
 def _with_room_forbidden_hint(client: Client, error: ChatError, *, mcp: bool = False) -> ChatError:
@@ -387,10 +387,12 @@ def _room(client: Client, selector: str, *, join: bool = False, mcp: bool = Fals
 def _recipient_rooms_hint(
     client: Client, selectors: list[str], current_room_id: str | None, *, mcp: bool = False
 ) -> str:
+    who_cmd = "who" if mcp else "sessionyard who"
+    send_cmd = "send" if mcp else "sessionyard send"
     who_all = "who with all_rooms=true" if mcp else "sessionyard who --all-rooms"
     rooms_sessions = "rooms with include_sessions=true" if mcp else "sessionyard rooms --include-sessions"
     generic = (
-        f"recipient is not in this room; call who (or {who_all} / {rooms_sessions}) "
+        f"recipient is not in this room; call {who_cmd} (or {who_all} / {rooms_sessions}) "
         "to see which granted room each live session is in"
     )
     if not selectors:
@@ -428,11 +430,11 @@ def _recipient_rooms_hint(
         listed = ", ".join(found_rooms[:3]) + ("..." if len(found_rooms) > 3 else "")
         return (
             f"recipient is not{where} (live in granted rooms: {listed}); "
-            f"call {who_all} or send in a room where the recipient is a member"
+            f"call {who_all} or {send_cmd} in a room where the recipient is a member"
         )
     return (
         f"recipient matches no member{where}; "
-        f"call who (or {who_all} / {rooms_sessions}) to find recipients"
+        f"call {who_cmd} (or {who_all} / {rooms_sessions}) to find recipients"
     )
 
 
