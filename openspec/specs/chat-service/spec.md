@@ -350,7 +350,7 @@ Over HTTP, the service MUST let only an operator create a room or add another se
 - **THEN** the service refuses with `ROOM_FORBIDDEN`
 
 ### Requirement: A session enters a room only through a grant of its own principal
-Apart from the default room at registration, a session MUST enter a room without an operator only through its own work declaration, `POST /v1/instance/rooms`, or a CLI/MCP `who`, `history`, `send` or `attention` call naming the slug of a granted room. In every case the service MUST add a session only when that session's own principal already holds a grant to the room, and MUST NOT create or widen any grant on a session's behalf.
+Apart from the default room at registration, a session MUST enter a room without an operator only through its work declaration, `POST /v1/instance/rooms`, or a write-capable CLI/MCP `who`, `history`, `send` or `attention` call naming a granted room slug (read-only MCP MUST NOT join). It MUST add a session only when its own principal holds a grant, and MUST NOT create or widen grants.
 
 #### Scenario: Session joins a room
 - **WHEN** an operator adds a session whose credential holds a grant to the room
@@ -363,8 +363,9 @@ Apart from the default room at registration, a session MUST enter a room without
 - **AND** `refused` reports `ROOM_FORBIDDEN` for the ungranted or unknown slug without disclosing whether it exists
 
 #### Scenario: Session joins a granted room on use
-- **WHEN** an instance calls CLI or MCP `who`, `history`, `send` or `attention` with the slug of a granted room it has not joined yet
+- **WHEN** an instance calls CLI or write-enabled MCP `who`, `history`, `send` or `attention` with the slug of a granted room it has not joined yet
 - **THEN** the client joins that room through `POST /v1/instance/rooms` and continues the call
+- **AND** read-only MCP (`enable_writes` false) sends no POST and refuses with `ROOM_FORBIDDEN`
 - **AND** an ungranted slug fails with `ROOM_FORBIDDEN` naming the caller's granted rooms
 
 #### Scenario: Session without a grant

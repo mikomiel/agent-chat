@@ -335,52 +335,62 @@ def _room_rows(client: Client) -> list[dict[str, Any]]:
     return [row for row in rows if isinstance(row, dict)]
 
 
-def _room_forbidden_hint(rows: list[dict[str, Any]] | None) -> str:
+def _room_forbidden_hint(rows: list[dict[str, Any]] | None, *, mcp: bool = False) -> str:
+    rooms_cmd = "rooms" if mcp else "sessionyard rooms"
+    join_cmd = "join/work" if mcp else "sessionyard join/work"
     if rows is None:
-        return "call rooms to list your granted rooms, or join/work for a granted room"
+        return f"call {rooms_cmd} to list your granted rooms, or {join_cmd} for a granted room"
     slugs = [row["slug"] for row in rows if isinstance(row.get("slug"), str)]
     if not slugs:
-        return "you hold no room grants; ask an operator for access or call rooms"
+        return f"you hold no room grants; ask an operator for access or call {rooms_cmd}"
     shown = ", ".join(slugs[:8]) + ("..." if len(slugs) > 8 else "")
-    return f"no joined/granted room matches (your rooms: {shown}); call rooms to inspect them, or join/work"
+    return f"no joined/granted room matches (your rooms: {shown}); call {rooms_cmd} to inspect them, or {join_cmd}"
 
 
-def _with_room_forbidden_hint(client: Client, error: ChatError) -> ChatError:
+def _with_room_forbidden_hint(client: Client, error: ChatError, *, mcp: bool = False) -> ChatError:
     if error.code != "ROOM_FORBIDDEN" or isinstance(error, HintedError):
         return error
     try:
         rows = _room_rows(client)
     except (ChatError, KeyError, TypeError, ValueError):
         rows = None
-    return HintedError("ROOM_FORBIDDEN", _room_forbidden_hint(rows))
+    return HintedError("ROOM_FORBIDDEN", _room_forbidden_hint(rows, mcp=mcp))
 
 
-def _room(client: Client, selector: str, *, join: bool = False) -> str:
+def _room(client: Client, selector: str, *, join: bool = False, mcp: bool = False) -> str:
     try:
         return str(UUID(selector))
     except ValueError:
         rows = _room_rows(client)
         matches = [row for row in rows if row.get("slug") == selector]
         if len(matches) != 1:
-            raise HintedError("ROOM_FORBIDDEN", _room_forbidden_hint(rows)) from None
+            raise HintedError("ROOM_FORBIDDEN", _room_forbidden_hint(rows, mcp=mcp)) from None
         match = matches[0]
         if match.get("joined", True) is False:
             if not join:
+                join_hint = (
+                    "enable writes and call join with this room slug (or work with its repository) first"
+                    if mcp
+                    else "call sessionyard join with this room slug (or sessionyard work with its repository) first"
+                )
                 raise HintedError(
                     "ROOM_FORBIDDEN",
-                    "you have not joined this granted room yet; call join with this room slug (or work with its "
-                    "repository) first",
+                    f"you have not joined this granted room yet; {join_hint}",
                 ) from None
             joined = client.request("POST", "/v1/instance/rooms", {"rooms": [selector]})
             accepted = set(joined.get("joined") or ()) | set(joined.get("already_joined") or ())
             if selector not in accepted:
-                raise HintedError("ROOM_FORBIDDEN", _room_forbidden_hint(rows)) from None
+                raise HintedError("ROOM_FORBIDDEN", _room_forbidden_hint(rows, mcp=mcp)) from None
         return str(UUID(match["id"]))
 
 
-def _recipient_rooms_hint(client: Client, selectors: list[str], current_room_id: str | None) -> str:
+def _recipient_rooms_hint(
+    client: Client, selectors: list[str], current_room_id: str | None, *, mcp: bool = False
+) -> str:
+    who_all = "who with all_rooms=true" if mcp else "sessionyard who --all-rooms"
+    rooms_sessions = "rooms with include_sessions=true" if mcp else "sessionyard rooms --include-sessions"
     generic = (
-        "recipient is not in this room; call who (or who with all_rooms=true / rooms with include_sessions=true) "
+        f"recipient is not in this room; call who (or {who_all} / {rooms_sessions}) "
         "to see which granted room each live session is in"
     )
     if not selectors:
@@ -418,32 +428,43 @@ def _recipient_rooms_hint(client: Client, selectors: list[str], current_room_id:
         listed = ", ".join(found_rooms[:3]) + ("..." if len(found_rooms) > 3 else "")
         return (
             f"recipient is not{where} (live in granted rooms: {listed}); "
-            "call who with all_rooms=true or send in a room where the recipient is a member"
+            f"call {who_all} or send in a room where the recipient is a member"
         )
     return (
         f"recipient matches no member{where}; "
-        "call who (or who with all_rooms=true / rooms with include_sessions=true) to find recipients"
+        f"call who (or {who_all} / {rooms_sessions}) to find recipients"
     )
 
 
 def _with_recipient_hint(
-    client: Client, room_id: str | None, selectors: list[str], error: ChatError
+    client: Client, room_id: str | None, selectors: list[str], error: ChatError, *, mcp: bool = False
 ) -> ChatError:
     if error.code != "INVALID_RECIPIENT" or isinstance(error, HintedError):
         return error
-    return HintedError("INVALID_RECIPIENT", _recipient_rooms_hint(client, selectors, room_id))
+    return HintedError("INVALID_RECIPIENT", _recipient_rooms_hint(client, selectors, room_id, mcp=mcp))
+
+
+ALL_ROOMS_FIELDS = ("session_id", "label", "title", "host", "harness", "online", "native_state", "rooms")
 
 
 def _who_all_rooms(
     client: Client,
     *,
     limit: int = 100,
+    after_session: str | None = None,
     harness: str | None = None,
     host: str | None = None,
     q: str | None = None,
     fields: str | None = None,
 ) -> dict[str, Any]:
     """Aggregate live sessions across all granted rooms from `GET /v1/rooms?include_sessions=true`."""
+    wanted: list[str] | None = None
+    if fields is not None and fields != "all":
+        wanted = fields.split(",")
+        if not set(wanted) <= set(ALL_ROOMS_FIELDS):
+            allowed = ", ".join(ALL_ROOMS_FIELDS)
+            raise HintedError("INVALID_REQUEST", f"all_rooms fields must be all, or a subset of {allowed}")
+    after_uuid = UUID(after_session) if after_session is not None else None
     answer = client.request("GET", "/v1/rooms?include_sessions=true")
     room_rows = answer.get("rooms")
     if not isinstance(room_rows, list):
@@ -479,6 +500,8 @@ def _who_all_rooms(
     needle = q.lower() if q is not None else None
     rows: list[dict[str, Any]] = []
     for sid, entry in by_session.items():
+        if after_uuid is not None and UUID(sid) <= after_uuid:
+            continue
         if harness is not None and entry["harness"] != harness:
             continue
         if host is not None and entry["host"] != host:
@@ -490,12 +513,12 @@ def _who_all_rooms(
                 continue
         entry_rooms = sorted(rooms_by_session[sid], key=lambda item: (item != "homelab", item))
         rows.append({**entry, "rooms": entry_rooms})
-    rows.sort(key=lambda item: item["session_id"])
+    rows.sort(key=lambda item: UUID(item["session_id"]))
     page = rows[:limit]
-    if fields is not None and fields != "all":
-        wanted = fields.split(",")
-        page = [{key: row[key] for key in wanted if key in row} for row in page]
-    return {"participants": page, "next_session_id": None}
+    next_session_id = page[-1]["session_id"] if len(rows) > limit else None
+    if wanted is not None:
+        page = [{key: row[key] for key in wanted} for row in page]
+    return {"participants": page, "next_session_id": next_session_id}
 
 
 def _role_holder(client: Client, room: str, role: str) -> str:
@@ -516,7 +539,7 @@ def _role_holder(client: Client, room: str, role: str) -> str:
     return str(UUID(block["session_id"]))
 
 
-def _recipients(client: Client, room: str | None, selectors: list[str]) -> list[str]:
+def _recipients(client: Client, room: str | None, selectors: list[str], *, mcp: bool = False) -> list[str]:
     """`room` is None for a reply whose room the server derives: only session UUIDs resolve then."""
     if len(selectors) > 16:
         raise HintedError("INVALID_RECIPIENT", "a message takes at most 16 recipients")
@@ -580,7 +603,7 @@ def _recipients(client: Client, room: str | None, selectors: list[str]) -> list[
                 ]
             )
         if not matches:
-            raise HintedError("INVALID_RECIPIENT", _recipient_rooms_hint(client, [selector], room))
+            raise HintedError("INVALID_RECIPIENT", _recipient_rooms_hint(client, [selector], room, mcp=mcp))
         resolved.append(str(UUID(matches[0]["session_id"])))
     return sorted(set(resolved))
 
@@ -684,10 +707,18 @@ def execute(args: argparse.Namespace, client: Client, *, body: str | None = None
     if command == "who" and args.all_rooms:
         if args.room is not None:
             raise invalid_arguments("--room cannot be combined with --all-rooms")
-        if any(getattr(args, name) is not None for name in ("after_session", "sort", "repository", "ref")):
-            raise invalid_arguments("--all-rooms supports only --online, --harness, --host, --q, --fields and --limit")
+        if any(getattr(args, name) is not None for name in ("sort", "repository", "ref")):
+            raise invalid_arguments(
+                "--all-rooms supports only --online, --after-session, --harness, --host, --q, --fields and --limit"
+            )
         return _who_all_rooms(
-            client, limit=args.limit, harness=args.harness, host=args.host, q=args.q, fields=args.fields
+            client,
+            limit=args.limit,
+            after_session=str(args.after_session) if args.after_session is not None else None,
+            harness=args.harness,
+            host=args.host,
+            q=args.q,
+            fields=args.fields,
         )
     join_on_use = command in ("who", "history", "send", "attention")
     room = _room(client, DEFAULT_ROOM if args.room is None else args.room, join=join_on_use)

@@ -64,13 +64,17 @@ annotations are hints, not access control.
 `last_message_at`, `unread_addressed`), and `include_sessions: true` adds each
 room's live sessions in one call. `who` includes `rooms` (strictly scoped to the
 caller's grants) in its compact row, and `all_rooms: true` lists live sessions
-across all granted rooms from `GET /v1/rooms?include_sessions=true`. Passing a
-granted room slug to `who`, `history`, `send` or `attention` joins that room on
-use through `POST /v1/instance/rooms` before continuing (even when
-`enable_writes` is false; note that joining adds a room to the session's event
-stream and closes an open stream with `ROOM_SCOPE_CHANGED`). `join` adds one or
-more granted rooms by slug or UUID and reports `joined`, `already_joined` and
-`refused` with a reason per name. No call creates or widens a grant.
+across all granted rooms from `GET /v1/rooms?include_sessions=true` (paged with
+`after_session`; `fields` accepts a subset of `session_id`, `label`, `title`,
+`host`, `harness`, `online`, `native_state`, `rooms`, or `all`). When
+`enable_writes` is true, passing a granted room slug to `who`, `history`,
+`send` or `attention` joins that room on use through `POST /v1/instance/rooms`
+before continuing (note that joining adds a room to the session's event stream
+and closes an open stream with `ROOM_SCOPE_CHANGED`). When `enable_writes` is
+false, the MCP surface stays strictly read-only and refuses unjoined room
+slugs with `ROOM_FORBIDDEN`. `join` adds one or more granted rooms by slug or
+UUID and reports `joined`, `already_joined` and `refused` with a reason per
+name. No call creates or widens a grant.
 
 Operator and viewer tokens are rejected; an invalid browser `Origin` is
 rejected with HTTP 403. While the SessionYard service or its database is

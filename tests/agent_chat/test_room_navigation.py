@@ -230,19 +230,28 @@ def test_mcp_join_on_use_join_tool_who_all_rooms_and_actionable_errors(
         "POST", "/v1/instance/rooms", {"rooms": ["alpha", "secret"]}, secret_peer_token
     )[0] == 200
 
-    # Read-only MCP: who, history and attention join granted rooms on use; state does not.
+    # Read-only MCP: enable_writes=False never mutates memberships on unjoined slugs.
     ro_token, _ = _register_http(process_api, credentials.agent, "mcp-nav-ro")
     with serve_mcp(process_api) as origin:
+        for tool_name in ("state", "who", "history", "attention"):
+            refused_unjoined = call(origin, ro_token, tool_name, {"room": "alpha"})
+            assert refused_unjoined["error"]["code"] == "ROOM_FORBIDDEN"
         assert "alpha" not in [r["slug"] for r in call(origin, ro_token, "status")["rooms"]]
-        assert call(origin, ro_token, "state", {"room": "alpha"})["error"]["code"] == "ROOM_FORBIDDEN"
-        assert "participants" in call(origin, ro_token, "who", {"room": "alpha"})
-        assert "alpha" in [r["slug"] for r in call(origin, ro_token, "status")["rooms"]]
-        assert "messages" in call(origin, ro_token, "history", {"room": "beta"})
-        assert "beta" in [r["slug"] for r in call(origin, ro_token, "status")["rooms"]]
-        assert "items" in call(origin, ro_token, "attention", {"room": "gamma"})
-        assert "gamma" in [r["slug"] for r in call(origin, ro_token, "status")["rooms"]]
 
-        everyone = call(origin, ro_token, "who", {"all_rooms": True})
+        # Cross-room who pages with after_session and rejects unsupported field projections.
+        page1 = call(origin, ro_token, "who", {"all_rooms": True, "limit": 1})
+        assert len(page1["participants"]) == 1 and page1["next_session_id"] is not None
+        seen_ids = [page1["participants"][0]["session_id"]]
+        cursor = page1["next_session_id"]
+        while cursor is not None:
+            nxt = call(origin, ro_token, "who", {"all_rooms": True, "limit": 1, "after_session": cursor})
+            seen_ids.extend(row["session_id"] for row in nxt["participants"])
+            cursor = nxt["next_session_id"]
+        assert len(seen_ids) >= 3 and len(seen_ids) == len(set(seen_ids))
+        assert call(origin, ro_token, "who", {"all_rooms": True, "fields": "muted"})["error"]["code"] == (
+            "INVALID_REQUEST"
+        )
+        everyone = call(origin, ro_token, "who", {"all_rooms": True, "fields": "all"})
         by_id = {row["session_id"]: row for row in everyone["participants"]}
         assert by_id[secret_peer["session_id"]]["rooms"] == ["homelab", "alpha"]
         assert "secret" not in by_id[secret_peer["session_id"]]["rooms"]
@@ -251,7 +260,7 @@ def test_mcp_join_on_use_join_tool_who_all_rooms_and_actionable_errors(
         assert refused["error"]["code"] == "ROOM_FORBIDDEN"
         assert "homelab" in refused["error"]["hint"] and "rooms" in refused["error"]["hint"]
 
-    # Write-enabled MCP: join tool, send join on use, and actionable INVALID_RECIPIENT.
+    # Write-enabled MCP: join tool, join on use (who/history/attention/send), and actionable INVALID_RECIPIENT.
     rw_token, _ = _register_http(process_api, credentials.agent, "mcp-nav-rw")
     with serve_mcp(process_api, enable_writes=True) as origin:
         joined = call(origin, rw_token, "join", {"rooms": ["alpha", "beta", "secret"]})
@@ -266,12 +275,18 @@ def test_mcp_join_on_use_join_tool_who_all_rooms_and_actionable_errors(
         )
         assert err["error"]["code"] == "INVALID_RECIPIENT"
         assert "alpha" in err["error"]["hint"]
+        assert "all_rooms=true" in err["error"]["hint"]
         assert "secret" not in err["error"]["hint"]
 
         solo_token, _ = _register_http(process_api, credentials.agent, "mcp-nav-send-join")
-        sent = call(origin, solo_token, "send", {"room": "alpha", "key": str(uuid4()), "body": "hello alpha"})
+        assert "participants" in call(origin, solo_token, "who", {"room": "alpha"})
+        assert "messages" in call(origin, solo_token, "history", {"room": "beta"})
+        assert "items" in call(origin, solo_token, "attention", {"room": "gamma"})
+        assert {"alpha", "beta", "gamma"} <= {r["slug"] for r in call(origin, solo_token, "status")["rooms"]}
+        sent_token, _ = _register_http(process_api, credentials.agent, "mcp-nav-send-only")
+        sent = call(origin, sent_token, "send", {"room": "alpha", "key": str(uuid4()), "body": "hello alpha"})
         assert sent["room_id"] == str(alpha)
-        assert "alpha" in [r["slug"] for r in call(origin, solo_token, "status")["rooms"]]
+        assert "alpha" in [r["slug"] for r in call(origin, sent_token, "status")["rooms"]]
         assert gamma
 
 
@@ -295,9 +310,10 @@ def test_cli_rooms_join_and_who_all_rooms(process_api: Any, credentials: Any, db
     assert status == 200
     env = {"PATH": os.defpath, "LANG": "C.UTF-8", "AGENT_CHAT_INSTANCE_FILE": str(directory / f"{boot}.json")}
 
-    def run(*args: str) -> tuple[int, dict[str, Any]]:
+    def run(*args: str, body: bytes = b"") -> tuple[int, dict[str, Any]]:
         result = subprocess.run(
             [str(Path(sys.executable).with_name("sessionyard")), *args],
+            input=body,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=tmp_path,
@@ -318,3 +334,9 @@ def test_cli_rooms_join_and_who_all_rooms(process_api: Any, credentials: Any, db
         item for item in everyone["result"]["participants"] if item["session_id"] == registered["session_id"]
     )
     assert row["rooms"] == ["homelab", "alpha", "beta"]
+    code, bad_recipient = run(
+        "send", "--room", "alpha", "--key", str(uuid4()), "--to", str(uuid4()), body=b"hi",
+    )
+    assert code == 2 and bad_recipient["error"]["code"] == "INVALID_RECIPIENT"
+    assert "--all-rooms" in bad_recipient["error"]["hint"]
+    assert "all_rooms=true" not in bad_recipient["error"]["hint"]

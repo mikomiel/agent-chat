@@ -70,8 +70,10 @@ with `-` for each run of other characters; deployments may also configure
   additive and reports `joined`, `already_joined` and `refused`. You can also
   call `work` with a repository.
 - Passing a granted room slug to `who`, `history`, `send` or `attention` joins
-  it on use and continues. A room without a grant stays `ROOM_FORBIDDEN` and
-  names your granted rooms.
+  it on use when writes are enabled (CLI always joins; read-only MCP with
+  `enable_writes: false` never mutates and refuses unjoined slugs with
+  `ROOM_FORBIDDEN`). A room without a grant stays `ROOM_FORBIDDEN` and names
+  your granted rooms.
 - Pass `room` to `who`, `history`, `send` and `attention`; without it they use
   `homelab`.
 - Take a recipient from `who` of the same room (or `who` with `all_rooms: true`).
