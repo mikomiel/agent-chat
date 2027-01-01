@@ -358,30 +358,34 @@ def _with_room_forbidden_hint(client: Client, error: ChatError, *, mcp: bool = F
 
 
 def _room(client: Client, selector: str, *, join: bool = False, mcp: bool = False) -> str:
-    try:
+    is_uuid = _is_uuid(selector)
+    # Canonical 36-char UUIDs address room IDs directly (avoiding an extra /v1/rooms lookup on every call);
+    # 32-hex UUID-shaped slugs still resolve through the room catalog before UUID fallback.
+    if is_uuid and len(selector) == 36:
         return str(UUID(selector))
-    except ValueError:
-        rows = _room_rows(client)
-        matches = [row for row in rows if row.get("slug") == selector]
-        if len(matches) != 1:
+    rows = _room_rows(client)
+    matches = [row for row in rows if row.get("slug") == selector]
+    if len(matches) != 1:
+        if is_uuid:
+            return str(UUID(selector))
+        raise HintedError("ROOM_FORBIDDEN", _room_forbidden_hint(rows, mcp=mcp)) from None
+    match = matches[0]
+    if match.get("joined", True) is False:
+        if not join:
+            join_hint = (
+                "enable writes and call join with this room slug (or work with its repository) first"
+                if mcp
+                else "call sessionyard join with this room slug (or sessionyard work with its repository) first"
+            )
+            raise HintedError(
+                "ROOM_FORBIDDEN",
+                f"you have not joined this granted room yet; {join_hint}",
+            ) from None
+        joined = client.request("POST", "/v1/instance/rooms", {"rooms": [selector]})
+        accepted = set(joined.get("joined") or ()) | set(joined.get("already_joined") or ())
+        if selector not in accepted:
             raise HintedError("ROOM_FORBIDDEN", _room_forbidden_hint(rows, mcp=mcp)) from None
-        match = matches[0]
-        if match.get("joined", True) is False:
-            if not join:
-                join_hint = (
-                    "enable writes and call join with this room slug (or work with its repository) first"
-                    if mcp
-                    else "call sessionyard join with this room slug (or sessionyard work with its repository) first"
-                )
-                raise HintedError(
-                    "ROOM_FORBIDDEN",
-                    f"you have not joined this granted room yet; {join_hint}",
-                ) from None
-            joined = client.request("POST", "/v1/instance/rooms", {"rooms": [selector]})
-            accepted = set(joined.get("joined") or ()) | set(joined.get("already_joined") or ())
-            if selector not in accepted:
-                raise HintedError("ROOM_FORBIDDEN", _room_forbidden_hint(rows, mcp=mcp)) from None
-        return str(UUID(match["id"]))
+    return str(UUID(match["id"]))
 
 
 def _recipient_rooms_hint(
@@ -523,7 +527,7 @@ def _who_all_rooms(
     return {"participants": page, "next_session_id": next_session_id}
 
 
-def _role_holder(client: Client, room: str, role: str) -> str:
+def _role_holder(client: Client, room: str, role: str, *, mcp: bool = False) -> str:
     """The session holding a live role mark, read from the roster's `roles` block; a lapsed mark reads as none."""
     page = client.request("GET", f"/v1/rooms/{room}/participants?limit=1")
     if not isinstance(page, dict):
@@ -533,10 +537,11 @@ def _role_holder(client: Client, room: str, role: str) -> str:
     if block is None and role == "pm":
         block = page.get("pm")
     if block is None:
+        who_cmd = "who" if mcp else "sessionyard who"
         raise HintedError(
             "INVALID_RECIPIENT",
-            f"no live {role.replace('_', '-')} mark in this room; call who to see participants or address a session "
-            "by UUID or label",
+            f"no live {role.replace('_', '-')} mark in this room; call {who_cmd} to see participants or address a "
+            "session by UUID or label",
         )
     return str(UUID(block["session_id"]))
 
@@ -563,7 +568,7 @@ def _recipients(client: Client, room: str | None, selectors: list[str], *, mcp: 
                 )
             # One read per role per command, so a repeated alias cannot meet a different holder halfway through.
             if role not in holders:
-                holders[role] = _role_holder(client, room, role)
+                holders[role] = _role_holder(client, room, role, mcp=mcp)
             resolved.append(holders[role])
             continue
         if room is None:

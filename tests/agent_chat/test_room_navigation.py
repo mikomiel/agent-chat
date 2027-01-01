@@ -293,6 +293,8 @@ def test_mcp_join_on_use_join_tool_who_all_rooms_and_actionable_errors(
 
 
 def test_cli_rooms_join_and_who_all_rooms(process_api: Any, credentials: Any, db: Any, tmp_path: Path) -> None:
+    hex_slug = uuid4().hex
+    _make_room(db, hex_slug, "Hex Slug Room", credentials.principal)
     _make_room(db, "alpha", "Alpha", credentials.principal)
     _make_room(db, "beta", "Beta", credentials.principal)
     directory = tmp_path / "binding"
@@ -327,7 +329,9 @@ def test_cli_rooms_join_and_who_all_rooms(process_api: Any, credentials: Any, db
 
     code, listed = run("rooms", "--include-sessions")
     assert code == 0, listed
-    assert [row["slug"] for row in listed["result"]["rooms"]] == ["homelab", "alpha", "beta"]
+    assert set(row["slug"] for row in listed["result"]["rooms"]) == {"homelab", "alpha", "beta", hex_slug}
+    code, hex_who = run("who", "--room", hex_slug)
+    assert code == 0 and "participants" in hex_who["result"]
     code, joined = run("join", "alpha", "beta")
     assert code == 0 and joined["result"]["joined"] == ["alpha", "beta"]
     code, everyone = run("who", "--all-rooms")
@@ -335,7 +339,9 @@ def test_cli_rooms_join_and_who_all_rooms(process_api: Any, credentials: Any, db
     row = next(
         item for item in everyone["result"]["participants"] if item["session_id"] == registered["session_id"]
     )
-    assert row["rooms"] == ["homelab", "alpha", "beta"]
+    assert set(row["rooms"]) == {"homelab", "alpha", "beta", hex_slug}
+    with serve_mcp(process_api, enable_writes=True) as origin:
+        assert "participants" in call(origin, binding.token, "who", {"room": hex_slug})
     code, bad_recipient = run(
         "send", "--room", "alpha", "--key", str(uuid4()), "--to", str(uuid4()), body=b"hi",
     )

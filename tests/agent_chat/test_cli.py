@@ -392,7 +392,7 @@ def test_alias_resolution_reads_second_page(cli, credentials, db):
 
 
 _NO_PM_HINT = (
-    "no live pm mark in this room; call who to see participants or address a session by UUID or label"
+    "no live pm mark in this room; call sessionyard who to see participants or address a session by UUID or label"
 )
 _ONE_STEP_PM_HINT = "--to pm needs a room: pass --key and --room, or the holder's session UUID"
 
