@@ -7,6 +7,7 @@ import (
 	jsonv1 "encoding/json"
 	"errors"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,6 +39,8 @@ const (
 
 var (
 	capabilities = []any{"receipts-cancel", "claim-budget"}
+
+	roleField = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`) // a sender role that a notice header can show
 
 	pendingOutage   = []codeError{"TRANSPORT_UNAVAILABLE", "SERVICE_UNAVAILABLE"}
 	heartbeatOutage = append(slices.Clone(pendingOutage), "REQUEST_UNCERTAIN")
@@ -620,6 +623,10 @@ func addBody(message, row object, wire int) bool {
 	message["body"], message["body_truncated"] = boundBody(body, wire)
 	message["sender_session_id"], message["sender_principal_id"] = session, principal
 	message["thread_id"], message["created_at"] = thread, formatMoment(created.UTC())
+	// Absent without a stored role, and from an older server. A role that a notice cannot show does not refuse the claim.
+	if role, _ := sender["role"].(string); roleField.MatchString(role) {
+		message["sender_role"] = role
+	}
 	return true
 }
 

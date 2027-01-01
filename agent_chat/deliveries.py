@@ -681,6 +681,8 @@ def _claim(
         content = {key: row[key] for key in ("id", "room_id", "thread_id", "reply_to", "body", "kind", "created_at")}
         content["history_after"] = str(row["position"] - 1)
         content["sender"] = {"principal_id": row["sender_principal_id"], "session_id": row["sender_session_id"]}
+        if row["sender_role"] is not None:  # the stored stamp, only when set, as in `feed.message_view`
+            content["sender"]["role"] = row["sender_role"]
         messages.append(content)
     events.append_many(db, [(row["room_id"], "receipt", row["id"], actor.session_id, None) for row in rows])
     return {"dispatch": True, "attempt": _view(attempt), "messages": messages}

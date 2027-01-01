@@ -52,6 +52,7 @@ var (
 	serverTime    = regexp.MustCompile(`^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{6}))?\+00:00$`)
 	receiptTime   = regexp.MustCompile(`^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]{6})?[+-]([0-9]{2}):([0-9]{2})$`)
 	principalText = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	roleText      = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 	messageKinds  = []string{"question", "consultation", "reply"}
 	receiptStates = []string{"handed", "acked"}
@@ -244,12 +245,14 @@ type message struct {
 	BodyTruncated     bool    `json:"body_truncated"`
 	SenderSessionID   *string `json:"sender_session_id"` // nil: an operator or a browser published it
 	SenderPrincipalID string  `json:"sender_principal_id"`
+	SenderRole        string  `json:"sender_role"` // "" without a stored role
 	CreatedAt         string  `json:"created_at"`
 }
 
 type messageFrame struct {
-	header, room, after, body string
-	cut                       bool
+	sender, role, sent string // the header; role is " role NAME" or ""
+	room, after, body  string
+	cut                bool
 }
 
 // frameOf refuses a message with a field for the header that is not strictly valid.
@@ -263,9 +266,13 @@ func frameOf(m message, admitted time.Time) (messageFrame, bool) {
 		return messageFrame{}, false
 	}
 	frame := messageFrame{
-		header: fmt.Sprintf("message %s kind %s room %s from %s %s sent %s age %ds",
-			m.ID, m.Kind, m.RoomID, from, sender, m.CreatedAt, ageOf(admitted, created)),
-		room: m.RoomID, after: m.HistoryAfter, cut: m.BodyTruncated || m.Body == nil,
+		sender: fmt.Sprintf("message %s kind %s room %s from %s %s", m.ID, m.Kind, m.RoomID, from, sender),
+		sent:   fmt.Sprintf(" sent %s age %ds", m.CreatedAt, ageOf(admitted, created)),
+		room:   m.RoomID, after: m.HistoryAfter, cut: m.BodyTruncated || m.Body == nil,
+	}
+	// Only a session holds a role. A role that is not valid is left out: it refuses nothing.
+	if m.SenderSessionID != nil && roleText.MatchString(m.SenderRole) {
+		frame.role = " role " + m.SenderRole
 	}
 	if m.Body != nil {
 		frame.body = *m.Body
@@ -275,7 +282,7 @@ func frameOf(m message, admitted time.Time) (messageFrame, bool) {
 
 func (f messageFrame) lines(nonce string, bodyCap int, pointer string) []string {
 	text, left := cutText(f.body, bodyCap)
-	lines := []string{f.header, "<<<SESSIONYARD-BODY " + nonce}
+	lines := []string{f.sender + f.role + f.sent, "<<<SESSIONYARD-BODY " + nonce}
 	if text != "" {
 		for line := range strings.SplitSeq(text, "\n") {
 			lines = append(lines, "> "+line)
@@ -288,13 +295,15 @@ func (f messageFrame) lines(nonce string, bodyCap int, pointer string) []string 
 	return lines
 }
 
-// worstFrameBytes is what one message adds to a notice at body cap 0, for the widest header and pointer on any route.
+// worstFrameBytes is what one message adds to a notice at body cap 0, for the widest header and pointer on any route. No role
+// is in it. A role takes at most 36 bytes more than this header, which a whole body has to spare because it has no pointer
+// line, and renderBodies leaves the roles out when a batch does not fit with them.
 var worstFrameBytes = func() int {
 	const zero = "00000000-0000-0000-0000-000000000000"
 	frame := messageFrame{
-		header: "message " + zero + " kind consultation room " + zero + " from principal " + zero +
-			" sent 9999-12-31T23:59:59.999999+00:00 age 999999999999s",
-		room: zero, after: maxCursor, cut: true,
+		sender: "message " + zero + " kind consultation room " + zero + " from principal " + zero,
+		sent:   " sent 9999-12-31T23:59:59.999999+00:00 age 999999999999s",
+		room:   zero, after: maxCursor, cut: true,
 	}
 	worst := 0
 	for _, route := range routes {
@@ -380,7 +389,8 @@ func (n notices) renderMetadata(messages []message, bound int) string {
 	return notice
 }
 
-// renderBodies halves the body cap until the whole notice fits. At cap 0 only headers, markers and pointers are left.
+// renderBodies halves the body cap until the whole notice fits. At cap 0 only headers, markers and pointers are left, and the
+// sender roles are the last part to go.
 func (n notices) renderBodies(messages []message, bound int, admittedAt, nonce string, bodyCap int) string {
 	admitted, ok := moment(admittedAt)
 	if !ok || len(messages) == 0 {
@@ -392,7 +402,7 @@ func (n notices) renderBodies(messages []message, bound int, admittedAt, nonce s
 			return ""
 		}
 	}
-	for ; ; bodyCap /= 2 {
+	for roles := true; ; {
 		lines := n.preamble(true)
 		for _, frame := range frames {
 			lines = append(lines, frame.lines(nonce, bodyCap, n.route.pointer)...)
@@ -400,7 +410,15 @@ func (n notices) renderBodies(messages []message, bound int, admittedAt, nonce s
 		if notice := strings.Join(lines, "\n"); len(notice) <= bound {
 			return notice
 		}
-		if bodyCap == 0 {
+		switch {
+		case bodyCap > 0:
+			bodyCap /= 2
+		case roles:
+			roles = false
+			for i := range frames {
+				frames[i].role = ""
+			}
+		default:
 			return ""
 		}
 	}

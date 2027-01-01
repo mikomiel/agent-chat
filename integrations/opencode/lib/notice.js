@@ -64,6 +64,7 @@ const MAX_CURSOR = "9223372036854775807"
 const TIME = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{6}))?\+00:00$/
 const NONCE = /^[0-9a-f]{16,64}$/
 const KINDS = ["question", "consultation", "reply"]
+const ROLE = /^[a-z][a-z0-9_]{0,31}$/
 // A generated nonce is 8 random bytes, 64 bits, as 16 lowercase hex digits.
 const NONCE_BYTES = 8
 
@@ -291,9 +292,12 @@ function frameOf(row, admitted) {
   if (!isCursor(row.history_after)) return null
   if (!KINDS.includes(row.kind) || !created) return null
   const text = typeof row.body === "string"
+  // Only a session holds a role. A role that is not valid is left out: it refuses nothing.
+  const role = session !== null && typeof row.sender_role === "string" && ROLE.test(row.sender_role)
   return {
-    header: `message ${row.id} kind ${row.kind} room ${row.room_id} from ${session === null ? "principal" : "session"} ${senderId}`
-      + ` sent ${row.created_at} age ${ageOf(admitted, created)}s`,
+    sender: `message ${row.id} kind ${row.kind} room ${row.room_id} from ${session === null ? "principal" : "session"} ${senderId}`,
+    role: role ? ` role ${row.sender_role}` : "",
+    sent: ` sent ${row.created_at} age ${ageOf(admitted, created)}s`,
     room: row.room_id,
     after: row.history_after,
     units: text ? unitsOf(row.body) : [],
@@ -302,9 +306,9 @@ function frameOf(row, admitted) {
   }
 }
 
-function frameLines(frame, nonce, cap, pointer) {
+function frameLines(frame, nonce, cap, pointer, roles = true) {
   const { text, left } = cutTo(frame.units, cap)
-  const lines = [frame.header, `<<<SESSIONYARD-BODY ${nonce}`]
+  const lines = [`${frame.sender}${roles ? frame.role : ""}${frame.sent}`, `<<<SESSIONYARD-BODY ${nonce}`]
   if (text !== "") for (const line of text.split("\n")) lines.push(`> ${line}`)
   lines.push(`SESSIONYARD-BODY ${nonce}>>>`)
   if (left || frame.cut) lines.push(pointer(frame.room, frame.after))
@@ -313,10 +317,14 @@ function frameLines(frame, nonce, cap, pointer) {
 
 // The bytes one message adds to a notice at body cap 0, for the widest header and pointer it can have on any route.
 // The packer budgets this for every candidate, and a package test holds sixteen of them to the package's bound.
+// No role is in it. A role takes at most 36 bytes more than this header, which a whole body has to spare because it has no
+// pointer line, and renderNotice leaves the roles out when a batch does not fit with them.
 export const WORST_FRAME_BYTES = (() => {
   const zero = "00000000-0000-0000-0000-000000000000"
   const frame = {
-    header: `message ${zero} kind consultation room ${zero} from principal ${zero} sent 9999-12-31T23:59:59.999999+00:00 age ${"9".repeat(12)}s`,
+    sender: `message ${zero} kind consultation room ${zero} from principal ${zero}`,
+    role: "",
+    sent: ` sent 9999-12-31T23:59:59.999999+00:00 age ${"9".repeat(12)}s`,
     room: zero,
     after: MAX_CURSOR,
     units: [],
@@ -335,9 +343,10 @@ function checkBound(bound) {
  *
  * `bound` counts only the notice: the caller subtracts its own prefix first. With bodies false the text carries
  * identifiers and cursors as JSON and no body. With bodies true each message is a frame, the body cap is halved from
- * `cap` down to 0 until the whole notice fits, and null means a field was not strictly valid or the headers,
- * markers and pointers alone do not fit. `admittedAt` is the grant's admitted_at; `nonce` is for tests. `route` is
- * a TOOL_ROUTES value (default "cli") and picks the instruction and pointer lines.
+ * `cap` down to 0 until the whole notice fits. When it does not fit at 0, every sender role is left out. Null means a
+ * field was not strictly valid or the headers, markers and pointers alone do not fit. `admittedAt` is the grant's
+ * admitted_at; `nonce` is for tests. `route` is a TOOL_ROUTES value (default "cli") and picks the instruction and pointer
+ * lines.
  */
 export function renderNotice(joined, python, messages, { bodies = false, bound, admittedAt, nonce, cap = NOTICE_BODY_BYTES, route = "cli" } = {}) {
   checkBound(bound)
@@ -364,10 +373,12 @@ export function renderNotice(joined, python, messages, { bodies = false, bound, 
     throw new RangeError("nonce is 16 to 64 lowercase hex digits")
   }
   const head = [...preamble(joined, python, true, text), FRAMES]
-  for (let attempt = cap; ; attempt = Math.floor(attempt / 2)) {
-    const notice = [...head, ...frames.flatMap(frame => frameLines(frame, nonce, attempt, text.pointer))].join("\n")
+  for (let attempt = cap, roles = true; ;) {
+    const notice = [...head, ...frames.flatMap(frame => frameLines(frame, nonce, attempt, text.pointer, roles))].join("\n")
     if (byteLength(notice) <= bound) return notice
-    if (attempt <= 0) return null
+    if (attempt > 0) attempt = Math.floor(attempt / 2)
+    else if (roles) roles = false
+    else return null
   }
 }
 
@@ -419,8 +430,8 @@ export const WIDEST_METADATA_ROW = Object.freeze({
  *
  * Without bodies the answer is the renderer's own, for rows at their widest, so it is exact. With bodies a batch renders
  * at body cap 0 at the latest, so the answer is the notice lines before the first frame plus `count` times
- * WORST_FRAME_BYTES, whatever the sizes of the bodies are. That is the real size of the widest frames at cap 0 on the "cli"
- * route, whose pointer line is the longest, and a few bytes a frame too high on the others. A frame whose body is whole has
+ * WORST_FRAME_BYTES, whatever the sizes of the bodies are. Without roles, that is the real size of the widest frames at cap 0
+ * on the "cli" route, whose pointer line is the longest, and a few bytes a frame too high on the others. A whole body has
  * no pointer line, so a batch of short bodies can render in less than that: the answer is then a no for a batch that would
  * have fitted. Fewer than one message never fits.
  */

@@ -849,6 +849,21 @@ def test_claim_whitelist_names_every_field_and_drops_upstream_extras(monkeypatch
 
 
 @pytest.mark.parametrize(
+    ("role", "shown"),
+    [({"role": "pm"}, {"sender_role": "pm"}), ({"role": "r" * 32}, {"sender_role": "r" * 32}), ({}, {}),
+     *(({"role": bad}, {}) for bad in (None, "", "PM", "0pm", "pm\n", "pm sent", "r" * 33, 7, ["pm"]))],
+)
+def test_claim_with_bodies_passes_on_a_valid_sender_role_and_no_other(monkeypatch, role, shown):
+    message = str(uuid4())
+    row = _granted(message)
+    row["sender"] |= role
+    instance = _canned(monkeypatch, lambda instance_id, _session: _grant_reply(instance_id, [row]))
+    grant = instance_client.claim(instance, uuid4(), DeliveryClaim(messages=[message]), True)
+    assert {key: value for key, value in grant["messages"][0].items() if "role" in key} == shown
+    assert "role" not in json.dumps(instance_client.claim(instance, uuid4(), DeliveryClaim(messages=[message])))
+
+
+@pytest.mark.parametrize(
     "changes",
     [
         {"body": ""},

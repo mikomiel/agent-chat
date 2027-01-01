@@ -202,6 +202,14 @@ answer from the router and takes no clock. See
 [Sender receipts](../integrations/README.md#sender-receipts) for the rules the
 harness packages follow.
 
+## Sender role in a delivery claim
+
+`POST /v1/instance/deliveries/claim` returns the claimed `messages`. The
+`sender` of each message holds `principal_id` and `session_id`. It also holds
+`role` when the server stored one with the message: `pm`, `github_pm` or
+`delivery_manager`. Without a stored role the key is absent. A client must
+accept a message with or without it. The role grants no authority.
+
 ## History paging
 
 `GET /v1/rooms/{room}/history` returns messages in commit order. Without

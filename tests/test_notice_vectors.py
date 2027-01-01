@@ -336,6 +336,16 @@ def test_sixteen_frames_at_their_widest_fit_the_package_bound(package: str) -> N
     assert _render(rows, bound=bound, admitted_at=WIDEST_ADMITTED) is not None
 
 
+def test_the_widest_role_takes_no_room_from_sixteen_widest_frames() -> None:
+    role = "r" * 32
+    rows = [{**row, "sender_session_id": JOINED["session_id"], "sender_role": role} for row in _widest_rows(16)]
+    _, size, _ = _widest_notice()  # the same frames without a role
+    roomy = _render(rows, bound=10**9, admitted_at=WIDEST_ADMITTED)
+    assert roomy is not None and roomy.count(f" role {role} sent ") == 16
+    tight = _render(rows, bound=size, admitted_at=WIDEST_ADMITTED)
+    assert tight is not None and " role " not in tight
+
+
 def test_the_readme_states_the_path_budget_of_sixteen_widest_frames() -> None:
     budget = 371
     readme = " ".join((INTEGRATIONS / "README.md").read_text(encoding="utf-8").split())

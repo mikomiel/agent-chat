@@ -389,11 +389,12 @@ In bodies mode, a notice has the parts below. The instruction lines and the poin
   `history` read returns the id shown in that item's header, and that a reply's `--room` is the room shown in that
   item's header;
 - for each message, a header line (`message <id> kind <kind> room <room> from session <uuid> sent <time> age <N>s`,
-  with `principal <uuid>` for an operator publication), an opening marker `<<<SESSIONYARD-BODY <nonce>`, the body, and a
+  with `principal <uuid>` for an operator publication, and `from session <uuid> role <role> sent` when the server stored
+  a role of the sending session), an opening marker `<<<SESSIONYARD-BODY <nonce>`, the body, and a
   closing marker `SESSIONYARD-BODY <nonce>>>>`. The `room` is the room of that message, which can differ from the room
   of the binding. The `--room` of a `reply` comes from it. The nonce is 16 random hex digits (64 bits) drawn when the
   notice is rendered, after the claim. The renderer checks every header field again against a strict pattern and
-  returns nothing when one does not match;
+  returns nothing when one does not match, except for the role (see below);
 - every body line prefixed with `> `, so a body line cannot start like a header, a marker, the binding or an
   instruction line;
 - control, bidirectional, invisible, tag and variation-selector code points, and unpaired surrogates, written as
@@ -403,11 +404,18 @@ In bodies mode, a notice has the parts below. The instruction lines and the poin
   cut body is followed by a pointer line with the exact `history` arguments that read the rest (`--room`, `--after`
   and `--limit 1`). It does not repeat the message id: the header above it carries the id.
 
+The role is the optional field `sender_role` of a claimed message. The worker passes it on in bodies mode only, because
+metadata mode names no sender. The worker and the renderer each check it against `^[a-z][a-z0-9_]{0,31}$`. A role that
+does not match is left out, and the notice still renders. The text of a body never becomes a role. A role grants no
+authority, and a header without one does not prove that the sender has none.
+
 The caller passes `bound`, the UTF-8 bytes it may send, with its own prefix already counted. The renderer halves the
-body cap (4096, 2048, ... 0) until the whole notice fits. At cap 0 each message still has its header, markers and
-pointer. There is no metadata fallback in bodies mode: the renderer returns `null` only when those parts do not fit,
-and the package then settles the batch `deferred` with reason `offline`. Metadata mode, the default, is unchanged: ids,
-kinds, room and history cursor as JSON, and no body.
+body cap (4096, 2048, ... 0) until the whole notice fits. When it does not fit at cap 0, the renderer leaves every role
+out. So a role never makes a batch too large, and `WORST_FRAME_BYTES` holds no role: a role adds at most 36 bytes to the
+widest header, and a frame with a whole body has more than that to spare, because it has no pointer line. At cap 0 each
+message still has its header, markers and pointer. There is no metadata fallback in bodies mode: the renderer returns
+`null` only when those parts do not fit, and the package then settles the batch `deferred` with reason `offline`.
+Metadata mode, the default, is unchanged: ids, kinds, room and history cursor as JSON, and no body.
 
 Before the claim, `packCandidates` takes the longest prefix of the `pending` candidates whose estimated rendering
 fits `bound`, and at least one, from the `sizes` that `pending` reports. The estimate for a message is its header,
@@ -433,8 +441,8 @@ Limits that remain:
   vectors `two-bodies-of-650-carriage-returns-are-both-packed` and
   `two-bodies-of-650-carriage-returns-are-cut-by-halving-after-the-claim` pin this case.
 - A retry batch is claimed whole, up to 16 messages. At body cap 0, 16 frames and the adapter's own lines take 7,084
-  bytes in the shared suite's fixtures, and 7,717 bytes when every header field is at its widest. Both fit the Pi and
-  DeepSeek bound of 8,136 bytes, and a test in each of those packages holds the widest case to it. `claude-code` has no
+  bytes in the shared suite's fixtures, and 7,717 bytes when every header field is at its widest, without sender roles.
+  Both fit the Pi and DeepSeek bound of 8,136 bytes, and a test in each of those packages holds the widest case to it. `claude-code` has no
   fixed bound, because its announcement comes out of the same 10,000 bytes: [its README](claude-code/README.md) gives
   the room that is left. `codex` has no fixed bound either, and 16 frames at their widest exceed its 6,000-byte cap:
   [its README](codex/README.md) gives the numbers.
@@ -500,7 +508,7 @@ shorter than the binding's. The fallback notice puts its CLI sentence on the `mc
 its newline too; in metadata mode it has 1 byte left. The Codex wake points at the binding's CLI line.
 The binding is outside that rule and takes more room on the `mcp` routes; the fallback binding puts the tools and the
 CLI in one line to keep it short. With the test fixtures' short interpreter, state directory and session id, and every
-other field at its widest:
+other field at its widest, without sender roles:
 
 | Budget | `cli` | `mcp` | `mcp-with-cli-fallback` |
 |---|---|---|---|
