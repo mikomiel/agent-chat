@@ -5,12 +5,13 @@ import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
 from starlette.testclient import TestClient
 
-from agent_chat import sessions, storage
+from agent_chat import models, sessions, storage
 from agent_chat.api import create_app
 from agent_chat.auth import authenticate
 from agent_chat.models import (
@@ -65,6 +66,34 @@ def test_the_quota_constants_are_the_documented_numbers():
         HOURLY,
         MESSAGES,
     )
+
+
+def test_the_api_guide_states_each_limit_with_its_window_and_code():
+    guide = (Path(__file__).resolve().parents[2] / "docs" / "api.md").read_text(encoding="utf-8")
+    section = guide.split("\n## Limits\n")[1].split("\n## ")[0]
+    rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in section.splitlines() if line[:1] == "|"]
+    quota, wake = f"{models.QUOTA_WINDOW_SECONDS} s", f"{models.WAKE_WINDOW_SECONDS} s"
+    assert {name: (value, window, code) for name, value, _, window, code, _ in rows[2:]} == {
+        "Replies": (str(models.REPLY_LIMIT), "none", "`CONSULTATION_LIMIT`"),
+        "Replies, direct thread": (str(models.DIRECT_REPLY_LIMIT), "none", "`CONSULTATION_LIMIT`"),
+        "Loop detector, direct thread": (
+            str(models.LOOP_REPLIES), f"{models.LOOP_WINDOW_SECONDS} s", "`CONSULTATION_LIMIT`",
+        ),
+        "Wakes": (str(models.WAKE_LIMIT), wake, "`WAKE_LIMIT`"),
+        "Wakes, direct threads": (str(models.DIRECT_WAKE_LIMIT), wake, "`WAKE_LIMIT`"),
+        "Wakes of a principal": (str(models.MAX_WAKES_PER_PRINCIPAL_HOUR), wake, "`WAKE_LIMIT`"),
+        "Wakes of a principal, direct threads": (
+            str(models.MAX_DIRECT_WAKES_PER_PRINCIPAL_HOUR), wake, "`WAKE_LIMIT`",
+        ),
+        "Messages": (str(models.MAX_MESSAGES_PER_SESSION_HOUR), quota, "`PUBLICATION_LIMIT`"),
+        "Messages of a principal": (str(models.MAX_MESSAGES_PER_PRINCIPAL_HOUR), quota, "`PUBLICATION_LIMIT`"),
+        "Registrations": (str(models.MAX_REGISTRATIONS_PER_PRINCIPAL_HOUR), quota, "`REGISTRATION_LIMIT`"),
+        "Live instances": (str(models.MAX_LIVE_INSTANCES_PER_PRINCIPAL), "none", "`INSTANCE_LIMIT`"),
+        "Mute and resolve changes": (
+            str(models.MAX_CONTROL_TOGGLES_PER_PRINCIPAL_HOUR), quota, "`PUBLICATION_LIMIT`",
+        ),
+    }
+    assert f"more than {models.DELIVERY_MAX_AGE_SECONDS // 3600} hours ago" in " ".join(section.split())
 
 
 def test_006_upgrades_a_database_at_005_and_indexes_both_count_queries(database, monkeypatch):

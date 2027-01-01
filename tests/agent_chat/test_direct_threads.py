@@ -585,6 +585,47 @@ def test_pending_omits_and_claim_refuses_a_message_in_a_tripped_thread(db, actor
     assert allowance(db, hand(db, second, tenth["id"])["attempt"]) == "direct"
 
 
+@pytest.mark.parametrize(
+    ("third", "limit", "spacing"), [(False, DIRECT_REPLY_LIMIT, 15), (False, LOOP_REPLIES, 0), (True, REPLY_LIMIT, 15)]
+)
+def test_the_reply_that_closes_a_thread_is_stored_undelivered_and_its_answer_says_so(
+    db, actors, actor_factory, third, limit, spacing
+):
+    room, first, second, operator = actors
+    ready(db, first)
+    root = send(db, first, room, recipients=(second.session_id, *((actor_factory(room).session_id,) if third else ())))
+    thread = root["thread_id"]
+    unanswered = reply(db, second, room, root)
+    parent = converse(db, room, (second, first), root, limit - 2, spacing)
+    assert pending(db, first) == [unanswered["id"]]
+    key = uuid4()
+    request = Publication(kind="reply", body="synthetic last reply", reply_to=parent["id"])
+    last = publish(db, second, room, key, request)
+    assert replies(db, thread) == limit
+    # Neither this message nor the earlier one is offered.
+    assert pending(db, first) == []
+    assert (parent["consultation_open"], last["consultation_open"]) == (True, False)
+    # Status is stored in the closed thread and does not open it, also from an operator.
+    assert send(db, second, room, "status", thread_id=thread)["consultation_open"] is False
+    assert send(db, operator, room, "status", thread_id=thread)["consultation_open"] is False
+    assert publish(db, second, room, key, request) == last
+    assert send(db, operator, room, "message", thread_id=thread)["consultation_open"] is True
+    assert pending(db, first) == [unanswered["id"], last["id"]]
+    # A replay reports the state of now, as the delivery hints do.
+    assert publish(db, second, room, key, request) == {**last, "consultation_open": True}
+
+
+def test_a_closed_thread_does_not_stop_the_expiry_of_its_undelivered_messages(db, actors):
+    room, first, second, operator = actors
+    ready(db, second)
+    root = send(db, first, room, recipients=(second.session_id,))
+    db.execute("UPDATE agent_chat.threads SET agent_replies = %s", (DIRECT_REPLY_LIMIT,))
+    db.execute("UPDATE agent_chat.recipients SET stored_at = stored_at - interval '25 hours'")
+    assert deliveries.expire_undelivered(db) == 1
+    assert send(db, operator, room, "message", thread_id=root["thread_id"])["consultation_open"] is True
+    assert pending(db, second) == []
+
+
 def test_a_direct_reply_count_at_the_limit_is_refused_at_claim(db, actors):
     room, first, second, _ = actors
     ready(db, second)
