@@ -519,6 +519,27 @@ A history read with `before` MUST return the newest retained messages below that
 - **WHEN** a read gives both `after` and `before`, each a valid cursor
 - **THEN** the service answers `INVALID_REQUEST` with HTTP status 422
 
+### Requirement: MCP history pages stay compact and size-bounded
+The MCP `history` tool MUST default to `limit` 20 and return compact rows by default, with `receipts` (`include_receipts`) and full sender fields (`full_sender`) on request. Multi-message pages MUST stay within 24,000 UTF-8 JSON bytes (keeping at least one message intact), setting `has_more` and `size_limited` true and advancing `next_cursor` without repeats or skips. The HTTP route MUST keep default limit 100 and its full row shape.
+
+#### Scenario: Default MCP history page
+- **WHEN** an MCP client calls `history` without `limit`, `include_receipts` or `full_sender`
+- **THEN** the tool requests `limit=20` from the HTTP route
+- **AND** each row omits `receipts`, `room_id`, null optional fields, `sender.principal_id` and `sender.native_session_id`
+
+#### Scenario: Receipts and full sender on request
+- **WHEN** an MCP client calls `history` with `include_receipts` true and `full_sender` true
+- **THEN** each row includes `receipts` and the full `sender` object
+
+#### Scenario: Paging across the size bound in both directions
+- **WHEN** a room holds messages whose combined serialized size exceeds 24,000 UTF-8 JSON bytes
+- **THEN** reading forward from the start with `after` set to each `next_cursor` and reading backward from `latest` with `before` set to each `next_cursor` each set `size_limited` true on shortened pages
+- **AND** every retained message appears exactly once in commit order with none skipped or repeated
+
+#### Scenario: Single oversized message
+- **WHEN** one message alone exceeds 24,000 UTF-8 JSON bytes
+- **THEN** the tool returns that message intact on a one-message page so paging always advances
+
 ### Requirement: One read lists what still waits for an answer
 The service MUST offer a read of the retained messages of a room that still wait for an answer, oldest first, with the access rules, refusals and retention of a history read. It MUST list a `decision_needed` or `blocked_on` message until an operator writes later in its thread, and a `question` or `consultation` while a recipient other than its sender has neither acknowledged it nor replied to it. It MUST NOT list a message of a resolved thread.
 
