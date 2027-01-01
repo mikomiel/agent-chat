@@ -149,7 +149,7 @@ def test_every_tool_declares_the_argument_as_optional(process_api, key):
             assert declared["type"] == "string" and "omit it when unknown" in declared["description"], tool.name
             assert "session" not in tool.input_schema.get("required", []), tool.name
         assert refusal(origin, key, "rooms", {"other": ONE}) == (
-            "INVALID_REQUEST: unknown argument; this tool takes session"
+            "INVALID_REQUEST: unknown argument; this tool takes include_sessions, session"
         )
     # The server of the stdio mode has one session, so its tools have no such argument.
     for tool in asyncio.run(create_mcp(lambda: None, True, Metrics()).list_tools()):
