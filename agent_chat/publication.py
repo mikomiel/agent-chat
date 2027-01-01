@@ -125,11 +125,14 @@ def _message(db: Connection[dict[str, Any]], message_id: UUID) -> dict[str, Any]
         """
         SELECT m.id, m.room_id, m.thread_id, m.reply_to, m.body, m.kind, m.sender_principal_id,
                m.sender_session_id, m.sender_role, m.created_at, t.ref_key AS thread_ref_key,
-               t.resolved_at AS thread_resolved_at
+               t.resolved_at AS thread_resolved_at, consultation.open AS consultation_open
         FROM agent_chat.messages m JOIN agent_chat.threads t ON t.id = m.thread_id
-        WHERE m.id = %s AND m.expires_at > clock_timestamp() AND m.body IS NOT NULL
+        """
+        + deliveries.CONSULTATION
+        + """
+        WHERE m.id = %(message)s AND m.expires_at > clock_timestamp() AND m.body IS NOT NULL
     """,
-        (message_id,),
+        {**deliveries.consultation_params(), "message": message_id},
     ).fetchone()
     if row is None:
         raise ChatError("MESSAGE_EXPIRED")

@@ -18,7 +18,7 @@ import uvicorn
 from agent_chat import feed
 from agent_chat.api import create_app
 from agent_chat.instance_file import prepare_instance
-from agent_chat.models import ChatError
+from agent_chat.models import DIRECT_REPLY_LIMIT, ChatError
 from agent_chat.protocol import validate_origin
 from agent_chat.storage import connect
 
@@ -300,6 +300,29 @@ def test_publication_returns_advisory_delivery_hints_for_current_recipients(http
     assert len(history["messages"]) == 1
     assert history["messages"][0]["sender"]["session_id"] == sender["session_id"]
     assert "delivery_hints" not in history["messages"][0]
+
+
+def test_both_publication_routes_say_whether_the_consultation_is_open(http_api, credentials, db):
+    _, asker, _ = join(http_api, credentials, native="asker")
+    answerer, token, _ = join(http_api, credentials, native="answerer")
+    room = f"/v1/rooms/{credentials.room}/messages"
+
+    def post(path, payload, bearer, key=None):
+        code, answer = http_api("POST", path, payload, bearer, {"Idempotency-Key": key or str(uuid4())})
+        assert code == 200, answer
+        return answer
+
+    root = post(room, {"kind": "question", "body": "ask", "recipients": [answerer["session_id"]]}, asker)
+    assert root["consultation_open"] is True
+    db.execute("UPDATE agent_chat.threads SET agent_replies = %s", (DIRECT_REPLY_LIMIT - 1,))
+    replies, key = f"/v1/messages/{root['id']}/replies", str(uuid4())
+    assert post(replies, {"body": "last"}, token, key)["consultation_open"] is False
+    thread = {"body": "go on", "thread_id": root["thread_id"]}
+    assert post(room, {"kind": "status", **thread}, token)["consultation_open"] is False
+    assert post(room, {"kind": "message", **thread}, credentials.operator)["consultation_open"] is True
+    assert post(replies, {"body": "last"}, token, key)["consultation_open"] is True
+    code, history = http_api("GET", f"/v1/rooms/{credentials.room}/history", None, token)
+    assert code == 200 and not any("consultation_open" in row for row in history["messages"])
 
 
 @pytest.mark.parametrize("kind", ["missing", "malformed", "unknown", "host", "operator-register", "instance-register"])

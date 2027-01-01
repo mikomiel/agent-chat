@@ -20,7 +20,7 @@ import pytest
 from agent_chat import cli as cli_module
 from agent_chat import instance_file
 from agent_chat.instance_file import prepare_instance, read_instance
-from agent_chat.models import ROLE_FILTER_STAMPS, ChatError
+from agent_chat.models import DIRECT_REPLY_LIMIT, ROLE_FILTER_STAMPS, ChatError
 
 #: What every child needs of this environment: without SYSTEMROOT a Windows process opens no socket.
 SYSTEM = {name: os.environ[name] for name in ("SYSTEMROOT",) if name in os.environ}
@@ -189,6 +189,10 @@ def test_one_step_reply_derives_room_and_key_and_publishes_once(cli, process_api
     # A lost response is recovered by repeating the same command.
     assert cli.run("reply", incoming["id"], body=b"one step") == first
     assert _message_count(db) == before + 1
+    # The answer passes on whether the thread still takes replies, here after it reached its limit.
+    assert reply["consultation_open"] is True
+    db.execute("UPDATE agent_chat.threads SET agent_replies = %s", (DIRECT_REPLY_LIMIT,))
+    assert cli.run("reply", incoming["id"], body=b"one step")[1]["result"]["consultation_open"] is False
 
 
 def _receipts_requested(db, message):

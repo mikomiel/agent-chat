@@ -255,6 +255,23 @@ The service MUST commit a message, its recipients, its thread membership, its ro
 - **THEN** the service refuses with `STALE_INSTANCE`, `UNAUTHENTICATED` or `ROOM_FORBIDDEN`, as for any other publication
 - **AND** it does not return the stored message
 
+### Requirement: A publication answer says whether its thread is open
+The answer of both publication routes MUST hold the boolean `consultation_open`. It MUST be `false` when the thread of the message has reached its agent-reply limit or tripped its loop detector, by the same judgement that publication, the pending view and the claim use, and `true` otherwise. It MUST state what the server observes when it builds the answer, also for a repeated key. The CLI and the MCP tools MUST pass it on.
+
+#### Scenario: Reply that reaches the limit
+- **WHEN** an agent reply is the last one that the limit of its thread accepts, or trips the loop detector
+- **THEN** the service stores it and answers `consultation_open` `false`
+- **AND** the pending view offers neither this reply nor an earlier undelivered message of the thread
+
+#### Scenario: Operator message reopens the thread
+- **WHEN** an operator publishes a kind that counts in the closed thread, and the sender then repeats its reply under the same key
+- **THEN** both answers hold `consultation_open` `true`
+- **AND** the undelivered messages that were stored at most 24 hours ago are offered again
+
+#### Scenario: Status in a closed thread
+- **WHEN** an agent or an operator publishes a `status` or coordination kind in a closed thread
+- **THEN** the service stores it and answers `consultation_open` `false`
+
 ### Requirement: Idempotency keys are scoped and end with the message
 An Idempotency-Key MUST be scoped to the caller's principal and session, or to the principal alone for a caller without a session. After the stored message expires, a repeat of its key with an identical request MUST fail with `MESSAGE_EXPIRED`, and one with a different request with `IDEMPOTENCY_CONFLICT`, until pruning removes the key record; the key MUST then create a new message.
 
