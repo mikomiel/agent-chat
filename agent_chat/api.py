@@ -59,6 +59,7 @@ from .models import (
     Resolution,
     RoleMark,
     RoomCreation,
+    RoomJoin,
     RoomRoute,
     StateUpsert,
     TitleDeclaration,
@@ -434,6 +435,15 @@ def create_app(
             db, authenticate(db, token, connection=selector), payload, room_routes=room_routes
         )
 
+    @app.post("/v1/instance/rooms")
+    def join_instance_rooms(
+        payload: RoomJoin,
+        token: Annotated[str, Depends(bearer)],
+        selector: ByConnectionKey,
+        db: Annotated[Connection[dict[str, Any]], Depends(connection)],
+    ):
+        return sessions.join_rooms(db, authenticate(db, token, connection=selector), payload)
+
     @app.post("/v1/instance/end")
     def end(
         token: Annotated[str, Depends(bearer)],
@@ -590,8 +600,17 @@ def create_app(
         request: Request,
         selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
+        include_sessions: bool = False,
     ):
-        return {"rooms": room_store.visible(db, current_actor(request, db, selector), read=True)}
+        return {
+            "rooms": room_store.catalog(
+                db,
+                current_actor(request, db, selector),
+                read=True,
+                room_routes=room_routes,
+                include_sessions=include_sessions,
+            )
+        }
 
     @app.post("/v1/rooms")
     def create_room(

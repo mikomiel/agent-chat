@@ -100,6 +100,8 @@ class RequestBoundary:
             if scope["method"] == "GET":
                 if scope["path"] == "/v1/events":
                     allowed = {"after"}
+                elif scope["path"] == "/v1/rooms":
+                    allowed = {"include_sessions"}
                 elif re.fullmatch(r"/v1/rooms/[^/]+/history", scope["path"]):
                     allowed = {"after", "before", "limit", "thread_id", "ref_key", "sender_role"}
                 elif re.fullmatch(r"/v1/rooms/[^/]+/attention", scope["path"]):

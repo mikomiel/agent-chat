@@ -1,0 +1,320 @@
+"""Tests for room map, join by name, join on use, cross-room roster and actionable errors (#651)."""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import subprocess
+import sys
+from hashlib import sha256
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+from starlette.testclient import TestClient
+
+from agent_chat import feed, rooms
+from agent_chat.api import create_app
+from agent_chat.instance_file import prepare_instance
+from agent_chat.models import Actor, Publication, RoomRoute
+from agent_chat.publication import publish
+from tests.agent_chat.test_mcp import call, serve_mcp
+
+
+def _make_room(db: Any, slug: str, label: str, *principal_ids: Any) -> UUID:
+    room_id = uuid4()
+    db.execute("INSERT INTO agent_chat.rooms (id, slug, label) VALUES (%s, %s, %s)", (room_id, slug, label))
+    for principal_id in principal_ids:
+        db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (principal_id, room_id))
+    return room_id
+
+
+def _new_agent(db: Any, host: str, harness: str, *room_ids: Any) -> tuple[UUID, str]:
+    principal_id = uuid4()
+    token = secrets.token_hex(32)
+    db.execute(
+        "INSERT INTO agent_chat.principals (id, kind, host, harness, credential_hash) "
+        "VALUES (%s, 'agent', %s, %s, %s)",
+        (principal_id, host, harness, sha256(token.encode()).hexdigest()),
+    )
+    for room_id in room_ids:
+        db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (principal_id, room_id))
+    return principal_id, token
+
+
+def _register_client(client: TestClient, agent_token: str, native: str) -> tuple[str, dict[str, Any]]:
+    inst_token = secrets.token_hex(32)
+    resp = client.post(
+        "/v1/sessions",
+        headers={"Authorization": f"Bearer {agent_token}"},
+        json={
+            "native_session_id": native,
+            "boot_id": str(uuid4()),
+            "instance_token_hash": sha256(inst_token.encode()).hexdigest(),
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    return inst_token, resp.json()
+
+
+def _register_http(process_api: Any, agent_token: str, native: str) -> tuple[str, dict[str, Any]]:
+    inst_token = secrets.token_hex(32)
+    status, body = process_api.request(
+        "POST",
+        "/v1/sessions",
+        {
+            "native_session_id": native,
+            "boot_id": str(uuid4()),
+            "instance_token_hash": sha256(inst_token.encode()).hexdigest(),
+        },
+        agent_token,
+    )
+    assert status == 200, body
+    return inst_token, body
+
+
+def _operator_principal(db: Any) -> UUID:
+    row = db.execute("SELECT id FROM agent_chat.principals WHERE kind = 'operator' LIMIT 1").fetchone()
+    assert row is not None
+    return row["id"]
+
+
+def test_room_map_shows_granted_rooms_and_keeps_event_stream_joined_only(
+    db: Any, database: str, credentials: Any
+) -> None:
+    op_principal = _operator_principal(db)
+    alpha = _make_room(db, "alpha", "Alpha", credentials.principal, op_principal)
+    secret = _make_room(db, "secret", "Secret", op_principal)
+    other_principal, other_agent = _new_agent(db, "peer-host", "codex", UUID(credentials.room), alpha, secret)
+    app = create_app(
+        database,
+        enabled=True,
+        room_routes={
+            "alpha": RoomRoute(repositories=["acme/alpha"], forges=["github"]),
+        },
+    )
+    with TestClient(app) as client:
+        caller_token, caller = _register_client(client, credentials.agent, "map-caller")
+        peer_token, peer = _register_client(client, other_agent, "map-peer")
+        assert client.post(
+            "/v1/instance/rooms",
+            headers={"Authorization": f"Bearer {peer_token}"},
+            json={"rooms": ["alpha", "secret"]},
+        ).status_code == 200
+        op_actor = Actor(
+            op_principal, None, None, credential_hash=sha256(credentials.operator.encode()).hexdigest()
+        )
+        publish(db, op_actor, alpha, uuid4(), Publication(kind="message", body="alpha message"))
+        publish(db, op_actor, secret, uuid4(), Publication(kind="message", body="secret message"))
+        publish(
+            db,
+            Actor(other_principal, UUID(peer["session_id"]), UUID(peer["instance_id"])),
+            UUID(credentials.room),
+            uuid4(),
+            Publication(kind="question", body="need answer", recipients=(UUID(caller["session_id"]),)),
+        )
+
+        # Default room map: homelab first, then alpha; secret absent.
+        resp = client.get("/v1/rooms", headers={"Authorization": f"Bearer {caller_token}"})
+        assert resp.status_code == 200
+        by_slug = {item["slug"]: item for item in resp.json()["rooms"]}
+        assert list(by_slug) == ["homelab", "alpha"]
+        assert by_slug["homelab"]["joined"] is True
+        assert by_slug["homelab"]["live_sessions"] == 2
+        assert by_slug["homelab"]["unread_addressed"] == 1
+        assert by_slug["homelab"]["last_message_at"] is not None
+        assert by_slug["alpha"]["joined"] is False
+        assert by_slug["alpha"]["repositories"] == ["acme/alpha"]
+        assert by_slug["alpha"]["forges"] == ["github"]
+        assert by_slug["alpha"]["live_sessions"] == 1
+        assert by_slug["alpha"]["last_message_at"] is not None
+        assert by_slug["alpha"]["unread_addressed"] == 0
+        assert "sessions" not in by_slug["alpha"]
+
+        # include_sessions=true returns live sessions per granted room.
+        with_sessions = client.get(
+            "/v1/rooms?include_sessions=true", headers={"Authorization": f"Bearer {caller_token}"}
+        )
+        assert with_sessions.status_code == 200
+        alpha_sessions = {item["slug"]: item["sessions"] for item in with_sessions.json()["rooms"]}["alpha"]
+        assert [row["session_id"] for row in alpha_sessions] == [peer["session_id"]]
+        assert set(alpha_sessions[0]) == {"session_id", "label", "host", "harness", "title", "native_state"}
+
+        # Event stream stays strictly joined-only: caller does NOT receive alpha's event until joining.
+        actor = Actor(credentials.principal, UUID(caller["session_id"]), UUID(caller["instance_id"]))
+        batch = feed.events(db, actor, 0)
+        assert batch["rooms"] == (UUID(credentials.room),)
+        assert all(frame["data"]["room_id"] != alpha for frame in batch["events"])
+
+        # Who `rooms` field is strictly scoped to caller's grants: peer's secret membership never appears.
+        roster = rooms.participants(db, actor, UUID(credentials.room), fields="session_id,rooms")
+        peer_row = next(row for row in roster["participants"] if row["session_id"] == UUID(peer["session_id"]))
+        assert peer_row["rooms"] == ["homelab", "alpha"]
+
+
+def test_join_two_rooms_is_additive_and_refuses_ungranted_and_unknown_identically(
+    db: Any, database: str, credentials: Any
+) -> None:
+    _make_room(db, "room-a", "Room A", credentials.principal)
+    _make_room(db, "room-b", "Room B", credentials.principal)
+    _make_room(db, "secret", "Secret")
+    app = create_app(database, enabled=True)
+    with TestClient(app) as client:
+        token, binding = _register_client(client, credentials.agent, "join-two")
+        grants_before = db.execute(
+            "SELECT room_id FROM agent_chat.principal_rooms WHERE principal_id = %s ORDER BY room_id",
+            (credentials.principal,),
+        ).fetchall()
+        resp = client.post(
+            "/v1/instance/rooms",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"rooms": ["room-a", "room-b", "secret", "does-not-exist", "INVALID NAME!"]},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["joined"] == ["room-a", "room-b"]
+        assert body["already_joined"] == []
+        assert body["refused"] == [
+            {"room": "secret", "reason": "ROOM_FORBIDDEN"},
+            {"room": "does-not-exist", "reason": "ROOM_FORBIDDEN"},
+            {"room": "INVALID NAME!", "reason": "INVALID_ROOM"},
+        ]
+        assert [row["slug"] for row in body["rooms"]] == ["homelab", "room-a", "room-b"]
+
+        repeat = client.post(
+            "/v1/instance/rooms",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"rooms": ["room-a", "homelab"]},
+        )
+        assert repeat.status_code == 200
+        assert repeat.json()["joined"] == []
+        assert repeat.json()["already_joined"] == ["room-a", "homelab"]
+        assert [row["slug"] for row in repeat.json()["rooms"]] == ["homelab", "room-a", "room-b"]
+
+        grants_after = db.execute(
+            "SELECT room_id FROM agent_chat.principal_rooms WHERE principal_id = %s ORDER BY room_id",
+            (credentials.principal,),
+        ).fetchall()
+        assert grants_after == grants_before
+
+        assert client.post(
+            "/v1/instance/rooms",
+            headers={"Authorization": f"Bearer {credentials.operator}"},
+            json={"rooms": ["room-a"]},
+        ).status_code == 403
+
+        db.execute("UPDATE agent_chat.principals SET revoked = true WHERE id = %s", (credentials.principal,))
+        assert client.post(
+            "/v1/instance/rooms",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"rooms": ["room-a"]},
+        ).status_code == 401
+        assert binding["session_id"]
+
+
+def test_mcp_join_on_use_join_tool_who_all_rooms_and_actionable_errors(
+    process_api: Any, credentials: Any, db: Any
+) -> None:
+    op_principal = _operator_principal(db)
+    alpha = _make_room(db, "alpha", "Alpha", credentials.principal, op_principal)
+    _make_room(db, "beta", "Beta", credentials.principal, op_principal)
+    gamma = _make_room(db, "gamma", "Gamma", credentials.principal, op_principal)
+    _make_room(db, "secret", "Secret", op_principal)
+    secret_id = db.execute("SELECT id FROM agent_chat.rooms WHERE slug = 'secret'").fetchone()["id"]
+    _, peer_agent = _new_agent(db, "peer-host", "codex", UUID(credentials.room), alpha, secret_id)
+    peer_token, peer = _register_http(process_api, credentials.agent, "mcp-nav-peer")
+    assert process_api.request("POST", "/v1/instance/rooms", {"rooms": ["alpha"]}, peer_token)[0] == 200
+    secret_peer_token, secret_peer = _register_http(process_api, peer_agent, "mcp-secret-peer")
+    assert process_api.request(
+        "POST", "/v1/instance/rooms", {"rooms": ["alpha", "secret"]}, secret_peer_token
+    )[0] == 200
+
+    # Read-only MCP: who, history and attention join granted rooms on use; state does not.
+    ro_token, _ = _register_http(process_api, credentials.agent, "mcp-nav-ro")
+    with serve_mcp(process_api) as origin:
+        assert "alpha" not in [r["slug"] for r in call(origin, ro_token, "status")["rooms"]]
+        assert call(origin, ro_token, "state", {"room": "alpha"})["error"]["code"] == "ROOM_FORBIDDEN"
+        assert "participants" in call(origin, ro_token, "who", {"room": "alpha"})
+        assert "alpha" in [r["slug"] for r in call(origin, ro_token, "status")["rooms"]]
+        assert "messages" in call(origin, ro_token, "history", {"room": "beta"})
+        assert "beta" in [r["slug"] for r in call(origin, ro_token, "status")["rooms"]]
+        assert "items" in call(origin, ro_token, "attention", {"room": "gamma"})
+        assert "gamma" in [r["slug"] for r in call(origin, ro_token, "status")["rooms"]]
+
+        everyone = call(origin, ro_token, "who", {"all_rooms": True})
+        by_id = {row["session_id"]: row for row in everyone["participants"]}
+        assert by_id[secret_peer["session_id"]]["rooms"] == ["homelab", "alpha"]
+        assert "secret" not in by_id[secret_peer["session_id"]]["rooms"]
+
+        refused = call(origin, ro_token, "history", {"room": "secret"})
+        assert refused["error"]["code"] == "ROOM_FORBIDDEN"
+        assert "homelab" in refused["error"]["hint"] and "rooms" in refused["error"]["hint"]
+
+    # Write-enabled MCP: join tool, send join on use, and actionable INVALID_RECIPIENT.
+    rw_token, _ = _register_http(process_api, credentials.agent, "mcp-nav-rw")
+    with serve_mcp(process_api, enable_writes=True) as origin:
+        joined = call(origin, rw_token, "join", {"rooms": ["alpha", "beta", "secret"]})
+        assert joined["joined"] == ["alpha", "beta"]
+        assert joined["refused"] == [{"room": "secret", "reason": "ROOM_FORBIDDEN"}]
+
+        err = call(
+            origin,
+            rw_token,
+            "send",
+            {"room": "beta", "key": str(uuid4()), "body": "wrong room", "recipients": [peer["session_id"]]},
+        )
+        assert err["error"]["code"] == "INVALID_RECIPIENT"
+        assert "alpha" in err["error"]["hint"]
+        assert "secret" not in err["error"]["hint"]
+
+        solo_token, _ = _register_http(process_api, credentials.agent, "mcp-nav-send-join")
+        sent = call(origin, solo_token, "send", {"room": "alpha", "key": str(uuid4()), "body": "hello alpha"})
+        assert sent["room_id"] == str(alpha)
+        assert "alpha" in [r["slug"] for r in call(origin, solo_token, "status")["rooms"]]
+        assert gamma
+
+
+def test_cli_rooms_join_and_who_all_rooms(process_api: Any, credentials: Any, db: Any, tmp_path: Path) -> None:
+    _make_room(db, "alpha", "Alpha", credentials.principal)
+    _make_room(db, "beta", "Beta", credentials.principal)
+    directory = tmp_path / "binding"
+    directory.mkdir(mode=0o700)
+    boot = uuid4()
+    binding = prepare_instance(directory, "cli-room-nav", boot, server_origin=process_api.origin)
+    status, registered = process_api.request(
+        "POST",
+        "/v1/sessions",
+        {
+            "native_session_id": binding.native_session_id,
+            "boot_id": str(boot),
+            "instance_token_hash": sha256(binding.token.encode()).hexdigest(),
+        },
+        credentials.agent,
+    )
+    assert status == 200
+    env = {"PATH": os.defpath, "LANG": "C.UTF-8", "AGENT_CHAT_INSTANCE_FILE": str(directory / f"{boot}.json")}
+
+    def run(*args: str) -> tuple[int, dict[str, Any]]:
+        result = subprocess.run(
+            [str(Path(sys.executable).with_name("sessionyard")), *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=tmp_path,
+            env=env,
+            timeout=25,
+        )
+        assert not result.stderr
+        return result.returncode, json.loads(result.stdout)
+
+    code, listed = run("rooms", "--include-sessions")
+    assert code == 0, listed
+    assert [row["slug"] for row in listed["result"]["rooms"]] == ["homelab", "alpha", "beta"]
+    code, joined = run("join", "alpha", "beta")
+    assert code == 0 and joined["result"]["joined"] == ["alpha", "beta"]
+    code, everyone = run("who", "--all-rooms")
+    assert code == 0
+    row = next(
+        item for item in everyone["result"]["participants"] if item["session_id"] == registered["session_id"]
+    )
+    assert row["rooms"] == ["homelab", "alpha", "beta"]

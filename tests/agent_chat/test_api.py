@@ -76,7 +76,21 @@ def test_registration_retry_is_same_binding_without_credential_echo(http_api, cr
     assert request["instance_token_hash"] not in json.dumps(binding)
     assert http_api("GET", "/v1/rooms", token=token) == (
         200,
-        {"rooms": [{"id": credentials.room, "slug": "homelab", "label": "Homelab"}]},
+        {
+            "rooms": [
+                {
+                    "id": credentials.room,
+                    "slug": "homelab",
+                    "label": "Homelab",
+                    "joined": True,
+                    "repositories": [],
+                    "forges": [],
+                    "live_sessions": 1,
+                    "last_message_at": None,
+                    "unread_addressed": 0,
+                }
+            ]
+        },
     )
 
 
@@ -375,10 +389,18 @@ def test_room_grants_do_not_automatically_expand_membership(http_api, credential
     db.execute("INSERT INTO agent_chat.rooms VALUES (%s, 'allowed-extra', 'Allowed extra')", (foreign,))
     db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (credentials.principal, foreign))
     binding, token, _ = join(http_api, credentials)
-    assert len(http_api("GET", "/v1/rooms", token=token)[1]["rooms"]) == 1
+    listed = http_api("GET", "/v1/rooms", token=token)[1]["rooms"]
+    assert [(row["slug"], row["joined"]) for row in listed] == [("homelab", True), ("allowed-extra", False)]
+    assert http_api("GET", f"/v1/rooms/{foreign}/history", token=token)[0] == 403
     db.execute(
         "DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s",
         (credentials.principal, credentials.room),
+    )
+    remaining = http_api("GET", "/v1/rooms", token=token)[1]["rooms"]
+    assert [(row["slug"], row["joined"]) for row in remaining] == [("allowed-extra", False)]
+    db.execute(
+        "DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s",
+        (credentials.principal, foreign),
     )
     assert http_api("GET", "/v1/rooms", token=token) == (200, {"rooms": []})
     assert http_api("POST", "/v1/sessions", registration(native="another")[0], credentials.agent)[0] == 403

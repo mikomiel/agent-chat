@@ -45,8 +45,8 @@ DEFAULT_ROOM = "homelab"
 # Namespace of the one-step reply key: uuid5(namespace, "<session id>:<parent message id>").
 REPLY_KEY_NAMESPACE = UUID("231e60c5-f032-4827-bd6f-848f18ac6ef7")
 COMMANDS = (
-    "who", "history", "send", "reply", "ack", "status", "mute", "unmute", "resolve", "unresolve", "lane", "state",
-    "title", "work", "attention",
+    "rooms", "join", "who", "history", "send", "reply", "ack", "status", "mute", "unmute", "resolve", "unresolve",
+    "lane", "state", "title", "work", "attention",
 )
 # The history filter's accepted selectors come from the shared table, so a documented alias
 # cannot be missing from the parser. They are reserved: a session label never captures one.
@@ -185,7 +185,22 @@ def parser() -> Parser:
                 help="me: only questions that this session has not answered. others: only its own questions that "
                 "still have an open recipient",
             )
+        if name == "rooms":
+            command.description = "List every room this principal is granted with map metadata."
+            command.add_argument(
+                "--include-sessions", action="store_true", help="Include live sessions per granted room"
+            )
+        if name == "join":
+            command.description = (
+                "Additively join one or more granted rooms by slug or UUID. Creates no grant and leaves no room."
+            )
+            command.add_argument("rooms", nargs="+", metavar="ROOM", help="Room slug or UUID (1 to 16)")
         if name == "who":
+            command.add_argument(
+                "--all-rooms",
+                action="store_true",
+                help="List live sessions across all granted rooms (not with --room)",
+            )
             command.add_argument("--after-session", type=UUID)
             command.add_argument("--online", action="store_true", help="Only sessions with a live lease")
             command.add_argument(
@@ -313,19 +328,174 @@ def _is_uuid(value: str) -> bool:
     return True
 
 
-def _room(client: Client, selector: str) -> str:
+def _room_rows(client: Client) -> list[dict[str, Any]]:
+    rows = client.request("GET", "/v1/rooms")["rooms"]
+    if not isinstance(rows, list):
+        raise ChatError("INVALID_RESPONSE")
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def _room_forbidden_hint(rows: list[dict[str, Any]] | None) -> str:
+    if rows is None:
+        return "call rooms to list your granted rooms, or join/work for a granted room"
+    slugs = [row["slug"] for row in rows if isinstance(row.get("slug"), str)]
+    if not slugs:
+        return "you hold no room grants; ask an operator for access or call rooms"
+    shown = ", ".join(slugs[:8]) + ("..." if len(slugs) > 8 else "")
+    return f"no joined/granted room matches (your rooms: {shown}); call rooms to inspect them, or join/work"
+
+
+def _with_room_forbidden_hint(client: Client, error: ChatError) -> ChatError:
+    if error.code != "ROOM_FORBIDDEN" or isinstance(error, HintedError):
+        return error
+    try:
+        rows = _room_rows(client)
+    except (ChatError, KeyError, TypeError, ValueError):
+        rows = None
+    return HintedError("ROOM_FORBIDDEN", _room_forbidden_hint(rows))
+
+
+def _room(client: Client, selector: str, *, join: bool = False) -> str:
     try:
         return str(UUID(selector))
     except ValueError:
-        rows = client.request("GET", "/v1/rooms")["rooms"]
-        if not isinstance(rows, list):
-            raise ChatError("INVALID_RESPONSE") from None
-        matches = [row for row in rows if isinstance(row, dict) and row.get("slug") == selector]
+        rows = _room_rows(client)
+        matches = [row for row in rows if row.get("slug") == selector]
         if len(matches) != 1:
-            raise HintedError(
-                "ROOM_FORBIDDEN", "no room you have joined has this slug; status lists your rooms"
-            ) from None
-        return str(UUID(matches[0]["id"]))
+            raise HintedError("ROOM_FORBIDDEN", _room_forbidden_hint(rows)) from None
+        match = matches[0]
+        if match.get("joined", True) is False:
+            if not join:
+                raise HintedError(
+                    "ROOM_FORBIDDEN",
+                    "you have not joined this granted room yet; call join with this room slug (or work with its "
+                    "repository) first",
+                ) from None
+            joined = client.request("POST", "/v1/instance/rooms", {"rooms": [selector]})
+            accepted = set(joined.get("joined") or ()) | set(joined.get("already_joined") or ())
+            if selector not in accepted:
+                raise HintedError("ROOM_FORBIDDEN", _room_forbidden_hint(rows)) from None
+        return str(UUID(match["id"]))
+
+
+def _recipient_rooms_hint(client: Client, selectors: list[str], current_room_id: str | None) -> str:
+    generic = (
+        "recipient is not in this room; call who (or who with all_rooms=true / rooms with include_sessions=true) "
+        "to see which granted room each live session is in"
+    )
+    if not selectors:
+        return generic
+    wanted = set(selectors)
+    try:
+        rows = client.request("GET", "/v1/rooms?include_sessions=true")["rooms"]
+    except (ChatError, KeyError, TypeError, ValueError):
+        return generic
+    if not isinstance(rows, list):
+        return generic
+    current_slug = None
+    found_rooms: list[str] = []
+    for room in rows:
+        if not isinstance(room, dict) or not isinstance(room.get("slug"), str):
+            continue
+        if current_room_id is not None and str(room.get("id")) == current_room_id:
+            current_slug = room["slug"]
+        sessions = room.get("sessions")
+        if not isinstance(sessions, list):
+            continue
+        for member in sessions:
+            if not isinstance(member, dict):
+                continue
+            names = {
+                str(member.get("session_id") or ""),
+                str(member.get("label") or ""),
+                f"{member.get('harness')}@{member.get('host')}",
+            }
+            if wanted & names and room["slug"] not in found_rooms and room["slug"] != current_slug:
+                found_rooms.append(room["slug"])
+                break
+    where = f" in {current_slug}" if current_slug else " in this room"
+    if found_rooms:
+        listed = ", ".join(found_rooms[:3]) + ("..." if len(found_rooms) > 3 else "")
+        return (
+            f"recipient is not{where} (live in granted rooms: {listed}); "
+            "call who with all_rooms=true or send in a room where the recipient is a member"
+        )
+    return (
+        f"recipient matches no member{where}; "
+        "call who (or who with all_rooms=true / rooms with include_sessions=true) to find recipients"
+    )
+
+
+def _with_recipient_hint(
+    client: Client, room_id: str | None, selectors: list[str], error: ChatError
+) -> ChatError:
+    if error.code != "INVALID_RECIPIENT" or isinstance(error, HintedError):
+        return error
+    return HintedError("INVALID_RECIPIENT", _recipient_rooms_hint(client, selectors, room_id))
+
+
+def _who_all_rooms(
+    client: Client,
+    *,
+    limit: int = 100,
+    harness: str | None = None,
+    host: str | None = None,
+    q: str | None = None,
+    fields: str | None = None,
+) -> dict[str, Any]:
+    """Aggregate live sessions across all granted rooms from `GET /v1/rooms?include_sessions=true`."""
+    answer = client.request("GET", "/v1/rooms?include_sessions=true")
+    room_rows = answer.get("rooms")
+    if not isinstance(room_rows, list):
+        raise ChatError("INVALID_RESPONSE")
+    by_session: dict[str, dict[str, Any]] = {}
+    rooms_by_session: dict[str, list[str]] = {}
+    for room in room_rows:
+        if not isinstance(room, dict) or not isinstance(room.get("slug"), str):
+            continue
+        slug = room["slug"]
+        sessions = room.get("sessions")
+        if sessions is None:
+            continue
+        if not isinstance(sessions, list):
+            raise ChatError("INVALID_RESPONSE")
+        for member in sessions:
+            if not isinstance(member, dict) or not isinstance(member.get("session_id"), str):
+                continue
+            sid = member["session_id"]
+            if sid not in by_session:
+                by_session[sid] = {
+                    "session_id": sid,
+                    "label": member.get("label"),
+                    "title": member.get("title"),
+                    "host": member.get("host"),
+                    "harness": member.get("harness"),
+                    "online": True,
+                    "native_state": member.get("native_state"),
+                }
+                rooms_by_session[sid] = []
+            if slug not in rooms_by_session[sid]:
+                rooms_by_session[sid].append(slug)
+    needle = q.lower() if q is not None else None
+    rows: list[dict[str, Any]] = []
+    for sid, entry in by_session.items():
+        if harness is not None and entry["harness"] != harness:
+            continue
+        if host is not None and entry["host"] != host:
+            continue
+        if needle is not None:
+            hay_label = (entry["label"] or "").lower()
+            hay_title = (entry["title"] or "").lower()
+            if needle not in hay_label and needle not in hay_title:
+                continue
+        entry_rooms = sorted(rooms_by_session[sid], key=lambda item: (item != "homelab", item))
+        rows.append({**entry, "rooms": entry_rooms})
+    rows.sort(key=lambda item: item["session_id"])
+    page = rows[:limit]
+    if fields is not None and fields != "all":
+        wanted = fields.split(",")
+        page = [{key: row[key] for key in wanted if key in row} for row in page]
+    return {"participants": page, "next_session_id": None}
 
 
 def _role_holder(client: Client, room: str, role: str) -> str:
@@ -340,7 +510,8 @@ def _role_holder(client: Client, room: str, role: str) -> str:
     if block is None:
         raise HintedError(
             "INVALID_RECIPIENT",
-            f"no live {role.replace('_', '-')} mark in this room; address a session by UUID or label",
+            f"no live {role.replace('_', '-')} mark in this room; call who to see participants or address a session "
+            "by UUID or label",
         )
     return str(UUID(block["session_id"]))
 
@@ -409,9 +580,7 @@ def _recipients(client: Client, room: str | None, selectors: list[str]) -> list[
                 ]
             )
         if not matches:
-            raise HintedError(
-                "INVALID_RECIPIENT", "a recipient matches no session UUID, label, harness@host or role in this room"
-            )
+            raise HintedError("INVALID_RECIPIENT", _recipient_rooms_hint(client, [selector], room))
         resolved.append(str(UUID(matches[0]["session_id"])))
     return sorted(set(resolved))
 
@@ -437,6 +606,13 @@ def execute(args: argparse.Namespace, client: Client, *, body: str | None = None
     command = args.command
     if command in ("who", "history", "state", "attention") and not 1 <= args.limit <= 100:
         raise invalid_arguments("--limit must be 1 to 100")
+    if command == "rooms":
+        suffix = "?include_sessions=true" if args.include_sessions else ""
+        return client.request("GET", "/v1/rooms" + suffix)
+    if command == "join":
+        if len(args.rooms) > 16:
+            raise invalid_arguments("join accepts at most 16 rooms per call")
+        return client.request("POST", "/v1/instance/rooms", {"rooms": args.rooms})
     if command == "work":
         # Exactly one of a declaration and --clear; the server is the authority on what it will store.
         if args.clear == bool(args.forgejo or args.github or args.gitlab):
@@ -505,58 +681,74 @@ def execute(args: argparse.Namespace, client: Client, *, body: str | None = None
         raise invalid_arguments("--latest cannot be combined with --after or --before")
     if command == "send" and args.thread is not None and args.ref is not None:
         raise invalid_arguments("--thread and --ref are mutually exclusive")
-    room = _room(client, DEFAULT_ROOM if args.room is None else args.room)
-    if command == "state":
-        params = {"limit": args.limit}
-        if args.ref is not None:
-            params["ref_key"] = args.ref
-        if args.after_key is not None:
-            params["after_key"] = args.after_key
-        return client.request("GET", f"/v1/rooms/{room}/state?" + urlencode(params))
-    if command == "attention":
-        params = {"limit": args.limit}
-        if args.after is not None:
-            params["after"] = args.after
-        if args.waiting_for is not None:
-            params["waiting_for"] = args.waiting_for
-        return client.request("GET", f"/v1/rooms/{room}/attention?" + urlencode(params))
-    if command in ("who", "history"):
-        params: dict[str, Any] = {"limit": args.limit}
-        if command == "who":
-            if args.after_session is not None:
-                params["after_session"] = str(args.after_session)
-            if args.online:
-                params["online"] = "true"
-            for name in ("sort", "harness", "host", "repository", "ref", "q", "fields"):
-                if getattr(args, name) is not None:
-                    params[name] = getattr(args, name)
-            return client.request("GET", f"/v1/rooms/{room}/participants?" + urlencode(params))
-        if args.after is not None:
-            params["after"] = str(args.after)
-        if args.latest:
-            params["before"] = str(MAX_CURSOR)
-        elif args.before is not None:
-            params["before"] = str(args.before)
-        if args.thread is not None:
-            params["thread_id"] = str(args.thread)
-        if args.ref is not None:
-            params["ref_key"] = args.ref
-        if args.sender_role is not None:
-            params["sender_role"] = args.sender_role
-        return client.request("GET", f"/v1/rooms/{room}/history?" + urlencode(params))
-    targets = _recipients(client, room, args.to)
-    # Room publication binds reply-parent validation to the same room used for aliases.
-    assert request_body is not None
-    request = Publication(
-        kind="reply" if command == "reply" else args.kind,
-        body=request_body,
-        recipients=tuple(UUID(item) for item in targets),
-        thread_id=args.thread if command == "send" else None,
-        reply_to=args.message if command == "reply" else None,
-        ref_key=args.ref if command == "send" else None,
-        receipts=args.receipts,
-    )
-    return client.request("POST", f"/v1/rooms/{room}/messages", _payload(request), str(args.key))
+    if command == "who" and args.all_rooms:
+        if args.room is not None:
+            raise invalid_arguments("--room cannot be combined with --all-rooms")
+        if any(getattr(args, name) is not None for name in ("after_session", "sort", "repository", "ref")):
+            raise invalid_arguments("--all-rooms supports only --online, --harness, --host, --q, --fields and --limit")
+        return _who_all_rooms(
+            client, limit=args.limit, harness=args.harness, host=args.host, q=args.q, fields=args.fields
+        )
+    join_on_use = command in ("who", "history", "send", "attention")
+    room = _room(client, DEFAULT_ROOM if args.room is None else args.room, join=join_on_use)
+    try:
+        if command == "state":
+            params = {"limit": args.limit}
+            if args.ref is not None:
+                params["ref_key"] = args.ref
+            if args.after_key is not None:
+                params["after_key"] = args.after_key
+            return client.request("GET", f"/v1/rooms/{room}/state?" + urlencode(params))
+        if command == "attention":
+            params = {"limit": args.limit}
+            if args.after is not None:
+                params["after"] = args.after
+            if args.waiting_for is not None:
+                params["waiting_for"] = args.waiting_for
+            return client.request("GET", f"/v1/rooms/{room}/attention?" + urlencode(params))
+        if command in ("who", "history"):
+            params: dict[str, Any] = {"limit": args.limit}
+            if command == "who":
+                if args.after_session is not None:
+                    params["after_session"] = str(args.after_session)
+                if args.online:
+                    params["online"] = "true"
+                for name in ("sort", "harness", "host", "repository", "ref", "q", "fields"):
+                    if getattr(args, name) is not None:
+                        params[name] = getattr(args, name)
+                return client.request("GET", f"/v1/rooms/{room}/participants?" + urlencode(params))
+            if args.after is not None:
+                params["after"] = str(args.after)
+            if args.latest:
+                params["before"] = str(MAX_CURSOR)
+            elif args.before is not None:
+                params["before"] = str(args.before)
+            if args.thread is not None:
+                params["thread_id"] = str(args.thread)
+            if args.ref is not None:
+                params["ref_key"] = args.ref
+            if args.sender_role is not None:
+                params["sender_role"] = args.sender_role
+            return client.request("GET", f"/v1/rooms/{room}/history?" + urlencode(params))
+        targets = _recipients(client, room, args.to)
+        # Room publication binds reply-parent validation to the same room used for aliases.
+        assert request_body is not None
+        request = Publication(
+            kind="reply" if command == "reply" else args.kind,
+            body=request_body,
+            recipients=tuple(UUID(item) for item in targets),
+            thread_id=args.thread if command == "send" else None,
+            reply_to=args.message if command == "reply" else None,
+            ref_key=args.ref if command == "send" else None,
+            receipts=args.receipts,
+        )
+        return client.request("POST", f"/v1/rooms/{room}/messages", _payload(request), str(args.key))
+    except ChatError as error:
+        if error.code == "ROOM_FORBIDDEN":
+            raise _with_room_forbidden_hint(client, error) from None
+        if error.code == "INVALID_RECIPIENT" and command in ("send", "reply"):
+            raise _with_recipient_hint(client, room, args.to, error) from None
+        raise
 
 
 def _deadline(_signum: int, _frame: Any) -> None:

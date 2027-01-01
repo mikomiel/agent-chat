@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 from uuid import UUID, uuid4
@@ -19,11 +20,13 @@ from .models import (
     MAX_LIVE_INSTANCES_PER_PRINCIPAL,
     MAX_REGISTRATIONS_PER_PRINCIPAL_HOUR,
     QUOTA_WINDOW_SECONDS,
+    ROOM_SLUG_PATTERN,
     Actor,
     ChatError,
     Heartbeat,
     LaneDeclaration,
     Registration,
+    RoomJoin,
     RoomRoute,
     TitleDeclaration,
     WorkDeclaration,
@@ -330,6 +333,72 @@ def declare_work(
     except CheckViolation:
         # A declaration the model's size estimate admitted but the database's jsonb text form refused.
         raise ChatError("INVALID_REQUEST") from None
+
+
+def _is_uuid_text(value: str) -> bool:
+    try:
+        UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
+def join_rooms(db: Connection[dict[str, Any]], actor: Actor, request: RoomJoin) -> dict[str, Any]:
+    """Additively join one or more granted rooms by slug or UUID.
+
+    Never creates a room, never creates or widens a grant, and never removes an existing membership.
+    Unknown and ungranted rooms both report `ROOM_FORBIDDEN` so ungranted room existence never leaks.
+    """
+    with db.transaction():
+        lock_agent(db, actor)
+        granted = db.execute(
+            """
+            SELECT r.id, r.slug FROM agent_chat.rooms r
+            JOIN agent_chat.principal_rooms pr ON pr.room_id = r.id
+            WHERE pr.principal_id = %s ORDER BY r.id FOR SHARE OF r, pr
+        """,
+            (actor.principal_id,),
+        ).fetchall()
+        memberships = db.execute(
+            "SELECT room_id FROM agent_chat.memberships WHERE session_id = %s ORDER BY room_id FOR SHARE",
+            (actor.session_id,),
+        ).fetchall()
+        existing = {row["room_id"] for row in memberships}
+        by_slug = {row["slug"]: row for row in granted}
+        by_id = {str(row["id"]): row for row in granted}
+        joined: list[str] = []
+        already_joined: list[str] = []
+        refused: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for raw in request.rooms:
+            if raw in seen:
+                continue
+            seen.add(raw)
+            is_uuid = _is_uuid_text(raw)
+            if not is_uuid and not re.fullmatch(ROOM_SLUG_PATTERN, raw):
+                refused.append({"room": raw, "reason": "INVALID_ROOM"})
+                continue
+            target = by_id.get(str(UUID(raw))) if is_uuid else by_slug.get(raw)
+            if target is None:
+                refused.append({"room": raw, "reason": "ROOM_FORBIDDEN"})
+                continue
+            if target["id"] in existing:
+                if target["slug"] not in already_joined and target["slug"] not in joined:
+                    already_joined.append(target["slug"])
+                continue
+            db.execute(
+                "INSERT INTO agent_chat.memberships VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                (target["id"], actor.session_id),
+            )
+            existing.add(target["id"])
+            joined.append(target["slug"])
+        rooms = visible(db, actor)
+        return {
+            "joined": joined,
+            "already_joined": already_joined,
+            "refused": refused,
+            "rooms": rooms,
+        }
 
 
 def declare_lane(db: Connection[dict[str, Any]], actor: Actor, request: LaneDeclaration) -> dict[str, Any]:

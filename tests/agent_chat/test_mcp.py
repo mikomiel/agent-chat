@@ -435,7 +435,8 @@ def test_read_tools_are_scoped_to_the_calling_instance(process_api, credentials,
             origin, token_a, "who",
             {"room": "00000000-0000-4000-8000-000000000099"},
         )
-        assert refused == {"error": {"code": "ROOM_FORBIDDEN"}}
+        assert refused["error"]["code"] == "ROOM_FORBIDDEN"
+        assert "rooms" in refused["error"]["hint"]
 
 
 SESSION = "00000000-0000-4000-8000-000000000001"
@@ -802,7 +803,7 @@ def test_sigterm_ends_the_http_service_while_a_request_stalls(tmp_path, key):
 
 
 WRITE_TOOLS = [
-    "ack", "attention", "history", "lane", "mute", "reply", "resolve", "rooms",
+    "ack", "attention", "history", "join", "lane", "mute", "reply", "resolve", "rooms",
     "send", "state", "status", "title", "unmute", "unresolve", "who", "work",
 ]
 
@@ -1050,6 +1051,7 @@ def test_history_latest_refuses_after_and_before_before_any_request(
 
 COMPACT_ROW = [
     "session_id", "label", "title", "host", "harness", "online", "native_state", "muted", "lane", "repositories",
+    "rooms",
 ]
 
 
@@ -1289,7 +1291,7 @@ def test_every_tool_states_its_hints():
     assert named("read_only_hint") == {"rooms", "who", "history", "attention", "state", "status"}
     assert named("destructive_hint") == {"unresolve", "lane", "title", "work"}
     assert named("idempotent_hint") == {
-        "reply", "ack", "mute", "unmute", "resolve", "unresolve", "lane", "title", "work",
+        "reply", "ack", "mute", "unmute", "resolve", "unresolve", "lane", "title", "work", "join",
     }
 
 
@@ -1326,12 +1328,11 @@ def test_a_recipient_refusal_says_how_to_correct_it(process_api, credentials, re
         assert {row["session_id"] for row in ambiguous["candidates"]} == {own["session_id"], peer["session_id"]}
         assert send_to("pm") == {
             "code": "INVALID_RECIPIENT",
-            "hint": "no live pm mark in this room; address a session by UUID or label",
+            "hint": "no live pm mark in this room; call who to see participants or address a session by UUID or label",
         }
-        assert send_to(marker) == {
-            "code": "INVALID_RECIPIENT",
-            "hint": "a recipient matches no session UUID, label, harness@host or role in this room",
-        }
+        unknown_recipient = send_to(marker)
+        assert unknown_recipient["code"] == "INVALID_RECIPIENT"
+        assert "who" in unknown_recipient["hint"] and marker not in unknown_recipient["hint"]
         assert send_to(*[marker] * 17) == {
             "code": "INVALID_RECIPIENT", "hint": "a message takes at most 16 recipients",
         }

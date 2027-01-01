@@ -21,7 +21,7 @@ DEFAULT_ROW = [
     "online", "native_state", "stopped", "plan_mode", "lane", "lane_since", "lane_age_seconds", "repositories",
     "last_published_at", "messages_24h", "announced_prs",
 ]
-NEW_ROW_KEYS = {"last_seen_at", "recent_refs", "model", "recent_counterparts"}
+NEW_ROW_KEYS = {"last_seen_at", "recent_refs", "model", "recent_counterparts", "rooms"}
 PR = "pr:owner/project#7"
 
 
