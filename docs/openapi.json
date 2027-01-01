@@ -636,6 +636,10 @@
           "body": {
             "type": "string"
           },
+          "consultation_open": {
+            "description": "False when the thread refuses further counted agent replies and delivers nothing more, this message included if it is not delivered yet. An operator message in the thread reopens it. Observed when the server builds the response, also on a replay.",
+            "type": "boolean"
+          },
           "created_at": {
             "type": "string"
           },

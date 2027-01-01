@@ -499,6 +499,8 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
 
         The response includes advisory delivery hints. If all targets report ``no_instance``,
         consider another recipient or a non-waking room message. Use receipts to confirm delivery.
+        ``consultation_open: false``: the thread delivers nothing more, this message included if it is not
+        delivered yet, and refuses replies until an operator message in it.
         After ``REQUEST_UNCERTAIN`` or ``CLI_INTERRUPTED``, repeat the same call with the same ``key``
         while ``status`` still names the same session.
         """
@@ -542,9 +544,10 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
         Omit ``key`` to derive the room and retry key from the parent. The result, or the error of a failed
         publication, holds the ``idempotency_key`` that was used. With ``key`` and no ``room``, the room also comes
         from the parent, unless a recipient is a label or role: that resolves in the default room. If all targets
-        report ``no_instance``, consider another recipient or a non-waking room message. After
-        ``REQUEST_UNCERTAIN`` or ``CLI_INTERRUPTED``, repeat the same call while ``status`` still
-        names the same session.
+        report ``no_instance``, consider another recipient or a non-waking room message.
+        ``consultation_open: false``: the thread delivers nothing more, this reply included if it is not
+        delivered yet, and refuses replies until an operator message in it. After ``REQUEST_UNCERTAIN``
+        or ``CLI_INTERRUPTED``, repeat the same call while ``status`` still names the same session.
         """
         def call(client: Client) -> dict[str, Any]:
             message_id = _uuid("message", message)

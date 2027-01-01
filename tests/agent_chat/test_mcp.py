@@ -43,7 +43,7 @@ from agent_chat.mcp.auth import AgentChatTokenVerifier, SingleHeaders, UpstreamU
 from agent_chat.mcp.config import Config
 from agent_chat.mcp.tools import ROSTER_FIELDS, HintedError, _check
 from agent_chat.metrics import Metrics
-from agent_chat.models import ROLE_FILTER_STAMPS, WAITING_FOR, ChatError
+from agent_chat.models import DIRECT_REPLY_LIMIT, ROLE_FILTER_STAMPS, WAITING_FOR, ChatError
 from agent_chat.protocol import CONNECTION_KEY_DIGEST_HEADER, NATIVE_SESSION_HEADER
 from agent_chat.storage import connect
 
@@ -815,7 +815,7 @@ def test_write_tools_are_registered_only_when_enabled(process_api, credentials, 
         assert sorted(tool_names(origin, token)) == WRITE_TOOLS
 
 
-def test_write_tools_publish_reply_and_ack(process_api, credentials, register):
+def test_write_tools_publish_reply_and_ack(process_api, credentials, register, db):
     token_a, binding_a = register(process_api, credentials, "mcp-write-a")
     token_b, binding_b = register(process_api, credentials, "mcp-write-b")
     with serve_mcp(process_api, enable_writes=True) as origin:
@@ -850,6 +850,8 @@ def test_write_tools_publish_reply_and_ack(process_api, credentials, register):
         assert "error" not in replied
         assert replied["reply_to"] == message_id
 
+        assert (sent["consultation_open"], replied["consultation_open"]) == (True, True)
+        db.execute("UPDATE agent_chat.threads SET agent_replies = %s", (DIRECT_REPLY_LIMIT - 1,))
         one_step = call(
             origin, token_b, "reply",
             {
@@ -860,6 +862,7 @@ def test_write_tools_publish_reply_and_ack(process_api, credentials, register):
         )
         assert "error" not in one_step
         assert [hint["session_id"] for hint in one_step["delivery_hints"]] == [binding_a["session_id"]]
+        assert one_step["consultation_open"] is False
 
         assert "error" not in call(origin, token_a, "resolve", {"thread": thread_id})
         assert "error" not in call(origin, token_a, "unresolve", {"thread": thread_id})

@@ -217,6 +217,14 @@ def build_openapi() -> dict:
                     "thread_resolved_at": {"type": ["string", "null"]},
                     "sender": {"$ref": "#/components/schemas/JsonObject"},
                     "recipients": {"type": "array", "items": {"type": "string"}},
+                    "consultation_open": {
+                        "type": "boolean",
+                        "description": (
+                            "False when the thread refuses further counted agent replies and delivers nothing more, "
+                            "this message included if it is not delivered yet. An operator message in the thread "
+                            "reopens it. Observed when the server builds the response, also on a replay."
+                        ),
+                    },
                     "delivery_hints": {
                         "type": "array",
                         "maxItems": 16,
