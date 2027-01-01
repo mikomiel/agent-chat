@@ -4,7 +4,7 @@
 # the workflow that declares them. This file stays a no-op with no checkout, no
 # secret, no expression that reads the pull request, and `permissions: {}`.
 # `review-gate.yml` and `automerge.yml` have been retired; `review-relay.yml`
-# wakes `merge-guard-review.yml` instead.
+# wakes `exactmerge-review.yml` instead.
 name: review-signal
 
 on:

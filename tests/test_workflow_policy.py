@@ -27,12 +27,15 @@ DEFAULT_BRANCH = "${{ github.event.repository.default_branch }}"
 DEFAULT_RUNNER = "ubuntu-24.04"
 PINNED_ACTION = re.compile(r"^[^@]+@[0-9a-f]{40}$")
 LOCAL_RELEASE = "./.github/workflows/release-please.yml"
+# GitHub does not redirect `uses:` after a repository rename, but it redirects a checkout. So the gate checks out the
+# engine, and it works before and after the rename. The other workflows change directly after the rename.
+LOCAL_ENGINE = "./.exactmerge"
 SHARED_SCAN = "mikomiel/merge-guard/.github/workflows/reusable-public-content.yml"
 FORK_SCAN = "mikomiel/merge-guard/.github/workflows/fork-scan.yml"
-MERGE_GUARD_WORKFLOWS = {
-    "merge-guard-review.yml": "gate",
-    "merge-guard-merge.yml": "merge",
-    "merge-guard-advance.yml": "advance",
+EXACTMERGE_WORKFLOWS = {
+    "exactmerge-review.yml": "gate",
+    "exactmerge-merge.yml": "merge",
+    "exactmerge-advance.yml": "advance",
 }
 
 
@@ -46,8 +49,8 @@ def workflow(name: str) -> dict:
     return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
 
 
-def merge_guard_policy() -> dict:
-    with (ROOT / ".github" / "merge-guard.toml").open("rb") as source:
+def exactmerge_policy() -> dict:
+    with (ROOT / ".github" / "exactmerge.toml").open("rb") as source:
         return tomllib.load(source)
 
 
@@ -93,11 +96,22 @@ def test_the_review_signal_relays_every_event_and_holds_nothing() -> None:
     }
 
 
+def engine_commit(checkout: dict, execute: dict) -> str:
+    """Return the commit of the ExactMerge checkout that the next step runs."""
+    assert checkout["uses"].startswith("actions/checkout@") and PINNED_ACTION.match(checkout["uses"])
+    settings = dict(checkout["with"])
+    commit = settings.pop("ref")
+    assert re.fullmatch(r"[0-9a-f]{40}", commit)
+    assert settings == {"repository": "mikomiel/merge-guard", "path": ".exactmerge", "persist-credentials": False}
+    assert execute["uses"] == LOCAL_ENGINE
+    return commit
+
+
 @pytest.mark.parametrize(
     ("name", "job_id", "mode", "sources", "cron", "permission"),
     [
         (
-            "merge-guard-review.yml",
+            "exactmerge-review.yml",
             "gate",
             "review",
             ["CI", "review relay"],
@@ -105,10 +119,10 @@ def test_the_review_signal_relays_every_event_and_holds_nothing() -> None:
             {"contents": "read", "pull-requests": "read", "checks": "read", "statuses": "write"},
         ),
         (
-            "merge-guard-merge.yml",
+            "exactmerge-merge.yml",
             "merge",
             "merge",
-            ["merge-guard review"],
+            ["exactmerge review"],
             "17,47 * * * *",
             {
                 "contents": "write",
@@ -121,7 +135,7 @@ def test_the_review_signal_relays_every_event_and_holds_nothing() -> None:
         ),
     ],
 )
-def test_merge_guard_runs_only_from_the_default_branch_and_a_full_pin(
+def test_exactmerge_runs_only_from_the_default_branch_and_a_full_pin(
     name: str, job_id: str, mode: str, sources: list, cron: str, permission: dict
 ) -> None:
     document = workflow(name)
@@ -141,17 +155,17 @@ def test_merge_guard_runs_only_from_the_default_branch_and_a_full_pin(
         assert job["if"] == "github.event_name != 'workflow_run' || github.event.workflow_run.event != 'schedule'"
     assert job["runs-on"] == DEFAULT_RUNNER
     assert job["timeout-minutes"] <= 10
-    checkout, execute = job["steps"]
+    checkout, engine, execute = job["steps"]
     assert PINNED_ACTION.match(checkout["uses"])
     assert checkout["with"] == {"ref": DEFAULT_BRANCH, "persist-credentials": False}
-    assert re.fullmatch(r"mikomiel/merge-guard@[0-9a-f]{40}", execute["uses"])
+    assert engine_commit(engine, execute)
     assert execute["with"] == {"mode": mode, "token": "${{ github.token }}"}
 
 
 def test_the_advance_workflow_keeps_the_app_key_away_from_pull_requests() -> None:
-    document = workflow("merge-guard-advance.yml")
+    document = workflow("exactmerge-advance.yml")
     assert triggers(document) == {
-        "workflow_run": {"workflows": ["merge-guard merge"], "types": ["completed"]},
+        "workflow_run": {"workflows": ["exactmerge merge"], "types": ["completed"]},
         "schedule": [{"cron": "37 * * * *"}],
     }
     assert document["permissions"] == {"contents": "read"}
@@ -160,8 +174,9 @@ def test_the_advance_workflow_keeps_the_app_key_away_from_pull_requests() -> Non
     assert set(job) == {"if", "runs-on", "timeout-minutes", "environment", "steps"}
     assert job["if"] == "github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped'"
     # Only the default branch can use this environment, which holds the key.
-    assert job["environment"] == {"name": "merge-guard-advance", "deployment": False}
-    checkout, token, execute = job["steps"]
+    assert job["environment"] == {"name": "exactmerge-advance", "deployment": False}
+    checkout, token, engine, execute = job["steps"]
+    assert engine_commit(engine, execute)
     assert checkout["with"] == {"ref": DEFAULT_BRANCH, "persist-credentials": False}
     assert re.fullmatch(r"actions/create-github-app-token@[0-9a-f]{40}", token["uses"])
     assert token["with"] == {
@@ -177,23 +192,23 @@ def test_the_advance_workflow_keeps_the_app_key_away_from_pull_requests() -> Non
     assert execute["with"] == {"mode": "advance", "token": "${{ steps.app-token.outputs.token }}"}
 
 
-def test_the_merge_guard_workflows_run_one_commit() -> None:
-    """They must apply the same rules. The pin itself is not written here."""
-    pins = {workflow(name)["jobs"][job]["steps"][-1]["uses"] for name, job in MERGE_GUARD_WORKFLOWS.items()}
-    assert len(pins) == 1
+def test_the_exactmerge_workflows_run_one_commit() -> None:
+    """They must apply the same rules. The commit itself is not written here."""
+    jobs = [next(iter(workflow(name)["jobs"].values())) for name in EXACTMERGE_WORKFLOWS]
+    assert len({engine_commit(*job["steps"][-2:]) for job in jobs}) == 1
 
 
-def test_every_workflow_that_wakes_merge_guard_exists() -> None:
+def test_every_workflow_that_wakes_exactmerge_exists() -> None:
     """GitHub ignores an unknown name in `workflow_run` without an error, so a rename would go unnoticed."""
     names = {yaml.safe_load(path.read_text(encoding="utf-8"))["name"] for path in _workflow_paths()}
-    for name in MERGE_GUARD_WORKFLOWS:
+    for name in EXACTMERGE_WORKFLOWS:
         assert set(triggers(workflow(name))["workflow_run"]["workflows"]) <= names
 
 
-def test_the_merge_guard_release_call_needs_a_landed_merge() -> None:
-    jobs = workflow("merge-guard-merge.yml")["jobs"]
+def test_the_exactmerge_release_call_needs_a_landed_merge() -> None:
+    jobs = workflow("exactmerge-merge.yml")["jobs"]
     assert jobs["merge"]["outputs"] == {"merged": "${{ steps.gate.outputs.merged }}"}
-    assert jobs["merge"]["steps"][1]["id"] == "gate"
+    assert jobs["merge"]["steps"][-1]["id"] == "gate"
     assert jobs["release"] == {
         "needs": "merge",
         "if": "needs.merge.outputs.merged == 'true'",
@@ -230,9 +245,9 @@ def test_the_review_relay_holds_no_permission_and_wakes_on_a_new_base() -> None:
     assert job["steps"] == [{"run": 'echo "Pull request or review event received"'}]
 
 
-def test_the_merge_guard_policy_is_exactly_the_intended_one() -> None:
+def test_the_exactmerge_policy_is_exactly_the_intended_one() -> None:
     """The whole file, so that no value, path or new field changes without this test."""
-    assert merge_guard_policy() == {
+    assert exactmerge_policy() == {
             "repository": {"name": "mikomiel/sessionyard", "base_branch": "main", "forge": "github"},
             "review": {
                 "reviewer_id": 351676210,
@@ -241,8 +256,8 @@ def test_the_merge_guard_policy_is_exactly_the_intended_one() -> None:
                 "require_app_approval": False,
                 "required_checks": ["checks", "public-content", "dependency-review", "integrations"],
                 "gate_context": "review",
-                "review_workflow": "merge-guard-review.yml",
-                "merge_workflow": "merge-guard-merge.yml",
+                "review_workflow": "exactmerge-review.yml",
+                "merge_workflow": "exactmerge-merge.yml",
                 "carry_unchanged_diff": False,
                 "require_reviewed_head": True,
                 "allow_clean_refresh": True,
@@ -383,7 +398,7 @@ def test_references_pytest_plugins_catches_binding_forms(snippet: bytes, expecte
 
 def test_runtime_conftest_blocks_dynamic_pytest_plugins(tmp_path: Path) -> None:
     """Verify the human-only root conftest fails closed on dynamic `pytest_plugins` registration."""
-    ordinary = merge_guard_policy()["paths"]["ordinary"]
+    ordinary = exactmerge_policy()["paths"]["ordinary"]
     assert Path("tests/conftest.py") not in {path.relative_to(ROOT) for pat in ordinary for path in ROOT.glob(pat)}
 
     (tmp_path / "pyproject.toml").write_text(
@@ -465,11 +480,11 @@ def test_runtime_conftest_blocks_dynamic_pytest_plugins(tmp_path: Path) -> None:
 
 
 def test_no_hidden_or_instruction_file_is_where_the_policy_has_a_wildcard() -> None:
-    """`*` in the merge-guard policy matches these names too, and a person must merge them.
+    """`*` in the ExactMerge policy matches these names too, and a person must merge them.
 
     This file is a sensitive path, so a person decides when such a file is needed.
     """
-    ordinary = merge_guard_policy()["paths"]["ordinary"]
+    ordinary = exactmerge_policy()["paths"]["ordinary"]
     patterns = [item for item in ordinary if "*" in item]
     found = {path.relative_to(ROOT) for pattern in patterns for path in ROOT.glob(pattern)}
     assert found, "the patterns must match the present files"
@@ -587,7 +602,7 @@ def test_every_required_check_always_reports_on_a_pull_request() -> None:
     pull_request = triggers(document)["pull_request"] or {}
     assert not {"types", "paths", "paths-ignore", "branches", "branches-ignore"} & set(pull_request)
     jobs = {job.get("name"): job for job in document["jobs"].values()}
-    for name in merge_guard_policy()["review"]["required_checks"]:
+    for name in exactmerge_policy()["review"]["required_checks"]:
         job = jobs[name]
         if job.get("needs") is not None:
             # Such a job reports always only when no result of the other job can skip it.
@@ -614,7 +629,7 @@ def reusable_workflow_is_allowed(uses: str) -> bool:
         SHARED_SCAN,
         f"{FORK_SCAN}@main",
         f"mikomiel/merge-guard/.github/workflows/other.yml@{'a' * 40}",
-        f"example/merge-guard/.github/workflows/reusable-public-content.yml@{'a' * 40}",
+        f"example/exactmerge/.github/workflows/reusable-public-content.yml@{'a' * 40}",
         "./.github/workflows/other.yml",
     ],
 )
@@ -730,7 +745,9 @@ def test_every_action_reference_is_sha_pinned() -> None:
             if "uses" in job:
                 assert reusable_workflow_is_allowed(job["uses"]), f"{path.name}: {job['uses']}"
             for step in job.get("steps", ()):
-                if "uses" in step:
+                if step.get("uses") == LOCAL_ENGINE:
+                    assert path.name in EXACTMERGE_WORKFLOWS
+                elif "uses" in step:
                     assert PINNED_ACTION.match(step["uses"]), f"{path.name}: unpinned {step['uses']}"
 
 
@@ -752,7 +769,7 @@ def test_every_workflow_job_identifier_is_valid_for_actions() -> None:
 
 
 def test_release_please_is_called_or_pushed_and_never_observes_a_completion() -> None:
-    """The push trigger alone never fires for a merge-guard GITHUB_TOKEN merge."""
+    """The push trigger alone never fires for an ExactMerge GITHUB_TOKEN merge."""
     document = workflow("release-please.yml")
     declared = triggers(document)
     assert declared["push"]["branches"] == ["main"]
@@ -776,7 +793,7 @@ def test_release_please_is_called_or_pushed_and_never_observes_a_completion() ->
 
 
 def test_release_metadata_is_never_auto_merged() -> None:
-    ordinary = merge_guard_policy()["paths"]["ordinary"]
+    ordinary = exactmerge_policy()["paths"]["ordinary"]
     matched = {path.relative_to(ROOT).as_posix() for pat in ordinary for path in ROOT.glob(pat)}
     assert "release-please-config.json" not in matched
     assert ".release-please-manifest.json" not in matched
@@ -828,7 +845,7 @@ def test_a_release_starts_only_from_a_version_tag_or_by_hand_on_one() -> None:
 
 
 def test_the_release_steps_are_the_shared_actions_at_one_commit() -> None:
-    """merge-guard owns and tests the steps. What can go wrong here is the wiring."""
+    """ExactMerge owns and tests the steps. What can go wrong here is the wiring."""
     jobs = workflow("release.yml")["jobs"]
     commits = set()
     for name, action in (
@@ -842,7 +859,7 @@ def test_the_release_steps_are_the_shared_actions_at_one_commit() -> None:
         used, _, commit = step["uses"].partition("@")
         assert used == SHARED + action
         commits.add(commit)
-    assert len(commits) == 1, "one merge-guard release, not a mix"
+    assert len(commits) == 1, "one ExactMerge release, not a mix"
 
 
 def test_the_release_uploads_to_pypi_and_publishes_only_after_what_can_fail() -> None:
