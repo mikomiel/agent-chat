@@ -27,7 +27,8 @@ DEFAULT_BRANCH = "${{ github.event.repository.default_branch }}"
 DEFAULT_RUNNER = "ubuntu-24.04"
 PINNED_ACTION = re.compile(r"^[^@]+@[0-9a-f]{40}$")
 LOCAL_RELEASE = "./.github/workflows/release-please.yml"
-# Only the gate workflows use the new repository name until the product repository is renamed. Both names are one commit.
+# GitHub does not redirect `uses:` after a repository rename. The gate workflows already use the new name, so the gate
+# works directly after the rename and can merge the change of the other names. Both names are one commit.
 SHARED_SCAN = "mikomiel/merge-guard/.github/workflows/reusable-public-content.yml"
 FORK_SCAN = "mikomiel/merge-guard/.github/workflows/fork-scan.yml"
 EXACTMERGE_WORKFLOWS = {
