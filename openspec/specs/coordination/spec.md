@@ -353,7 +353,7 @@ When it stores a publication, the service MUST set `sender.role` to `pm`, `githu
 
 #### Scenario: Holder publishes
 - **WHEN** the live holder of a role publishes
-- **THEN** `sender.role` names that role in the stored message, in the publish response, in history and in the event
+- **THEN** `sender.role` names that role in the stored message, in the publish response, in history, in the event and in the answer to a delivery claim
 
 #### Scenario: Session without a role publishes
 - **WHEN** a session with no live role publishes, whatever its label says

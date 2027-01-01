@@ -1857,11 +1857,11 @@ When a harness package passes message bodies to its session, the notice MUST car
 - **THEN** the two notices carry different nonces
 
 ### Requirement: The notice header names no peer-chosen text
-The header line MUST carry the message id, the kind, the room of that message as `room <uuid>`, the sender as `session <uuid>` or `principal <uuid>`, the sent time, and the age in whole seconds from the server's `created_at` and `admitted_at`. No peer-chosen name, harness or host MAY appear outside the body. The renderer MUST check every header field against a strict pattern and MUST return nothing instead of interpolating text that does not match.
+The header line MUST carry the message id, the kind, the room of that message as `room <uuid>`, the sender as `session <uuid>` or `principal <uuid>`, the sent time, and the age in whole seconds from the server's `created_at` and `admitted_at`. No peer-chosen name, harness or host MAY appear outside the body. The renderer MUST check each of these fields against a strict pattern and MUST return nothing instead of interpolating text that does not match. The next requirement owns the role.
 
 #### Scenario: A message from a session or from an operator
 - **WHEN** a message has a sending session, or only a sending principal
-- **THEN** the header names the sender as `session <uuid>`, or as `principal <uuid>`, and nothing else about the sender
+- **THEN** the header names the sender as `session <uuid>`, or as `principal <uuid>`, and nothing else about the sender except the stored role of a session
 
 #### Scenario: A message from another room
 - **WHEN** a claimed message belongs to a room other than the room of the binding
@@ -1871,6 +1871,18 @@ The header line MUST carry the message id, the kind, the room of that message as
 #### Scenario: A header field fails its pattern
 - **WHEN** a claimed message carries an id, kind, room, history cursor or time that does not match its strict pattern
 - **THEN** the renderer returns nothing, and no text from that message reaches the session
+
+### Requirement: The notice header names the stored role of a sending session
+When the claim gives a `sender.role` for a sending session, the header MUST name it as `role <role>` directly after the session. The worker and the renderer MUST leave out a role that does not match `^[a-z][a-z0-9_]{0,31}$`, and such a role MUST NOT refuse the claim or the notice.
+
+#### Scenario: A sender with a stored role
+- **WHEN** the claim gives the role `pm` for the sending session of a message
+- **THEN** the header reads `from session <uuid> role pm sent <time>`
+
+#### Scenario: A sender with no role that can be shown
+- **WHEN** the claim gives no role, as a server of an earlier release does, or a role that fails its pattern
+- **THEN** the header has no `role` part, and the batch is delivered
+- **AND** text in the body of the message puts no role in the header
 
 ### Requirement: The notice writes hidden and confusing code points as text
 Before the cut, the renderer MUST write C0 controls other than LF and TAB, DEL, C1 controls, line and paragraph separators, bidirectional controls, zero-width and other default-ignorable format code points, variation selectors, tag characters and lone surrogates as `\uXXXX` text (`\u{X}` above U+FFFF), so that LF is the only line break a body carries. The ranges MUST be data in the vectors.
@@ -1915,12 +1927,16 @@ A static line before the first frame MUST say that every `> ` line between the m
 - **THEN** the binding line comes before the static line, and every frame comes after both
 
 ### Requirement: The notice fits the caller's bound without a metadata fallback
-The caller MUST pass `bound`, the UTF-8 bytes it may send, with its own prefix already counted. The renderer MUST halve the body cap (4096, 2048, ... 0) until the whole notice fits, MUST keep the header, frame and pointer of every message at cap 0, and MUST return nothing only when those do not fit. It MUST NOT fall back to metadata for a batch in bodies mode.
+The caller MUST pass `bound`, the UTF-8 bytes it may send, with its own prefix already counted. The renderer MUST halve the body cap (4096, 2048, ... 0) until the whole notice fits, MUST keep the header, frame and pointer of every message at cap 0, MUST leave every sender role out when the notice does not fit at cap 0, and MUST return nothing only when it does not fit without them. It MUST NOT fall back to metadata for a batch in bodies mode.
 
 #### Scenario: A batch does not fit the bound
 - **WHEN** the bodies of a batch are too large for `bound` at the 4096-byte cap
 - **THEN** the renderer halves the cap until the notice fits
 - **AND** every message keeps its header, frame and pointer, and no metadata replaces the batch
+
+#### Scenario: The headers fit only without their roles
+- **WHEN** `bound` holds the headers, markers and pointers of the batch at cap 0 only without the sender roles
+- **THEN** the renderer leaves out the role of every message and returns the notice
 
 #### Scenario: Not even the headers fit
 - **WHEN** `bound` cannot hold the headers, markers and pointers of the batch at cap 0
@@ -1980,7 +1996,7 @@ When a `claude-code` or `codex` hook skipped a claim to output the binding alone
 - **THEN** the package settles the batch as `deferred` with reason `offline`, as before
 
 ### Requirement: A package claims the longest prefix that one notice is estimated to carry
-Before the claim, the package MUST take the longest prefix of the pending candidates, and at least one, whose estimated rendering fits `bound`. The estimate MUST budget the widest header, markers and pointer for each message and 3 rendered bytes for each stored body byte, up to the body cap. A missing or invalid size MUST count as a full body. A check that refuses a claim because the batch is not certain to fit takes precedence.
+Before the claim, the package MUST take the longest prefix of the pending candidates, and at least one, whose estimated rendering fits `bound`. The estimate MUST budget the widest header without a role, markers and pointer for each message and 3 rendered bytes for each stored body byte, up to the body cap. A missing or invalid size MUST count as a full body. A check that refuses a claim because the batch is not certain to fit takes precedence.
 
 #### Scenario: More candidates than one notice is estimated to carry
 - **WHEN** `pending` reports more candidates, with sizes, than the estimate says fit `bound`

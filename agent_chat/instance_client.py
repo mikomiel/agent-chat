@@ -272,6 +272,9 @@ NOTICE_BODY_BYTES = 4096
 #: up to six bytes, so a claimed batch of bodies could overflow it; the bodies share this part of the frame.
 IPC_BODY_WIRE_BYTES = 96 * 1024
 
+#: A sender role that a notice header can show: the grammar of `_ROLE` in `notice`.
+_ROLE_FIELD = re.compile(r"[a-z][a-z0-9_]{0,31}")
+
 
 def _bounded_body(body: str, wire_bytes: int) -> tuple[str, bool]:
     """Cut at a code point so the body fits both bounds: `(text, whether it was cut)`."""
@@ -361,6 +364,9 @@ def claim(
             }
             if bodies:
                 item.update(_body_fields(row, IPC_BODY_WIRE_BYTES // len(messages)))
+                role = row["sender"].get("role")  # absent without a stored role, and from an older server
+                if isinstance(role, str) and _ROLE_FIELD.fullmatch(role):
+                    item["sender_role"] = role
             metadata.append(item)
         grant = {
             "dispatch": result["dispatch"],

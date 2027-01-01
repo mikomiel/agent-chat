@@ -139,6 +139,14 @@ BODIES_GRANT = GRANT | {
     ],
 }
 
+ROLE_GRANT = BODIES_GRANT | {
+    "messages": [BODIES_GRANT["messages"][0] | {"sender_role": "pm"}, BODIES_GRANT["messages"][1]]
+}
+# A role that the header of a notice could not show is no role. It does not refuse the claim.
+BAD_ROLES = {
+    "null": None, "upper": "PM", "newline": "pm\n", "space": "pm sent", "long": "r" * 33, "number": 7, "list": ["pm"],
+}
+
 
 class _Hold:
     """A script step that keeps its request without an answer until `release`, then gives `reply`."""
@@ -543,6 +551,15 @@ def test_invalid_join_refuses_before_http_or_disk_write(
          _error("HTTP_REFUSED"), [PENDING_SENT]),
         ("claim_plain", [CLAIM], [_grant(*PAIR)], {"result": PLAIN_GRANT}, [CLAIM_SENT]),
         ("claim_bodies", [CLAIM | {"bodies": True}], [_grant(*PAIR)], {"result": BODIES_GRANT}, [CLAIM_SENT]),
+        ("claim_role", [CLAIM | {"bodies": True}], [_grant(_msg(FIRST, BODY, role="pm"), PAIR[1])],
+         {"result": ROLE_GRANT}, [CLAIM_SENT]),
+        *(
+            (f"claim_bad_role_{name}", [CLAIM | {"bodies": True}], [_grant(_msg(FIRST, BODY, role=role), PAIR[1])],
+             {"result": BODIES_GRANT}, [CLAIM_SENT])
+            for name, role in BAD_ROLES.items()
+        ),
+        ("claim_plain_role", [CLAIM], [_grant(_msg(FIRST, BODY, role="pm"), PAIR[1])], {"result": PLAIN_GRANT},
+         [CLAIM_SENT]),
         ("claim_short", [CLAIM], [_grant(PAIR[0])], _error("REQUEST_UNCERTAIN"), [CLAIM_SENT]),
         ("claim_too_long", [CLAIM], [_grant(*PAIR, expires="2026-01-02T03:04:35.000001Z")],
          _error("REQUEST_UNCERTAIN"), [CLAIM_SENT]),

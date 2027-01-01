@@ -736,7 +736,7 @@ Limits:
 - **Large retry batches.** A retry batch is claimed whole, up to 16 messages.
   At body cap 0, 16 frames and the adapter's own lines take 7,127 bytes in the
   receiver test fixtures, and 7,751 bytes when every header field is at its
-  widest. With the notice, the delivery line and the two line feeds after the
+  widest, without sender roles. With the notice, the delivery line and the two line feeds after the
   announcement counted, the 10,000-byte output cap leaves 2,815 bytes for an
   announcement in the first case and 2,191 bytes in the second. The
   announcement is 1,073 bytes in the receiver tests and never more than 4,096.

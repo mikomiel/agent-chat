@@ -60,6 +60,7 @@ _MAX_CURSOR = 9223372036854775807
 _TIME = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{6}))?\+00:00")
 _NONCE = re.compile(r"[0-9a-f]{16,64}")
 _KINDS = ("question", "consultation", "reply")
+_ROLE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 #: A generated nonce is 8 random bytes, 64 bits, as 16 lowercase hex digits.
 _NONCE_BYTES = 8
 
@@ -215,15 +216,16 @@ def _check_bound(bound: object) -> int:
 
 
 class _Frame:
-    """One message of a bodies notice: its checked header fields and its neutralized body."""
+    """One message of a bodies notice: its checked header fields, the role apart, and its neutralized body."""
 
-    def __init__(self, header: str, room: str, after: str, units: Sequence[tuple[str, int]], cut: bool):
-        self.header, self.room, self.after = header, room, after
+    def __init__(self, sender: str, role: str, sent: str, room: str, after: str, units: Sequence[tuple[str, int]],
+                 cut: bool):
+        self.sender, self.role, self.sent, self.room, self.after = sender, role, sent, room, after
         self.units, self.core_cut = units, cut
 
-    def lines(self, nonce: str, cap: int, pointer: str) -> list[str]:
+    def lines(self, nonce: str, cap: int, pointer: str, *, roles: bool = True) -> list[str]:
         text, left_out = _cut(self.units, cap)
-        lines = [self.header, f"<<<SESSIONYARD-BODY {nonce}"]
+        lines = [f"{self.sender}{self.role if roles else ''}{self.sent}", f"<<<SESSIONYARD-BODY {nonce}"]
         if text:
             lines.extend(f"> {line}" for line in text.split("\n"))
         lines.append(f"SESSIONYARD-BODY {nonce}>>>")
@@ -237,7 +239,7 @@ def _frame(row: Any, admitted: datetime) -> _Frame | None:
     if not isinstance(row, Mapping):
         return None
     ident, room, after, kind = row.get("id"), row.get("room_id"), row.get("history_after"), row.get("kind")
-    session, principal = row.get("sender_session_id"), row.get("sender_principal_id")
+    session, principal, role = row.get("sender_session_id"), row.get("sender_principal_id"), row.get("sender_role")
     created = _moment(row.get("created_at"))
     if session is None:
         sender = f"principal {principal}"
@@ -259,23 +261,26 @@ def _frame(row: Any, admitted: datetime) -> _Frame | None:
     ):
         return None
     age = max(0, (admitted - created) // timedelta(seconds=1))
-    sent = row["created_at"]
+    # Only a session holds a role. A role that is not valid is left out: it refuses nothing.
+    shown_role = f" role {role}" if session is not None and isinstance(role, str) and _ROLE.fullmatch(role) else ""
     body = row.get("body")
     units = _units(body) if isinstance(body, str) else []
     # A body that is not text counts as cut, so the pointer line shows how to read the message.
     cut = row.get("body_truncated") is True or not isinstance(body, str)
-    header = f"message {ident} kind {kind} room {room} from {sender} sent {sent} age {age}s"
-    return _Frame(header, room, after, units, cut)
+    header = f"message {ident} kind {kind} room {room} from {sender}"
+    return _Frame(header, shown_role, f" sent {row['created_at']} age {age}s", room, after, units, cut)
 
 
 def _worst_frame_bytes() -> int:
-    """The bytes one message adds to a notice at body cap 0, for the widest header and pointer on any route."""
+    """The bytes one message adds to a notice at body cap 0, for the widest header and pointer on any route.
+
+    No role is in it. A role takes at most 36 bytes more than this header, which a whole body has to spare because it
+    has no pointer line, and `render_notice` leaves the roles out when a batch does not fit with them.
+    """
     zero = "00000000-0000-0000-0000-000000000000"
-    header = (
-        f"message {zero} kind consultation room {zero} from principal {zero}"
-        f" sent 9999-12-31T23:59:59.999999+00:00 age {'9' * 12}s"
-    )
-    frame = _Frame(header, zero, str(_MAX_CURSOR), [], True)
+    header = f"message {zero} kind consultation room {zero} from principal {zero}"
+    sent = f" sent 9999-12-31T23:59:59.999999+00:00 age {'9' * 12}s"
+    frame = _Frame(header, "", sent, zero, str(_MAX_CURSOR), [], True)
     return max(
         sum(len(line.encode("utf-8")) + 1 for line in frame.lines("0" * (_NONCE_BYTES * 2), 0, text.pointer))
         for text in _ROUTES.values()
@@ -298,9 +303,9 @@ def render_notice(
 
     `bound` counts only the notice: the caller subtracts its own prefix first. In metadata mode (`bodies` false) the
     text carries identifiers and cursors as JSON and no body. In bodies mode each message is a frame, `cap` is
-    halved from its start down to 0 until the whole notice fits, and None means a field was not strictly valid or the
-    headers, markers and pointers alone do not fit. `route` is a `TOOL_ROUTES` value and picks the instruction and
-    pointer lines.
+    halved from its start down to 0 until the whole notice fits. When it does not fit at 0, every sender role is left
+    out. None means a field was not strictly valid or the headers, markers and pointers alone do not fit. `route` is a
+    `TOOL_ROUTES` value and picks the instruction and pointer lines.
     """
     _check_bound(bound)
     if type(cap) is not int or cap < 0:
@@ -329,16 +334,19 @@ def render_notice(
     elif not isinstance(nonce, str) or _NONCE.fullmatch(nonce) is None:
         raise ValueError("nonce is 16 to 64 lowercase hex digits")
     preamble = [*_preamble(joined, python, bodies=True, text=text), _FRAMES]
-    attempt = cap
+    attempt, roles = cap, True
     while True:
         lines = list(preamble)
         for frame in frames:
-            lines.extend(frame.lines(nonce, attempt, text.pointer))
+            lines.extend(frame.lines(nonce, attempt, text.pointer, roles=roles))
         if _fits(lines, bound):
             return "\n".join(lines)
-        if attempt <= 0:
+        if attempt > 0:
+            attempt //= 2
+        elif roles:
+            roles = False
+        else:
             return None
-        attempt //= 2
 
 
 def pack_candidates(

@@ -1316,7 +1316,7 @@ nothing below was exercised live.
   only a first claim is packed to fit. With short synthetic values in the
   binding line (interpreter, state file and host), 16 frames at body cap 0 and
   the adapter's own lines take 7,720 bytes when every header field is at its
-  widest. The 6,000-byte output cap leaves 5,944 bytes after the delivery line,
+  widest, without sender roles. The 6,000-byte output cap leaves 5,944 bytes after the delivery line,
   and 3,894 bytes once the longest binding announcement (2,048 bytes and two
   line feeds) is counted too. A batch that does not fit renders nothing: a hook
   with no announcement to show still claims it and settles it `deferred`, and a

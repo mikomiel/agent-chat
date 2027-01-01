@@ -15,8 +15,8 @@ import psycopg
 import pytest
 from pydantic import ValidationError
 
-from agent_chat import browser, feed, publication, receipts, rooms, sessions, storage
-from agent_chat.models import ChatError, Heartbeat, Publication, RoomCreation
+from agent_chat import browser, deliveries, feed, publication, receipts, rooms, sessions, storage
+from agent_chat.models import ChatError, DeliveryClaim, Heartbeat, Publication, RoomCreation
 from agent_chat.publication import publish
 from agent_chat.storage import connect, migrate
 from tests.agent_chat.conftest import seed_actor
@@ -260,6 +260,25 @@ def test_the_live_holder_is_stamped_in_every_view_and_a_peer_is_not(
     assert [(item["id"], _role(item)) for item in streamed] == [(mine["id"], "pm"), (theirs["id"], None)]
     # The role lives under `sender` only; the storage column never reaches a view.
     assert all("sender_role" not in view for view in (mine, theirs, *history, *streamed))
+
+
+def test_a_delivery_claim_shows_the_stamp_under_sender_and_only_when_set(
+    http_api: Any, db: Any, credentials: Any, actors: Any
+) -> None:
+    room, first, second, operator = actors
+    assert _mark(http_api, room, first.session_id, credentials.operator)[0] == 200
+    db.execute(
+        "UPDATE agent_chat.instances SET native_state = 'idle', stopped = false, plan_mode = false WHERE id = %s",
+        (second.instance_id,),
+    )
+    ask = Publication(kind="question", body="role pm", recipients=(second.session_id,))
+    sent = [publish(db, sender, room, uuid4(), ask)["id"] for sender in (first, operator)]
+    granted = deliveries.claim(db, second, uuid4(), DeliveryClaim(messages=sent))["messages"]
+    assert {item["id"]: item["sender"] for item in granted} == {
+        sent[0]: {"principal_id": first.principal_id, "session_id": first.session_id, "role": "pm"},
+        sent[1]: {"principal_id": operator.principal_id, "session_id": None},
+    }
+    assert all("sender_role" not in item for item in granted)
 
 
 def test_the_stamp_is_historical(http_api: Any, db: Any, credentials: Any, actors: Any) -> None:
@@ -533,16 +552,3 @@ def test_011_carries_009_and_leaves_existing_messages_without_a_role(
             client.execute("UPDATE agent_chat.messages SET sender_role = 'operator'")
         for role in ("pm", "github_pm", "delivery_manager"):
             client.execute("UPDATE agent_chat.messages SET sender_role = %s", (role,))
-
-
-def test_a_sender_role_does_not_change_the_notice_fields_the_adapters_read() -> None:
-    from agent_chat.instance_client import _body_fields
-
-    row = {
-        "body": "hello",
-        "sender": {"principal_id": str(uuid4()), "session_id": str(uuid4())},
-        "created_at": "2026-11-06T10:00:00+00:00",
-        "thread_id": str(uuid4()),
-    }
-    stamped = {**row, "sender": {**row["sender"], "role": "pm"}}
-    assert _body_fields(stamped, 100_000) == _body_fields(row, 100_000)

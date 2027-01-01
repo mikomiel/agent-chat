@@ -405,6 +405,39 @@ export function runNoticeSuite(label, notice, copy, { noticeBound } = {}) {
     })
   }
 
+  // A role is the first part of a full notice to go, so it takes no room from a batch: what fits without roles still renders.
+  const WIDEST_ROLE = "r".repeat(32)
+  const withRole = item => ({ ...item, sender_session_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", sender_role: WIDEST_ROLE })
+
+  test(`${label}: sixteen widest frames with the widest role render in the room of the worst frames`, () => {
+    for (const route of ROUTES) {
+      const rows = Array.from({ length: 16 }, (_, index) => withRole(widest(index + 1)))
+      const options = { admittedAt: WIDEST_ADMITTED, route }
+      assert.equal(render(rows, { ...options, bound: 1e9 }).split(` role ${WIDEST_ROLE} sent `).length, 17)
+      const fixed = bytes(renderNotice(JOINED, PYTHON, [row(1, "")], { bodies: true, admittedAt: ADMITTED, bound: 1e9, route }).split("\nmessage ")[0])
+      const text = render(rows, { ...options, bound: fixed + 16 * WORST_FRAME_BYTES })
+      assert.ok(text, `${route}: the batch renders`)
+      assert.ok(!text.includes(" role "), `${route}: with no role`)
+    }
+  })
+
+  test(`${label}: pack: a pack of several messages with the widest role keeps each role and each whole body`, () => {
+    const ids = Array.from({ length: 16 }, (_, index) => uuid(index + 1))
+    for (const route of ROUTES) {
+      for (const size of [1, 40, 300, 1000]) {
+        for (let bound = 2000; bound <= 10000; bound += 97) {
+          const sizes = Object.fromEntries(ids.map(id => [id, size]))
+          const chosen = packCandidates({ messages: ids, sizes, retry: false }, { joined: JOINED, python: PYTHON, bound, route })
+          if (chosen.length < 2) continue
+          const rows = chosen.map((_, index) => withRole({ ...widest(index + 1), body: "\n".repeat(size), body_truncated: false }))
+          const text = render(rows, { bound, admittedAt: WIDEST_ADMITTED, route })
+          assert.equal(text.split(` role ${WIDEST_ROLE} sent `).length, chosen.length + 1, `${route}: every role at ${bound} bytes`)
+          assert.ok(!text.includes("\nBody cut. "), `${route}: no body is cut at ${bound} bytes`)
+        }
+      }
+    }
+  })
+
   test(`${label}: pack: the reply shapes of instance_client.pending`, () => {
     const options = { joined: JOINED, python: PYTHON, bound: 8 * 1024 - 64 }
     assert.deepEqual(packCandidates({ messages: [uuid(1)] }, options), [uuid(1)])

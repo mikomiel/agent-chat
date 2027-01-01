@@ -23,10 +23,11 @@ var unpairedSurrogates = []string{
 // decodedSurrogates gives the expected text after that replacement.
 var decodedSurrogates = strings.NewReplacer(`\ud800`, "\ufffd", `\udc00`, "\ufffd", `\ud83d`, "\ufffd", `\ude00`, "\ufffd")
 
-// vectorRow is a message whose body can be any JSON value, as in JavaScript.
+// vectorRow is a message whose body and role can be any JSON value, as in JavaScript.
 type vectorRow struct {
 	message
-	Body any `json:"body"`
+	Body       any `json:"body"`
+	SenderRole any `json:"sender_role"`
 }
 
 func (r vectorRow) typed() message {
@@ -34,6 +35,7 @@ func (r vectorRow) typed() message {
 	if text, ok := r.Body.(string); ok {
 		m.Body = &text
 	}
+	m.SenderRole, _ = r.SenderRole.(string)
 	return m
 }
 
@@ -257,6 +259,23 @@ func TestFits(t *testing.T) {
 			if n.fits(0, bodies, 100_000) {
 				t.Error("a batch without a message fits")
 			}
+		}
+	}
+}
+
+func TestFitsWithTheWidestRole(t *testing.T) {
+	rows := widestRows(16)
+	for i := range rows {
+		rows[i].SenderSessionID, rows[i].SenderRole = &rows[i].SenderPrincipalID, strings.Repeat("r", 32)
+	}
+	for route := range routes {
+		n := noticesOf(t, joinedSession{}, "python", route)
+		if got := strings.Count(n.render(rows, true, 1_000_000, lastTime), " role "+rows[0].SenderRole+" sent "); got != 16 {
+			t.Errorf("%s: %d roles in a bound with room", route, got)
+		}
+		bound := n.bodiesHeadBytes() + 16*worstFrameBytes
+		if !n.fits(16, true, bound) || n.render(rows, true, bound, lastTime) == "" {
+			t.Errorf("%s: a batch that fits is not rendered", route)
 		}
 	}
 }
