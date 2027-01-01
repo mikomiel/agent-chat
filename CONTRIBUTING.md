@@ -118,7 +118,7 @@ runs this test in the job `build` too:
 ```
 
 Before a push, also run the secret scan. Use Gitleaks 8.30.1 or the version
-that the pinned merge-guard release uses. Without `pipefail`, a failed `git log` gives
+that the pinned ExactMerge release uses. Without `pipefail`, a failed `git log` gives
 an empty text, and the scan passes.
 
 ```sh
@@ -129,7 +129,7 @@ git log --all --format=%B | gitleaks stdin --config .gitleaks.toml --redact --no
 git log --all --format= --patch | python3 scripts/check_estate_identifiers.py --stdin
 ```
 
-In CI, the job `shared-scan` calls the reusable workflow of `mikomiel/merge-guard`,
+In CI, the job `shared-scan` calls the reusable workflow of `mikomiel/exactmerge`,
 and `public-content` passes only when that scan succeeds. The scan in CI also reads
 author names and tags, and its identifier check has more rules than the script here.
 So CI can find text that the local run accepts.
@@ -187,7 +187,7 @@ Making any of them a required context is a maintainer decision.
    fresh review.
 
 Workflows may use GitHub-owned or verified Marketplace actions, and the review
-gate, the release actions and the public-content scan of `mikomiel/merge-guard`,
+gate, the release actions and the public-content scan of `mikomiel/exactmerge`,
 always pinned to a full commit SHA; any other action needs a maintainer decision.
 
 An authoring agent does not merge its own pull request, does not use
@@ -202,13 +202,13 @@ status published from the default branch, and a complete policy evaluation.
 
 - The reviewer is the configured GitHub App. A comment is not an approval; an
   approval is valid only for the head it names.
-- `merge-guard review` and `merge-guard merge` enforce `.github/merge-guard.toml`.
+- `exactmerge review` and `exactmerge merge` enforce `.github/exactmerge.toml`.
   Every approval, also one from a maintainer, must end with the line
   `Reviewed-Head: <full head SHA>` and must not be edited later. A new head needs
-  a new approval. `.github/merge-guard.toml` lists the guides in `docs/` by name
+  a new approval. `.github/exactmerge.toml` lists the guides in `docs/` by name
   and one level of test modules, so a person merges a new guide or a deeper test
   directory until the list has it.
-- After each merge, `merge-guard advance` updates one approved pull request of this
+- After each merge, `exactmerge advance` updates one approved pull request of this
   repository that is behind `main`, so that its checks run again. It never merges.
 - By the maintainer decision of 2026-12-22 the merge policy admits these ordinary
   paths:
@@ -275,13 +275,13 @@ this state, so finish it or release the next version.
 Never tag by hand and never move a tag. Nothing is published to npm. A release
 publishes the images; a deployment stays a separate decision. For refusals,
 recovery of a failed run and verification, read the
-[release actions document](https://github.com/mikomiel/merge-guard/blob/main/docs/release-actions.md).
+[release actions document](https://github.com/mikomiel/exactmerge/blob/main/docs/release-actions.md).
 
 release-please uses a fine-grained personal access token stored as
 `RELEASE_PLEASE_TOKEN`, with Contents and pull-request write on this repository.
 The default `GITHUB_TOKEN` cannot be used: its pull request runs no required
 check, its tag starts no release, and its merge starts no `push` run (so
-`merge-guard merge` calls `release-please.yml`). Renew the token before it expires.
+`exactmerge merge` calls `release-please.yml`). Renew the token before it expires.
 
 Recovery when the `release-please` job itself failed:
 

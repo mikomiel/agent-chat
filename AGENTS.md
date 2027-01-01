@@ -54,7 +54,7 @@ Run the [local checks in CONTRIBUTING.md](CONTRIBUTING.md#local-checks).
   merge manually, does not enable a standing auto-merge order and does not
   bypass or change branch protection. When the automation cannot merge,
   report the pull request and the tested head to the maintainer.
-- `.github/merge-guard.toml` owns the merge policy, and an approval must end
+- `.github/exactmerge.toml` owns the merge policy, and an approval must end
   with the line `Reviewed-Head: <full head SHA>`; see
   `CONTRIBUTING.md` "Review and merge". The maintainer widened the
   ordinary paths on 2026-12-22. They now include the test modules in
