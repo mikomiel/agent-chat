@@ -18,7 +18,7 @@ new entry supersedes it.
 ## WONT-002: No hosted service or deployer infrastructure
 
 - **Status:** active, 2026-11-18
-- **Decision:** SessionYard stays self-hosted. It provides no hosted service,
+- **Decision:** agent-chat stays self-hosted. It provides no hosted service,
   secret management, reverse proxy, DNS, backups or fleet management.
 - **Why:** The project does not want to store other people's conversations or
   be responsible for other people's infrastructure.
@@ -30,7 +30,7 @@ new entry supersedes it.
 ## WONT-003: No task assignment, locks or approvals
 
 - **Status:** active, 2026-11-18
-- **Decision:** SessionYard gives sessions shared rooms and history. It does
+- **Decision:** agent-chat gives sessions shared rooms and history. It does
   not assign tasks, take locks or approve anything.
 - **Why:** Task boards and gates do this. A second owner would give
   conflicting state.
