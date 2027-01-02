@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import socket
 import subprocess
 import time
@@ -1656,12 +1657,13 @@ def test_lost_room_creation_confirmation_requires_readback_not_retry(ui, db):
 
 def test_failed_room_list_after_a_good_session_still_offers_refresh_and_logout(ui):
     ui.login()
-    ui.page.route("**/v1/rooms", lambda route: route.abort())
+    pattern = re.compile(r"/v1/rooms(?:\?[^/]*)?$")
+    ui.page.route(pattern, lambda route: route.abort())
     ui.page.locator("#refresh").click()
     expect(ui.page.locator("#notice")).to_contain_text("Nie udało się odczytać danych")
     expect(ui.page.locator("#logout")).to_be_visible()
     expect(ui.page.locator("#refresh")).to_be_visible()
-    ui.page.unroute("**/v1/rooms")
+    ui.page.unroute(pattern)
     ui.page.locator("#refresh").click()
     expect(ui.page.locator("#notice")).to_contain_text("Migawka historii")
 
@@ -4082,11 +4084,31 @@ def test_overview_live_updates_when_receipt_clears_unselected_room_question(ui, 
         uuid4(),
         Publication(kind="question", body="needs ack in other room", recipients=(second.session_id,)),
     )
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
     ui.login()
     other_card = ui.page.locator(f'#overview-view .room-card[data-room-id="{other}"]')
     questions_count = other_card.locator(".overview-pill", has_text="Otwarte pytania").locator(".overview-pill-value")
     expect(questions_count).to_have_text("1")
+
+    # While away in Chat, an ACK in the unselected room clears the rail badge and refreshes Overview state live.
+    ui.page.locator("#tab-chat").click()
+    rail_badge = ui.page.locator(f'#room-rail button[data-room-id="{other}"] .rail-badge.is-question')
+    expect(rail_badge).to_have_text("1")
     ui.page.locator("#live-toggle").click()
     expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
     acknowledge(db, second, question["id"])
+    expect(rail_badge).to_have_count(0)
+    ui.page.locator("#tab-overview").click()
+    expect(questions_count).to_have_text("0")
+
+    # While directly on Overview, a new question and its ACK both update the card live.
+    second_question = publish(
+        db,
+        first,
+        other,
+        uuid4(),
+        Publication(kind="question", body="second ack in other room", recipients=(second.session_id,)),
+    )
+    expect(questions_count).to_have_text("1")
+    acknowledge(db, second, second_question["id"])
     expect(questions_count).to_have_text("0")

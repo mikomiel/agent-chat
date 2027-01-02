@@ -1618,7 +1618,7 @@ function stopLive(message = t("Zdarzenia na żywo wyłączone.")) {
 }
 
 function scheduleLive(owner, delay = 500) {
-  if (!owner || live !== owner || !owner.dirty || owner.loading || owner.timer !== null || reads || writesBusy()) return;
+  if (!owner || live !== owner || (!owner.dirty && !owner.catalogDirty) || owner.loading || owner.timer !== null || reads || writesBusy()) return;
   owner.timer = setTimeout(() => { owner.timer = null; refreshLive(owner); }, delay);
 }
 
@@ -1700,8 +1700,9 @@ function connectLive(owner) {
         if (["message", "receipt", "thread"].includes(kind)) attentionOwed = true;
         owner.dirty = true;
         scheduleLive(owner);
-      } else if (view === "overview" && ["message", "receipt", "control", "thread"].includes(kind)) {
-        owner.dirty = true;
+      } else if (access === "operator" && ["message", "receipt", "control", "thread"].includes(kind)) {
+        // Refresh the multi-room catalog (Overview cards and room rail) without re-reading the selected room.
+        owner.catalogDirty = true;
         scheduleLive(owner);
       }
     } catch {
@@ -1715,7 +1716,9 @@ function connectLive(owner) {
 async function refreshLive(owner) {
   if (live !== owner || reads || writesBusy()) { scheduleLive(owner); return; }
   owner.loading = true;
+  const fullRead = owner.dirty || owner.resync || !owner.source;
   owner.dirty = false;
+  owner.catalogDirty = false;
   const current = invalidate();
   syncComposer();
   let delay = 500;
@@ -1733,24 +1736,26 @@ async function refreshLive(owner) {
       controlsReady = true;
       return;
     }
-    if (owner.resync) {
-      historyPageStart = participantPageStart = null;
-      attentionOwed = true;
+    if (fullRead || owner.resync) {
+      if (owner.resync) {
+        historyPageStart = participantPageStart = null;
+        attentionOwed = true;
+      }
+      await Promise.all([participants(current, participantPageStart), history(current, historyPageStart),
+        roomState(current), attention(current)]);
+      if (stale(live, owner, current)) return;
+      if (BigInt(owner.cursor) < BigInt(historyFloor)) owner.resync = true;
+      if (owner.resync) {
+        owner.source?.close();
+        owner.source = null;
+        owner.cursor = historyFloor;
+        owner.resync = false;
+        el("live-status").textContent = t("Odtworzono zachowaną historię; wznawianie zdarzeń.");
+      }
+      // Detect HTTP cursor refusals before EventSource, whose error hides the status.
+      if (!owner.source) await request(`${roomPath()}/history?after=${owner.cursor}&limit=1`);
+      if (stale(live, owner, current)) return;
     }
-    await Promise.all([participants(current, participantPageStart), history(current, historyPageStart),
-      roomState(current), attention(current)]);
-    if (stale(live, owner, current)) return;
-    if (BigInt(owner.cursor) < BigInt(historyFloor)) owner.resync = true;
-    if (owner.resync) {
-      owner.source?.close();
-      owner.source = null;
-      owner.cursor = historyFloor;
-      owner.resync = false;
-      el("live-status").textContent = t("Odtworzono zachowaną historię; wznawianie zdarzeń.");
-    }
-    // Detect HTTP cursor refusals before EventSource, whose error hides the status.
-    if (!owner.source) await request(`${roomPath()}/history?after=${owner.cursor}&limit=1`);
-    if (stale(live, owner, current)) return;
     composerReady = controlsReady = true;
     el("viewer").hidden = false;
     owner.backoff = 1000;
@@ -1787,7 +1792,7 @@ function startLive() {
     principal, csrf, cursor: historyEventCursor, start: historyEventCursor,
     rooms: Array.from(el("room").options, (option) => option.value).filter(Boolean).sort().join(","), received: 0,
     source: null, opened: false, timer: null, controller: new AbortController(), seen: new Map(),
-    loading: false, dirty: true, resync: false, backoff: 1000,
+    loading: false, dirty: true, catalogDirty: false, resync: false, backoff: 1000,
   };
   el("live-toggle").textContent = t("Wyłącz zdarzenia na żywo");
   el("live-status").textContent = t("Sprawdzanie powiązania i zakresu…");
