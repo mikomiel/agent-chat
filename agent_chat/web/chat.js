@@ -1478,8 +1478,8 @@ async function openRoom(roomId, targetView = "chat") {
   }
   if (busy() || !mayDiscard()) return;
   el("room").value = roomId;
-  await room();
-  if (selectedRoom === roomId && csrf !== null) showView(targetView);
+  const loaded = await room();
+  if (loaded && selectedRoom === roomId) showView(targetView);
 }
 
 // Reads the room chosen in the list. `saved` reports a write that this read follows;
@@ -1500,10 +1500,10 @@ async function room(saved = "", keep = false) {
     stopLive();
     controlsReady = true;
     syncComposer();
-    return;
+    return false;
   }
   setNotice(saved ? `${saved} ${t("Odczyt pokoju…")}` : t("Odczyt pokoju…"), "info");
-  await read(async () => {
+  const failedRead = await read(async () => {
     await Promise.all([participants(current), history(current), roomState(current), attention(current)]);
     if (current === generation) {
       el("viewer").hidden = false;
@@ -1516,6 +1516,7 @@ async function room(saved = "", keep = false) {
       resumeLive();
     }
   }, current, { saved });
+  return !failedRead && current === generation && csrf !== null && selectedRoom !== "";
 }
 
 function renderNavigation() {
@@ -1613,8 +1614,8 @@ async function rooms(current, { initial = false, keepDraft = false } = {}) {
   }
   if (initial) {
     el("room").value = available[0].id;
-    await room();
-    if (current === generation && access === "operator" && available.length > 1) {
+    const loaded = await room();
+    if (loaded && access === "operator" && available.length > 1) {
       showView("overview");
     }
     return;
