@@ -4706,3 +4706,69 @@ def test_opening_overview_during_preserving_refresh_still_completes_room_load(ui
     finally:
         ui.page.unroute(pattern)
 
+
+def test_manual_tab_choice_wins_over_pending_open_room_navigation(ui, db, credentials):
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="mu-room", label="Mu Room"))["id"]
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    expect(ui.page.locator("#overview-view")).to_be_visible()
+
+    pattern = f"**/v1/rooms/{other}/history?*"
+    held = hold_response(ui.page, pattern, fetch=True, first=True)
+    try:
+        ui.page.locator(f'#overview-view .room-card[data-room-id="{other}"] .open-room-btn').click()
+        wait_held(ui.page, held)
+        ui.page.locator("#tab-attention").click()
+        held[0][0].fulfill(response=held[0][1])
+
+        expect(ui.page.locator("#notice")).to_contain_text("Migawka historii")
+        expect(ui.page.locator("#attention-view")).to_be_visible()
+        expect(ui.page.locator("#chat-view")).to_be_hidden()
+        assert ui.page.locator("#room").input_value() == str(other)
+    finally:
+        ui.page.unroute(pattern)
+
+
+def test_manual_tab_choice_wins_over_initial_overview_transition(ui, db, credentials):
+    operator = authenticate(db, credentials.operator)
+    create(db, operator, RoomCreation(slug="nu-room", label="Nu Room"))
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+
+    pattern = f"**/v1/rooms/{credentials.room}/history?*"
+    held = hold_response(ui.page, pattern, fetch=True, first=True)
+    try:
+        ui.page.reload(wait_until="commit")
+        wait_held(ui.page, held)
+        ui.page.locator("#tab-sessions").click()
+        held[0][0].fulfill(response=held[0][1])
+
+        expect(ui.page.locator("#notice")).to_contain_text("Migawka historii")
+        expect(ui.page.locator("#sessions-view")).to_be_visible()
+        expect(ui.page.locator("#overview-view")).to_be_hidden()
+    finally:
+        ui.page.unroute(pattern)
+
+
+def test_manual_overview_choice_wins_over_pending_room_selector_change(ui, db, credentials):
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="xi-room", label="Xi Room"))["id"]
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    ui.page.locator("#tab-chat").click()
+
+    pattern = f"**/v1/rooms/{other}/history?*"
+    held = hold_response(ui.page, pattern, fetch=True, first=True)
+    try:
+        ui.page.locator("#room").select_option(str(other))
+        wait_held(ui.page, held)
+        ui.page.locator("#tab-overview").click()
+        held[0][0].fulfill(response=held[0][1])
+
+        expect(ui.page.locator("#notice")).to_contain_text("Migawka historii")
+        expect(ui.page.locator("#overview-view")).to_be_visible()
+        expect(ui.page.locator("#chat-view")).to_be_hidden()
+    finally:
+        ui.page.unroute(pattern)
+

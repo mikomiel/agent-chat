@@ -107,6 +107,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   let controlRequest = null;
   let live = null;
   let view = "chat";
+  let viewEpoch = 0;
   // The narrow layout scrolls the document and hiding the tall conversation clamps that position, so the
   // reading position is saved when the conversation is hidden and restored once it is visible again.
   let savedChatScroll = null;
@@ -1080,6 +1081,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   }
 
   function selectView(next) {
+    viewEpoch += 1;
     const effective = next === "overview" && (access !== "operator" || availableRooms.length <= 1) ? "chat" : next;
     view = effective;
     for (const name of ["overview", "chat", "sessions", "attention"]) {
@@ -1548,9 +1550,10 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       return;
     }
     if (busy() || !mayDiscard()) return;
+    const navEpoch = viewEpoch;
     el("room").value = roomId;
     const loaded = await room();
-    if (loaded && selectedRoom === roomId) showView(targetView);
+    if (loaded && navEpoch === viewEpoch && selectedRoom === roomId) showView(targetView);
   }
 
   // Reads the room chosen in the list. `saved` reports a write that this read follows;
@@ -1706,6 +1709,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   // A refresh preserves the operator's room and current view; a room that disappeared from scope is
   // reported and never replaced by another one unasked.
   async function rooms(current, { initial = false, keepDraft = false } = {}) {
+    const navEpoch = viewEpoch;
     const hadSelection = Boolean(selectedRoom);
     let available = await roomOptions(current, { details: false, includeSessions: false });
     if (current !== generation || !available) return;
@@ -1728,7 +1732,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     if (initial) {
       el("room").value = available[0].id;
       const loaded = await room();
-      if (loaded && access === "operator" && available.length > 1) {
+      if (loaded && navEpoch === viewEpoch && access === "operator" && available.length > 1) {
         showView("overview");
       }
       return;
@@ -2066,8 +2070,9 @@ const UI_LOCALE = window.AgentChatI18n.locale;
 
   el("room").addEventListener("change", async () => {
     if (busy() || !mayDiscard()) { el("room").value = selectedRoom; return; }
+    const navEpoch = viewEpoch;
     const loaded = await room();
-    if (loaded && selectedRoom && view === "overview") showView("chat");
+    if (loaded && navEpoch === viewEpoch && selectedRoom && view === "overview") showView("chat");
   });
   el("refresh").addEventListener("click", async () => {
     if (busy()) return;
