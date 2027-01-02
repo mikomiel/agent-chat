@@ -103,7 +103,12 @@ class RequestBoundary:
                 elif scope["path"] == "/v1/rooms":
                     allowed = {"include_sessions", "details"}
                 elif re.fullmatch(r"/v1/rooms/[^/]+/history", scope["path"]):
-                    allowed = {"after", "before", "limit", "thread_id", "ref_key", "sender_role"}
+                    allowed = {
+                        "after", "before", "limit", "thread_id", "ref_key",
+                        "sender_role", "kind", "sender_session_id",
+                    }
+                elif re.fullmatch(r"/v1/rooms/[^/]+/threads", scope["path"]):
+                    allowed = {"status", "ref_only", "before", "limit"}
                 elif re.fullmatch(r"/v1/rooms/[^/]+/attention", scope["path"]):
                     allowed = {"after", "limit", "waiting_for"}
                 elif re.fullmatch(r"/v1/rooms/[^/]+/state", scope["path"]):
