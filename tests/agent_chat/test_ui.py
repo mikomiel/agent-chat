@@ -4004,6 +4004,20 @@ def test_roster_inspector_roles_rich_metadata_wake_ready_and_offline_toggle(
     ui.page.locator("#roster-filter").fill(str(offline[0])[:8])
     expect(ui.page.locator('#participants > li[data-online="false"]:not([hidden])')).to_have_count(1)
     ui.page.locator("#roster-filter").fill("")
+    # Dropping back to 5 offline rows clears automatic collapsing until the operator toggles explicitly.
+    db.execute(
+        "UPDATE agent_chat.instances SET heartbeat_at = clock_timestamp() WHERE session_id = %s",
+        (offline[5],),
+    )
+    ui.page.locator("#refresh").click()
+    expect(ui.page.locator('#participants > li[data-online="false"]:not([hidden])')).to_have_count(5)
+    db.execute(
+        "UPDATE agent_chat.instances SET heartbeat_at = now() - interval '100 seconds' WHERE session_id = %s",
+        (offline[5],),
+    )
+    ui.page.locator("#refresh").click()
+    expect(toggle).to_have_text("Pokaż offline (6)")
+    expect(ui.page.locator('#participants > li[data-online="false"]:not([hidden])')).to_have_count(0)
     toggle.click()
     expect(toggle).to_have_text("Ukryj offline (6)")
     expect(ui.page.locator('#participants > li[data-online="false"]:not([hidden])')).to_have_count(6)
@@ -4112,3 +4126,59 @@ def test_overview_live_updates_when_receipt_clears_unselected_room_question(ui, 
     expect(questions_count).to_have_text("1")
     acknowledge(db, second, second_question["id"])
     expect(questions_count).to_have_text("0")
+
+
+def test_overview_and_rail_follow_no_event_presence_changes(ui, db, credentials, actors, actor_factory):
+    _room, first, _second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="epsilon-room", label="Epsilon Room"))["id"]
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (first.principal_id, other))
+    db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (other, first.session_id))
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.page.clock.install()
+    ui.login()
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+
+    other_card = ui.page.locator(f'#overview-view .room-card[data-room-id="{other}"]')
+    online_count = other_card.locator(".overview-pill", has_text="Online").locator(".overview-pill-value")
+    expect(online_count).to_have_text("1")
+
+    # Lease expiry emits no SSE event; the 30 s catalog timer refreshes Overview.
+    db.execute(
+        "UPDATE agent_chat.instances SET heartbeat_at = now() - interval '100 seconds' WHERE id = %s",
+        (first.instance_id,),
+    )
+    _pass_refresh_interval(ui.page)
+    expect(online_count).to_have_text("0")
+
+    # A silent join in the unselected room updates the room rail on the 30 s catalog timer.
+    ui.page.locator("#tab-chat").click()
+    rail_live = ui.page.locator(f'#room-rail button[data-room-id="{other}"] .rail-live')
+    expect(rail_live).to_have_text("0")
+    joined = actor_factory(other)
+    _pass_refresh_interval(ui.page)
+    expect(rail_live).to_have_text("1")
+
+    # Re-entering Overview revalidates immediately without waiting for the 30 s timer.
+    db.execute(
+        "UPDATE agent_chat.instances SET heartbeat_at = now() - interval '100 seconds' WHERE id = %s",
+        (joined.instance_id,),
+    )
+    ui.page.locator("#tab-overview").click()
+    ui.page.clock.fast_forward(1_000)
+    expect(online_count).to_have_text("0")
+
+    # No background catalog polling while the document is hidden.
+    reads: list[str] = []
+    ui.page.on("request", lambda req: reads.append(req.url) if "/v1/rooms?" in req.url else None)
+    ui.page.evaluate(
+        """(hidden) => {
+            Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""",
+        True,
+    )
+    _pass_refresh_interval(ui.page)
+    _pass_refresh_interval(ui.page)
+    assert reads == []

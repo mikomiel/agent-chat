@@ -111,6 +111,7 @@ let sessionsLoadingMore = false;
 // "Kolejne sesje" pressed while a refresh is reading; the next page follows when that read settles.
 let sessionsMoreWanted = false;
 let sessionsTimer = null;
+let catalogTimer = null;
 // Join, heartbeat, end, lane and work changes emit no event, so an open table is also re-read on a timer. A live
 // session heartbeats every 30 s against a 90 s lease: a shorter interval would mostly re-read unchanged rows, and
 // this one shows a lapsed lease at most about 30 s late for two refreshes a minute per open table.
@@ -713,8 +714,8 @@ async function participants(current, after = null) {
     formatTime: TIME_FORMAT,
     t,
   });
-  if (access === "operator" && !rosterOnlineExplicit && counts.onlineCount > 0 && counts.offlineCount > 5) {
-    rosterOnlineOnly = true;
+  if (access === "operator" && !rosterOnlineExplicit) {
+    rosterOnlineOnly = counts.onlineCount > 0 && counts.offlineCount > 5;
   }
   syncRosterFilter();
   // Participant names make a sender identity readable; repaint the current page once they are known.
@@ -1049,6 +1050,28 @@ function showView(next) {
   }
   if (next === "sessions") requestSessions();
   else armSessions();
+  armCatalog();
+  if (next === "overview" && live !== null) {
+    live.catalogDirty = true;
+    scheduleLive(live, 0);
+  }
+}
+
+// Join, heartbeat, end, lane and work emit no event, so refresh the multi-room catalog periodically while visible.
+function catalogLive() {
+  return live !== null && access === "operator" && availableRooms.length > 1
+    && !document.hidden && (view === "overview" || view === "chat");
+}
+
+function armCatalog() {
+  clearTimeout(catalogTimer);
+  catalogTimer = catalogLive() ? setTimeout(refreshCatalog, SESSIONS_REFRESH_MS) : null;
+}
+
+function refreshCatalog() {
+  if (!catalogLive()) return;
+  live.catalogDirty = true;
+  scheduleLive(live);
 }
 
 // The open table follows live events only while the page is visible; otherwise it stays a dated snapshot.
@@ -1565,6 +1588,7 @@ async function roomOptions(current) {
   if (view === "overview" && (access !== "operator" || availableRooms.length <= 1)) {
     selectView("chat");
   }
+  armCatalog();
   return availableRooms;
 }
 
@@ -1611,6 +1635,7 @@ function stopLive(message = t("Zdarzenia na żywo wyłączone.")) {
     if (owner.loading) invalidate();
   }
   armSessions();
+  armCatalog();
   el("live-toggle").textContent = t("Włącz zdarzenia na żywo");
   el("live-status").textContent = message;
   el("live-count").textContent = "";
@@ -1777,6 +1802,7 @@ async function refreshLive(owner) {
     }
   } finally {
     owner.loading = false;
+    armCatalog();
     flushSessions();
     scheduleLive(owner, delay);
     syncComposer();
@@ -1911,7 +1937,12 @@ el("refresh").addEventListener("click", async () => {
 for (const name of ["overview", "chat", "sessions", "attention"])
   el(`tab-${name}`).addEventListener("click", () => showView(name));
 // A hidden page stops the timer; a page that becomes visible again catches up at once.
-document.addEventListener("visibilitychange", () => { armSessions(); refreshSessions(); });
+document.addEventListener("visibilitychange", () => {
+  armSessions();
+  refreshSessions();
+  armCatalog();
+  refreshCatalog();
+});
 el("sessions-filter").addEventListener("input", renderSessions);
 el("more-sessions").addEventListener("click", loadMoreSessions);
 el("more-attention").addEventListener("click", loadMoreAttention);
