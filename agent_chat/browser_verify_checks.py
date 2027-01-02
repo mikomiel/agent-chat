@@ -25,6 +25,61 @@ def presented(batch: list[dict[str, Any]], ids: list[str]) -> list[str]:
         [i for row, i in zip(batch, ids, strict=True) if not row.get("online")]
 
 
+def delivery_attempt(row: dict[str, Any]) -> str:
+    delivery = row.get("delivery") or {}
+    outcome = delivery.get("outcome")
+    if not outcome:
+        return "—"
+    reason = delivery.get("reason")
+    return f"{outcome} ({reason})" if reason else str(outcome)
+
+
+def receipt_pill(row: dict[str, Any]) -> str:
+    if row.get("replying_message_id"):
+        return "Odpowiedziano"
+    if row.get("acknowledged_at"):
+        return "Potwierdzono (ACK)"
+    if row.get("uncertainty_reason"):
+        return f"Niepewne ({row['uncertainty_reason']})"
+    if row.get("handed_at"):
+        return "Przekazano"
+    delivery = row.get("delivery") or {}
+    outcome = delivery.get("outcome")
+    reason = delivery.get("reason")
+    if outcome == "uncertain":
+        return f"Niepewne ({reason})" if reason else "Niepewne"
+    if outcome == "failed":
+        return f"Błąd dostarczenia ({reason})" if reason else "Błąd dostarczenia"
+    if outcome == "deferred":
+        return f"Odroczone ({reason})" if reason else "Odroczone"
+    if outcome == "claimed":
+        return "W trakcie przekazywania"
+    if row.get("stored_at"):
+        return "Zapisano"
+    return "Oczekuje"
+
+
+def receipt_aggregate_pill(receipts: list[dict[str, Any]]) -> str:
+    confirmed = 0
+    handed = 0
+    issues = 0
+    for row in receipts:
+        if row.get("replying_message_id") or row.get("acknowledged_at"):
+            confirmed += 1
+        elif row.get("uncertainty_reason"):
+            issues += 1
+        elif row.get("handed_at"):
+            handed += 1
+        elif (row.get("delivery") or {}).get("outcome") in ("uncertain", "failed", "deferred"):
+            issues += 1
+    parts = [f"Potwierdzenia: {confirmed}/{len(receipts)}"]
+    if handed:
+        parts.append(f"przekazano: {handed}")
+    if issues:
+        parts.append(f"problemy: {issues}")
+    return " · ".join(parts)
+
+
 async def text(locator: Any, expected: str, code: str) -> None:
     await require(await locator.count() == 1 and await locator.text_content() == expected, code)
 
@@ -165,8 +220,18 @@ async def history_receipt(request: Request, rows: list[dict[str, Any]], page: An
             await text(node.locator(".sender-identity"), identity(sender), "SENDER_IDENTITY_MISMATCH")
         else:
             await require(await node.locator(".sender-identity").count() == 0, "SENDER_IDENTITY_MISMATCH")
-    summaries = node.locator(".receipt-summary > li")
-    await require(await summaries.count() == len(receipts), "RECEIPT_COUNT_MISMATCH")
+    if len(receipts) <= 3:
+        summaries = node.locator(".receipt-summary > li")
+        await require(await summaries.count() == len(receipts), "RECEIPT_COUNT_MISMATCH")
+        for index, row in enumerate(receipts):
+            await text(summaries.nth(index).locator(".receipt-pill"), receipt_pill(row), "RECEIPT_STATE_DOM_MISMATCH")
+    else:
+        aggregate = node.locator(".receipt-summary > li.receipt-aggregate")
+        await require(await aggregate.count() == 1, "RECEIPT_COUNT_MISMATCH")
+        await text(aggregate.locator(".receipt-pill"), receipt_aggregate_pill(receipts), "RECEIPT_STATE_DOM_MISMATCH")
+    await node.locator(".receipt-ledger > summary").click()
+    ledger = node.locator(".receipt-ledger-list > li")
+    await require(await ledger.count() == len(receipts), "RECEIPT_COUNT_MISMATCH")
     await node.locator(".message-evidence > summary").click()
     evidence = node.locator(".evidence-receipts > li")
     await require(await evidence.count() == len(receipts), "RECEIPT_EVIDENCE_MISMATCH")
@@ -174,15 +239,14 @@ async def history_receipt(request: Request, rows: list[dict[str, Any]], page: An
         states = [f"{label}: {'tak' if row.get(field) else '—'}"
                   for label, field in (("zapis", "stored_at"), ("przekazanie", "handed_at"),
                                        ("ACK", "acknowledged_at"), ("odpowiedź", "replying_message_id"))]
-        states += [f"niepewność: {row.get('uncertainty_reason') or '—'}",
-                   f"próba: {(row.get('delivery') or {}).get('outcome') or '—'}"]
-        await require(await summaries.nth(index).locator(".receipt-state").all_text_contents() == states,
+        attempt = delivery_attempt(row)
+        states += [f"niepewność: {row.get('uncertainty_reason') or '—'}", f"próba: {attempt}"]
+        await require(await ledger.nth(index).locator(".receipt-state").all_text_contents() == states,
                       "RECEIPT_STATE_DOM_MISMATCH")
         expected = (f"{row['session_id']} · zapis: {row.get('stored_at') or '—'} · "
                     f"przekazanie: {row.get('handed_at') or '—'} · ACK: {row.get('acknowledged_at') or '—'} · "
                     f"odpowiedź: {row.get('replying_message_id') or '—'} · "
-                    f"niepewność: {row.get('uncertainty_reason') or '—'} · "
-                    f"próba: {(row.get('delivery') or {}).get('outcome') or '—'}")
+                    f"niepewność: {row.get('uncertainty_reason') or '—'} · próba: {attempt}")
         await text(evidence.nth(index), expected, "RECEIPT_EVIDENCE_MISMATCH")
 
 

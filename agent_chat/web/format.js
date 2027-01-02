@@ -1,6 +1,8 @@
 // Pure formatting and view-model helpers. No DOM or window dependency so Node tests import directly.
 
-const identity = (value) => value;
+const identity = (value, values = {}) =>
+  String(value).replace(/\{([A-Za-z0-9_]+)\}/g, (match, name) =>
+    Object.prototype.hasOwnProperty.call(values, name) ? String(values[name]) : match);
 
 // The server reads any `before` cursor above the event clock as "now", i.e. the newest page.
 export const NEWEST = "9223372036854775807";
@@ -151,4 +153,114 @@ export function noticeTone(message, kind = null) {
     return "success";
   }
   return "info";
+}
+
+export const RECEIPT_INLINE_LIMIT = 3;
+export const BODY_COLLAPSE_CHARS = 700;
+export const BODY_COLLAPSE_LINES = 12;
+
+export function isLongBody(body) {
+  if (typeof body !== "string" || !body) return false;
+  if (body.length > BODY_COLLAPSE_CHARS) return true;
+  let lines = 1;
+  for (let i = 0; i < body.length; i += 1) {
+    if (body.charCodeAt(i) === 10) {
+      lines += 1;
+      if (lines > BODY_COLLAPSE_LINES) return true;
+    }
+  }
+  return false;
+}
+
+export function formatDeliveryAttempt(delivery) {
+  if (!delivery?.outcome) return "—";
+  return delivery.reason ? `${delivery.outcome} (${delivery.reason})` : String(delivery.outcome);
+}
+
+export function classifyReceipt(receipt, t = identity) {
+  if (receipt?.replying_message_id) {
+    return { code: "replied", tone: "is-replied", reason: null, label: t("Odpowiedziano") };
+  }
+  if (receipt?.acknowledged_at) {
+    return { code: "acknowledged", tone: "is-acked", reason: null, label: t("Potwierdzono (ACK)") };
+  }
+  if (receipt?.uncertainty_reason) {
+    return {
+      code: "uncertain",
+      tone: "is-uncertain",
+      reason: String(receipt.uncertainty_reason),
+      label: t("Niepewne ({reason})", { reason: receipt.uncertainty_reason }),
+    };
+  }
+  if (receipt?.handed_at) {
+    return { code: "handed", tone: "is-handed", reason: null, label: t("Przekazano") };
+  }
+  const outcome = receipt?.delivery?.outcome;
+  const reason = receipt?.delivery?.reason ?? null;
+  if (outcome === "uncertain") {
+    return {
+      code: "uncertain",
+      tone: "is-uncertain",
+      reason,
+      label: reason ? t("Niepewne ({reason})", { reason }) : t("Niepewne"),
+    };
+  }
+  if (outcome === "failed") {
+    return {
+      code: "failed",
+      tone: "is-failed",
+      reason,
+      label: reason ? t("Błąd dostarczenia ({reason})", { reason }) : t("Błąd dostarczenia"),
+    };
+  }
+  if (outcome === "deferred") {
+    return {
+      code: "deferred",
+      tone: "is-deferred",
+      reason,
+      label: reason ? t("Odroczone ({reason})", { reason }) : t("Odroczone"),
+    };
+  }
+  if (outcome === "claimed") {
+    return { code: "claimed", tone: "is-claimed", reason: null, label: t("W trakcie przekazywania") };
+  }
+  if (receipt?.stored_at) {
+    return { code: "stored", tone: "is-stored", reason: null, label: t("Zapisano") };
+  }
+  return { code: "pending", tone: "is-stored", reason: null, label: t("Oczekuje") };
+}
+
+export function summarizeReceipts(receipts, t = identity) {
+  const items = receipts.map((r) => classifyReceipt(r, t));
+  const total = items.length;
+  let confirmed = 0;
+  let handed = 0;
+  let issues = 0;
+  let pending = 0;
+  let hasFailed = false;
+  let hasUncertain = false;
+  for (const item of items) {
+    if (item.code === "replied" || item.code === "acknowledged") confirmed += 1;
+    else if (item.code === "handed") handed += 1;
+    else if (item.code === "uncertain") {
+      issues += 1;
+      hasUncertain = true;
+    } else if (item.code === "failed") {
+      issues += 1;
+      hasFailed = true;
+    } else if (item.code === "deferred") {
+      issues += 1;
+    } else {
+      pending += 1;
+    }
+  }
+  const hasWarning = issues > 0;
+  let tone = "is-stored";
+  if (issues > 0) tone = hasFailed ? "is-failed" : hasUncertain ? "is-uncertain" : "is-deferred";
+  else if (total > 0 && confirmed === total) tone = "is-acked";
+  else if (total > 0 && confirmed + handed === total) tone = "is-handed";
+  const parts = [t("Potwierdzenia: {confirmed}/{total}", { confirmed, total })];
+  if (handed > 0) parts.push(t("przekazano: {count}", { count: handed }));
+  if (issues > 0) parts.push(t("problemy: {count}", { count: issues }));
+  return { total, confirmed, handed, issues, pending, hasWarning, tone, label: parts.join(" · "), items };
 }
