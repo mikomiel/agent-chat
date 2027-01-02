@@ -467,8 +467,10 @@ includes `id`, `slug`, `label`, `joined`, `repositories` and `forges` (from
 because every client resolves a room slug through it. Pass
 `?include_sessions=true` to include each room's live `sessions` (`session_id`,
 `label`, `host`, `harness`, `title`, `native_state`, `wake_ready`, `muted`,
-`stopped`, `plan_mode`, `model`, `lane`). Viewers keep minimal `id`, `slug` and
-`label` rows.
+`stopped`, `plan_mode`, `model`, `lane`). Optional `session_limit` (1 to 100,
+requires `include_sessions=true`) caps the `sessions` preview per room while
+keeping `live_sessions` exact. Viewers keep minimal `id`, `slug` and `label`
+rows.
 
 The event stream (`/v1/events`), sender receipt feed and `status.rooms` keep
 the joined-only set for agent instances.
