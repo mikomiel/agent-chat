@@ -555,12 +555,51 @@ func TestWakePlaceConsumesExpired(t *testing.T) {
 	}
 }
 
-func TestWakePlaceCloseRemovesExpired(t *testing.T) {
+func TestWakePlaceClosePreservesExpired(t *testing.T) {
 	s := newSource(t)
 	p := mustOpen(t, s)
-	write(t, p.listener.path+".expired", "")
+	directory, socket := p.directory, p.listener.path
+	write(t, socket+".expired", "")
 	p.close()
-	wantNames(t, s.temporary)
+	wantNames(t, directory, filepath.Base(socket+".expired"), waiterProgram)
+	next := mustOpen(t, s)
+	if !next.expired {
+		t.Error("the next place did not report the preserved expired waiter")
+	}
+	if _, err := os.Lstat(socket + ".expired"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the marker stays: %v", err)
+	}
+}
+
+func TestWakePlacePreservesTTLHandoffAcrossClose(t *testing.T) {
+	for name, writeBefore := range map[string]bool{"expiry before close": true, "release before expiry": false} {
+		t.Run(name, func(t *testing.T) {
+			s := newSource(t)
+			s.maxDisconnected = 45
+			p := mustOpen(t, s)
+			directory, socket := p.directory, p.listener.path
+			if writeBefore {
+				write(t, socket+".expired", "")
+			}
+			p.close()
+			if info, err := os.Lstat(directory); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+				t.Fatalf("the wake directory after close is %v, %v", info, err)
+			}
+			if !writeBefore {
+				write(t, socket+".expired", "")
+			}
+			if info, err := os.Lstat(socket + ".expired"); err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+				t.Fatalf("the marker is %v, %v", info, err)
+			}
+			next := mustOpen(t, s)
+			if !next.expired {
+				t.Error("the next place did not report the expired waiter")
+			}
+			if _, err := os.Lstat(socket + ".expired"); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the marker stays: %v", err)
+			}
+		})
+	}
 }
 
 func TestConsumeExpiredChecks(t *testing.T) {

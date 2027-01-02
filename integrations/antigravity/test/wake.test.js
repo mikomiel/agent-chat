@@ -307,7 +307,7 @@ test("the waiter command carries max_disconnected_seconds only when positive", a
   assert.equal(command(timed.text).split(" ").at(-1), "30")
 })
 
-test("openWake consumes a retired waiter marker, and close cleans markers from the temp directory", async t => {
+test("openWake consumes a retired waiter marker, and close preserves an unconsumed marker", async t => {
   const w = await place(t, { withState: true })
   const directory = wakeDirectory(w.temporary, w.state)
   const socket = join(directory, `${createHash("sha256").update("conversation-1").digest("hex").slice(0, 12)}.sock`)
@@ -318,7 +318,42 @@ test("openWake consumes a retired waiter marker, and close cleans markers from t
   assert.equal(existsSync(`${socket}.expired`), false)
   writeFileSync(`${socket}.expired`, "", { mode: 0o600, flag: "wx" })
   wake.close()
-  assert.equal(existsSync(directory), false)
+  assert.equal(existsSync(directory), true)
+  assert.equal(existsSync(`${socket}.expired`), true)
+  const next = await w.open()
+  assert.equal(next.expired, true)
+  assert.equal(existsSync(`${socket}.expired`), false)
+})
+
+test("receiver close with a disconnected TTL waiter keeps a marker-writable directory", { timeout: 15_000 }, async t => {
+  const w = await place(t, { withState: true })
+  const first = await w.open(1)
+  const waiter = start(t, first.text)
+  first.close()
+  const directory = wakeDirectory(w.temporary, w.state)
+  assert.equal(existsSync(directory), true)
+  assert.deepEqual(await waiter.ended, [0, null])
+  assert.equal(waiter.stdout, EXPIRED)
+  const socket = join(directory, `${createHash("sha256").update("conversation-1").digest("hex").slice(0, 12)}.sock`)
+  const info = statSync(`${socket}.expired`)
+  assert.deepEqual([info.isFile(), info.size, info.mode & 0o777], [true, 0, 0o600])
+  const next = await w.open(1)
+  assert.equal(next.expired, true)
+  assert.equal(existsSync(`${socket}.expired`), false)
+})
+
+test("receiver close keeps an unconsumed TTL expiry marker for the next receiver", async t => {
+  const w = await place(t, { withState: true })
+  const wake = await w.open(30)
+  const directory = wakeDirectory(w.temporary, w.state)
+  const socket = join(directory, `${createHash("sha256").update("conversation-1").digest("hex").slice(0, 12)}.sock`)
+  writeFileSync(`${socket}.expired`, "", { mode: 0o600, flag: "wx" })
+  wake.close()
+  assert.equal(existsSync(directory), true)
+  assert.equal(existsSync(`${socket}.expired`), true)
+  const next = await w.open(30)
+  assert.equal(next.expired, true)
+  assert.equal(existsSync(`${socket}.expired`), false)
 })
 
 test("concurrent opens and close share wake.id and keep active directory until last close", async t => {

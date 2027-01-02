@@ -220,6 +220,11 @@ func openPlace(source wakeSource, onWaiter func(jsontext.Value, *link)) (*wakePl
 	if len(socket) > local.MaxSocketPath {
 		return nil, errSocketPath
 	}
+	if source.maxDisconnected > 0 {
+		if err := putFile(filepath.Join(place.directory, id+".ttl"), 0o600, strings.NewReader("")); err != nil {
+			return nil, err
+		}
+	}
 	command, err := source.putWaiter(place.directory, id, socket, source.maxDisconnected)
 	if err != nil {
 		return nil, err
@@ -245,7 +250,7 @@ func (p *wakePlace) close() {
 	entries, err := os.ReadDir(p.directory)
 	if err != nil || slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
 		name := e.Name()
-		return name != waiterProgram && name != waiterScript && !strings.HasSuffix(name, ".expired")
+		return name != waiterProgram && name != waiterScript
 	}) {
 		return
 	}

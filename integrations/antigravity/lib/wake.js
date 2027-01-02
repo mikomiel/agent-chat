@@ -201,7 +201,7 @@ export function wakeDirectory(temporary = os.tmpdir(), stateDirectory = null) {
 function cleanupWakeDirectory(directory) {
   try {
     const entries = readdirSync(directory)
-    if (!entries.every(name => WAITERS.has(name) || name.endsWith(".expired"))) return // a socket of another conversation, for example
+    if (!entries.every(name => WAITERS.has(name))) return // an expiry marker, TTL handoff or another socket keeps the directory
     for (const name of entries) safeUnlink(join(directory, name)) // what is no file stays, and so does the directory
     rmdirSync(directory)
   } catch (error) {
@@ -240,6 +240,13 @@ export async function openWake(conversationId, onWaiter, temporary = os.tmpdir()
       } else if (existing.uid !== uid) directory = rotate()
       assertPrivateDirectory(directory)
       const socket = wakeSocket(directory, conversationId)
+      const maxDisconnected = Number.isInteger(maxDisconnectedSeconds) && maxDisconnectedSeconds > 0 ? maxDisconnectedSeconds : 0
+      if (maxDisconnected > 0) {
+        const ttlMarker = join(directory, `${basename(socket, ".sock")}.ttl`)
+        const markerTemp = `${ttlMarker}.${randomUUID()}`
+        writeFileSync(markerTemp, "", { flag: "wx", mode: 0o600 })
+        try { renameSync(markerTemp, ttlMarker) } finally { safeUnlink(markerTemp) }
+      }
       // Renamed into place: another conversation can start its waiter from the same path at this moment.
       const script = join(directory, "wait.js")
       const copy = `${script}.${randomUUID()}`
@@ -254,7 +261,6 @@ export async function openWake(conversationId, onWaiter, temporary = os.tmpdir()
         try { drop = tryLockSync(join(stateDirectory, "wake.lock")) } catch { return }
         if (drop) try { cleanupWakeDirectory(directory) } finally { drop() }
       }
-      const maxDisconnected = Number.isInteger(maxDisconnectedSeconds) && maxDisconnectedSeconds > 0 ? maxDisconnectedSeconds : 0
       const command = `node ${quote(script)} ${quote(basename(socket, ".sock"))}` + (maxDisconnected > 0 ? ` ${maxDisconnected}` : "")
       let sawExpired = consumeExpired(socket)
       const takeExpired = () => {
