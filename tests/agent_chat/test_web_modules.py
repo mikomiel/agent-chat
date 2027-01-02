@@ -23,8 +23,10 @@ import {
   PRESERVE_ON_REFUSAL,
   REFUSAL_TEXT,
   ROSTER_OPERATOR_FIELDS,
+  THREAD_STATUS_FILTERS,
   buildParticipantsUrl,
   buildRoomsUrl,
+  buildThreadsUrl,
   refusalMessage,
 } from "./api.js";
 import { bdi, definition, el, h, reconcileRows, text } from "./dom.js";
@@ -48,6 +50,8 @@ import {
   sessionName,
   slotLine,
   sortParticipantsOnlineFirst,
+  threadConsultationClosed,
+  threadTitle,
   uuid,
 } from "./format.js";
 
@@ -175,6 +179,53 @@ test("API URL builders keep viewer queries minimal and sessions queries exact", 
   assert.equal(refusalMessage(null), "");
   assert.equal(PRESERVE_ON_REFUSAL.has("ROLE_CONFLICT"), true);
   assert.equal(PRESERVE_ON_REFUSAL.has("NOT_FOUND"), false);
+  assert.deepEqual(
+    [...THREAD_STATUS_FILTERS],
+    ["all", "open", "attention", "consultation_closed", "resolved"],
+  );
+  assert.equal(buildThreadsUrl("r1"), "/v1/rooms/r1/threads?limit=50");
+  assert.equal(
+    buildThreadsUrl("room/a", { status: "attention", refOnly: true, before: "42", limit: 25 }),
+    "/v1/rooms/room%2Fa/threads?limit=25&status=attention&ref_only=true&before=42",
+  );
+  assert.equal(
+    buildThreadsUrl("r1", { status: "all", refOnly: false, before: null }),
+    "/v1/rooms/r1/threads?limit=50",
+  );
+  assert.equal(
+    buildThreadsUrl("r1", { status: "invalid", refOnly: true }),
+    "/v1/rooms/r1/threads?limit=50&ref_only=true",
+  );
+  assert.equal(buildThreadsUrl("r1", { before: 0 }), "/v1/rooms/r1/threads?limit=50&before=0");
+});
+
+test("threadTitle and threadConsultationClosed handle thread summary and message shapes", () => {
+  assert.equal(
+    threadTitle({ ref_key: "pr:acme/widget#7", thread_id: "12345678-0000-0000-0000-000000000000" }),
+    "pr:acme/widget#7",
+  );
+  assert.equal(
+    threadTitle({ root: { sender: { session_id: null } }, thread_id: "12345678-0000-0000-0000-000000000000" }),
+    "Operator",
+  );
+  assert.equal(
+    threadTitle({
+      root: { sender: { session_id: "abcdef12-0000-0000-0000-000000000000", title: "Thread author" } },
+      thread_id: "12345678-0000-0000-0000-000000000000",
+    }),
+    "Thread author",
+  );
+  assert.equal(threadTitle({ thread_id: "12345678-0000-0000-0000-000000000000" }), "12345678");
+  assert.equal(threadTitle(null), "");
+  assert.equal(threadConsultationClosed({ consultation_open: false }), true);
+  assert.equal(threadConsultationClosed({ thread_consultation_open: false }), true);
+  assert.equal(threadConsultationClosed({ consultation_open: false, resolved_at: "2027-01-01T00:00:00Z" }), false);
+  assert.equal(
+    threadConsultationClosed({ thread_consultation_open: false, thread_resolved_at: "2027-01-01T00:00:00Z" }),
+    false,
+  );
+  assert.equal(threadConsultationClosed({ consultation_open: true }), false);
+  assert.equal(threadConsultationClosed(null), false);
 });
 
 test("dom helpers insert untrusted text as text nodes and reject raw HTML props", () => {
@@ -284,10 +335,10 @@ test("noticeTone, senderInitial, and buildParticipantSearchText handle roster he
 
 def test_web_assets_allowlist_matches_files_on_disk() -> None:
     declared = [name for name, _, _ in UI_ASSETS]
-    assert len(declared) == 9
+    assert len(declared) == 10
     assert len(declared) == len(set(declared))
     assert SERVED_ASSET_NAMES == ("index.html", *declared)
-    assert len(SERVED_ASSET_NAMES) == 10
+    assert len(SERVED_ASSET_NAMES) == 11
     # Every JS/CSS/font file in agent_chat/web/ must be explicitly allowlisted (no orphans or undeclared assets).
     on_disk = sorted(
         path.name for path in WEB.iterdir()

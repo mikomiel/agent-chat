@@ -307,7 +307,29 @@
   "Ostatnio widziana": "Last seen",
   "Repozytoria": "Repositories",
   "Ostatnie wątki": "Recent threads",
-  "Ostatni rozmówcy": "Recent counterparts"
+  "Ostatni rozmówcy": "Recent counterparts",
+  "Tryb rozmowy": "Conversation mode",
+  "Wątki": "Threads",
+  "Oś czasu": "Timeline",
+  "Wątki pokoju": "Room threads",
+  "Filtr wątków": "Thread filter",
+  "Starsze wątki": "Older threads",
+  "Wszystkie": "All",
+  "Otwarte": "Open",
+  "Wymagają uwagi": "Needs attention",
+  "Rozwiązane": "Resolved",
+  "Z kluczem": "Keyed",
+  "Konsultacja zamknięta ({used}/{limit})": "Consultation closed ({used}/{limit})",
+  "Otwarte pytania: {count}": "Open questions: {count}",
+  "Bezpośredni": "Direct",
+  "Rozwiązany": "Resolved",
+  "{count} wiad.": "{count} msgs",
+  "Otwórz wątek": "Open thread",
+  "Brak wątków w tym pokoju.": "No threads in this room.",
+  "Brak wątków pasujących do filtra.": "No threads match the filter.",
+  "Nie udało się pobrać kolejnej strony wątków. Spróbuj ponownie.": "Could not load the next threads page. Try again.",
+  "← Wątki": "← Threads",
+  "Konsultacja zamknięta ({used} odpowiedzi agentów) — dalsze wybudzenia wymagają wiadomości operatora.": "Consultation closed ({used} agent replies) — further wakes require an operator message."
 };
   const normalize = (value) => value.replace(/\s+/g, " ").trim();
   const LOOKUP = Object.fromEntries(Object.entries(EN).map(([key, value]) => [normalize(key), value]));
