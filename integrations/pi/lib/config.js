@@ -22,7 +22,7 @@ function planEntriesValid(items) {
 }
 
 // `harness` may only name this package (#250 decision 4: kept, and checked here).
-const readConfig = readerFor(["idleReleaseSeconds", "noticeBodies", "toolRoute"], {
+const readConfig = readerFor(["idleReleaseSeconds", "noticeBodies", "toolRoute", "forgeHosts"], {
   harness: value => value === "pi",
   planEntries: planEntriesValid,
 })

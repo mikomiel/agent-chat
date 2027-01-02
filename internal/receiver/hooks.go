@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -30,6 +31,7 @@ type hookRequest struct {
 	resume         bool
 	hold           float64  // how long a waiter stays, in milliseconds; 0 when it does not say
 	startedAt      *float64 // when that time began, on the suspend-aware clock
+	cwd            *string  // workspace of the harness
 }
 
 // processHint is the Claude Code process that a hook names.
@@ -85,7 +87,7 @@ func readRequest(frame jsontext.Value) hookRequest {
 	q := hookRequest{
 		wait: clamp("wait_ms", maxJoinWait), patience: clamp("patience_ms", maxPatience),
 		title: text("title"), setupHash: text("setup_hash"), resume: members.get("resume") == true,
-		plan: members.get("plan") == true, stopped: members.get("stopped") == true,
+		plan: members.get("plan") == true, stopped: members.get("stopped") == true, cwd: text("cwd"),
 	}
 	q.op, _ = members.get("op").(string)
 	q.permissionMode, _ = members.get("permission_mode").(string)
@@ -371,6 +373,9 @@ func (r *receiver) handle(first jsontext.Value, l *link) {
 	q := readRequest(first)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if q.cwd != nil && strings.HasPrefix(*q.cwd, "/") {
+		r.cwd = *q.cwd
+	}
 	if r.antigravity() {
 		r.dispatchAntigravity(q, l)
 		return
@@ -532,8 +537,17 @@ func (r *receiver) start() {
 func run(pkg local.Package, args []string, start func(joinRequest) (worker, error)) error {
 	identity := pkg.ConfigIdentity() // before the config: a write between the two then ends a latch, and never keeps one
 	config := pkg.Load()
-	if config == nil || len(args) != 2 || args[0] == "" {
+	if config == nil || len(args) < 2 || len(args) > 3 || args[0] == "" {
 		return errors.New("SessionYard is not configured")
+	}
+	workspaceCwd := ""
+	if len(args) == 3 && strings.HasPrefix(args[2], "/") {
+		workspaceCwd = args[2]
+	}
+	if workspaceCwd == "" {
+		if cwd := os.Getenv("AGENT_CHAT_WORKSPACE_CWD"); strings.HasPrefix(cwd, "/") {
+			workspaceCwd = cwd
+		}
 	}
 	directory, err := local.StateDirectory(config.Directory)
 	if err != nil {
@@ -567,12 +581,22 @@ func run(pkg local.Package, args []string, start func(joinRequest) (worker, erro
 	h := newHost()
 	h.watch = p.watch
 	h.latch = func(pid int, start string) bool { return writeLatch(path, pid, start, identity) }
+	var r *receiver
 	h.start = func(bootID string) (worker, error) {
-		return start(joinRequest{directory, config.ServerOrigin, config.HostToken, args[0], bootID, keyDigest})
+		cwd := workspaceCwd
+		if r != nil {
+			cwd = r.cwd
+		}
+		return start(joinRequest{
+			directory: directory, serverOrigin: config.ServerOrigin, hostToken: config.HostToken,
+			sessionID: args[0], bootID: bootID, keyDigest: keyDigest, cwd: cwd,
+			repositories: local.RepositoriesForCwd(cwd, config.ForgeHosts),
+		})
 	}
-	r := newReceiver(settings{
+	r = newReceiver(settings{
 		pkg: pkg, directory: directory, python: python, toolRoute: config.ToolRoute, setupHash: setupHash,
 		noticeBodies: config.NoticeBodies, sessionID: args[0], idleRelease: config.IdleRelease, owner: owner,
+		cwd: workspaceCwd,
 	}, h)
 	// The lock holds the first hooks back until the receiver has started.
 	r.mu.Lock()

@@ -10,6 +10,7 @@ model of the same name in `models`; only its attributes are read.
 
 import json
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -102,6 +103,7 @@ def join_instance(
     connection_key_hash: str | None = None,
     deadline: float | None = None,
     resolve_by: float | None = None,
+    repositories: Mapping[str, Sequence[str]] | None = None,
 ) -> JoinedInstance:
     """Persist the instance secret before sending its digest with host authority.
 
@@ -116,6 +118,9 @@ def join_instance(
 
     With `resolve_by`, a monotonic time, the server host is resolved once before that time, after the record's own
     checks. The registration and every later request of the binding connect only to those addresses.
+
+    `repositories` is the optional forge-to-repositories map sent in the registration, only when non-empty. A server of
+    an earlier release refuses it with 422 (`INVALID_REQUEST`), so the registration is retried once without it.
 
     `TRANSPORT_UNAVAILABLE` here means nothing was sent: the lookup failed or no address accepted a connection. The
     record stays, as on every other failure, and this call never removes it. A retry of the same boot may already
@@ -135,17 +140,24 @@ def join_instance(
         _mark_live(directory, boot_id)
         addresses = resolve_origin(server_origin, deadline=resolve_by)
         registration_client = Client(server_origin, host_token, deadline=deadline, addresses=addresses)
-    result = registration_client.request(
-        "POST",
-        "/v1/sessions",
-        {
-            "native_session_id": secret.native_session_id,
-            "boot_id": str(secret.boot_id),
-            "instance_token_hash": token_digest(secret.token),
-        },
-        headers={JOIN_NAMES_HEADER: "1"}
-        | ({} if connection_key_hash is None else {CONNECTION_KEY_DIGEST_HEADER: connection_key_hash}),
+    payload: dict[str, Any] = {
+        "native_session_id": secret.native_session_id,
+        "boot_id": str(secret.boot_id),
+        "instance_token_hash": token_digest(secret.token),
+    }
+    asked = {forge: list(names) for forge, names in repositories.items()} if repositories else None
+    if asked:
+        payload["repositories"] = asked
+    headers = {JOIN_NAMES_HEADER: "1"} | (
+        {} if connection_key_hash is None else {CONNECTION_KEY_DIGEST_HEADER: connection_key_hash}
     )
+    try:
+        result = registration_client.request("POST", "/v1/sessions", payload, headers=headers)
+    except ChatError as error:
+        if asked is None or error.code != "INVALID_REQUEST":
+            raise
+        plain = {key: value for key, value in payload.items() if key != "repositories"}
+        result = registration_client.request("POST", "/v1/sessions", plain, headers=headers)
     try:
         base = {"session_id", "instance_id", "room_id", "host", "harness"}
         if (

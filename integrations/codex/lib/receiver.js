@@ -31,7 +31,7 @@ import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js
 import { ownerAlive, processStartTime } from "./process.js"
 import { codexEnv, createQueueWake } from "./queue-wake.js"
 import * as receipts from "./receipts.js"
-import { cancelsReceipts, claimBudget, describeFailure, startWorker } from "./worker.js"
+import { cancelsReceipts, claimBudget, describeFailure, startWorker, workspaceIdentity } from "./worker.js"
 
 export { processStartTime } // the owner check reads start times through lib/process.js; the tests reach it here
 
@@ -75,7 +75,7 @@ const CANCELLED = Object.freeze({ refused: "CLI_INTERRUPTED" })
 // a notice. A flag that is not a boolean is an unknown flag: nothing is shown until a later answer carries one.
 const statusMute = answer => ({ muted: typeof answer?.muted === "boolean" ? answer.muted : null })
 
-export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash = null, env = {} }, {
+export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash = null, env = {}, cwd = null }, {
   startProcess = startWorker,
   openThread = createThread,
   openQueue = createQueueWake,
@@ -138,6 +138,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let active = now() // the last start, turn, stop or interrupt hook of this session, or the last wake that was handed over
   let owner = ownerPid // the Codex process the owner check follows; a resume replaces it
   let ownerStart = startTime(owner) // its start time, so a later process that reuses the pid is not it
+  let workspaceCwd = typeof cwd === "string" && cwd.startsWith("/") ? cwd : null
   let replaced = null // the process that the owner watch moved from last
   let heartbeatTimer = null
   let rejoinTimer = null
@@ -469,7 +470,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     }
     let id, worker
     try {
-      ({ id, worker } = boot.start(bootId => startProcess(config, { nativeSessionId: sessionId, bootId, connectionKeyHash })))
+      ({ id, worker } = boot.start(bootId => startProcess(config, workspaceIdentity(config, { nativeSessionId: sessionId, bootId, connectionKeyHash }, workspaceCwd))))
     } catch (error) { return disable(describeFailure(Object.assign(error ?? new Error(), { operation: "join" }))) }
     const record = { worker }
     live = record
@@ -1219,6 +1220,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   }
 
   function handle(first, link) {
+    if (typeof first.cwd === "string" && first.cwd.startsWith("/")) workspaceCwd = first.cwd
     if (late(first)) return link.send(first.op === "stop" && setupDiffers(first) ? { context: null } : { ok: true })
     contact = now()
     if (closed) return link.send({ disabled: true })
@@ -1262,7 +1264,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
 }
 
 export async function runReceiver(argv, env) {
-  const [sessionId, owner, directory] = argv
+  const [sessionId, owner, directory, cwd] = argv
   const loaded = loadConfig(env)
   if (!loaded || typeof sessionId !== "string" || !sessionId) return 1
   // The state directory is resolved and checked once, here, and its canonical path stands for it from then on: the socket and
@@ -1274,7 +1276,7 @@ export async function runReceiver(argv, env) {
   if (config.directory !== directory) return 1
   const where = paths(config.directory, sessionId)
   let listener = null
-  const identity = { sessionId, ownerPid: Number(owner), connectionKeyHash: env[CONNECTION_KEY_DIGEST_ENV] ?? null, env: codexEnv(env) }
+  const identity = { sessionId, ownerPid: Number(owner), connectionKeyHash: env[CONNECTION_KEY_DIGEST_ENV] ?? null, env: codexEnv(env), cwd }
   const receiver = createReceiver(config, identity, {
     release: () => listener?.close(),
     exit: code => process.exit(code),

@@ -19,6 +19,8 @@ type joinRequest struct {
 	sessionID                          string // of the harness
 	bootID                             string
 	keyDigest                          string // of the connection key, or "" without one
+	cwd                                string // workspace of the harness, or "" without one
+	repositories                       map[string][]string // detected from cwd's origin remote, if any
 }
 
 // worker owns one instance on the server: its join, its requests and its end. The receiver calls join once and first, and

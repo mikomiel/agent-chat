@@ -23,6 +23,7 @@ const OPTIONAL_VALUES = {
   noticeBodies: true,
   codexProgram: "/usr/bin/codex",
   toolRoute: "mcp",
+  forgeHosts: { "git.example.invalid": "forgejo" },
   idleReleaseSeconds: 3600,
   idleWakeHoldSeconds: 60,
   appServer: "unix:///tmp/sessionyard-app.sock",

@@ -144,6 +144,27 @@ def pr_ref_parts(ref: str) -> tuple[str, int] | None:
     return None if match is None else (match["repository"], int(match["number"]))
 
 
+def validate_repositories(value: dict[Forge, tuple[str, ...]]) -> dict[Forge, tuple[str, ...]]:
+    """Bound and normalize one forge-to-repositories map, as work declarations and joins accept it."""
+    total = 0
+    bounded: dict[Forge, tuple[str, ...]] = {}
+    for forge, repositories in value.items():
+        if len(repositories) > MAX_REPOSITORIES_PER_FORGE:
+            raise ValueError(f"at most {MAX_REPOSITORIES_PER_FORGE} repositories per forge")
+        for repository in repositories:
+            if not re.fullmatch(REPOSITORY_PATTERN, repository):
+                raise ValueError("a repository must be owner/name or group/subgroup/name")
+        total += len(repositories)
+        bounded[forge] = tuple(sorted(set(repositories)))
+    if total > MAX_REPOSITORIES:
+        raise ValueError(f"at most {MAX_REPOSITORIES} repositories")
+    # PostgreSQL measures the jsonb text form, which separates with ", " and ": ".
+    rendered = json.dumps(bounded, ensure_ascii=True, separators=(", ", ": "))
+    if len(rendered.encode("utf-8")) > WORK_BYTES:
+        raise ValueError("the declaration is larger than 4 KiB")
+    return bounded
+
+
 STATE_KEY_PATTERN = r"^[a-z0-9][a-z0-9-]{0,62}:[a-z0-9][a-z0-9-]{0,62}:[a-z0-9][a-z0-9.-]{0,62}$"
 STATE_REF_KEY_PATTERN = r"^resource:[a-z0-9][a-z0-9-]{0,62}:[a-z0-9][a-z0-9-]{0,62}$"
 STATE_VALUE_BYTES = 4096
@@ -217,11 +238,19 @@ class Registration(BaseModel):
     boot_id: UUID
     instance_token_hash: str = Field(strict=True, pattern=r"^[0-9a-f]{64}$")
     lane: str | None = Field(default=None, strict=True, pattern=LANE_PATTERN, max_length=LANE_MAX_LENGTH)
+    repositories: dict[Forge, tuple[str, ...]] | None = None
 
     @field_validator("native_session_id")
     @classmethod
     def native_utf8(cls, value: str) -> str:
         return check_native_session_id(value)
+
+    @field_validator("repositories")
+    @classmethod
+    def bounded_repositories(
+        cls, value: dict[Forge, tuple[str, ...]] | None
+    ) -> dict[Forge, tuple[str, ...]] | None:
+        return None if value is None else validate_repositories(value)
 
 
 SessionMetadata = Annotated[
@@ -270,24 +299,8 @@ class WorkDeclaration(BaseModel):
 
     @field_validator("repositories")
     @classmethod
-    def bounded(cls, value: dict[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
-        total = 0
-        bounded: dict[str, tuple[str, ...]] = {}
-        for forge, repositories in value.items():
-            if len(repositories) > MAX_REPOSITORIES_PER_FORGE:
-                raise ValueError(f"at most {MAX_REPOSITORIES_PER_FORGE} repositories per forge")
-            for repository in repositories:
-                if not re.fullmatch(REPOSITORY_PATTERN, repository):
-                    raise ValueError("a repository must be owner/name or group/subgroup/name")
-            total += len(repositories)
-            bounded[forge] = tuple(sorted(set(repositories)))
-        if total > MAX_REPOSITORIES:
-            raise ValueError(f"at most {MAX_REPOSITORIES} repositories")
-        # PostgreSQL measures the jsonb text form, which separates with ", " and ": ".
-        rendered = json.dumps(bounded, ensure_ascii=True, separators=(", ", ": "))
-        if len(rendered.encode("utf-8")) > WORK_BYTES:
-            raise ValueError("the declaration is larger than 4 KiB")
-        return bounded
+    def bounded(cls, value: dict[Forge, tuple[str, ...]]) -> dict[Forge, tuple[str, ...]]:
+        return validate_repositories(value)
 
 
 class RoomRoute(BaseModel):

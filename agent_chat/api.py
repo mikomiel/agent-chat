@@ -398,6 +398,7 @@ def create_app(
             connection_key_hash=connection_key_hash,
             names=join_names is not None,
             live_limit=max_live_instances_per_principal,
+            room_routes=room_routes,
         )
 
     @app.post("/v1/instance/heartbeat")

@@ -54,7 +54,7 @@ import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTIC
 import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
-import { cancelsReceipts, claimBudget, connectionKey, describeFailure, startWorker } from "./worker.js"
+import { cancelsReceipts, claimBudget, connectionKey, describeFailure, startWorker, workspaceIdentity } from "./worker.js"
 
 const HEARTBEAT_MS = 30_000
 const POLL_MS = 2_000
@@ -99,8 +99,10 @@ export function createLifecycle(bus, delivery, config, {
   clearIntervalImpl = clearInterval,
   notice = () => {},
   onJoined = () => {}, // after each join: the worker has then accepted the config file
+  cwd = null,
 } = {}) {
   let nativeSessionId = null
+  let workspaceCwd = typeof cwd === "string" && cwd.startsWith("/") ? cwd : null
   let live = null
   let joined = null
   let heartbeatTimer = null
@@ -523,7 +525,7 @@ export function createLifecycle(bus, delivery, config, {
     rejoinTimer = null
     let worker
     try {
-      ({ worker } = boot.start(bootId => startProcess(config, { nativeSessionId, bootId, connectionKeyHash: key.hash })))
+      ({ worker } = boot.start(bootId => startProcess(config, workspaceIdentity(config, { nativeSessionId, bootId, connectionKeyHash: key.hash }, workspaceCwd))))
     } catch (error) { return failClosed(requestFailure(error, "join")) }
     const record = { worker }
     live = record
@@ -556,6 +558,9 @@ export function createLifecycle(bus, delivery, config, {
     if (closed || disabled) return
     stopped = true
     active = mono()
+    for (const value of [event?.cwd, event?.workspaceCwd, event?.workspace_cwd, event?.directory]) {
+      if (typeof value === "string" && value.startsWith("/")) workspaceCwd = value
+    }
     nativeSessionId = typeof event?.nativeSessionId === "string" && event.nativeSessionId ? event.nativeSessionId : null
     if (nativeSessionId) void connect()
   })

@@ -17,12 +17,27 @@ export const CONFIG_FILE = Symbol.for("sessionyard.configFile")
 // 12 hours. 0 in the record means never.
 export const IDLE_RELEASE_SECONDS = 43_200
 const REQUIRED = ["chatEnabled", "directory", "serverOrigin", "hostToken", "python"]
+const FORGES = ["forgejo", "github", "gitlab"]
+const FORGE_HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/
+const UNSAFE_FORGE_HOSTS = new Set(["__proto__", "constructor", "prototype"])
+// Optional map from lowercase hostname to forge, extending the built-in github.com and gitlab.com.
+export function validForgeHosts(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) return false
+  const keys = Object.keys(value)
+  if (keys.length > 32) return false
+  for (const host of keys) {
+    if (UNSAFE_FORGE_HOSTS.has(host) || host.length > 253 || !FORGE_HOST.test(host)) return false
+    if (typeof value[host] !== "string" || !FORGES.includes(value[host])) return false
+  }
+  return true
+}
 // The optional keys that more than one package takes, each with the test of its value. A key that only one package
 // takes is tested in that package's lib/config.js.
 const SHARED = new Map([
   ["idleReleaseSeconds", value => Number.isInteger(value) && value >= 0],
   ["noticeBodies", value => typeof value === "boolean"],
   ["toolRoute", value => TOOL_ROUTES.includes(value)],
+  ["forgeHosts", validForgeHosts],
 ])
 
 const HARD_LINKED = "SessionYard is off (CONFIG_HARD_LINKED): the config file has more than one hard link. Use a separate copy of the file."

@@ -51,7 +51,8 @@ type settings struct {
 	setupHash    string
 	sessionID    string // of the harness
 	idleRelease  time.Duration
-	owner        int // the process of the harness that started this receiver
+	owner        int    // the process of the harness that started this receiver
+	cwd          string // workspace of the harness for repository detection
 }
 
 // host is what the receiver reads and starts outside itself. The tests replace it.

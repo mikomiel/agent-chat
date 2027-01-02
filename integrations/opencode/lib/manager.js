@@ -117,6 +117,17 @@ export function isRootSession(info, sessionID) {
   return (info.parentID === undefined || info.parentID === null) && (info.fork === undefined || info.fork === null)
 }
 
+// The workspace directory of a session lookup, or null. Never logged.
+function sessionCwd(info) {
+  for (const value of [
+    info?.cwd, info?.directory, info?.worktree, info?.path?.cwd, info?.path?.directory,
+    info?.project?.cwd, info?.project?.directory, info?.project?.path, info?.metadata?.cwd,
+  ]) {
+    if (typeof value === "string" && value.startsWith("/")) return value
+  }
+  return null
+}
+
 // An answer for this session that names a parent or a fork source.
 const namesParent = (info, sessionID) => info !== null && typeof info === "object" && info.id === sessionID
   && ((info.parentID !== undefined && info.parentID !== null) || (info.fork !== undefined && info.fork !== null))
@@ -282,12 +293,14 @@ export function createManager(ctx, config, parts, {
       onMissing: () => (reportDeleted ?? markDeleted)(record.id),
       onLateWrite: () => (reportLateWrite ?? recheck)(record.id),
     })
+    const cwd = sessionCwd(info)
     record.lifecycle = parts.createLifecycle(bus, record.context, config, {
       startProcess: parts.startProcess,
+      ...(cwd === null ? {} : { cwd }),
       notice: text => notice(String(text)),
       release: () => release(record),
     })
-    record.fire("session_start", { nativeSessionId: record.id })
+    record.fire("session_start", { nativeSessionId: record.id, ...(cwd === null ? {} : { cwd }) })
   }
 
   // A compaction signal, or the first event since a gap, may have left the binding entry dropped. The binding context

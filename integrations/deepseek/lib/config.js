@@ -18,7 +18,7 @@ function serviceUrl(value) {
   return value.startsWith("https://") || LOOPBACK_HTTP.test(value)
 }
 
-const readConfig = readerFor(["idleReleaseSeconds", "noticeBodies", "toolRoute"], {
+const readConfig = readerFor(["idleReleaseSeconds", "noticeBodies", "toolRoute", "forgeHosts"], {
   // The endpoint of the shared MCP service, which the plugin then registers for each root agent (lib/mcp.js).
   mcpUrl: serviceUrl,
 })

@@ -327,3 +327,31 @@ func TestValidOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestValidRepositories(t *testing.T) {
+	for _, value := range []any{
+		map[string]any{"github": []any{"acme/widgets"}},
+		map[string]any{"gitlab": []any{"group/sub/service", "group/sub/service"}},
+		map[string]any{"forgejo": []any{}, "github": []any{}},
+	} {
+		if _, ok := validRepositories(value); !ok {
+			t.Errorf("refused %v", value)
+		}
+	}
+	bad := []any{
+		nil, []any{}, "github",
+		map[string]any{"bitbucket": []any{"acme/widgets"}},
+		map[string]any{"github": []any{"not-a-repository"}},
+		map[string]any{"github": []any{1.0}},
+		map[string]any{"github": "acme/widgets"},
+		map[string]any{"github": []any{"acme/widgets", "acme/widgets", "acme/widgets", "acme/widgets",
+			"acme/widgets", "acme/widgets", "acme/widgets", "acme/widgets", "acme/widgets", "acme/widgets",
+			"acme/widgets", "acme/widgets", "acme/widgets", "acme/widgets", "acme/widgets", "acme/widgets",
+			"acme/widgets"}},
+	}
+	for _, value := range bad {
+		if _, ok := validRepositories(value); ok {
+			t.Errorf("accepted %v", value)
+		}
+	}
+}

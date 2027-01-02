@@ -234,13 +234,21 @@ func (w *worker) join(ctx context.Context, frame object) (object, error) {
 	bootID, isBoot := parseFrameUUID(text("boot_id"))
 	keyDigest, hasDigest := frame["connection_key_hash"]
 	_, isText := keyDigest.(string)
-	optional := []string{"connection_key_hash"}
+	optional := []string{"connection_key_hash", "repositories"}
 	if local.HasAccessLists {
 		optional = append(optional, "config_file")
 	}
 	if !has(frame, required, optional...) || text("op") != "join" || hasDigest && !isText ||
 		!strings.HasPrefix(text("directory"), "/") || !isBoot {
 		return nil, codeError("INVALID_REQUEST")
+	}
+	var repositories map[string][]string
+	if raw, present := frame["repositories"]; present {
+		parsed, ok := validRepositories(raw)
+		if !ok {
+			return nil, codeError("INVALID_REQUEST")
+		}
+		repositories = parsed
 	}
 	if frame["enabled"] != true {
 		return nil, codeError("INTEGRATION_DISABLED")
@@ -276,10 +284,18 @@ func (w *worker) join(ctx context.Context, frame object) (object, error) {
 	hash := sha256.Sum256([]byte(secret.Token))
 	reply, err := server.request(ctx, call{
 		path: "/v1/sessions", token: text("host_token"), joinNames: true, keyDigest: text("connection_key_hash"),
-		payload: object{
-			"native_session_id": secret.NativeSessionID, "boot_id": bootID, "instance_token_hash": hex.EncodeToString(hash[:]),
-		},
+		payload: joinPayload(secret.NativeSessionID, bootID, hex.EncodeToString(hash[:]), repositories),
 	})
+	if err != nil && len(repositories) > 0 {
+		if code, ok := errors.AsType[codeError](err); ok && code == "INVALID_REQUEST" {
+			// A server of an earlier release refuses repositories with 422 (Registration extra="forbid").
+			// Retry once without repositories.
+			reply, err = server.request(ctx, call{
+				path: "/v1/sessions", token: text("host_token"), joinNames: true, keyDigest: text("connection_key_hash"),
+				payload: joinPayload(secret.NativeSessionID, bootID, hex.EncodeToString(hash[:]), nil),
+			})
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -299,6 +315,14 @@ func (w *worker) join(ctx context.Context, frame object) (object, error) {
 	result := maps.Clone(reply)
 	result["instance_file"], result["capabilities"] = strings.TrimSuffix(directory, "/")+"/"+bootID+".json", capabilities
 	return result, nil
+}
+
+func joinPayload(nativeSessionID, bootID, tokenHash string, repositories map[string][]string) object {
+	payload := object{"native_session_id": nativeSessionID, "boot_id": bootID, "instance_token_hash": tokenHash}
+	if len(repositories) > 0 {
+		payload["repositories"] = repositories
+	}
+	return payload
 }
 
 // plainPath is the text that pathlib gives an absolute path. It keeps "..", because the part before it can be a link, and

@@ -56,6 +56,7 @@ func (p *process) start(q joinRequest) (worker, error) {
 	return inProcess{core.Start(core.Settings{
 		Directory: q.directory, ServerOrigin: q.serverOrigin, HostToken: q.hostToken,
 		NativeSessionID: q.sessionID, BootID: q.bootID, Harness: p.pkg.Harness(), KeyDigest: q.keyDigest,
+		Repositories: q.repositories,
 		// The old instance goes first: the pointer that names it is lost with the write.
 		Before: func(ctx context.Context) error {
 			p.takeover.end(ctx)

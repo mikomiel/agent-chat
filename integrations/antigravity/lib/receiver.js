@@ -26,7 +26,7 @@ import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js
 import { ownerAlive, processStartTime } from "./process.js"
 import { startReservation } from "./reservation.js"
 import { openWake } from "./wake.js"
-import { claimBudget, startWorker } from "./worker.js"
+import { claimBudget, startWorker, workspaceIdentity } from "./worker.js"
 
 const HEARTBEAT_MS = 30_000
 const HANDOFF_MS = 5_000
@@ -66,7 +66,7 @@ function workerPath(directory, name) {
   return root + [...directory.split("/").filter(part => part && part !== "."), name].join("/")
 }
 
-export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash = null }, {
+export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash = null, cwd = null }, {
   startProcess = startWorker,
   now = Date.now, // the rejoin policy's clock
   since = sinceReader(process.platform), // the reservation's clock: it counts a suspend
@@ -108,6 +108,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let active = born // the last turn or stop hook of this session, or the last wake
   let owner = ownerPid // the Antigravity process that the owner check follows
   let ownerStart = startTime(owner) // its start time, so a later process that reuses the pid is not it
+  let workspaceCwd = typeof cwd === "string" && cwd.startsWith("/") ? cwd : null
   let heartbeatTimer = null
   let rejoinTimer = null
   let watchTimer = null
@@ -255,7 +256,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
       let id, worker
       try {
         policy.check();
-        ({ id, worker } = boot.start(bootId => startProcess(config, { nativeSessionId: sessionId, bootId, connectionKeyHash })))
+        ({ id, worker } = boot.start(bootId => startProcess(config, workspaceIdentity(config, { nativeSessionId: sessionId, bootId, connectionKeyHash }, workspaceCwd))))
       } catch { return disable() }
       const record = { worker }
       live = record
@@ -451,6 +452,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   const setup = setupHash(config, connectionKeyHash)
 
   function handle(first, link) {
+    if (typeof first.cwd === "string" && first.cwd.startsWith("/")) workspaceCwd = first.cwd
     if (closed) return link.send({ disabled: true })
     const turn = first.op === "turn"
     if (!turn && first.op !== "stop") return link.send({ error: "bad_op" })
@@ -495,7 +497,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
 }
 
 export async function runReceiver(argv, env) {
-  const [sessionId, owner] = argv
+  const [sessionId, owner, cwd] = argv
   // Read before the config: a write between the two then ends the latch, and never keeps one for the new config.
   const identity = configIdentity(env[ANTIGRAVITY_CHAT_CONFIG_ENV])
   const loaded = loadConfig(env)
@@ -504,7 +506,7 @@ export async function runReceiver(argv, env) {
   const where = paths(config.directory, sessionId)
   let listener = null
   let wake = null
-  const receiver = createReceiver(config, { sessionId, ownerPid: Number(owner), connectionKeyHash: env[CONNECTION_KEY_DIGEST_ENV] ?? null }, {
+  const receiver = createReceiver(config, { sessionId, ownerPid: Number(owner), connectionKeyHash: env[CONNECTION_KEY_DIGEST_ENV] ?? null, cwd }, {
     wakeText: () => wake?.text ?? null,
     latch: (pid, start) => writeLatch(where.socket, pid, start, identity),
     release: () => { listener?.close(); wake?.close() },

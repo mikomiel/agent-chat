@@ -39,6 +39,13 @@ const SHELLS = new Set(["sh", "bash", "dash", "zsh", "ash"])
 // The output cap is on UTF-8 bytes, which is never below the token count Codex limits.
 const fits = text => Buffer.byteLength(text, "utf8") <= MAX_OUTPUT_BYTES
 
+function workspaceCwd(payload) {
+  for (const value of [payload?.cwd, payload?.workspace_cwd, payload?.workspaceCwd, payload?.workspacePath, payload?.workspaceRoot, payload?.projectPath]) {
+    if (typeof value === "string" && value.startsWith("/")) return value
+  }
+  return null
+}
+
 async function readPayload(stream) {
   const chunks = []
   let size = 0
@@ -91,9 +98,11 @@ async function dispatch(name, { payload, config, where, io, deadline, now }) {
   let startedReceiver = false
   const key = connectionKey(io.env)
   const setup = { setup_hash: setupHash(config, key.hash) }
+  const cwd = workspaceCwd(payload)
+  const located = cwd === null ? {} : { cwd }
   const open = startMs => (startMs
     ? connectOrStart(where, {
-      start: () => { startedReceiver = true; io.startReceiver(config, payload.session_id, key.hash) }, connectImpl: io.connect, startMs,
+      start: () => { startedReceiver = true; io.startReceiver(config, payload.session_id, key.hash, cwd) }, connectImpl: io.connect, startMs,
     })
     : io.connect(where.socket))
   // A start and a turn name the process that runs this hook's command, Codex. A
@@ -105,7 +114,7 @@ async function dispatch(name, { payload, config, where, io, deadline, now }) {
   const owner = io.owner()
   const report = async (op, waitMs, extra = {}) => {
     const proven = io.provenOwner?.() ?? null // read before the connect: Codex can exit meanwhile
-    return quiet(await open(0), { op, ...(Number.isInteger(proven) ? { owner_pid: proven } : {}), ...extra }, waitMs)
+    return quiet(await open(0), { op, ...(Number.isInteger(proven) ? { owner_pid: proven } : {}), ...located, ...extra }, waitMs)
   }
   // The hook's one deadline for a turn: the time to wait for the reply is what is left of it, and the receiver is given that
   // less the margin, so a reply that it sends in its time is one this hook is still there to write. Only the prompt that started
@@ -118,14 +127,14 @@ async function dispatch(name, { payload, config, where, io, deadline, now }) {
     const queued = event === "prompt" && typeof payload.prompt === "string"
       && [QUEUE_WAKE_TEXT, OLD_QUEUE_WAKE_TEXT].includes(payload.prompt.trim())
     const request = {
-      op: "turn", event, permission_mode: mode, patience_ms: patience, owner_pid: owner, ...setup,
+      op: "turn", event, permission_mode: mode, patience_ms: patience, owner_pid: owner, ...setup, ...located,
       ...(startedReceiver ? { wait_ms: patience } : {}), ...(queued ? { queued_wake: true } : {}),
     }
     return converse(link, hookEventName, request, waitMs, io)
   }
   switch (name) {
     case "session-start":
-      return again(async () => converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: owner, permission_mode: mode, ...setup }, 8_000, io, key.notice))
+      return again(async () => converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: owner, permission_mode: mode, ...setup, ...located }, 8_000, io, key.notice))
     case "prompt": return again(() => turn("prompt", "UserPromptSubmit", 2_500))
     case "tool": return again(repeat => turn("tool", "PostToolUse", repeat ? 2_500 : 0))
     case "stop": return report("stop", 3_500, {
@@ -212,8 +221,10 @@ export function nodeIo() {
     // detached, its stdio is ignored and receiverEnv is its whole environment.
     // The directory this hook resolved goes in its arguments (a path is not a credential):
     // the receiver resolves the config path itself and refuses to run unless it finds this one.
-    startReceiver(config, sessionId, keyHash) {
-      const child = spawn(process.execPath, [RECEIVER, sessionId, String(ownerOf(process.ppid)), config.directory], {
+    startReceiver(config, sessionId, keyHash, cwd) {
+      const args = [RECEIVER, sessionId, String(ownerOf(process.ppid)), config.directory]
+      if (typeof cwd === "string" && cwd.startsWith("/")) args.push(cwd)
+      const child = spawn(process.execPath, args, {
         detached: true, stdio: "ignore", cwd: config.directory, env: receiverEnv(process.env, keyHash, config),
       })
       child.on("error", () => {})

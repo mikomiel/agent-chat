@@ -3,6 +3,8 @@
 package worker
 
 import (
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -13,10 +15,13 @@ import (
 )
 
 const (
-	nativeSessionIDLength = 256
-	metadataLength        = 128
-	claimLimit            = 16
-	receiptFeedLimit      = 50
+	nativeSessionIDLength   = 256
+	metadataLength          = 128
+	claimLimit              = 16
+	receiptFeedLimit        = 50
+	maxRepositoriesPerForge = 16
+	maxRepositories         = 32
+	workBytes               = 4096
 )
 
 var (
@@ -27,7 +32,9 @@ var (
 	cursorPattern = regexp.MustCompile(`^[0-9]{1,19}$`)
 	uuidPattern   = regexp.MustCompile(`^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`)
 	momentPattern = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$`)
+	repositoryPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,40}(?:/[A-Za-z0-9_.-]{1,40}){0,3}/[A-Za-z0-9_.-]{1,80}$`)
 
+	forges       = []string{"forgejo", "github", "gitlab"}
 	nativeStates = []string{"idle", "busy", "unknown"}
 	// Every outcome and the reasons that it may carry; nil is no reason.
 	deliveryReasons = map[string][]any{
@@ -86,6 +93,72 @@ func validHeartbeat(state map[string]any) bool {
 
 func validResult(outcome string, reason any) bool {
 	return slices.Contains(deliveryReasons[outcome], reason)
+}
+
+// validRepositories checks a forge-to-repositories map with the server's limits. It accepts both the decoded JSON form
+// of a stdin frame and the typed map of the in-process worker. It returns the normalized map (sorted and deduplicated
+// repositories) and whether the value was valid.
+func validRepositories(value any) (map[string][]string, bool) {
+	members := map[string]any{}
+	switch typed := value.(type) {
+	case map[string]any:
+		members = typed
+	case map[string][]string:
+		for forge, entries := range typed {
+			items := make([]any, len(entries))
+			for i, entry := range entries {
+				items[i] = entry
+			}
+			members[forge] = items
+		}
+	default:
+		return nil, false
+	}
+	total := 0
+	bounded := make(map[string][]string, len(members))
+	for forge, raw := range members {
+		if !slices.Contains(forges, forge) {
+			return nil, false
+		}
+		var entries []any
+		switch typed := raw.(type) {
+		case []any:
+			entries = typed
+		case []string:
+			entries = make([]any, len(typed))
+			for i, entry := range typed {
+				entries[i] = entry
+			}
+		default:
+			return nil, false
+		}
+		if len(entries) > maxRepositoriesPerForge {
+			return nil, false
+		}
+		total += len(entries)
+		seen := map[string]bool{}
+		repositories := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			text, ok := entry.(string)
+			if !ok || !repositoryPattern.MatchString(text) {
+				return nil, false
+			}
+			if !seen[text] {
+				seen[text] = true
+				repositories = append(repositories, text)
+			}
+		}
+		slices.Sort(repositories)
+		bounded[forge] = repositories
+	}
+	if total > maxRepositories {
+		return nil, false
+	}
+	rendered, err := jsonv2.Marshal(bounded, jsontext.SpaceAfterColon(true), jsontext.SpaceAfterComma(true))
+	if err != nil || len(rendered) > workBytes {
+		return nil, false
+	}
+	return bounded, true
 }
 
 // parseUUID returns the canonical form of a UUID that is written with or without its hyphens, in any case.

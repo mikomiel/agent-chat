@@ -11,7 +11,7 @@ runConfigSuite("antigravity", {
   loadConfig,
   env: "AGENT_CHAT_ANTIGRAVITY_CONFIG",
   url: new URL("../lib/config.js", import.meta.url),
-  optional: ["idleReleaseSeconds", "noticeBodies", "toolRoute"],
+  optional: ["idleReleaseSeconds", "noticeBodies", "toolRoute", "forgeHosts"],
 })
 
 test("antigravity: idleWake takes a boolean only", () => {

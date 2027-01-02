@@ -21,7 +21,7 @@ import { batchFits, bindingRouteLines, DELIVERY_OFF_NOTICE, INSTANCE_LIMIT_NOTIC
 import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
-import { CLOSE_MS, cancelsReceipts, claimBudget, connectionKey, describeFailure, startWorker } from "./worker.js"
+import { CLOSE_MS, cancelsReceipts, claimBudget, connectionKey, describeFailure, startWorker, workspaceIdentity } from "./worker.js"
 
 const HEARTBEAT_MS = 30_000
 const POLL_MS = 2_000
@@ -98,9 +98,11 @@ export function createAgentChat(pi, config, {
   setIntervalImpl = setInterval,
   clearIntervalImpl = clearInterval,
   lease: leaseOptions = {}, // { clock, wall, setTimeoutImpl, clearTimeoutImpl } of the lease tracker, for the contract tests
+  cwd = null,
 } = {}) {
   let context = null
   let nativeSessionId = null
+  let workspaceCwd = typeof cwd === "string" && cwd.startsWith("/") ? cwd : null
   let live = null
   let joined = null
   let registered = null // the native session id of the last join: what an MCP call names. A rejoin keeps it, the end of chat clears it
@@ -769,7 +771,7 @@ export function createAgentChat(pi, config, {
     const stamp = lease.stamp() // the join is a lease request: it is stamped before it is written
     try {
       // `closing` did the wait of a repeated boot id. One whose worker outlived that bound is not repeated: the join gets a new id.
-      const started = boot.start(bootId => startProcess(config, { nativeSessionId, bootId, connectionKeyHash: key.hash }))
+      const started = boot.start(bootId => startProcess(config, workspaceIdentity(config, { nativeSessionId, bootId, connectionKeyHash: key.hash }, workspaceCwd)))
       worker = started.worker
       // The core does not renew the lease of an instance that a repeated id adopts, so the lease counts from that id's first join.
       if (started.id !== firstJoin?.id) firstJoin = { id: started.id, at: stamp.at, wallAt: stamp.wallAt }
@@ -805,15 +807,20 @@ export function createAgentChat(pi, config, {
     }
   }
 
-  function bind(ctx) {
+  function rememberCwd(value) {
+    if (typeof value === "string" && value.startsWith("/")) workspaceCwd = value
+  }
+
+  function bind(ctx, event) {
     context = ctx
+    for (const value of [ctx?.cwd, ctx?.workspace?.cwd, ctx?.workdir, event?.cwd]) rememberCwd(value)
     try {
       const id = ctx.sessionManager.getSessionId()
       nativeSessionId = typeof id === "string" && id ? id : null
     } catch { nativeSessionId = null }
   }
 
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", (event, ctx) => {
     if (closed) return
     stopped = true
     planContextSeen = false
@@ -821,7 +828,7 @@ export function createAgentChat(pi, config, {
     userRun = false
     planSnapshot = null
     active = mono()
-    bind(ctx)
+    bind(ctx, event)
     // The off latch outlives the extension instance that set it. A replaced runtime (`/new`, `/resume`, `/fork`,
     // `/reload`) starts a fresh footer, so it says again that chat is off, and starts no worker.
     if (disabled()) status(NO_LIVE_INSTANCE)
@@ -832,9 +839,13 @@ export function createAgentChat(pi, config, {
   // nothing is announced again (`before_agent_start` sets the binding section on every turn). Each event only asks the loop
   // to look at the state, which a compaction or a navigation can change, without waiting for the next tick. The poll finds
   // the same change, so nothing depends on these three.
-  const reevaluate = (_event, ctx) => {
+  const reevaluate = (event, ctx) => {
     if (closed) return
-    if (ctx) context = ctx
+    if (ctx) {
+      context = ctx
+      rememberCwd(ctx.cwd)
+      rememberCwd(event?.cwd)
+    }
     if (live) void drive()
   }
   pi.on("session_tree", reevaluate)

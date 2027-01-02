@@ -28,7 +28,7 @@ import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js
 import { ownerAlive, processStartTime } from "./process.js"
 import * as receipts from "./receipts.js"
 import { startReservation } from "./reservation.js"
-import { cancelsReceipts, claimBudget, describeFailure, startWorker } from "./worker.js"
+import { cancelsReceipts, claimBudget, describeFailure, startWorker, workspaceIdentity } from "./worker.js"
 
 export { processStartTime, sinceReader } // for the tests
 
@@ -88,7 +88,7 @@ function workerPath(directory, name) {
   return root + [...directory.split("/").filter(part => part && part !== "."), name].join("/")
 }
 
-export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash = null }, {
+export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash = null, cwd = null }, {
   startProcess = startWorker,
   now = Date.now,
   since = sinceReader(process.platform), // the reservation's clock: it counts a suspend, and the wall clock counts nothing of it
@@ -133,6 +133,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let active = mono() // the last start, turn or stop hook of this session, or the last wake it was handed; `contact` also follows the waiter
   let owner = ownerPid // the Claude Code process the owner check follows; a resume replaces it
   let ownerStart = startTime(owner) // its start time, so a later process that reuses the pid is not it
+  let workspaceCwd = typeof cwd === "string" && cwd.startsWith("/") ? cwd : null
   let heartbeatTimer = null
   let pollTimer = null
   let rejoinTimer = null
@@ -346,7 +347,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     rejoinTimer = null
     let id, worker
     try {
-      ({ id, worker } = boot.start(bootId => startProcess(config, { nativeSessionId: sessionId, bootId, connectionKeyHash })))
+      ({ id, worker } = boot.start(bootId => startProcess(config, workspaceIdentity(config, { nativeSessionId: sessionId, bootId, connectionKeyHash }, workspaceCwd))))
     } catch (error) { return disable(describeFailure(Object.assign(error ?? new Error(), { operation: "join" }))) }
     const record = { worker }
     live = record
@@ -823,6 +824,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   }
 
   function handle(first, link) {
+    if (typeof first.cwd === "string" && first.cwd.startsWith("/")) workspaceCwd = first.cwd
     if (lateEnd(first)) return link.send({ ok: true })
     // A stop or a Stop's wait from a non-owner process while the watched owner runs changes nothing, even with a matching setup.
     const isStopOrWait = first.op === "stop" || (first.op === "wait" && first.resume !== true)
@@ -894,13 +896,13 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
 }
 
 export async function runReceiver(argv, env) {
-  const [sessionId, owner] = argv
+  const [sessionId, owner, cwd] = argv
   const loaded = loadConfig(env)
   if (!loaded || typeof sessionId !== "string" || !sessionId) return 1
   const config = Object.assign(loaded, { directory: assertPrivateDirectory(loaded.directory) }) // in place: CONFIG_FILE
   const where = paths(config.directory, sessionId)
   let listener = null
-  const receiver = createReceiver(config, { sessionId, ownerPid: Number(owner), connectionKeyHash: env[CONNECTION_KEY_DIGEST_ENV] ?? null }, {
+  const receiver = createReceiver(config, { sessionId, ownerPid: Number(owner), connectionKeyHash: env[CONNECTION_KEY_DIGEST_ENV] ?? null, cwd }, {
     release: () => listener?.close(),
     exit: code => process.exit(code),
   })
