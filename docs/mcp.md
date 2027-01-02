@@ -67,9 +67,9 @@ caller's grants) in its compact row, and `all_rooms: true` lists live sessions
 across all granted rooms from `GET /v1/rooms?include_sessions=true` (paged with
 `after_session`; `fields` accepts a subset of `session_id`, `label`, `title`,
 `host`, `harness`, `online`, `native_state`, `rooms`, or `all`). The MCP
-`send` and `reply` tools join a granted room on use before publishing (joining
-adds a room to the session's event stream and closes an open stream with
-`ROOM_SCOPE_CHANGED`). `who`, `history`, `attention` and `state` only read:
+service joins a granted room in the transaction of a `send` or `reply` into it;
+a refused publication leaves no membership (joining adds a room to the session's
+event stream and closes an open stream with `ROOM_SCOPE_CHANGED`). `who`, `history`, `attention` and `state` only read:
 they work in every granted room without joining it. `join` adds one or more granted rooms
 by slug or UUID and reports `joined`, `already_joined` and `refused` with a reason per
 name. No call creates or widens a grant.

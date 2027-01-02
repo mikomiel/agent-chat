@@ -586,7 +586,9 @@ def create_app(
                 (actor.principal_id, scope, key),
             ).fetchone()
             if previous is None and actor.instance_id is not None:
-                sessions.join_for_reply(db, actor, message)
+                parent = db.execute("SELECT room_id FROM agent_chat.messages WHERE id = %s", (message,)).fetchone()
+                if parent is not None:
+                    sessions.join_for_publication(db, actor, parent["room_id"])
             room_id = previous["room_id"] if previous is not None else receipts.locate(db, actor, message)["room_id"]
             publication = Publication(
                 kind="reply",
@@ -812,8 +814,12 @@ def create_app(
         selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
     ):
-        stored = publish(db, current_actor(request, db, selector), room, key, payload)
-        return feed.message_view(stored)
+        actor = current_actor(request, db, selector)
+        with db.transaction():
+            event_store.lock(db)
+            if actor.instance_id is not None:
+                sessions.join_for_publication(db, actor, room)
+            return feed.message_view(publish(db, actor, room, key, payload))
 
     def database_counts(db: Connection[dict[str, Any]]) -> dict[str, Any] | None:
         return db.execute(

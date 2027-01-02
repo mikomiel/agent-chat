@@ -343,19 +343,30 @@ def _is_uuid_text(value: str) -> bool:
     return True
 
 
-def join_for_reply(db: Connection[dict[str, Any]], actor: Actor, message: UUID) -> None:
-    """Join the room of `message` when the replying session's principal is granted it. The caller holds the clock and
-    the transaction, so a refused publication also undoes the join. An ungranted or unknown message changes nothing."""
+def join_for_publication(db: Connection[dict[str, Any]], actor: Actor, room: UUID) -> None:
+    """Join `room` when the publishing session's principal is granted it and the session is not yet a member. The
+    caller holds the clock and the transaction, so a refused publication also undoes the join. An ungranted or unknown
+    room changes nothing: the publication then refuses it as before."""
+    missing = db.execute(
+        """
+        SELECT 1 FROM agent_chat.principal_rooms pr
+        WHERE pr.principal_id = %s AND pr.room_id = %s AND NOT EXISTS (
+            SELECT 1 FROM agent_chat.memberships m WHERE m.room_id = pr.room_id AND m.session_id = %s
+        )
+    """,
+        (actor.principal_id, room, actor.session_id),
+    ).fetchone()
+    if missing is None:
+        return
     lock_agent(db, actor)
     db.execute(
         """
         INSERT INTO agent_chat.memberships
-        SELECT m.room_id, %s FROM agent_chat.messages m
-        JOIN agent_chat.principal_rooms pr ON pr.room_id = m.room_id AND pr.principal_id = %s
-        WHERE m.id = %s
+        SELECT room_id, %s FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s
+        FOR SHARE
         ON CONFLICT DO NOTHING
     """,
-        (actor.session_id, actor.principal_id, message),
+        (actor.session_id, actor.principal_id, room),
     )
 
 

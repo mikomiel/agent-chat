@@ -374,7 +374,7 @@ def _with_room_forbidden_hint(client: Client, error: ChatError, *, mcp: bool = F
     return HintedError("ROOM_FORBIDDEN", _room_forbidden_hint(rows, mcp=mcp))
 
 
-def _room(client: Client, selector: str, *, join: bool = False, mcp: bool = False) -> str:
+def _room(client: Client, selector: str, *, mcp: bool = False) -> str:
     is_uuid = _is_uuid(selector)
     # Canonical 36-char UUIDs address room IDs directly (avoiding an extra /v1/rooms lookup on every call);
     # 32-hex UUID-shaped slugs still resolve through the room catalog before UUID fallback.
@@ -387,11 +387,6 @@ def _room(client: Client, selector: str, *, join: bool = False, mcp: bool = Fals
             return str(UUID(selector))
         raise HintedError("ROOM_FORBIDDEN", _room_forbidden_hint(rows, mcp=mcp)) from None
     match = matches[0]
-    if join and match.get("joined", True) is False:
-        joined = client.request("POST", "/v1/instance/rooms", {"rooms": [selector]})
-        accepted = set(joined.get("joined") or ()) | set(joined.get("already_joined") or ())
-        if selector not in accepted:
-            raise HintedError("ROOM_FORBIDDEN", _room_forbidden_hint(rows, mcp=mcp)) from None
     return str(UUID(match["id"]))
 
 
@@ -733,8 +728,7 @@ def execute(args: argparse.Namespace, client: Client, *, body: str | None = None
             q=args.q,
             fields=args.fields,
         )
-    join_on_use = command in ("send", "reply")
-    room = _room(client, DEFAULT_ROOM if args.room is None else args.room, join=join_on_use)
+    room = _room(client, DEFAULT_ROOM if args.room is None else args.room)
     try:
         if command == "state":
             params = {"limit": args.limit}

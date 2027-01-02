@@ -570,7 +570,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
             publication_key = _uuid("key", key)
 
             def publish() -> dict[str, Any]:
-                room_id = _room(client, room, join=True, mcp=True)
+                room_id = _room(client, room, mcp=True)
                 targets = _recipients(client, room_id, recipients or [], mcp=True)
                 publication = Publication.model_validate({
                     "kind": kind,
@@ -644,7 +644,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
                                 "a reply without key allows one body per message; pass a new key and room for another",
                             ) from None
                         raise
-                room_id = _room(client, DEFAULT_ROOM if room is None else room, join=True, mcp=True)
+                room_id = _room(client, DEFAULT_ROOM if room is None else room, mcp=True)
                 targets = _recipients(client, room_id, recipients or [], mcp=True)
                 publication = Publication(
                     kind="reply",

@@ -350,7 +350,7 @@ Over HTTP, the service MUST let only an operator create a room or add another se
 - **THEN** the service refuses with `ROOM_FORBIDDEN`
 
 ### Requirement: A session enters a room only through a grant of its own principal
-Apart from the default room at registration, a session MUST enter a room without an operator only through its work declaration, `POST /v1/instance/rooms`, a CLI or MCP `send` or `reply` naming a granted room, or a reply to a message of a granted room. A read MUST NOT join. It MUST add a session only when its own principal holds a grant, and MUST NOT create or widen grants.
+Apart from the default room at registration, a session MUST enter a room without an operator only through its work declaration, `POST /v1/instance/rooms`, or its own publication or reply into a granted room, joined in that transaction. A read MUST NOT join. It MUST add a session only when its own principal holds a grant, and MUST NOT create or widen grants.
 
 #### Scenario: Session joins a room
 - **WHEN** an operator adds a session whose credential holds a grant to the room

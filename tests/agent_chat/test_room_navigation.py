@@ -295,7 +295,15 @@ def test_mcp_join_tool_send_join_on_use_who_all_rooms_and_actionable_errors(
             assert field in call(origin, solo_token, tool_name, {"room": "alpha"})
         assert "alpha" not in [r["slug"] for r in call(origin, solo_token, "status")["rooms"]]
         sent_token, _ = _register_http(process_api, credentials.agent, "mcp-nav-send-only")
-        sent = call(origin, sent_token, "send", {"room": "alpha", "key": str(uuid4()), "body": "hello alpha"})
+        refused_send = call(
+            origin,
+            sent_token,
+            "send",
+            {"room": str(alpha), "key": str(uuid4()), "body": "no one", "recipients": [str(uuid4())]},
+        )
+        assert refused_send["error"]["code"] == "INVALID_RECIPIENT"
+        assert "alpha" not in [r["slug"] for r in call(origin, sent_token, "status")["rooms"]]
+        sent = call(origin, sent_token, "send", {"room": str(alpha), "key": str(uuid4()), "body": "hello alpha"})
         assert sent["room_id"] == str(alpha)
         assert "alpha" in [r["slug"] for r in call(origin, sent_token, "status")["rooms"]]
 
@@ -369,6 +377,19 @@ def test_reply_to_a_granted_unjoined_room_joins_it_and_a_refusal_does_not(
 
     assert process_api.request("GET", f"/v1/rooms/{alpha}/history", None, replier)[0] == 200
     assert memberships() == 0
+
+    def send(recipients: list[str]) -> tuple[int, Any]:
+        return process_api.request(
+            "POST", f"/v1/rooms/{alpha}/messages", {"kind": "message", "body": "hi", "recipients": recipients},
+            replier, {"Idempotency-Key": str(uuid4())},
+        )
+
+    assert send([str(uuid4())])[0] != 200
+    assert memberships() == 0
+    assert send([])[0] == 200
+    assert memberships() == 1
+    db.execute("DELETE FROM agent_chat.memberships WHERE session_id = %s AND room_id = %s",
+               (binding["session_id"], alpha))
     assert reply([str(uuid4())])[0] != 200
     assert memberships() == 0
     status, answer = reply([])
