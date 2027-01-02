@@ -1338,7 +1338,7 @@ The native receiver of `antigravity` MUST put a copy of its program into the pri
 - **THEN** the waiter prints nothing and tries again
 
 ### Requirement: An `antigravity` waiter can retire after a disconnected time
-`antigravity` accepts optional `idleWaiterMaxDisconnectedSeconds`, a non-negative whole number of seconds with default `0` (wait without a limit). With a positive value, a waiter whose connection stays absent that long writes an empty private `<socket>.expired` marker, prints a non-wake retirement line and exits 0; a successful connection resets the count. A receiver consumes only a valid empty marker and suppresses the re-arm of that turn's `Stop`.
+`antigravity` MUST accept optional `idleWaiterMaxDisconnectedSeconds`, a non-negative whole number of seconds with default `0` (wait without a limit). With a positive value, a waiter whose connection stays absent that long MUST write an empty private `<socket>.expired` marker, print a non-wake retirement line and exit 0; a successful connection MUST reset the count. A receiver MUST consume only a valid empty marker and suppress the re-arm of that turn's `Stop`.
 
 #### Scenario: Disconnected waiter expires
 - **WHEN** the configured disconnected time passes without a successful connection

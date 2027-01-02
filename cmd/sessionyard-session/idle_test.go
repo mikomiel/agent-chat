@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"net"
 	"os"
 	"path/filepath"
@@ -82,6 +83,18 @@ func TestIdleConnectionResetsDisconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	command, stdout, stderr := program(t, nil, "idle", path, "1")
+	command.Stdout = nil
+	pipe, err := command.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outDone := make(chan string, 1)
+	go func() {
+		var buf bytes.Buffer
+		buf.ReadFrom(pipe)
+		outDone <- buf.String()
+	}()
+	_ = stdout
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -97,12 +110,15 @@ func TestIdleConnectionResetsDisconnect(t *testing.T) {
 		}
 		conn.Close()
 	}
-	if stdout.Len() != 0 {
-		t.Fatalf("it printed %q before the disconnect", stdout)
+	select {
+	case early := <-outDone:
+		t.Fatalf("it exited early with %q before the disconnect", early)
+	default:
 	}
 	listener.Close()
-	if err := command.Wait(); exitCode(err) != 0 || stdout.String() != expiredText || stderr.Len() != 0 {
-		t.Errorf("%v, stdout %q, stderr %q", err, stdout, stderr)
+	out := <-outDone
+	if err := command.Wait(); exitCode(err) != 0 || out != expiredText || stderr.Len() != 0 {
+		t.Errorf("%v, stdout %q, stderr %q", err, out, stderr)
 	}
 	if _, err := os.Lstat(path + ".expired"); err != nil {
 		t.Errorf("no marker: %v", err)
