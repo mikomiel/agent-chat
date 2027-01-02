@@ -116,16 +116,26 @@
 
   <section id="viewer" class="app-shell" hidden>
     <nav id="app-tabs" class="app-tabs" aria-label="Widoki">
+      <button id="tab-overview" type="button" class="tab" aria-selected="false" hidden>Przegląd</button>
       <button id="tab-chat" type="button" class="tab" aria-selected="true">Rozmowy</button>
       <button id="tab-sessions" type="button" class="tab" aria-selected="false">Sesje</button>
       <button id="tab-attention" type="button" class="tab" aria-selected="false">Wymaga uwagi
         <span id="attention-count" class="chip" hidden></span></button>
     </nav>
+    <section id="overview-view" class="overview-view" hidden aria-label="Przegląd pokoi"></section>
     <div id="chat-view" class="workspace">
+    <aside id="room-rail" class="room-rail" hidden aria-label="Pokoje"></aside>
+
     <main class="conversation" aria-label="Rozmowa">
       <header class="conversation-header">
         <div class="conversation-heading">
-          <h2 id="room-title">Wybierz pokój</h2>
+          <div class="conversation-title-row">
+            <h2 id="room-title">Wybierz pokój</h2>
+            <div id="chat-mode-switch" class="mode-switch" role="group" aria-label="Tryb rozmowy">
+              <button id="mode-threads" type="button" class="mode-btn" aria-pressed="false">Wątki</button>
+              <button id="mode-timeline" type="button" class="mode-btn is-active" aria-pressed="true">Oś czasu</button>
+            </div>
+          </div>
           <p id="thread-scope" class="meta">Cała historia pokoju</p>
         </div>
         <div class="history-controls">
@@ -141,6 +151,15 @@
       </header>
 
       <p id="thread-header" class="thread-header" hidden></p>
+
+      <section id="threads-panel" class="threads-panel" hidden aria-label="Wątki pokoju">
+        <div id="threads-filters" class="threads-filters" role="toolbar" aria-label="Filtr wątków"></div>
+        <ol id="threads-list" class="threads-list" aria-label="Wątki"></ol>
+        <p id="threads-note" class="hint" hidden></p>
+        <div class="threads-footer">
+          <button id="more-threads" type="button" class="secondary compact" hidden>Starsze wątki</button>
+        </div>
+      </section>
 
       <ol id="messages" class="message-list" aria-label="Wiadomości"></ol>
 
