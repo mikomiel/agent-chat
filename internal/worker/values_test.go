@@ -251,6 +251,11 @@ func TestHeartbeatAndResult(t *testing.T) {
 		want   bool
 	}{
 		{"three fields", nil, "", true},
+		{"wake_ready true", map[string]any{"wake_ready": true}, "", true},
+		{"wake_ready false", map[string]any{"wake_ready": false}, "", true},
+		{"wake_ready null", map[string]any{"wake_ready": nil}, "", true},
+		{"wake_ready number", map[string]any{"wake_ready": 1.0}, "", false},
+		{"wake_ready string", map[string]any{"wake_ready": "true"}, "", false},
 		{"title and model", map[string]any{"title": "t", "model": "m"}, "", true},
 		{"null clears", map[string]any{"title": nil, "model": nil}, "", true},
 		{"empty title", map[string]any{"title": ""}, "", false},

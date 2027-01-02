@@ -269,10 +269,10 @@ def heartbeat(db: Connection[dict[str, Any]], actor: Actor, request: Heartbeat) 
         row = db.execute(
             """
             UPDATE agent_chat.instances SET heartbeat_at = clock_timestamp(), native_state = %s,
-                stopped = %s, plan_mode = %s WHERE id = %s
-            RETURNING id AS instance_id, heartbeat_at, native_state, stopped, plan_mode
+                stopped = %s, plan_mode = %s, wake_ready = %s WHERE id = %s
+            RETURNING id AS instance_id, heartbeat_at, native_state, stopped, plan_mode, wake_ready
         """,
-            (request.native_state, request.stopped, request.plan_mode, actor.instance_id),
+            (request.native_state, request.stopped, request.plan_mode, request.wake_ready, actor.instance_id),
         ).fetchone()
         assert row is not None
         return row
@@ -463,7 +463,7 @@ def end(db: Connection[dict[str, Any]], actor: Actor) -> dict[str, Any]:
         row = db.execute(
             """
             UPDATE agent_chat.instances SET ended_at = COALESCE(ended_at, clock_timestamp()),
-                native_state = 'unknown', stopped = true, plan_mode = true WHERE id = %s
+                native_state = 'unknown', stopped = true, plan_mode = true, wake_ready = false WHERE id = %s
             RETURNING id AS instance_id, ended_at
         """,
             (actor.instance_id,),
@@ -480,7 +480,8 @@ def status(db: Connection[dict[str, Any]], actor: Actor, *, delivery_enabled: bo
         state = db.execute(
             """
             SELECT s.id AS session_id, s.label, s.title, s.muted, i.id AS instance_id,
-                   i.heartbeat_at, i.native_state, i.stopped, i.plan_mode, i.lane, i.lane_since, i.repositories,
+                   i.heartbeat_at, i.native_state, i.stopped, i.plan_mode, i.wake_ready,
+                   i.lane, i.lane_since, i.repositories,
                    floor(extract(epoch FROM clock_timestamp() - i.lane_since))::integer AS lane_age_seconds,
                    i.heartbeat_at > clock_timestamp() - make_interval(secs => %s) AS online
             FROM agent_chat.sessions s JOIN agent_chat.instances i ON i.session_id = s.id

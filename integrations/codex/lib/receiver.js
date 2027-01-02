@@ -235,6 +235,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
       native_state: plan ? "unknown" : state === null ? "idle" : state === "busy" ? "busy" : "unknown",
       stopped: ![null, "busy"].includes(state),
       plan_mode: plan,
+      wake_ready: !plan && [null, "busy"].includes(state) && Boolean(queue || (thread && thread.route === true && threadBound)),
     }
   }
 

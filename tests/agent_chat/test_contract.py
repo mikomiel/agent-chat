@@ -44,6 +44,7 @@ PAIRS: dict[str, tuple[Any, Any]] = {
 VALID = {
     "heartbeat": [
         BEAT, BEAT | {"native_state": "busy", "stopped": True}, BEAT | {"native_state": "unknown", "plan_mode": True},
+        BEAT | {"wake_ready": True}, BEAT | {"wake_ready": False}, BEAT | {"wake_ready": None},
         BEAT | {"title": None}, BEAT | {"title": "Repair queue", "model": "model-a"}, BEAT | {"title": "é" * 128},
         BEAT | {"title": "\U0001f600" * 128}, BEAT | {"model": None},
     ],
@@ -61,6 +62,7 @@ INVALID = {
         None, [], "idle", {}, {"native_state": "idle", "stopped": False}, BEAT | {"unexpected": True},
         BEAT | {"native_state": "offline"}, BEAT | {"native_state": None}, BEAT | {"native_state": ["idle"]},
         BEAT | {"stopped": 0}, BEAT | {"stopped": "false"}, BEAT | {"stopped": None}, BEAT | {"plan_mode": 1},
+        BEAT | {"wake_ready": 0}, BEAT | {"wake_ready": 1}, BEAT | {"wake_ready": "true"}, BEAT | {"wake_ready": []},
         *(BEAT | {name: value} for name in ("title", "model") for value in (
             "", " ", " a", "a\n", "a\tb", "\x00", "\x7f", "\x85", "x" * 129, "\ud800",
             "a\u202eb", "a\u200eb", "a\u2028b", 5, True, ["a"],

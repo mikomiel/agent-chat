@@ -455,7 +455,8 @@ class _FakeDB:
 def test_migration_020_registers_index_and_toggle_ledger():
     from pathlib import Path
 
-    assert storage.MIGRATIONS[-1] == "020_principal_quotas.sql"
+    assert "020_principal_quotas.sql" in storage.MIGRATIONS
+    assert storage.MIGRATIONS[-1] == "021_instance_wake_ready.sql"
     sql = (Path(storage.__file__).parent / "020_principal_quotas.sql").read_text(encoding="utf-8")
     assert "messages_principal_created_idx" in sql and "sender_principal_id, created_at" in sql
     assert "CREATE TABLE IF NOT EXISTS agent_chat.principal_toggle_ledger" in sql

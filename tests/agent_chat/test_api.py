@@ -313,6 +313,144 @@ def test_publication_returns_advisory_delivery_hints_for_current_recipients(http
     assert "delivery_hints" not in history["messages"][0]
 
 
+def test_delivery_hints_roster_status_and_rooms_expose_native_state_and_wake_ready(http_api, credentials, db):
+    sender, token, _ = join(http_api, credentials, native="sender")
+    cases = {
+        "idle_ready": {"native_state": "idle", "stopped": False, "plan_mode": False, "wake_ready": True},
+        "idle_no_waiter": {"native_state": "idle", "stopped": False, "plan_mode": False, "wake_ready": False},
+        "idle_unreported": {"native_state": "idle", "stopped": False, "plan_mode": False},
+        "busy_no_waiter": {"native_state": "busy", "stopped": False, "plan_mode": False, "wake_ready": False},
+        "muted_ready": {"native_state": "idle", "stopped": False, "plan_mode": False, "wake_ready": True},
+        "plan_mode": {"native_state": "unknown", "stopped": False, "plan_mode": True, "wake_ready": False},
+        "lapsed": {"native_state": "idle", "stopped": False, "plan_mode": False, "wake_ready": True},
+    }
+    sessions_by_name = {}
+    tokens_by_name = {}
+    for name, beat in cases.items():
+        binding, target_token, _ = join(http_api, credentials, native=name)
+        status, reply = http_api("POST", "/v1/instance/heartbeat", beat, target_token)
+        assert status == 200, reply
+        assert reply["wake_ready"] is beat.get("wake_ready")
+        sessions_by_name[name] = binding["session_id"]
+        tokens_by_name[name] = target_token
+
+    status, _ = http_api(
+        "POST", f"/v1/sessions/{sessions_by_name['muted_ready']}/mute", {"muted": True}, tokens_by_name["muted_ready"],
+    )
+    assert status == 200
+    db.execute(
+        "UPDATE agent_chat.instances SET heartbeat_at = clock_timestamp() - interval '2 minutes' "
+        "WHERE session_id = %s",
+        (sessions_by_name["lapsed"],),
+    )
+
+    # /v1/instance/status exposes wake_ready, and /v1/instance/end resets it to False.
+    code, st = http_api("GET", "/v1/instance/status", None, tokens_by_name["idle_ready"])
+    assert code == 200 and st["wake_ready"] is True
+    code, st_none = http_api("GET", "/v1/instance/status", None, tokens_by_name["idle_unreported"])
+    assert code == 200 and st_none["wake_ready"] is None
+
+    room = credentials.room
+    expected_hints = {
+        sessions_by_name["idle_ready"]: ("live", "idle", True),
+        sessions_by_name["idle_no_waiter"]: ("live", "idle", False),
+        sessions_by_name["idle_unreported"]: ("live", "idle", None),
+        sessions_by_name["busy_no_waiter"]: ("live", "busy", False),
+        sessions_by_name["muted_ready"]: ("stopped", "idle", False),
+        sessions_by_name["plan_mode"]: ("stopped", "unknown", False),
+        sessions_by_name["lapsed"]: ("no_instance", None, False),
+    }
+    code, stored = http_api(
+        "POST",
+        f"/v1/rooms/{room}/messages",
+        {"kind": "question", "body": "check hints", "recipients": list(sessions_by_name.values())},
+        token,
+        {"Idempotency-Key": str(uuid4())},
+    )
+    assert code == 200
+    observed = {
+        row["session_id"]: (row["state"], row["native_state"], row["wake_ready"])
+        for row in stored["delivery_hints"]
+    }
+    assert observed == expected_hints
+
+    # Replies expose the same delivery_hints shape.
+    code, replied = http_api(
+        "POST",
+        f"/v1/messages/{stored['id']}/replies",
+        {"body": "follow-up", "recipients": list(sessions_by_name.values())},
+        token,
+        {"Idempotency-Key": str(uuid4())},
+    )
+    assert code == 200
+    assert {
+        row["session_id"]: (row["state"], row["native_state"], row["wake_ready"])
+        for row in replied["delivery_hints"]
+    } == expected_hints
+
+    # Participants expose raw wake_ready for online rows and False for lapsed/offline rows.
+    code, roster = http_api("GET", f"/v1/rooms/{room}/participants", None, token)
+    assert code == 200
+    by_session = {row["session_id"]: row for row in roster["participants"]}
+    assert by_session[sessions_by_name["idle_ready"]]["wake_ready"] is True
+    assert by_session[sessions_by_name["idle_no_waiter"]]["wake_ready"] is False
+    assert by_session[sessions_by_name["idle_unreported"]]["wake_ready"] is None
+    assert by_session[sessions_by_name["muted_ready"]]["wake_ready"] is True
+    assert by_session[sessions_by_name["lapsed"]]["online"] is False
+    assert by_session[sessions_by_name["lapsed"]]["wake_ready"] is False
+
+    # /v1/rooms?include_sessions=true includes wake_ready on each live session.
+    code, rooms_page = http_api("GET", "/v1/rooms?include_sessions=true", None, token)
+    assert code == 200
+    homelab = next(item for item in rooms_page["rooms"] if item["slug"] == "homelab")
+    live_wake = {item["session_id"]: item["wake_ready"] for item in homelab["sessions"]}
+    assert live_wake[sessions_by_name["idle_ready"]] is True
+    assert live_wake[sessions_by_name["idle_no_waiter"]] is False
+    assert live_wake[sessions_by_name["idle_unreported"]] is None
+
+    # Ending an instance clears wake_ready to False in the database.
+    code, _ = http_api("POST", "/v1/instance/end", {}, tokens_by_name["idle_ready"])
+    assert code == 200
+    ended = db.execute(
+        "SELECT wake_ready FROM agent_chat.instances WHERE session_id = %s",
+        (sessions_by_name["idle_ready"],),
+    ).fetchone()
+    assert ended == {"wake_ready": False}
+    assert sender["session_id"] in by_session
+
+
+def test_021_upgrades_020_and_leaves_existing_instances_wake_ready_null(database, monkeypatch):
+    from agent_chat import storage
+
+    with connect(database) as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "MIGRATIONS", storage.MIGRATIONS[:20])
+            storage.migrate(client)
+        room = client.execute("SELECT id FROM agent_chat.rooms WHERE slug = 'homelab'").fetchone()["id"]
+        principal_id, session_id, instance_id = uuid4(), uuid4(), uuid4()
+        client.execute(
+            "INSERT INTO agent_chat.principals(id, kind, credential_hash, host, harness) "
+            "VALUES (%s, 'agent', %s, 'synthetic-host', 'antigravity')",
+            (principal_id, "0" * 64),
+        )
+        client.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (principal_id, room))
+        client.execute(
+            "INSERT INTO agent_chat.sessions(id, principal_id, native_session_id, label) "
+            "VALUES (%s, %s, 'pre-021', 'antigravity@synthetic-host:pre-021')",
+            (session_id, principal_id),
+        )
+        client.execute(
+            "INSERT INTO agent_chat.instances(id, session_id, boot_id, token_hash) VALUES (%s, %s, %s, %s)",
+            (instance_id, session_id, uuid4(), "1" * 64),
+        )
+        applied = storage.migrate(client)
+        assert [entry["version"] for entry in applied] == [21]
+        row = client.execute(
+            "SELECT wake_ready FROM agent_chat.instances WHERE id = %s", (instance_id,),
+        ).fetchone()
+        assert row == {"wake_ready": None}
+
+
 def test_both_publication_routes_say_whether_the_consultation_is_open(http_api, credentials, db):
     _, asker, _ = join(http_api, credentials, native="asker")
     answerer, token, _ = join(http_api, credentials, native="answerer")

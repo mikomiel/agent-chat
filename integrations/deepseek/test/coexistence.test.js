@@ -418,12 +418,12 @@ test("a parked notice is reported to peers as idle, not busy; another parked ite
   const s = await session()
   const beat = async () => { await tick(s, HEARTBEAT_MS); return s.books.beats.at(-1) }
   s.native.park(planNotice("notice-off", LEFT))
-  assert.deepEqual(await beat(), { native_state: "idle", stopped: false, plan_mode: false })
+  assert.deepEqual(await beat(), { native_state: "idle", stopped: false, plan_mode: false, wake_ready: true })
   s.native.agent.inbox.nextTurn.push(operatorPrompt(s.native))
-  assert.deepEqual(await beat(), { native_state: "busy", stopped: false, plan_mode: false })
+  assert.deepEqual(await beat(), { native_state: "busy", stopped: false, plan_mode: false, wake_ready: true })
   s.native.agent.inbox.nextTurn.length = 0
   s.state.plan = true
-  assert.deepEqual(await beat(), { native_state: "unknown", stopped: false, plan_mode: true })
+  assert.deepEqual(await beat(), { native_state: "unknown", stopped: false, plan_mode: true, wake_ready: false })
 })
 
 test("a notice is parked and an operator prompt arrives while the claim request is out: nothing is steered into it, and the batch is handed once after its turn", async () => {

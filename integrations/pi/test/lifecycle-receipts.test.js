@@ -1323,7 +1323,7 @@ for (const [name, stop] of [
     await flight
     assert.deepEqual(s.cancels, [{ worker: 0, held: "receipts" }], "and that is the only cancel")
     assert.deepEqual(opsSince(s, start), ["tick", "pending", "receipts", "heartbeat"], "the heartbeat goes the moment the read has ended")
-    assert.deepEqual(s.log.at(-1).fields.state, { title: "synthetic", native_state: "unknown", stopped: true, plan_mode: false })
+    assert.deepEqual(s.log.at(-1).fields.state, { title: "synthetic", native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false })
     assert.equal(s.workers.length, 1, "a cancelled read is not a failure: no rejoin")
     assert.notEqual(globalThis[Symbol.for("agent-chat.pi.disabled")], true)
   })
@@ -1350,7 +1350,7 @@ test("when local input ends a stop while a receipts mark is in flight, the mark 
   await flight
   assert.deepEqual(s.cancels, [{ worker: 0, held: "receipts_delivered" }], "and that is the only cancel")
   assert.deepEqual(opsSince(s, start), ["tick", "heartbeat", "pending", "receipts_delivered", "heartbeat"], "the heartbeat goes the moment the mark has ended")
-  assert.deepEqual(s.log.at(-1).fields.state, { title: "synthetic", native_state: "busy", stopped: false, plan_mode: false })
+  assert.deepEqual(s.log.at(-1).fields.state, { title: "synthetic", native_state: "busy", stopped: false, plan_mode: false, wake_ready: true })
   assert.deepEqual(s.log.filter(entry => entry.op === "receipts_delivered").map(entry => entry.fields), [{ receipts: ids(feed) }], "the mark that was ended is not sent again before the next pass")
   assert.equal(s.workers.length, 1, "a cancelled mark is not a failure: no rejoin")
 })

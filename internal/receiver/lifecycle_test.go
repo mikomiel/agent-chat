@@ -950,7 +950,7 @@ func TestStopAndWaitWithAChangedConfig(t *testing.T) {
 }
 
 func TestResumeIsIdle(t *testing.T) {
-	idle := heartbeatState{NativeState: nativeIdle}
+	idle := heartbeatState{NativeState: nativeIdle, WakeReady: true}
 	for _, order := range []string{"after", "before"} {
 		t.Run(order, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -1351,6 +1351,27 @@ func TestRun(t *testing.T) {
 		t.Fatal("the receiver did not end")
 	}
 	wantNames(t, state)
+}
+
+func TestWaiterReportsWakeReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, nil, nil)
+		r.begin()
+		r.op(plainStop)
+		if got := r.lastBeat(); got.NativeState != nativeIdle || got.WakeReady {
+			t.Fatalf("idle without waiter reported %+v", got)
+		}
+		w := r.dial(`{"op":"wait"}`, "written")
+		if got := r.lastBeat(); got.NativeState != nativeIdle || !got.WakeReady {
+			t.Fatalf("idle with waiter reported %+v", got)
+		}
+		w.leave()
+		<-w.done
+		synctest.Wait()
+		if got := r.lastBeat(); got.NativeState != nativeIdle || got.WakeReady {
+			t.Fatalf("after waiter left, got %+v", got)
+		}
+	})
 }
 
 func TestRunRefuses(t *testing.T) {

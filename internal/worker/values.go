@@ -72,6 +72,12 @@ func validHeartbeat(state map[string]any) bool {
 			return false
 		}
 	}
+	if value, present := state["wake_ready"]; present {
+		optional++
+		if _, ok := value.(bool); value != nil && !ok {
+			return false
+		}
+	}
 	native, _ := state["native_state"].(string)
 	_, stopped := state["stopped"].(bool)
 	_, planMode := state["plan_mode"].(bool)

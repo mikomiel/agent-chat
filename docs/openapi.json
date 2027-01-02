@@ -153,6 +153,18 @@
               "null"
             ]
           },
+          "native_state": {
+            "enum": [
+              "idle",
+              "busy",
+              "unknown",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session_id": {
             "format": "uuid",
             "type": "string"
@@ -164,11 +176,19 @@
               "no_instance"
             ],
             "type": "string"
+          },
+          "wake_ready": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [
           "session_id",
           "state",
+          "native_state",
+          "wake_ready",
           "last_seen_at"
         ],
         "type": "object"
@@ -287,6 +307,17 @@
               }
             ],
             "title": "Title"
+          },
+          "wake_ready": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wake Ready"
           }
         },
         "required": [
@@ -510,6 +541,12 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "wake_ready": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -1035,6 +1072,12 @@
               "string",
               "null"
             ]
+          },
+          "wake_ready": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1043,7 +1086,8 @@
           "host",
           "harness",
           "title",
-          "native_state"
+          "native_state",
+          "wake_ready"
         ],
         "type": "object"
       },

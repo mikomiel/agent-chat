@@ -67,11 +67,11 @@ test("a bind that leaves the route undecided drops the read's answer: state and 
   await idleSession(r)
   await r.clock.advance(30_000) // the tick binds again (still decided) and reads: Plan Mode
   assert.equal(r.receiver.state(), "plan")
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: false, plan_mode: true })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: false, plan_mode: true, wake_ready: false })
   await r.clock.advance(30_000) // the tick binds again: the probe is silent, so the route is undecided. No hook event arrives.
   assert.equal(binds, 3)
   assert.equal(r.receiver.state(), null, "the hooks said idle, in default mode")
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false })
 })
 
 // A read that was out across a bind that left the route undecided comes back after it, with no hook event in between, and
@@ -101,8 +101,8 @@ for (const rebound of [false, true]) {
     const expected = rebound ? "busy" : null
     assert.equal(r.receiver.state(), expected, "no hook event came: the state is what the hooks and the reads since the drop say")
     assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, rebound
-      ? { native_state: "busy", stopped: false, plan_mode: false }
-      : { native_state: "idle", stopped: false, plan_mode: false })
+      ? { native_state: "busy", stopped: false, plan_mode: false, wake_ready: false }
+      : { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false })
   })
 }
 
@@ -177,7 +177,7 @@ test("a wake's own reading that starts after a bind left the route undecided is 
   assert.deepEqual(r.worker.ops("settle")[0].result, { outcome: "deferred", reason: "unknown" }, "no decided route: the wake is refused as unknown")
   assert.deepEqual(thread.adds, [])
   assert.equal(r.receiver.state(), null, "but with no decided route it is not kept: the hooks said idle")
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false })
 })
 
 test("the reading before the add is the newest word only while nothing newer reached the receiver: a refusal that arrived first keeps its own reason", async () => {
@@ -271,10 +271,10 @@ test("a tick's read whose worker a wake poll retired comes back before the repla
   assert.equal(r.receiver.state(), null, "the old read's stopped is not the replacement's state")
   open()
   await settle()
-  assert.deepEqual(lastBeat(r), CLEAR_BEAT, "the replacement's first heartbeat does not carry it")
+  assert.deepEqual(lastBeat(r), { ...CLEAR_BEAT, wake_ready: true }, "the replacement's first heartbeat does not carry it")
   await r.clock.advance(30_000)
   assert.equal(r.receiver.state(), null)
-  assert.deepEqual(lastBeat(r), CLEAR_BEAT)
+  assert.deepEqual(lastBeat(r), { ...CLEAR_BEAT, wake_ready: true })
 })
 
 test("a tick's read whose worker a wake poll retired comes back after the replacement has read and leaves the replacement's reading", async () => {
@@ -288,7 +288,7 @@ test("a tick's read whose worker a wake poll retired comes back after the replac
   await settle()
   assert.equal(r.receiver.state(), null, "it overwrote nothing: no stopped, no refusal, no new generation")
   await r.clock.advance(30_000)
-  assert.deepEqual(lastBeat(r), CLEAR_BEAT)
+  assert.deepEqual(lastBeat(r), { ...CLEAR_BEAT, wake_ready: true })
 })
 
 // The bind commits the provider and the route, and it is the thread's own state, not the worker's. A retired worker's bind

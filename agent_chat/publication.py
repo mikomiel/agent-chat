@@ -140,7 +140,7 @@ def _message(db: Connection[dict[str, Any]], message_id: UUID) -> dict[str, Any]
     # intact even after a recipient leaves the room. These reads take no row locks.
     recipients = db.execute(
         """
-        SELECT r.session_id, hint.state, hint.last_seen_at
+        SELECT r.session_id, hint.state, hint.native_state, hint.wake_ready, hint.last_seen_at
         FROM agent_chat.recipients r
         LEFT JOIN LATERAL (
             SELECT CASE
@@ -148,6 +148,15 @@ def _message(db: Connection[dict[str, Any]], message_id: UUID) -> dict[str, Any]
                 WHEN s.muted OR i.stopped OR i.plan_mode OR i.native_state = 'unknown' THEN 'stopped'
                 ELSE 'live'
             END AS state,
+            CASE
+                WHEN i.id IS NULL THEN NULL
+                ELSE i.native_state
+            END AS native_state,
+            CASE
+                WHEN i.id IS NULL THEN false
+                WHEN s.muted OR i.stopped OR i.plan_mode OR i.native_state = 'unknown' THEN false
+                ELSE i.wake_ready
+            END AS wake_ready,
             GREATEST(
                 (SELECT max(b.heartbeat_at) FROM agent_chat.instances b
                  WHERE b.session_id = s.id AND b.heartbeat_at > clock_timestamp() - interval '720 hours'),

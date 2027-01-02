@@ -141,7 +141,7 @@ HOLD_NOW='${now}' HOLD_ARGV="[\\"${program}\\",\\"$1\\",\\"$2\\",\\"$3\\"]" exec
     assert.equal(started.message, `SessionYard: joined as ${SESSION} in room ${ROOM}.`)
     const [instance] = f.server.instances
     assert.equal(instance.native, f.session)
-    assert.deepEqual(f.server.of("heartbeat").map(({ sent }) => sent), [{ native_state: "unknown", stopped: true, plan_mode: false }], "no turn yet")
+    assert.deepEqual(f.server.of("heartbeat").map(({ sent }) => sent), [{ native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false }], "no turn yet")
     const record = openSync(join(f.state, `${instance.boot}.json`))
     assert.equal(fstatSync(record).mode & 0o777, 0o600)
     assert.equal(sha256(JSON.parse(readFileSync(record, "utf8")).token), instance.hash)
@@ -149,7 +149,7 @@ HOLD_NOW='${now}' HOLD_ARGV="[\\"${program}\\",\\"$1\\",\\"$2\\",\\"$3\\"]" exec
     assert.equal(f.processes().length, 1 + RECEIVER.children)
 
     assert.equal((await f.hook("prompt")).stdout, "")
-    assert.deepEqual(f.server.of("heartbeat").at(-1).sent, { native_state: "busy", stopped: false, plan_mode: false })
+    assert.deepEqual(f.server.of("heartbeat").at(-1).sent, { native_state: "busy", stopped: false, plan_mode: false, wake_ready: false })
 
     assert.equal((await f.hook("session-end")).stdout, "")
     await f.server.until(() => f.server.of("end").length === 1, "the end")
@@ -179,7 +179,7 @@ HOLD_NOW='${now}' HOLD_ARGV="[\\"${program}\\",\\"$1\\",\\"$2\\",\\"$3\\"]" exec
     await f.start()
     await f.hook("prompt")
     await f.hook("stop")
-    assert.deepEqual(f.server.of("heartbeat").at(-1).sent, { native_state: "idle", stopped: false, plan_mode: false })
+    assert.deepEqual(f.server.of("heartbeat").at(-1).sent, { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false })
     f.server.queue(1)
     const woken = await f.hook("wait")
     assert.deepEqual([woken.exit, woken.stdout], [2, ""])

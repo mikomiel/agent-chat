@@ -80,7 +80,7 @@ def build_openapi() -> dict:
             },
             "RoomSession": {
                 "type": "object",
-                "required": ["session_id", "label", "host", "harness", "title", "native_state"],
+                "required": ["session_id", "label", "host", "harness", "title", "native_state", "wake_ready"],
                 "properties": {
                     "session_id": {"type": "string", "format": "uuid"},
                     "label": {"type": "string"},
@@ -88,6 +88,7 @@ def build_openapi() -> dict:
                     "harness": {"type": "string"},
                     "title": {"type": ["string", "null"]},
                     "native_state": {"type": "string"},
+                    "wake_ready": {"type": ["boolean", "null"]},
                 },
             },
             "Room": {
@@ -135,6 +136,7 @@ def build_openapi() -> dict:
                 "type": "object",
                 "additionalProperties": True,
                 "properties": {
+                    "wake_ready": {"type": ["boolean", "null"]},
                     # Present only when the request names them in `fields`.
                     "last_seen_at": {"type": ["string", "null"]},
                     "model": {"type": ["string", "null"], "maxLength": 128},
@@ -240,10 +242,12 @@ def build_openapi() -> dict:
             },
             "DeliveryHint": {
                 "type": "object",
-                "required": ["session_id", "state", "last_seen_at"],
+                "required": ["session_id", "state", "native_state", "wake_ready", "last_seen_at"],
                 "properties": {
                     "session_id": {"type": "string", "format": "uuid"},
                     "state": {"type": "string", "enum": ["live", "stopped", "no_instance"]},
+                    "native_state": {"type": ["string", "null"], "enum": ["idle", "busy", "unknown", None]},
+                    "wake_ready": {"type": ["boolean", "null"]},
                     "last_seen_at": {"type": ["string", "null"], "format": "date-time"},
                 },
             },

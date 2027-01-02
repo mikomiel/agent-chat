@@ -122,6 +122,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   let closed = false
   let retiring = null // the end of the worker, when this receiver ends because of a hook's other setup
   let reported = null
+  let reportWait = null
   let waiter = null
   const turned = new Set() // the Claude Code processes that sent a turn or a stop
   let delivering = false
@@ -189,6 +190,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
       native_state: state === null ? "idle" : state === "busy" ? "busy" : "unknown",
       stopped: state === "plan" ? stopped : ![null, "busy"].includes(state),
       plan_mode: state === "plan",
+      wake_ready: (state === null || state === "busy") && waiter !== null,
       ...(title === undefined ? {} : { title }),
     }
   }
@@ -262,11 +264,15 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // A report records its state when its beat starts. One that queues behind a receipts read records it as it queues too,
   // so a hook that arrives before the worker answers the cancel sends no second report: with no receipts read ahead, the
   // beat would have started, and recorded it, before that hook arrived. The beat sends the state current when it runs.
-  function report({ atOnce = false } = {}) {
+  function report({ atOnce = false, counted = true } = {}) {
     const snapshot = JSON.stringify(heartbeatState())
     if (!live || !joined || failure || snapshot === reported) return Promise.resolve()
-    if (receiptsReading) reported = snapshot
-    return guard(exclusive(beat, { atOnce }))
+    if (!atOnce && reportWait) return reportWait
+    if (counted && receiptsReading) reported = snapshot
+    const run = () => { reportWait = null; return beat() }
+    const done = guard(counted ? exclusive(run, { atOnce }) : lane(run))
+    if (!atOnce) reportWait = done
+    return done
   }
 
   // A notice staged and not yet output is the retired worker's: it is released, and its rows come back with the next worker's
@@ -275,6 +281,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     const record = live
     live = null
     joined = null
+    reportWait = null
     releaseReceipts()
     clearIntervalImpl(heartbeatTimer)
     heartbeatTimer = null
@@ -705,7 +712,6 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     active = mono()
     native = request.permission_mode === "plan" ? "plan" : "idle"
     stopped = false
-    void report()
   }
 
   // The connection stays open: a delivery, a cancel or the hook's own exit answers it.
@@ -721,8 +727,12 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     const current = { link, delivering: false, ends: hold === null ? null : mono() + hold - late - WAIT_SAFETY_MS }
     waiter = current
     pollTimer = setIntervalImpl(() => { void wakePoll() }, POLL_MS)
+    void report({ counted: request.resume === true })
     return new Promise(resolve => link.onClose(() => {
-      if (waiter === current) dropWaiter()
+      if (waiter === current) {
+        dropWaiter()
+        void report({ counted: false })
+      }
       resolve()
     }))
   }
@@ -762,10 +772,12 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   // running process id never displaces the owner already followed. A waiter belongs to the process that registered it, and
   // that process can have another setup, so it ends when the watch moves.
   function adoptOwner(pid) {
-    if (!Number.isInteger(pid) || pid <= 1 || !alive(pid)) return
+    if (!Number.isInteger(pid) || pid <= 1 || !alive(pid)) return false
+    const dropped = pid !== owner && waiter !== null
     if (pid !== owner) leaveWaiter()
     owner = pid
     ownerStart = startTime(pid)
+    return dropped
   }
 
   // The owner is the process that was recorded, not whichever process now holds its pid.
@@ -840,12 +852,17 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     if (differs && !watched) return link.send({ context: null })
     if (watched && typeof first.setup_hash === "string") outdated = differs
     if (differs && !delivering) return retire(link)
-    if (moves) adoptOwner(first.owner_pid)
-    if (differs) return resume ? claiming.then(() => handle(first, link)) : onOtherSetup(first, link)
+    const droppedWaiter = moves ? adoptOwner(first.owner_pid) : false
+    if (differs) {
+      if (droppedWaiter && first.op === "start") void report({ counted: false })
+      return resume ? claiming.then(() => handle(first, link)) : onOtherSetup(first, link)
+    }
     if (typeof first.title === "string") title = first.title // never one of another setup: its server is not this one
     switch (first.op) {
       case "wait": return onWait(first, link)
-      case "start": return onStart(first, link)
+      case "start":
+        if (droppedWaiter) void report({ counted: false })
+        return onStart(first, link)
       case "turn": return onTurn(first, link).finally(receiptsPass)
       case "end": return onEnd(first, link)
       default: return link.send({ error: "bad_op" })

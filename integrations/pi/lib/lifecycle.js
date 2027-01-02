@@ -389,6 +389,7 @@ export function createAgentChat(pi, config, {
       native_state: state === null ? "idle" : state === "busy" ? "busy" : "unknown",
       stopped: state === "plan" ? stopped : ![null, "busy"].includes(state),
       plan_mode: state === "plan",
+      wake_ready: [null, "busy"].includes(state),
     }
   }
 

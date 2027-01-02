@@ -88,7 +88,7 @@ test("Plan Mode refuses delivery and is reported as its own heartbeat bit", () =
   delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
   assert.equal(delivery.state(), "plan")
   assert.deepEqual(delivery.heartbeatState(), {
-    native_state: "unknown", stopped: false, plan_mode: true,
+    native_state: "unknown", stopped: false, plan_mode: true, wake_ready: false,
   })
   const result = delivery.deliver({ content: "notice", attemptId: ATTEMPT }, DEADLINE)
   assert.equal(steers.length, 0)
@@ -106,7 +106,7 @@ test("an unreadable plan projection latches stopped and reports unknown", () => 
   delivery.onInserted({ source: { kind: "user", rpcId: "rpc-1" } })
   assert.equal(delivery.state(), "unknown")
   assert.deepEqual(delivery.heartbeatState(), {
-    native_state: "unknown", stopped: true, plan_mode: false,
+    native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false,
   })
   assert.equal(delivery.state(), "stopped")
 })
@@ -420,7 +420,7 @@ test("disable reports offline and refuses delivery", async () => {
   delivery.disable()
   assert.equal(delivery.state(), "offline")
   assert.deepEqual(delivery.heartbeatState(), {
-    native_state: "unknown", stopped: true, plan_mode: false,
+    native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false,
   })
   assert.deepEqual(await delivery.deliver({ content: "notice", attemptId: ATTEMPT }, DEADLINE),
     { outcome: "failed", reason: "native_unavailable" })
@@ -666,10 +666,10 @@ test("a Plan Mode notice that DSH parked is not work: an idle agent is eligible 
   assert.deepEqual(turns, [], "parking starts no turn")
   assert.equal(agent.status, "idle")
   assert.equal(delivery.state(), null)
-  assert.deepEqual(delivery.heartbeatState(), { native_state: "idle", stopped: false, plan_mode: false })
+  assert.deepEqual(delivery.heartbeatState(), { native_state: "idle", stopped: false, plan_mode: false, wake_ready: true })
   agent.inject(operatorPrompt("prompt-1"))
   assert.equal(delivery.state(), "busy", "an operator item beside it is work")
-  assert.deepEqual(delivery.heartbeatState(), { native_state: "busy", stopped: false, plan_mode: false })
+  assert.deepEqual(delivery.heartbeatState(), { native_state: "busy", stopped: false, plan_mode: false, wake_ready: true })
 })
 
 test("two notices are not work either: the rule counts any number of them", () => {
@@ -819,7 +819,7 @@ for (const [name, item] of [
     const { delivery, agent, warnings } = dshSetup()
     agent.inbox.nextStep.push(planNotice("notice-1"), item)
     assert.equal(delivery.state(), "busy")
-    assert.deepEqual(delivery.heartbeatState(), { native_state: "busy", stopped: false, plan_mode: false })
+    assert.deepEqual(delivery.heartbeatState(), { native_state: "busy", stopped: false, plan_mode: false, wake_ready: true })
     assert.deepEqual(warnings, [])
     agent.inbox.nextStep.length = 0
     assert.equal(delivery.state(), null, "nothing latched: no Web prompt is needed once the inbox is empty")
@@ -842,7 +842,7 @@ for (const [name, plan] of [
     const { delivery, agent, steers } = dshSetup({}, { plan })
     agent.inject(planNotice("notice-on", ENTERED))
     assert.equal(delivery.state(), "plan")
-    assert.deepEqual(delivery.heartbeatState(), { native_state: "unknown", stopped: false, plan_mode: true })
+    assert.deepEqual(delivery.heartbeatState(), { native_state: "unknown", stopped: false, plan_mode: true, wake_ready: false })
     assert.deepEqual(await deliverNow(delivery), { outcome: "deferred", reason: "plan" })
     assert.equal(steers.length, 0)
   })
