@@ -28,6 +28,50 @@ func configFile(t *testing.T, text string) string {
 	return path
 }
 
+func antigravityConfigFile(t *testing.T, text string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "chat.json")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_CHAT_ANTIGRAVITY_CONFIG", path)
+	t.Setenv("AGENT_CHAT_DELEGATED_CHILD", "")
+	t.Setenv("AGENT_CHAT_CONNECTION_KEY", "")
+	return path
+}
+
+func TestAntigravityWaiterMaxDisconnected(t *testing.T) {
+	for text, accepted := range map[string]bool{
+		minimal: true,
+		with(`"idleWaiterMaxDisconnectedSeconds":0`):    true,
+		with(`"idleWaiterMaxDisconnectedSeconds":60`):   true,
+		with(`"idleWaiterMaxDisconnectedSeconds":60.0`): true,
+		with(`"idleWaiterMaxDisconnectedSeconds":-1`):   false,
+		with(`"idleWaiterMaxDisconnectedSeconds":0.5`):  false,
+		with(`"idleWaiterMaxDisconnectedSeconds":"60"`): false,
+		with(`"idleWaiterMaxDisconnectedSeconds":null`): false,
+		with(`"idleWaiterMaxDisconnectedSeconds":true`): false,
+	} {
+		antigravityConfigFile(t, text)
+		got := Antigravity.Load()
+		if (got != nil) != accepted {
+			t.Errorf("%.120q: accepted is %v", text, got != nil)
+		}
+	}
+	for text, want := range map[string]time.Duration{
+		minimal: 0,
+		with(`"idleWaiterMaxDisconnectedSeconds":0`):    0,
+		with(`"idleWaiterMaxDisconnectedSeconds":90`):   90 * time.Second,
+		with(`"idleWaiterMaxDisconnectedSeconds":1e21`): 9223372036 * time.Second,
+	} {
+		antigravityConfigFile(t, text)
+		got := Antigravity.Load()
+		if got == nil || got.IdleWaiterMaxDisconnected != want {
+			t.Errorf("%.120q: got %+v, want max disconnected %v", text, got, want)
+		}
+	}
+}
+
 func TestConfigHold(t *testing.T) {
 	for text, want := range map[string]time.Duration{
 		minimal:                                            3540 * time.Second,
@@ -85,6 +129,7 @@ func TestConfigRefusesContent(t *testing.T) {
 		with(`"mcpSessionArgument":""`),
 		with(`"mcpSessionArgument":null`),
 		with(`"toolRoute":"http"`),
+		with(`"idleWaiterMaxDisconnectedSeconds":60`), // Antigravity only
 		strings.Replace(minimal, `"hostToken":"synthetic",`, "", 1),
 		with("\"hostToken\":\"\xff\""),
 		minimal + strings.Repeat(" ", 16<<10-len(minimal)+1),

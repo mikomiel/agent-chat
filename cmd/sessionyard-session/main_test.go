@@ -58,6 +58,8 @@ func TestCommands(t *testing.T) {
 		{"", "", 2, true},
 		{"other", "", 2, true},
 		{"idle", "", 2, true},
+		{"idle /tmp/x -1", "", 2, true},
+		{"idle /tmp/x 0 extra", "", 2, true},
 		{"worker extra", "", 2, true},
 		{"antigravity-receiver session", "", 2, true},
 	} {

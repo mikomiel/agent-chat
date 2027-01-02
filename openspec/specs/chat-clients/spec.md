@@ -1337,6 +1337,21 @@ The native receiver of `antigravity` MUST put a copy of its program into the pri
 - **WHEN** the socket sends anything else and closes
 - **THEN** the waiter prints nothing and tries again
 
+### Requirement: An `antigravity` waiter can retire after a disconnected time
+`antigravity` MUST accept optional `idleWaiterMaxDisconnectedSeconds`, a non-negative whole number of seconds with default `0` (wait without a limit). With a positive value, a waiter whose connection stays absent that long MUST write an empty private `<socket>.expired` marker, print a non-wake retirement line and exit 0; a successful connection MUST reset the count. A receiver MUST consume only a valid empty marker and suppress the re-arm of that turn's `Stop`.
+
+#### Scenario: Disconnected waiter expires
+- **WHEN** the configured disconnected time passes without a successful connection
+- **THEN** the waiter writes the empty marker, prints the retirement line and exits 0, without printing the wake text
+
+#### Scenario: Connection resets the time
+- **WHEN** a connection succeeds and then closes without a wake
+- **THEN** the disconnected time starts again from zero
+
+#### Scenario: Turn after an expired waiter
+- **WHEN** the end of an expired waiter starts a turn and its `Stop` runs
+- **THEN** the receiver removes a valid empty marker and does not ask for another waiter in that turn
+
 ### Requirement: The instance worker sends a settlement again until its request deadline
 Only a `settle` try that gets no status, because the connection fails before the status line and headers are read or ends before a three-digit status code, or that gets a 5xx reply, MUST be sent again by the instance worker, with the same attempt and result, until 1 second before its 20-second request deadline, when the last failure MUST end the worker.
 

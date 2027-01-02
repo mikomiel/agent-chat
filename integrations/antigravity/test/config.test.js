@@ -11,7 +11,34 @@ runConfigSuite("antigravity", {
   loadConfig,
   env: "AGENT_CHAT_ANTIGRAVITY_CONFIG",
   url: new URL("../lib/config.js", import.meta.url),
-  optional: ["idleReleaseSeconds", "noticeBodies", "toolRoute"],
+  optional: ["idleReleaseSeconds", "noticeBodies", "toolRoute", "idleWaiterMaxDisconnectedSeconds"],
+})
+
+test("antigravity: idleWaiterMaxDisconnectedSeconds takes a non-negative integer only", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ac-ag-waiterttl-"))
+  const file = join(dir, "chat.json")
+  const base = {
+    chatEnabled: true,
+    directory: "/tmp/agent-chat-state",
+    serverOrigin: "https://chat.example",
+    hostToken: "synthetic-host-token",
+    python: "/usr/bin/python3",
+  }
+  const load = value => {
+    writeFileSync(file, JSON.stringify({ ...base, idleWaiterMaxDisconnectedSeconds: value }))
+    chmodSync(file, 0o600)
+    return loadConfig({ AGENT_CHAT_ANTIGRAVITY_CONFIG: file })
+  }
+  try {
+    for (const value of [0, 1, 3600]) {
+      assert.deepEqual(load(value), { ...base, idleWaiterMaxDisconnectedSeconds: value })
+    }
+    for (const value of [-1, 0.5, "3600", null, true, {}]) {
+      assert.equal(load(value), null, JSON.stringify(value))
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test("antigravity: idleWake takes a boolean only", () => {

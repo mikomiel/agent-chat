@@ -22,6 +22,7 @@ const MAX_LOCK_BYTES = 128n
 const MAX_SOCKET_PATH_BYTES = 100
 const LOCK_WAIT_MS = 2_000
 const LOCK_STALE_MS = 30_000
+const TTL_GRACE_SECONDS = 60
 const LOCK_RE = /^(\d+) (\S+) (\S+)\n?$/
 const processTokens = new Map()
 const activeOpens = new Map()
@@ -182,14 +183,49 @@ function wakeSocket(directory, conversationId) {
   return socket
 }
 
+// Checks and removes the empty marker of a retired waiter. It reads nothing from it, and refuses a link, another owner, a
+// second name and any content: a command in the sandbox can write to the directory.
+export function consumeExpired(socket) {
+  const path = `${socket}.expired`
+  try {
+    const info = lstatSync(path, { bigint: true })
+    if (!info.isFile() || info.uid !== BigInt(process.geteuid()) || info.nlink !== 1n || info.size !== 0n) return false
+  } catch { return false }
+  safeUnlink(path)
+  safeUnlink(socket.replace(/\.sock$/, ".ttl"))
+  return true
+}
+
 export function wakeDirectory(temporary = os.tmpdir(), stateDirectory = null) {
   return resolveWakeDirectory(validatedTemp(temporary), stateDirectory)
 }
 
+function ttlExpired(path) {
+  let fd
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) } catch { return true }
+  try {
+    const info = fstatSync(fd, { bigint: true })
+    if (!info.isFile() || info.uid !== BigInt(process.geteuid()) || info.nlink !== 1n || info.size > 32n) return true
+    const expiry = Number.parseInt(readFileSync(fd, "utf8").trim(), 10)
+    return !Number.isFinite(expiry) || Math.floor(Date.now() / 1000) > expiry
+  } catch { return true } finally { closeSync(fd) }
+}
+
+function pruneExpiredTTLs(directory) {
+  let entries
+  try { entries = readdirSync(directory) } catch { return }
+  for (const name of entries) {
+    if (!name.endsWith(".ttl")) continue
+    const path = join(directory, name)
+    if (ttlExpired(path)) safeUnlink(path)
+  }
+}
+
 function cleanupWakeDirectory(directory) {
   try {
+    pruneExpiredTTLs(directory)
     const entries = readdirSync(directory)
-    if (!entries.every(name => WAITERS.has(name))) return // a socket of another conversation, for example
+    if (!entries.every(name => WAITERS.has(name))) return // an expiry marker, TTL handoff or another socket keeps the directory
     for (const name of entries) safeUnlink(join(directory, name)) // what is no file stays, and so does the directory
     rmdirSync(directory)
   } catch (error) {
@@ -198,7 +234,7 @@ function cleanupWakeDirectory(directory) {
 }
 
 // Rejects when the directory is not private or the socket cannot be served: there is then no wake, and nothing asks for one.
-export async function openWake(conversationId, onWaiter, temporary = os.tmpdir(), stateDirectory = null) {
+export async function openWake(conversationId, onWaiter, temporary = os.tmpdir(), stateDirectory = null, maxDisconnectedSeconds = 0) {
   const realTemp = validatedTemp(temporary)
   const uid = BigInt(process.geteuid())
   activeOpens.set(realTemp, (activeOpens.get(realTemp) ?? 0) + 1)
@@ -227,22 +263,49 @@ export async function openWake(conversationId, onWaiter, temporary = os.tmpdir()
         }
       } else if (existing.uid !== uid) directory = rotate()
       assertPrivateDirectory(directory)
+      pruneExpiredTTLs(directory)
       const socket = wakeSocket(directory, conversationId)
+      const maxDisconnected = Number.isInteger(maxDisconnectedSeconds) && maxDisconnectedSeconds > 0 ? maxDisconnectedSeconds : 0
+      const ttlMarker = socket.replace(/\.sock$/, ".ttl")
+      let connected = false
+      const armed = () => {
+        if (maxDisconnected <= 0) return
+        try {
+          const expiry = Math.floor(Date.now() / 1000) + maxDisconnected + TTL_GRACE_SECONDS
+          const temp = `${ttlMarker}.${randomUUID()}`
+          writeFileSync(temp, `${expiry}\n`, { flag: "wx", mode: 0o600 })
+          try { renameSync(temp, ttlMarker) } finally { safeUnlink(temp) }
+        } catch { /* the directory may be gone */ }
+      }
+      const disarmed = () => { safeUnlink(ttlMarker) }
+      if (maxDisconnected <= 0) disarmed()
       // Renamed into place: another conversation can start its waiter from the same path at this moment.
       const script = join(directory, "wait.js")
       const copy = `${script}.${randomUUID()}`
       writeFileSync(copy, readFileSync(WAITER), { flag: "wx", mode: 0o600 })
       renameSync(copy, script)
-      const listener = await serve(socket, (_first, link) => onWaiter(link))
+      const listener = await serve(socket, (_first, link) => {
+        connected = true
+        armed()
+        return onWaiter(link)
+      })
       const close = () => {
         listener.close()
+        if (connected) armed()
         if ((activeOpens.get(realTemp) ?? 0) > 0) return
         if (stateDirectory === null) return cleanupWakeDirectory(directory)
         let drop
         try { drop = tryLockSync(join(stateDirectory, "wake.lock")) } catch { return }
         if (drop) try { cleanupWakeDirectory(directory) } finally { drop() }
       }
-      return { text: armText(`node ${quote(script)} ${quote(basename(socket, ".sock"))}`), close }
+      const command = `node ${quote(script)} ${quote(basename(socket, ".sock"))}` + (maxDisconnected > 0 ? ` ${maxDisconnected}` : "")
+      let sawExpired = consumeExpired(socket)
+      const takeExpired = () => {
+        const found = sawExpired || consumeExpired(socket)
+        sawExpired = false
+        return found
+      }
+      return { text: armText(command), close, expired: sawExpired, takeExpired, armed, disarmed }
     } finally { unlock?.() }
   } finally {
     const left = (activeOpens.get(realTemp) ?? 1) - 1

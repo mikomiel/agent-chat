@@ -5,7 +5,10 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
+	"strconv"
+	"time"
 
 	"github.com/mikomiel/sessionyard/internal/local"
 	"github.com/mikomiel/sessionyard/internal/receiver"
@@ -18,12 +21,22 @@ func main() {
 		command, arguments = os.Args[1], os.Args[2:]
 	}
 	expected, known := map[string]int{"probe": 0, "worker": 0, "receiver": 2, "antigravity-receiver": 2, "idle": 1}[command]
-	if !known || len(arguments) != expected {
-		fmt.Fprintln(os.Stderr, "usage: sessionyard-session probe | worker | receiver <native session id> <owner pid> | antigravity-receiver <native session id> <owner pid> | idle <wake socket>")
+	idleArgs := command == "idle" && (len(arguments) == 1 || len(arguments) == 2)
+	if !known || (!idleArgs && len(arguments) != expected) {
+		fmt.Fprintln(os.Stderr, "usage: sessionyard-session probe | worker | receiver <native session id> <owner pid> | antigravity-receiver <native session id> <owner pid> | idle <wake socket> [max disconnected seconds]")
 		os.Exit(2)
 	}
 	if command == "idle" { // it runs in the sandbox of the model, holds no credential and opens no file
-		os.Exit(idle(arguments[0]))
+		maxDisconnected := time.Duration(0)
+		if len(arguments) == 2 {
+			n, err := strconv.ParseUint(arguments[1], 10, 64)
+			if err != nil || n > uint64(math.MaxInt64/int64(time.Second)) {
+				fmt.Fprintln(os.Stderr, "usage: sessionyard-session idle <wake socket> [max disconnected seconds]")
+				os.Exit(2)
+			}
+			maxDisconnected = time.Duration(n) * time.Second
+		}
+		os.Exit(idle(arguments[0], maxDisconnected))
 	}
 	if err := local.ForbidDump(); err != nil { // before a credential is read
 		os.Exit(1)

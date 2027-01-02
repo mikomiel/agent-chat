@@ -43,15 +43,16 @@ var briefOutage = []string{"SERVICE_UNAVAILABLE", "TRANSPORT_UNAVAILABLE", "REQU
 
 // settings are fixed for the life of a receiver.
 type settings struct {
-	pkg          local.Package
-	directory    string // resolved
-	python       string
-	toolRoute    string
-	noticeBodies bool // a notice carries the bodies of its messages
-	setupHash    string
-	sessionID    string // of the harness
-	idleRelease  time.Duration
-	owner        int // the process of the harness that started this receiver
+	pkg                       local.Package
+	directory                 string // resolved
+	python                    string
+	toolRoute                 string
+	noticeBodies              bool // a notice carries the bodies of its messages
+	setupHash                 string
+	sessionID                 string // of the harness
+	idleRelease               time.Duration
+	idleWaiterMaxDisconnected time.Duration
+	owner                     int // the process of the harness that started this receiver
 }
 
 // host is what the receiver reads and starts outside itself. The tests replace it.

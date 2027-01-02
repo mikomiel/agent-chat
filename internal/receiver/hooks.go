@@ -572,7 +572,8 @@ func run(pkg local.Package, args []string, start func(joinRequest) (worker, erro
 	}
 	r := newReceiver(settings{
 		pkg: pkg, directory: directory, python: python, toolRoute: config.ToolRoute, setupHash: setupHash,
-		noticeBodies: config.NoticeBodies, sessionID: args[0], idleRelease: config.IdleRelease, owner: owner,
+		noticeBodies: config.NoticeBodies, sessionID: args[0], idleRelease: config.IdleRelease,
+		idleWaiterMaxDisconnected: config.IdleWaiterMaxDisconnected, owner: owner,
 	}, h)
 	// The lock holds the first hooks back until the receiver has started.
 	r.mu.Lock()

@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -44,9 +45,12 @@ func TestAntigravityParity(t *testing.T) {
 	for _, key := range quoted(matchOne(t, readJS(t, lib+"config-core.js"), `const REQUIRED = \[([^\]]+)\]`)[1]) {
 		want[key] = true
 	}
-	reader := matchOne(t, configJS, `readerFor\(\s*\[([^\]]+)\],\s*\{ (\w+): [^:]+ \},?\s*\)`)
-	for _, key := range append(quoted(reader[1]), reader[2]) {
+	reader := matchOne(t, configJS, `readerFor\(\s*\[([^\]]+)\],\s*\{([\s\S]*?)\},?\s*\)`)
+	for _, key := range quoted(reader[1]) {
 		want[key] = false
+	}
+	for _, own := range regexp.MustCompile(`(\w+)\s*:`).FindAllStringSubmatch(reader[2], -1) {
+		want[own[1]] = false
 	}
 	got := map[string]bool{}
 	for key, f := range packages[Antigravity].fields {

@@ -17,7 +17,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"uuid"
@@ -41,6 +43,7 @@ const (
 	wakeLockPause = 10 * time.Millisecond
 	wakeLockStale = 30 * time.Second // of a lock without a holder line
 	maxTokenBytes = 32
+	ttlGrace      = int64(60) // seconds an abandoned arm lease outlives its disconnect limit
 
 	placeWait  = lastEnd + 2*time.Second // for the receiver before this one, which can hold the place until its last end is sent
 	placePause = 50 * time.Millisecond
@@ -63,6 +66,7 @@ type wake struct {
 	poll    *timer     // while one is connected
 	woken   map[string]time.Duration
 	asked   bool          // the model was asked for a waiter; only a wake clears it
+	expired bool          // a waiter retired after a disconnect; the next Stop stays quiet
 	opened  time.Duration // when the place was, on the monotonic clock
 }
 
@@ -85,9 +89,10 @@ func (r *receiver) openWake() {
 	}
 	source := wakeSource{
 		session: r.sessionID, state: r.directory, temporary: os.TempDir(),
-		program: "/proc/self/exe", // also after an update has replaced the file at its path
-		script:  filepath.Join(filepath.Dir(self), "..", "..", "scripts", waiterScript),
-		runs:    local.RunsPrograms,
+		program:         "/proc/self/exe", // also after an update has replaced the file at its path
+		script:          filepath.Join(filepath.Dir(self), "..", "..", "scripts", waiterScript),
+		runs:            local.RunsPrograms,
+		maxDisconnected: int64(r.idleWaiterMaxDisconnected / time.Second),
 	}
 	for end := time.Now().Add(placeWait); ; time.Sleep(placePause) {
 		place, err := openPlace(source, r.onWaiter)
@@ -112,6 +117,9 @@ func (r *receiver) takePlace(place *wakePlace) bool {
 		return false
 	}
 	r.wake.place, r.wake.request, r.wake.opened = place, place.request, r.host.mono()
+	if place.expired {
+		r.wake.asked, r.wake.expired = true, true
+	}
 	return true
 }
 
@@ -158,6 +166,7 @@ func (r *receiver) pollForWaiters() {
 		if len(fresh) == 0 || !ready() || !r.send(r.wake.waiters[len(r.wake.waiters)-1], "wake") {
 			return nil
 		}
+		r.wake.place.disarmed()
 		r.active = r.host.mono() // the turn that this starts must find this receiver
 		if r.wake.woken == nil {
 			r.wake.woken = map[string]time.Duration{}
@@ -165,19 +174,20 @@ func (r *receiver) pollForWaiters() {
 		for _, id := range fresh {
 			r.wake.woken[id] = r.active
 		}
-		r.wake.asked = false
+		r.wake.asked, r.wake.expired = false, false
 		return nil
 	}, true)
 }
 
 // wakeSource is what a place is made of.
 type wakeSource struct {
-	session   string // of the harness
-	state     string // the resolved state directory
-	temporary string
-	program   string            // the file of this program
-	script    string            // scripts/wait.js of the package
-	runs      func(string) bool // whether a directory permits programs
+	session         string // of the harness
+	state           string // the resolved state directory
+	temporary       string
+	program         string            // the file of this program
+	script          string            // scripts/wait.js of the package
+	runs            func(string) bool // whether a directory permits programs
+	maxDisconnected int64             // seconds of continuous waiter disconnect before it retires; 0 waits forever
 }
 
 // wakePlace is the directory, the socket and the waiter of one session.
@@ -185,6 +195,10 @@ type wakePlace struct {
 	directory, lock string
 	listener        *listener
 	request         string
+	expired         bool // a valid <socket>.expired mark was consumed while opening
+	ttl             bool // the waiter can retire after a disconnected time
+	maxDisconnected int64
+	connected       atomic.Bool // a waiter connected during this place's life
 }
 
 // openPlace is openWake in wake.js. All sessions of one state directory share the directory and the waiter in it.
@@ -193,7 +207,10 @@ func openPlace(source wakeSource, onWaiter func(jsontext.Value, *link)) (*wakePl
 	if err != nil {
 		return nil, err
 	}
-	place := &wakePlace{lock: filepath.Join(source.state, "wake.lock")}
+	place := &wakePlace{
+		lock: filepath.Join(source.state, "wake.lock"), ttl: source.maxDisconnected > 0,
+		maxDisconnected: source.maxDisconnected,
+	}
 	for end := time.Now().Add(wakeLockWait); ; time.Sleep(wakeLockPause) {
 		err := takeWakeLock(place.lock)
 		if err == nil {
@@ -207,20 +224,30 @@ func openPlace(source wakeSource, onWaiter func(jsontext.Value, *link)) (*wakePl
 	if place.directory, err = wakeDirectory(temporary, source.state); err != nil {
 		return nil, err
 	}
+	pruneExpiredTTLs(place.directory)
 	sum := sha256.Sum256([]byte(source.session))
 	id := hex.EncodeToString(sum[:])[:12]
 	socket := filepath.Join(place.directory, id+".sock")
 	if len(socket) > local.MaxSocketPath {
 		return nil, errSocketPath
 	}
-	command, err := source.putWaiter(place.directory, id, socket)
+	if source.maxDisconnected <= 0 {
+		os.Remove(ttlMarker(socket))
+	}
+	command, err := source.putWaiter(place.directory, id, socket, source.maxDisconnected)
 	if err != nil {
 		return nil, err
 	}
 	place.request = armText(command)
-	if place.listener, err = listen(socket, onWaiter); err != nil {
+	tracked := func(v jsontext.Value, l *link) {
+		place.connected.Store(true)
+		place.armed()
+		onWaiter(v, l)
+	}
+	if place.listener, err = listen(socket, tracked); err != nil {
 		return nil, err
 	}
+	place.expired = consumeExpired(socket)
 	return place, nil
 }
 
@@ -230,12 +257,19 @@ func (p *wakePlace) close() {
 		return
 	}
 	p.listener.close(nil)
+	if p.ttl && p.connected.Load() {
+		p.armed()
+	}
 	if takeWakeLock(p.lock) != nil { // another session opens or closes, and the directory stays
 		return
 	}
 	defer os.Remove(p.lock)
+	pruneExpiredTTLs(p.directory)
 	entries, err := os.ReadDir(p.directory)
-	if err != nil || slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() != waiterProgram && e.Name() != waiterScript }) {
+	if err != nil || slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+		name := e.Name()
+		return name != waiterProgram && name != waiterScript
+	}) {
 		return
 	}
 	for _, entry := range entries {
@@ -317,13 +351,109 @@ func putFile(path string, mode fs.FileMode, content io.Reader) error {
 
 // putWaiter puts the waiter into the directory and returns the command that runs it. The sandbox runs this program when the
 // file system of the directory permits that, and otherwise Node with its script.
-func (s wakeSource) putWaiter(directory, id, socket string) (command string, err error) {
+func (s wakeSource) putWaiter(directory, id, socket string, maxDisconnected ...int64) (command string, err error) {
+	var seconds int64
+	if len(maxDisconnected) > 0 {
+		seconds = maxDisconnected[0]
+	}
 	if s.runs(directory) {
 		path := filepath.Join(directory, waiterProgram)
-		return fmt.Sprintf("%s idle %s", quote(path), quote(socket)), keepCopy(path, s.program, 0o700)
+		command = fmt.Sprintf("%s idle %s", quote(path), quote(socket))
+		if seconds > 0 {
+			command += fmt.Sprintf(" %d", seconds)
+		}
+		return command, keepCopy(path, s.program, 0o700)
 	}
 	path := filepath.Join(directory, waiterScript)
-	return fmt.Sprintf("node %s %s", quote(path), quote(id)), keepCopy(path, s.script, 0o600)
+	command = fmt.Sprintf("node %s %s", quote(path), quote(id))
+	if seconds > 0 {
+		command += fmt.Sprintf(" %d", seconds)
+	}
+	return command, keepCopy(path, s.script, 0o600)
+}
+
+// consumeExpired checks and removes the marker of a retired waiter. It reads nothing from it, and refuses a link, another
+// owner, a second name and any content: a command in the sandbox can write to the directory.
+func consumeExpired(socket string) bool {
+	path := socket + ".expired"
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || int(stat.Uid) != os.Geteuid() || stat.Nlink != 1 || info.Size() != 0 {
+		return false
+	}
+	os.Remove(path)
+	os.Remove(ttlMarker(socket))
+	return true
+}
+
+// ttlMarker is the private file that keeps a wake directory across receiver close while a TTL waiter may still write its
+// expiry marker. It is created when a waiter is armed and removed when the handoff is consumed, woken or disabled.
+func ttlMarker(socket string) string {
+	return strings.TrimSuffix(socket, ".sock") + ".ttl"
+}
+
+// armed records that this receiver asked for a TTL waiter. It leaves no file when the waiter has no expiry limit.
+func (p *wakePlace) armed() {
+	if p == nil || !p.ttl || p.listener == nil {
+		return
+	}
+	expiry := time.Now().Unix() + ttlGrace
+	if p.maxDisconnected > 0 && p.maxDisconnected < (1<<62)-expiry {
+		expiry += p.maxDisconnected
+	}
+	_ = putFile(ttlMarker(p.listener.path), 0o600, strings.NewReader(strconv.FormatInt(expiry, 10)+"\n"))
+}
+
+// disarmed removes the handoff file once the waiter woke or the limit is off, so the next close can remove the directory.
+func (p *wakePlace) disarmed() {
+	if p == nil || p.listener == nil {
+		return
+	}
+	os.Remove(ttlMarker(p.listener.path))
+}
+
+// pruneExpiredTTLs removes abandoned TTL handoff leases before a close decides whether the directory stays.
+func pruneExpiredTTLs(directory string) {
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".ttl") {
+			continue
+		}
+		path := filepath.Join(directory, name)
+		if ttlExpired(path) {
+			os.Remove(path)
+		}
+	}
+}
+
+// ttlExpired reads a lease without following a link. Any unreadable or malformed marker counts as expired.
+func ttlExpired(path string) bool {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return true
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return true
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || int(stat.Uid) != os.Geteuid() || stat.Nlink != 1 || info.Size() > maxTokenBytes {
+		return true
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, maxTokenBytes+1))
+	if err != nil {
+		return true
+	}
+	expiry, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	return err != nil || time.Now().Unix() > expiry
 }
 
 func quote(text string) string { return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'" }

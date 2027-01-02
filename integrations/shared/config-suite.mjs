@@ -25,6 +25,7 @@ const OPTIONAL_VALUES = {
   toolRoute: "mcp",
   idleReleaseSeconds: 3600,
   idleWakeHoldSeconds: 60,
+  idleWaiterMaxDisconnectedSeconds: 60,
   appServer: "unix:///tmp/sessionyard-app.sock",
   delivery: true,
   harness: "pi",

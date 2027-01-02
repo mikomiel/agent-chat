@@ -11,7 +11,10 @@ export const ANTIGRAVITY_CHAT_CONFIG_ENV = "AGENT_CHAT_ANTIGRAVITY_CONFIG"
 export const CONNECTION_KEY_DIGEST_ENV = "AGENT_CHAT_CONNECTION_KEY_DIGEST"
 const readConfig = readerFor(
   ["idleReleaseSeconds", "noticeBodies", "toolRoute"],
-  { idleWake: value => typeof value === "boolean" },
+  {
+    idleWake: value => typeof value === "boolean",
+    idleWaiterMaxDisconnectedSeconds: value => Number.isInteger(value) && value >= 0,
+  },
 )
 
 export function loadConfig(env = process.env, name = ANTIGRAVITY_CHAT_CONFIG_ENV) {

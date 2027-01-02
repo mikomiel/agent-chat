@@ -1,12 +1,16 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
+import { createHash } from "node:crypto"
 import { once } from "node:events"
-import { chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, fchmodSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import net from "node:net"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { processStartTime } from "../lib/process.js"
 import { openWake, wakeDirectory } from "../lib/wake.js"
+const WAITER_SOURCE = new URL("../scripts/wait.js", import.meta.url)
+const EXPIRED = "SessionYard: idle waiter expired after continuous disconnect. Do not start the waiter again until asked.\n"
 
 // The real waiter, started with the real command line, over a real socket. Only the receiver behind the socket is a double.
 const predictable = `agent-chat-${process.geteuid()}`
@@ -29,8 +33,8 @@ async function place(t, { withState = false } = {}) {
     rmSync(temporary, { recursive: true, force: true })
     if (state) rmSync(state, { recursive: true, force: true })
   })
-  const open = async () => {
-    const wake = await openWake("conversation-1", onWaiter, temporary, state)
+  const open = async (maxDisconnectedSeconds = 0) => {
+    const wake = await openWake("conversation-1", onWaiter, temporary, state, maxDisconnectedSeconds)
     t.after(() => wake.close())
     return wake
   }
@@ -218,6 +222,200 @@ test("a 57-byte temp directory keeps the wake socket within 100 bytes", async t 
   const temp59 = join(temp57, "y")
   mkdirSync(temp59, { mode: 0o700 })
   await assert.rejects(openWake("conversation-1", () => {}, temp59), { code: "CHAT_SOCKET_PATH" })
+})
+
+// The real wait.js copy with no receiver behind its socket, for the retirement cases.
+function waiterCopy(t, id = "conversation-1") {
+  const directory = mkdtempSync(join(tmpdir(), "acg-wait-"))
+  const script = join(directory, "wait.js")
+  copyFileSync(WAITER_SOURCE, script)
+  const socket = join(directory, `${id}.sock`)
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const start = (...extra) => {
+    const child = spawn(process.execPath, [script, id, ...extra], {
+      env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin` }, stdio: ["ignore", "pipe", "pipe"],
+    })
+    const out = { child, stdout: "", stderr: "", ended: once(child, "close") }
+    child.stdout.setEncoding("utf8").on("data", chunk => { out.stdout += chunk })
+    child.stderr.setEncoding("utf8").on("data", chunk => { out.stderr += chunk })
+    t.after(() => child.kill("SIGKILL"))
+    return out
+  }
+  return { directory, script, socket, start }
+}
+
+test("a waiter retires after max_disconnected_seconds and writes its empty private marker", { timeout: 10_000 }, async t => {
+  const w = waiterCopy(t)
+  const waiter = w.start("1")
+  assert.deepEqual(await waiter.ended, [0, null])
+  assert.equal(waiter.stdout, EXPIRED)
+  assert.equal(waiter.stderr, "")
+  const info = statSync(`${w.socket}.expired`)
+  assert.deepEqual([info.isFile(), info.size, info.mode & 0o777], [true, 0, 0o600])
+})
+
+test("a successful connection resets the disconnect time even without a wake", { timeout: 15_000 }, async t => {
+  const w = waiterCopy(t)
+  const server = net.createServer()
+  const connections = []
+  let accepted = 0
+  const firstClosed = new Promise(resolve => { server.on("connection", socket => {
+    accepted += 1
+    connections.push(socket)
+    socket.once("data", () => setTimeout(() => {
+      socket.destroy()
+      if (accepted === 1) resolve()
+      if (accepted === 2) server.close()
+    }, 1_100))
+  }) })
+  await new Promise(resolve => server.listen(w.socket, resolve))
+  t.after(() => server.close())
+  const waiter = w.start("1")
+  await firstClosed
+  await new Promise(resolve => setTimeout(resolve, 150))
+  assert.equal(waiter.child.exitCode, null, "it did not expire right after a successful connection closed")
+  assert.equal(waiter.stdout, "")
+  assert.equal(existsSync(`${w.socket}.expired`), false)
+  assert.deepEqual(await waiter.ended, [0, null])
+  assert.equal(waiter.stdout, EXPIRED)
+  assert.ok(accepted >= 2, `connections ${accepted}`)
+  assert.equal(waiter.stderr, "")
+  const info = statSync(`${w.socket}.expired`)
+  assert.deepEqual([info.isFile(), info.size, info.mode & 0o777], [true, 0, 0o600])
+})
+
+test("a waiter rejects an invalid max_disconnected_seconds with no output", { timeout: 5_000 }, async t => {
+  for (const value of ["-1", "abc", "1.5", "+1", ""]) {
+    const w = waiterCopy(t)
+    const waiter = w.start(value)
+    assert.deepEqual(await waiter.ended, [0, null], value)
+    assert.deepEqual([waiter.stdout, waiter.stderr, existsSync(`${w.socket}.expired`)], ["", "", false], value)
+  }
+})
+
+test("the waiter command carries max_disconnected_seconds only when positive", async t => {
+  const w = await place(t)
+  const none = await w.open()
+  assert.equal(command(none.text).endsWith("'"), true, command(none.text))
+  assert.doesNotMatch(command(none.text), /\s\d+$/)
+  const zero = await openWake("conversation-2", () => {}, w.temporary, w.state, 0)
+  t.after(() => zero.close())
+  assert.doesNotMatch(command(zero.text), /\s\d+$/)
+  const timed = await openWake("conversation-3", () => {}, w.temporary, w.state, 30)
+  t.after(() => timed.close())
+  assert.match(command(timed.text), / \d+$/) // the id is the last quoted word; the limit follows
+  assert.equal(command(timed.text).split(" ").at(-1), "30")
+})
+
+test("openWake consumes a retired waiter marker, and close preserves an unconsumed marker", async t => {
+  const w = await place(t, { withState: true })
+  const directory = wakeDirectory(w.temporary, w.state)
+  const socket = join(directory, `${createHash("sha256").update("conversation-1").digest("hex").slice(0, 12)}.sock`)
+  mkdirSync(directory, { mode: 0o700 })
+  writeFileSync(`${socket}.expired`, "", { mode: 0o600, flag: "wx" })
+  const wake = await w.open()
+  assert.equal(wake.expired, true)
+  assert.equal(existsSync(`${socket}.expired`), false)
+  writeFileSync(`${socket}.expired`, "", { mode: 0o600, flag: "wx" })
+  wake.close()
+  assert.equal(existsSync(directory), true)
+  assert.equal(existsSync(`${socket}.expired`), true)
+  const next = await w.open()
+  assert.equal(next.expired, true)
+  assert.equal(existsSync(`${socket}.expired`), false)
+})
+
+test("receiver close with a disconnected TTL waiter keeps a marker-writable directory", { timeout: 15_000 }, async t => {
+  const w = await place(t, { withState: true })
+  const first = await w.open(1)
+  first.armed()
+  const waiter = start(t, first.text)
+  first.close()
+  const directory = wakeDirectory(w.temporary, w.state)
+  assert.equal(existsSync(directory), true)
+  assert.deepEqual(await waiter.ended, [0, null])
+  assert.equal(waiter.stdout, EXPIRED)
+  const socket = join(directory, `${createHash("sha256").update("conversation-1").digest("hex").slice(0, 12)}.sock`)
+  const info = statSync(`${socket}.expired`)
+  assert.deepEqual([info.isFile(), info.size, info.mode & 0o777], [true, 0, 0o600])
+  const next = await w.open(1)
+  assert.equal(next.expired, true)
+  assert.equal(existsSync(`${socket}.expired`), false)
+  assert.equal(existsSync(socket.replace(/\.sock$/, ".ttl")), false)
+  next.close()
+  assert.equal(existsSync(directory), false)
+})
+
+test("receiver close keeps an unconsumed TTL expiry marker for the next receiver", async t => {
+  const w = await place(t, { withState: true })
+  const wake = await w.open(30)
+  wake.armed()
+  const directory = wakeDirectory(w.temporary, w.state)
+  const socket = join(directory, `${createHash("sha256").update("conversation-1").digest("hex").slice(0, 12)}.sock`)
+  writeFileSync(`${socket}.expired`, "", { mode: 0o600, flag: "wx" })
+  wake.close()
+  assert.equal(existsSync(directory), true)
+  assert.equal(existsSync(`${socket}.expired`), true)
+  const next = await w.open(30)
+  assert.equal(next.expired, true)
+  assert.equal(existsSync(`${socket}.expired`), false)
+  assert.equal(existsSync(socket.replace(/\.sock$/, ".ttl")), false)
+  next.close()
+  assert.equal(existsSync(directory), false)
+})
+
+test("receiver close removes the TTL handoff once the limit is disabled", async t => {
+  const w = await place(t, { withState: true })
+  const timed = await w.open(30)
+  timed.armed()
+  const directory = wakeDirectory(w.temporary, w.state)
+  const socket = join(directory, `${createHash("sha256").update("conversation-1").digest("hex").slice(0, 12)}.sock`)
+  const ttl = socket.replace(/\.sock$/, ".ttl")
+  timed.close()
+  assert.equal(existsSync(ttl), true)
+  const plain = await openWake("conversation-1", () => {}, w.temporary, w.state, 0)
+  t.after(() => plain.close())
+  assert.equal(existsSync(ttl), false)
+  plain.close()
+  assert.equal(existsSync(directory), false)
+})
+
+test("an armed waiter that never connects is cleanable after its lease expires", async t => {
+  const w = await place(t, { withState: true })
+  const timed = await w.open(30)
+  timed.armed()
+  const directory = wakeDirectory(w.temporary, w.state)
+  const socket = join(directory, `${createHash("sha256").update("conversation-1").digest("hex").slice(0, 12)}.sock`)
+  const ttl = socket.replace(/\.sock$/, ".ttl")
+  timed.close()
+  assert.equal(existsSync(ttl), true)
+  writeFileSync(ttl, "0\n", { mode: 0o600 })
+  const next = await w.open(30)
+  assert.equal(existsSync(ttl), false)
+  next.close()
+  assert.equal(existsSync(directory), false)
+})
+
+test("a waiter expiry replaces a hard-linked marker without truncating the linked file", { timeout: 10_000 }, async t => {
+  const w = waiterCopy(t)
+  const victim = join(w.directory, "victim")
+  writeFileSync(victim, "keep me")
+  linkSync(victim, `${w.socket}.expired`)
+  const waiter = w.start("1")
+  assert.deepEqual(await waiter.ended, [0, null])
+  assert.equal(readFileSync(victim, "utf8"), "keep me")
+  const info = statSync(`${w.socket}.expired`)
+  assert.deepEqual([info.isFile(), info.size, info.mode & 0o777, info.nlink], [true, 0, 0o600, 1])
+})
+
+test("a waiter expiry replaces a planted FIFO marker without blocking", { timeout: 10_000, skip: process.platform === "win32" }, async t => {
+  const w = waiterCopy(t)
+  execFileSync("mkfifo", [`${w.socket}.expired`])
+  const waiter = w.start("1")
+  assert.deepEqual(await waiter.ended, [0, null])
+  assert.equal(waiter.stdout, EXPIRED)
+  const info = statSync(`${w.socket}.expired`)
+  assert.deepEqual([info.isFile(), info.size, info.mode & 0o777], [true, 0, 0o600])
 })
 
 test("concurrent opens and close share wake.id and keep active directory until last close", async t => {

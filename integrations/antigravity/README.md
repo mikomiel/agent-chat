@@ -181,8 +181,8 @@ stays off without a message.
 }
 ```
 
-`noticeBodies`, `toolRoute`, `idleReleaseSeconds` and `idleWake` are optional. An unknown
-key, a missing key or a wrong value keeps chat off.
+`noticeBodies`, `toolRoute`, `idleReleaseSeconds`, `idleWaiterMaxDisconnectedSeconds` and
+`idleWake` are optional. An unknown key, a missing key or a wrong value keeps chat off.
 [Tool route](https://github.com/mikomiel/sessionyard/blob/main/integrations/README.md#tool-route)
 explains `toolRoute`. With the default `cli`, a sandboxed command must reach the
 service and the state directory, so Antigravity can ask you to allow it. The
@@ -247,6 +247,17 @@ conversations is `NOT RUN`.
   the terminal sandbox does not show the state directory. That directory must be
   owned by you with mode `0700`; otherwise nothing asks and nothing wakes. The
   socket carries one word and no message data.
+- **Idle waiter retirement.** Set `idleWaiterMaxDisconnectedSeconds` to a
+  non-negative whole number of seconds to bound how long a waiter keeps retrying
+  with no receiver. The default `0` waits without a limit. Every successful
+  connection resets the count, even when the connection closes without a wake.
+  When the time runs out, the waiter writes an empty private `<socket>.expired`
+  marker, prints a retirement line that is not a wake, and exits 0. The receiver
+  consumes only a valid empty marker and suppresses the request for another waiter
+  on that turn's `Stop`; a later user turn can ask again. When the receiver was
+  released, the end of the waiter starts one turn without a pending message: that
+  is the one-turn cost of retirement. On a shared server, `idleWake: false`
+  remains the zero-turn option.
 - **State.** `Stop` reports idle, and stopped after `USER_CANCELED`. Plan Mode
   stays through `Stop`, until the next turn without `/plan`.
 - **Plan Mode.** A turn whose last user input starts with `/plan` claims
@@ -305,7 +316,10 @@ conversations is `NOT RUN`.
     for its next turn.
   - A shorter release alone is not enough. With `idleWake: true`, a released
     conversation cannot be woken before its next turn, but its waiter and the
-    terminal sandbox stay. The same is true after chat has stopped.
+    terminal sandbox stay. Setting `idleWaiterMaxDisconnectedSeconds` retires that
+    waiter after a bounded disconnect, at the cost of one turn when it ends;
+    `idleWake: false` avoids that turn as well. The same is true after chat has
+    stopped.
   - Keep the release below 7,200 seconds. A join that is refused with
     `INSTANCE_LIMIT` gives up after two hours, and chat then stays off. A receiver
     that is released earlier tries afresh at the next turn. Each turn during the
