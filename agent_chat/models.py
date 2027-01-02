@@ -412,6 +412,26 @@ class Membership(BaseModel):
     session_id: UUID
 
 
+MAX_JOIN_ROOMS = 16
+
+
+class RoomJoin(BaseModel):
+    """Join one or more granted rooms by slug or UUID; additive and creates no grants."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    rooms: tuple[str, ...] = Field(min_length=1, max_length=MAX_JOIN_ROOMS)
+
+    @field_validator("rooms")
+    @classmethod
+    def valid_selectors(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        for item in value:
+            # A refused selector is echoed in the answer, so a lone surrogate would fail it after the join.
+            unsafe = any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in item)
+            if not item or len(item) > 63 or unsafe:
+                raise ValueError("each room must be 1 to 63 characters without control or surrogate characters")
+        return value
+
+
 class Mute(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     muted: bool = Field(strict=True)

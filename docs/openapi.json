@@ -504,6 +504,12 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "rooms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -847,14 +853,48 @@
       },
       "Room": {
         "properties": {
+          "forges": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "id": {
             "type": "string"
+          },
+          "joined": {
+            "type": "boolean"
           },
           "label": {
             "type": "string"
           },
+          "last_message_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "live_sessions": {
+            "type": "integer"
+          },
+          "repositories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/RoomSession"
+            },
+            "type": "array"
+          },
           "slug": {
             "type": "string"
+          },
+          "unread_addressed": {
+            "type": "integer"
           }
         },
         "required": [
@@ -887,6 +927,77 @@
         "title": "RoomCreation",
         "type": "object"
       },
+      "RoomJoin": {
+        "additionalProperties": false,
+        "description": "Join one or more granted rooms by slug or UUID; additive and creates no grants.",
+        "properties": {
+          "rooms": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Rooms",
+            "type": "array"
+          }
+        },
+        "required": [
+          "rooms"
+        ],
+        "title": "RoomJoin",
+        "type": "object"
+      },
+      "RoomJoinResult": {
+        "properties": {
+          "already_joined": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "joined": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "refused": {
+            "items": {
+              "properties": {
+                "reason": {
+                  "enum": [
+                    "INVALID_ROOM",
+                    "ROOM_FORBIDDEN"
+                  ],
+                  "type": "string"
+                },
+                "room": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "room",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "rooms": {
+            "items": {
+              "$ref": "#/components/schemas/Room"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "joined",
+          "already_joined",
+          "refused",
+          "rooms"
+        ],
+        "type": "object"
+      },
       "RoomList": {
         "properties": {
           "rooms": {
@@ -898,6 +1009,41 @@
         },
         "required": [
           "rooms"
+        ],
+        "type": "object"
+      },
+      "RoomSession": {
+        "properties": {
+          "harness": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "native_state": {
+            "type": "string"
+          },
+          "session_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "label",
+          "host",
+          "harness",
+          "title",
+          "native_state"
         ],
         "type": "object"
       },
@@ -2458,6 +2604,124 @@
         "summary": "Sender Receipts Feed Delivered"
       }
     },
+    "/v1/instance/rooms": {
+      "post": {
+        "operationId": "join_instance_rooms_v1_instance_rooms_post",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/NativeSession"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoomJoin"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoomJoinResult"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stable SessionYard refusal envelope"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stable SessionYard refusal envelope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stable SessionYard refusal envelope"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stable SessionYard refusal envelope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stable SessionYard refusal envelope"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stable SessionYard refusal envelope"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stable SessionYard refusal envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stable SessionYard refusal envelope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Join Instance Rooms"
+      }
+    },
     "/v1/instance/status": {
       "get": {
         "operationId": "instance_status_v1_instance_status_get",
@@ -3072,6 +3336,26 @@
       "get": {
         "operationId": "rooms_v1_rooms_get",
         "parameters": [
+          {
+            "in": "query",
+            "name": "include_sessions",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Sessions",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "details",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Details",
+              "type": "boolean"
+            }
+          },
           {
             "$ref": "#/components/parameters/NativeSession"
           }

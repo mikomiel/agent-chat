@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -9,7 +10,7 @@ from psycopg import Connection
 
 from . import roles
 from .auth import authorize_room, lock_actor, require_current
-from .models import LEASE_SECONDS, Actor, ChatError, RoomCreation, pr_ref_parts
+from .models import LEASE_SECONDS, Actor, ChatError, RoomCreation, RoomRoute, pr_ref_parts
 
 
 def visible(db: Connection[dict[str, Any]], actor: Actor, *, read: bool = False) -> list[dict[str, Any]]:
@@ -41,6 +42,140 @@ def visible(db: Connection[dict[str, Any]], actor: Actor, *, read: bool = False)
             (row for row in granted if row["id"] in joined),
             key=lambda row: (row["slug"] != "homelab", row["slug"]),
         )
+
+
+def catalog(
+    db: Connection[dict[str, Any]],
+    actor: Actor,
+    *,
+    read: bool = False,
+    room_routes: Mapping[str, RoomRoute] | None = None,
+    include_sessions: bool = False,
+    details: bool = False,
+) -> list[dict[str, Any]]:
+    """Every room the caller's principal is granted, with map metadata (default room first, then by slug).
+
+    `details` adds the counts and the newest message time. They are opt-in because every client resolves a room
+    slug through this list, and the newest message time reads all retained messages of the granted rooms.
+
+    Unlike `visible`, instances also see granted rooms they have not joined yet. Viewers keep the minimal
+    `id`/`slug`/`label` rows. No ungranted room, session or count is ever returned.
+    """
+    with db.transaction():
+        access = lock_actor(db, actor, allow_closed=True, read=read)
+        granted = db.execute(
+            """
+            SELECT r.id, r.slug, r.label FROM agent_chat.rooms r
+            JOIN agent_chat.principal_rooms pr ON pr.room_id = r.id
+            WHERE pr.principal_id = %s ORDER BY r.id FOR SHARE OF r, pr
+        """,
+            (actor.principal_id,),
+        ).fetchall()
+        if access == "viewer" or not granted:
+            require_current(db, actor, access)
+            return sorted(granted, key=lambda row: (row["slug"] != "homelab", row["slug"]))
+        joined: set[UUID] = set()
+        if access == "instance":
+            memberships = db.execute(
+                "SELECT room_id FROM agent_chat.memberships WHERE session_id = %s ORDER BY room_id FOR SHARE",
+                (actor.session_id,),
+            ).fetchall()
+            joined = {row["room_id"] for row in memberships}
+        granted_ids = [row["id"] for row in granted]
+        live_counts = {} if not details else {
+            row["room_id"]: row["n"]
+            for row in db.execute(
+                """
+                SELECT m.room_id, count(DISTINCT s.id)::int AS n
+                FROM agent_chat.memberships m
+                JOIN agent_chat.sessions s ON s.id = m.session_id
+                JOIN agent_chat.principals p ON p.id = s.principal_id AND NOT p.revoked
+                JOIN agent_chat.principal_rooms pr ON pr.principal_id = p.id AND pr.room_id = m.room_id
+                JOIN agent_chat.instances i ON i.session_id = s.id AND i.ended_at IS NULL
+                WHERE m.room_id = ANY(%s::uuid[])
+                  AND i.heartbeat_at > clock_timestamp() - make_interval(secs => %s)
+                GROUP BY m.room_id
+            """,
+                (granted_ids, LEASE_SECONDS),
+            ).fetchall()
+        }
+        last_messages = {} if not details else {
+            row["room_id"]: row["last_message_at"]
+            for row in db.execute(
+                """
+                SELECT m.room_id, max(m.created_at) AS last_message_at
+                FROM agent_chat.messages m
+                WHERE m.room_id = ANY(%s::uuid[])
+                  AND m.body IS NOT NULL AND m.expires_at > clock_timestamp()
+                GROUP BY m.room_id
+            """,
+                (granted_ids,),
+            ).fetchall()
+        }
+        unread_counts: dict[UUID, int] = {}
+        if details and actor.session_id is not None:
+            unread_counts = {
+                row["room_id"]: row["n"]
+                for row in db.execute(
+                    """
+                    SELECT m.room_id, count(*)::int AS n
+                    FROM agent_chat.recipients r
+                    JOIN agent_chat.messages m ON m.id = r.message_id
+                    WHERE r.session_id = %s
+                      AND m.room_id = ANY(%s::uuid[])
+                      AND m.body IS NOT NULL AND m.expires_at > clock_timestamp()
+                      AND m.sender_session_id IS DISTINCT FROM r.session_id
+                      AND r.acknowledged_at IS NULL AND r.replying_message_id IS NULL
+                    GROUP BY m.room_id
+                """,
+                    (actor.session_id, granted_ids),
+                ).fetchall()
+            }
+        sessions_by_room: dict[UUID, list[dict[str, Any]]] = {}
+        if include_sessions:
+            for srow in db.execute(
+                """
+                SELECT m.room_id, s.id AS session_id, s.label, p.host, p.harness, s.title, i.native_state
+                FROM agent_chat.memberships m
+                JOIN agent_chat.sessions s ON s.id = m.session_id
+                JOIN agent_chat.principals p ON p.id = s.principal_id AND NOT p.revoked
+                JOIN agent_chat.principal_rooms pr ON pr.principal_id = p.id AND pr.room_id = m.room_id
+                JOIN agent_chat.instances i ON i.session_id = s.id AND i.ended_at IS NULL
+                WHERE m.room_id = ANY(%s::uuid[])
+                  AND i.heartbeat_at > clock_timestamp() - make_interval(secs => %s)
+                ORDER BY m.room_id, s.id
+            """,
+                (granted_ids, LEASE_SECONDS),
+            ).fetchall():
+                sessions_by_room.setdefault(srow["room_id"], []).append({
+                    "session_id": srow["session_id"],
+                    "label": srow["label"],
+                    "host": srow["host"],
+                    "harness": srow["harness"],
+                    "title": srow["title"],
+                    "native_state": srow["native_state"],
+                })
+        require_current(db, actor, access)
+        routes = room_routes or {}
+        result: list[dict[str, Any]] = []
+        for row in sorted(granted, key=lambda item: (item["slug"] != "homelab", item["slug"])):
+            route = routes.get(row["slug"])
+            entry: dict[str, Any] = {
+                "id": row["id"],
+                "slug": row["slug"],
+                "label": row["label"],
+                "joined": True if access == "operator" else row["id"] in joined,
+                "repositories": list(route.repositories) if route is not None else [],
+                "forges": list(route.forges) if route is not None else [],
+            }
+            if details:
+                entry["live_sessions"] = live_counts.get(row["id"], 0)
+                entry["last_message_at"] = last_messages.get(row["id"])
+                entry["unread_addressed"] = unread_counts.get(row["id"], 0)
+            if include_sessions:
+                entry["sessions"] = sessions_by_room.get(row["id"], [])
+            result.append(entry)
+        return result
 
 
 def create(db: Connection[dict[str, Any]], actor: Actor, request: RoomCreation) -> dict[str, Any]:
@@ -99,7 +234,7 @@ ROSTER_FIELDS = (
     "session_id", "label", "title", "host", "harness", "native_session_id", "muted", "instance_id", "heartbeat_at",
     "online", "native_state", "stopped", "plan_mode", "lane", "lane_since", "lane_age_seconds", "repositories",
     "last_published_at", "messages_24h", "announced_prs", "last_seen_at", "recent_refs",
-    "model", "recent_counterparts",
+    "model", "recent_counterparts", "rooms",
 )
 RECENT_REFS = 5
 RECENT_COUNTERPARTS = 5
@@ -141,7 +276,7 @@ def participants(
         else "s.id"
     )
     with db.transaction():
-        access = authorize_room(db, actor, room, read=True)
+        access = authorize_room(db, actor, room, read=True, by_grant=True)
         # `ref` and `recent_refs` read messages of this room only, under the rule `feed.history` applies: unredacted
         # and unexpired, with no per-recipient filter. A reader of the room learns nothing here that history does
         # not already show. Each subquery scopes the room once, through the table it reaches first.
@@ -209,7 +344,16 @@ def participants(
                              AND peer IS NOT NULL AND peer <> s.id
                            GROUP BY peer ORDER BY newest DESC, peer LIMIT %(recent_counterparts)s
                        ) counterpart
-                   ) END AS recent_counterparts
+                   ) END AS recent_counterparts,
+                   CASE WHEN %(rooms)s::boolean THEN COALESCE((
+                       SELECT array_agg(r.slug ORDER BY (r.slug <> 'homelab'), r.slug)
+                       FROM agent_chat.memberships rm
+                       JOIN agent_chat.rooms r ON r.id = rm.room_id
+                       JOIN agent_chat.principal_rooms caller_pr ON caller_pr.room_id = rm.room_id
+                       JOIN agent_chat.principal_rooms target_pr
+                         ON target_pr.room_id = rm.room_id AND target_pr.principal_id = p.id
+                       WHERE rm.session_id = s.id AND caller_pr.principal_id = %(caller_principal)s
+                   ), ARRAY[]::text[]) END AS rooms
             FROM agent_chat.memberships m JOIN agent_chat.sessions s ON s.id = m.session_id
             JOIN agent_chat.principals p ON p.id = s.principal_id
             JOIN agent_chat.principal_rooms pr ON pr.principal_id = p.id AND pr.room_id = m.room_id
@@ -262,6 +406,8 @@ def participants(
                 "recent": RECENT_REFS,
                 "counterparts": names is not None and "recent_counterparts" in names,
                 "recent_counterparts": RECENT_COUNTERPARTS,
+                "rooms": names is not None and "rooms" in names,
+                "caller_principal": actor.principal_id,
                 "limit": limit + 1,
             },
         ).fetchall()
@@ -292,7 +438,7 @@ def participants(
         # Project last: the continuation above and the offline blanking read keys the caller may not name.
         if names is None:
             for row in page:
-                del row["last_seen_at"], row["recent_refs"], row["model"], row["recent_counterparts"]
+                del row["last_seen_at"], row["recent_refs"], row["model"], row["recent_counterparts"], row["rooms"]
         else:
             page = [{name: row[name] for name in names} for row in page]
         # The mark is a room fact: it does not depend on the page, the `online` filter or the holder's lease.

@@ -282,8 +282,12 @@ def test_authentication_context_is_rechecked(db, actors, alteration, code):
         db.execute("DELETE FROM agent_chat.memberships WHERE session_id = %s", (sender.session_id,))
     with pytest.raises(ChatError, match=f"^{code}$"):
         publish(db, sender, room, uuid4(), Publication(kind="message", body="refused"))
-    with pytest.raises(ChatError, match=f"^{code}$"):
-        feed.history(db, sender, room)
+    if alteration == "membership":
+        # A read needs the grant only; publication above still needs the membership.
+        assert feed.history(db, sender, room)["messages"] == []
+    else:
+        with pytest.raises(ChatError, match=f"^{code}$"):
+            feed.history(db, sender, room)
     assert counts(db) == tables()
 
 

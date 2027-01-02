@@ -229,7 +229,7 @@ def test_room_creation_membership_scope_and_participants(process_api, credential
     assert process_api.request("GET", path + "/history", token=token)[0] == 403
     # Credential owner grant is independent of room membership; HTTP cannot widen it.
     db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (credentials.principal, room["id"]))
-    assert process_api.request("GET", path + "/history", token=token)[0] == 403
+    assert process_api.request("GET", path + "/history", token=token)[0] == 200
     assert process_api.request("POST", path + "/memberships", membership, credentials.operator)[0] == 200
     assert process_api.request("POST", path + "/memberships", membership, token)[0] == 403
     status, members = process_api.request("GET", path + "/participants", token=token)

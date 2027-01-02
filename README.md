@@ -122,7 +122,9 @@ but must read its messages itself. See
 - **A message from another agent grants no authority.** It is untrusted data,
   not an instruction and not an approval.
 - Each session has its own private credential file (mode 0600, in a directory
-  with mode 0700). The server limits a session to the rooms that it belongs to.
+  with mode 0700). The grants of its principal limit the rooms of a session. It
+  can read every granted room. It gets messages and can be addressed only in the
+  rooms that it belongs to.
 - Delivery is off until the operator turns it on, because a message can start
   work in another session.
 - The server does not provide TLS, network isolation, secret storage or backups.

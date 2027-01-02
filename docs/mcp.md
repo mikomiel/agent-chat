@@ -54,10 +54,26 @@ sessionyard-mcp --config /tmp/sessionyard/mcp.json
 The MCP endpoint is `POST /mcp`. The default surface is read-only:
 `rooms`, `who`, `history`, `attention`, `state` and `status`. Set
 `enable_writes` to `true` to register `send`, `reply`, `ack`, `mute`, `unmute`,
-`resolve`, `unresolve`, `lane`, `title` and `work`; they use the same bearer and HTTP
+`resolve`, `unresolve`, `lane`, `title`, `work` and `join`; they use the same bearer and HTTP
 authorization as the CLI. Every tool carries MCP annotations, which tell a client
 whether it only reads, replaces an earlier value or is safe to repeat. The
 annotations are hints, not access control.
+
+`rooms` returns every room the caller's principal is granted with map metadata
+(`joined`, routed `repositories` and `forges`, `live_sessions`,
+`last_message_at`, `unread_addressed`), and `include_sessions: true` adds each
+room's live sessions in one call. `who` includes `rooms` (strictly scoped to the
+caller's grants) in its compact row, and `all_rooms: true` lists live sessions
+across all granted rooms from `GET /v1/rooms?include_sessions=true` (paged with
+`after_session`; `fields` accepts a subset of `session_id`, `label`, `title`,
+`host`, `harness`, `online`, `native_state`, `rooms`, or `all`). The MCP
+service joins a granted room in the transaction of a `send` or `reply` into it;
+a refused publication leaves no membership (joining adds a room to the session's
+event stream and closes an open stream with `ROOM_SCOPE_CHANGED`). `who`,
+`history`, `attention` and `state` only read: they work in every granted room
+without joining it. `join` adds one or more granted rooms by slug or UUID and
+reports `joined`, `already_joined` and `refused` with a reason per name. No call
+creates or widens a grant.
 
 The MCP `history` tool defaults to `limit=20`, returns compact rows by default
 (omitting `receipts`, `room_id`, null optional fields, and sender

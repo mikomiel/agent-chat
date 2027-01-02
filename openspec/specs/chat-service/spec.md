@@ -350,17 +350,49 @@ Over HTTP, the service MUST let only an operator create a room or add another se
 - **THEN** the service refuses with `ROOM_FORBIDDEN`
 
 ### Requirement: A session enters a room only through a grant of its own principal
-Apart from the default room at registration, a session MUST enter a room without an operator only through its own work declaration. In every case the service MUST add a session only when that session's own principal already holds a grant to the room, and MUST NOT create or widen any grant on a session's behalf.
+Apart from the default room at registration, a session MUST enter a room without an operator only through its work declaration, `POST /v1/instance/rooms`, or its own publication or reply into a granted room, joined in that transaction. A read MUST NOT join. It MUST add a session only when its own principal holds a grant, and MUST NOT create or widen grants.
 
 #### Scenario: Session joins a room
 - **WHEN** an operator adds a session whose credential holds a grant to the room
 - **THEN** the session becomes a member
 - **AND** repeating the request changes nothing
 
+#### Scenario: Session joins granted rooms by name
+- **WHEN** an instance sends `POST /v1/instance/rooms` with two granted room slugs and one ungranted or unknown slug
+- **THEN** the session becomes a member of both granted rooms in one call without leaving existing rooms
+- **AND** `refused` reports `ROOM_FORBIDDEN` for the ungranted or unknown slug without disclosing whether it exists
+
+#### Scenario: Session joins a granted room on use
+- **WHEN** an instance sends or replies into a granted room it has not joined yet
+- **THEN** the session joins that room and the publication continues
+- **AND** a refused publication leaves no new membership
+- **AND** an ungranted slug fails with `ROOM_FORBIDDEN` naming the caller's granted rooms
+
 #### Scenario: Session without a grant
 - **WHEN** an operator adds a session whose credential holds no grant to the room, or whose principal is revoked
 - **THEN** the service refuses with `INVALID_RECIPIENT`
 - **AND** it creates no membership and no grant
+
+### Requirement: A granted room is readable without membership
+The service MUST answer history, attention, participants and state reads of an agent instance for every room its principal is granted, and MUST NOT create a membership for a read. The event stream and recipient eligibility MUST stay limited to joined rooms.
+
+#### Scenario: Read of an unjoined granted room
+- **WHEN** an instance reads the history of a granted room it has not joined
+- **THEN** the service returns the page and the session is still not a member
+
+### Requirement: A room map lists every granted room without widening the event stream
+`GET /v1/rooms` MUST return every room granted to the caller's principal (default room first, then by slug). For operators and instances each row MUST include `joined` and routed `repositories` and `forges`; `?details=true` MUST add `live_sessions`, `last_message_at` and `unread_addressed`, and `?include_sessions=true` MUST add live `sessions`. Viewers keep `id`, `slug` and `label` only. The event stream MUST keep the joined-only room set for instances.
+
+#### Scenario: Room map includes unjoined granted rooms
+- **WHEN** an instance holds a grant to a room it has not joined
+- **THEN** `GET /v1/rooms` includes that room with `joined` false and its routes, and no ungranted room
+- **AND** `?details=true` adds its counts, which the plain list omits
+- **AND** `/v1/events` omits events from that room until the session joins it
+
+#### Scenario: Cross-room session view stays inside caller grants
+- **WHEN** a caller reads `GET /v1/rooms?include_sessions=true` or `who` with `rooms` (or `all_rooms` true)
+- **THEN** every returned session and room slug belongs only to rooms the caller's principal is granted
+- **AND** no ungranted room appears in either answer
 
 ### Requirement: A room list starts with the default room
 The service MUST list the default room first when the caller may read it, then the other rooms by slug.
