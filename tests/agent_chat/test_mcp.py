@@ -1830,7 +1830,7 @@ def test_who_and_state_escape_untrusted_text_and_preserve_native_session_id():
             return value
 
         def request(self, method: str, path: str, *_args: object, **_kwargs: object) -> dict[str, object]:
-            if path == "/v1/rooms":
+            if path == "/v1/rooms?details=true":
                 return {"rooms": [{"slug": "r", "id": room_id, "label": hostile}]}
             if "/participants?" in path:
                 return {

@@ -38,6 +38,7 @@ from ..cli import (
     _payload,
     _recipients,
     _room,
+    _room_map,
     _who_all_rooms,
     _with_recipient_hint,
     _with_room_forbidden_hint,
@@ -365,8 +366,12 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
         """List every room this principal is granted, with map metadata (`joined`, routed `repositories` and
         `forges`, `live_sessions`, `last_message_at`, `unread_addressed`). Pass `include_sessions: true` to include
         each room's live sessions in one call."""
-        path = "/v1/rooms?include_sessions=true" if include_sessions else "/v1/rooms"
-        return _run(connect, lambda client: _escape_value(_read(client, path, "rooms")))
+        def call(client: Client) -> dict[str, Any]:
+            answer = _room_map(client, include_sessions=include_sessions)
+            if "error" in answer or not isinstance(answer.get("rooms"), list):
+                raise ChatError("INVALID_RESPONSE")
+            return _escape_value(answer)
+        return _run(connect, call)
 
     @mcp.tool(annotations=query_annotations)
     def who(

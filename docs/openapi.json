@@ -3347,6 +3347,16 @@
             }
           },
           {
+            "in": "query",
+            "name": "details",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Details",
+              "type": "boolean"
+            }
+          },
+          {
             "$ref": "#/components/parameters/NativeSession"
           }
         ],

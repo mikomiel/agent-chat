@@ -601,6 +601,7 @@ def create_app(
         selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
         include_sessions: bool = False,
+        details: bool = False,
     ):
         return {
             "rooms": room_store.catalog(
@@ -609,6 +610,7 @@ def create_app(
                 read=True,
                 room_routes=room_routes,
                 include_sessions=include_sessions,
+                details=details,
             )
         }
 

@@ -51,8 +51,12 @@ def catalog(
     read: bool = False,
     room_routes: Mapping[str, RoomRoute] | None = None,
     include_sessions: bool = False,
+    details: bool = False,
 ) -> list[dict[str, Any]]:
     """Every room the caller's principal is granted, with map metadata (default room first, then by slug).
+
+    `details` adds the counts and the newest message time. They are opt-in because every client resolves a room
+    slug through this list, and the newest message time reads all retained messages of the granted rooms.
 
     Unlike `visible`, instances also see granted rooms they have not joined yet. Viewers keep the minimal
     `id`/`slug`/`label` rows. No ungranted room, session or count is ever returned.
@@ -78,7 +82,7 @@ def catalog(
             ).fetchall()
             joined = {row["room_id"] for row in memberships}
         granted_ids = [row["id"] for row in granted]
-        live_counts = {
+        live_counts = {} if not details else {
             row["room_id"]: row["n"]
             for row in db.execute(
                 """
@@ -95,7 +99,7 @@ def catalog(
                 (granted_ids, LEASE_SECONDS),
             ).fetchall()
         }
-        last_messages = {
+        last_messages = {} if not details else {
             row["room_id"]: row["last_message_at"]
             for row in db.execute(
                 """
@@ -109,7 +113,7 @@ def catalog(
             ).fetchall()
         }
         unread_counts: dict[UUID, int] = {}
-        if actor.session_id is not None:
+        if details and actor.session_id is not None:
             unread_counts = {
                 row["room_id"]: row["n"]
                 for row in db.execute(
@@ -163,10 +167,11 @@ def catalog(
                 "joined": True if access == "operator" else row["id"] in joined,
                 "repositories": list(route.repositories) if route is not None else [],
                 "forges": list(route.forges) if route is not None else [],
-                "live_sessions": live_counts.get(row["id"], 0),
-                "last_message_at": last_messages.get(row["id"]),
-                "unread_addressed": unread_counts.get(row["id"], 0),
             }
+            if details:
+                entry["live_sessions"] = live_counts.get(row["id"], 0)
+                entry["last_message_at"] = last_messages.get(row["id"])
+                entry["unread_addressed"] = unread_counts.get(row["id"], 0)
             if include_sessions:
                 entry["sessions"] = sessions_by_room.get(row["id"], [])
             result.append(entry)

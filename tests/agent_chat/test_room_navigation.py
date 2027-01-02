@@ -12,12 +12,14 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+import pytest
 from starlette.testclient import TestClient
 
 from agent_chat import feed, rooms
 from agent_chat.api import create_app
+from agent_chat.cli import _room_map
 from agent_chat.instance_file import prepare_instance
-from agent_chat.models import Actor, Publication, RoomRoute
+from agent_chat.models import Actor, ChatError, Publication, RoomRoute
 from agent_chat.publication import publish
 from tests.agent_chat.test_mcp import call, serve_mcp
 
@@ -116,7 +118,11 @@ def test_room_map_shows_granted_rooms_and_keeps_event_stream_joined_only(
         )
 
         # Default room map: homelab first, then alpha; secret absent.
-        resp = client.get("/v1/rooms", headers={"Authorization": f"Bearer {caller_token}"})
+        plain = client.get("/v1/rooms", headers={"Authorization": f"Bearer {caller_token}"})
+        assert plain.status_code == 200
+        for item in plain.json()["rooms"]:
+            assert set(item) == {"id", "slug", "label", "joined", "repositories", "forges"}
+        resp = client.get("/v1/rooms?details=true", headers={"Authorization": f"Bearer {caller_token}"})
         assert resp.status_code == 200
         by_slug = {item["slug"]: item for item in resp.json()["rooms"]}
         assert list(by_slug) == ["homelab", "alpha"]
@@ -292,6 +298,23 @@ def test_mcp_join_on_use_join_tool_who_all_rooms_and_actionable_errors(
         assert gamma
 
 
+def test_room_map_falls_back_to_the_plain_list_on_an_older_service() -> None:
+    class OlderService:
+        paths: list[str] = []
+
+        def request(self, method: str, path: str) -> dict[str, Any]:
+            self.paths.append(path)
+            if "?" in path:
+                raise ChatError("INVALID_REQUEST")
+            return {"rooms": []}
+
+    service = OlderService()
+    assert _room_map(service) == {"rooms": []}
+    assert service.paths == ["/v1/rooms?details=true", "/v1/rooms"]
+    with pytest.raises(ChatError):
+        _room_map(OlderService(), include_sessions=True)
+
+
 def test_cli_rooms_join_and_who_all_rooms(process_api: Any, credentials: Any, db: Any, tmp_path: Path) -> None:
     hex_slug = uuid4().hex
     _make_room(db, hex_slug, "Hex Slug Room", credentials.principal)
@@ -330,6 +353,7 @@ def test_cli_rooms_join_and_who_all_rooms(process_api: Any, credentials: Any, db
     code, listed = run("rooms", "--include-sessions")
     assert code == 0, listed
     assert set(row["slug"] for row in listed["result"]["rooms"]) == {"homelab", "alpha", "beta", hex_slug}
+    assert all("live_sessions" in row for row in listed["result"]["rooms"])
     code, hex_who = run("who", "--room", hex_slug)
     assert code == 0 and "participants" in hex_who["result"]
     code, joined = run("join", "alpha", "beta")

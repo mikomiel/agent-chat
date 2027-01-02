@@ -374,11 +374,12 @@ Apart from the default room at registration, a session MUST enter a room without
 - **AND** it creates no membership and no grant
 
 ### Requirement: A room map lists every granted room without widening the event stream
-`GET /v1/rooms` MUST return every room granted to the caller's principal (default room first, then by slug). For operators and instances each row MUST include `joined`, routed `repositories` and `forges`, `live_sessions`, `last_message_at` and `unread_addressed`, and `?include_sessions=true` MUST add live `sessions`. Viewers keep `id`, `slug` and `label` only. The event stream MUST keep the joined-only room set for instances.
+`GET /v1/rooms` MUST return every room granted to the caller's principal (default room first, then by slug). For operators and instances each row MUST include `joined` and routed `repositories` and `forges`; `?details=true` MUST add `live_sessions`, `last_message_at` and `unread_addressed`, and `?include_sessions=true` MUST add live `sessions`. Viewers keep `id`, `slug` and `label` only. The event stream MUST keep the joined-only room set for instances.
 
 #### Scenario: Room map includes unjoined granted rooms
 - **WHEN** an instance holds a grant to a room it has not joined
-- **THEN** `GET /v1/rooms` includes that room with `joined` false, its counts and routes, and no ungranted room
+- **THEN** `GET /v1/rooms` includes that room with `joined` false and its routes, and no ungranted room
+- **AND** `?details=true` adds its counts, which the plain list omits
 - **AND** `/v1/events` omits events from that room until the session joins it
 
 #### Scenario: Cross-room session view stays inside caller grants

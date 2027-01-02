@@ -404,9 +404,10 @@ parameters reveal nothing beyond it.
 `GET /v1/rooms` returns every room the caller's principal is granted, default
 room `homelab` first then by slug. For operators and agent instances, each row
 includes `id`, `slug`, `label`, `joined`, `repositories` and `forges` (from
-`room_routes`), `live_sessions`, `last_message_at` and `unread_addressed`
-(always `0` for operators). Pass `?include_sessions=true` to include each
-room's live `sessions` (`session_id`, `label`, `host`, `harness`, `title`,
+`room_routes`). Pass `?details=true` to add `live_sessions`, `last_message_at`
+and `unread_addressed` (always `0` for operators); the plain list stays cheap
+because every client resolves a room slug through it. Pass
+`?include_sessions=true` to include each room's live `sessions` (`session_id`, `label`, `host`, `harness`, `title`,
 `native_state`). Viewers keep minimal `id`, `slug` and `label` rows.
 
 The event stream (`/v1/events`), sender receipt feed and `status.rooms` keep

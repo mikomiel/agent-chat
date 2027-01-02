@@ -85,9 +85,6 @@ def test_registration_retry_is_same_binding_without_credential_echo(http_api, cr
                     "joined": True,
                     "repositories": [],
                     "forges": [],
-                    "live_sessions": 1,
-                    "last_message_at": None,
-                    "unread_addressed": 0,
                 }
             ]
         },

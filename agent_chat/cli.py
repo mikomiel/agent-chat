@@ -335,6 +335,20 @@ def _room_rows(client: Client) -> list[dict[str, Any]]:
     return [row for row in rows if isinstance(row, dict)]
 
 
+def _room_map(client: Client, *, include_sessions: bool = False) -> dict[str, Any]:
+    """The room list with counts, for the `rooms` command and tool.
+
+    A service older than the `details` parameter refuses it; its plain list is then the answer.
+    """
+    suffix = "&include_sessions=true" if include_sessions else ""
+    try:
+        return client.request("GET", "/v1/rooms?details=true" + suffix)
+    except ChatError as error:
+        if error.code != "INVALID_REQUEST" or include_sessions:
+            raise
+        return client.request("GET", "/v1/rooms")
+
+
 def _room_forbidden_hint(rows: list[dict[str, Any]] | None, *, mcp: bool = False) -> str:
     rooms_cmd = "rooms" if mcp else "sessionyard rooms"
     join_cmd = "`join` or `work`" if mcp else "`sessionyard join` or `sessionyard work`"
@@ -373,7 +387,7 @@ def _room(client: Client, selector: str, *, join: bool = False, mcp: bool = Fals
     if match.get("joined", True) is False:
         if not join:
             join_hint = (
-                "enable writes and call join with this room slug (or work with its repository) first"
+                "call join with this room slug (or work with its repository) first; both need enabled writes"
                 if mcp
                 else "call sessionyard join with this room slug (or sessionyard work with its repository) first"
             )
@@ -637,8 +651,7 @@ def execute(args: argparse.Namespace, client: Client, *, body: str | None = None
     if command in ("who", "history", "state", "attention") and not 1 <= args.limit <= 100:
         raise invalid_arguments("--limit must be 1 to 100")
     if command == "rooms":
-        suffix = "?include_sessions=true" if args.include_sessions else ""
-        return client.request("GET", "/v1/rooms" + suffix)
+        return _room_map(client, include_sessions=args.include_sessions)
     if command == "join":
         if len(args.rooms) > 16:
             raise invalid_arguments("join accepts at most 16 rooms per call")
