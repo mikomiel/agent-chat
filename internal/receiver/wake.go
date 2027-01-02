@@ -17,7 +17,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"uuid"
@@ -41,6 +43,7 @@ const (
 	wakeLockPause = 10 * time.Millisecond
 	wakeLockStale = 30 * time.Second // of a lock without a holder line
 	maxTokenBytes = 32
+	ttlGrace      = int64(60) // seconds an abandoned arm lease outlives its disconnect limit
 
 	placeWait  = lastEnd + 2*time.Second // for the receiver before this one, which can hold the place until its last end is sent
 	placePause = 50 * time.Millisecond
@@ -194,6 +197,8 @@ type wakePlace struct {
 	request         string
 	expired         bool // a valid <socket>.expired mark was consumed while opening
 	ttl             bool // the waiter can retire after a disconnected time
+	maxDisconnected int64
+	connected       atomic.Bool // a waiter connected during this place's life
 }
 
 // openPlace is openWake in wake.js. All sessions of one state directory share the directory and the waiter in it.
@@ -202,7 +207,10 @@ func openPlace(source wakeSource, onWaiter func(jsontext.Value, *link)) (*wakePl
 	if err != nil {
 		return nil, err
 	}
-	place := &wakePlace{lock: filepath.Join(source.state, "wake.lock"), ttl: source.maxDisconnected > 0}
+	place := &wakePlace{
+		lock: filepath.Join(source.state, "wake.lock"), ttl: source.maxDisconnected > 0,
+		maxDisconnected: source.maxDisconnected,
+	}
 	for end := time.Now().Add(wakeLockWait); ; time.Sleep(wakeLockPause) {
 		err := takeWakeLock(place.lock)
 		if err == nil {
@@ -216,6 +224,7 @@ func openPlace(source wakeSource, onWaiter func(jsontext.Value, *link)) (*wakePl
 	if place.directory, err = wakeDirectory(temporary, source.state); err != nil {
 		return nil, err
 	}
+	pruneExpiredTTLs(place.directory)
 	sum := sha256.Sum256([]byte(source.session))
 	id := hex.EncodeToString(sum[:])[:12]
 	socket := filepath.Join(place.directory, id+".sock")
@@ -230,7 +239,12 @@ func openPlace(source wakeSource, onWaiter func(jsontext.Value, *link)) (*wakePl
 		return nil, err
 	}
 	place.request = armText(command)
-	if place.listener, err = listen(socket, onWaiter); err != nil {
+	tracked := func(v jsontext.Value, l *link) {
+		place.connected.Store(true)
+		place.armed()
+		onWaiter(v, l)
+	}
+	if place.listener, err = listen(socket, tracked); err != nil {
 		return nil, err
 	}
 	place.expired = consumeExpired(socket)
@@ -243,10 +257,14 @@ func (p *wakePlace) close() {
 		return
 	}
 	p.listener.close(nil)
+	if p.ttl && p.connected.Load() {
+		p.armed()
+	}
 	if takeWakeLock(p.lock) != nil { // another session opens or closes, and the directory stays
 		return
 	}
 	defer os.Remove(p.lock)
+	pruneExpiredTTLs(p.directory)
 	entries, err := os.ReadDir(p.directory)
 	if err != nil || slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
 		name := e.Name()
@@ -382,7 +400,11 @@ func (p *wakePlace) armed() {
 	if p == nil || !p.ttl || p.listener == nil {
 		return
 	}
-	_ = putFile(ttlMarker(p.listener.path), 0o600, strings.NewReader(""))
+	expiry := time.Now().Unix() + ttlGrace
+	if p.maxDisconnected > 0 && p.maxDisconnected < (1<<62)-expiry {
+		expiry += p.maxDisconnected
+	}
+	_ = putFile(ttlMarker(p.listener.path), 0o600, strings.NewReader(strconv.FormatInt(expiry, 10)+"\n"))
 }
 
 // disarmed removes the handoff file once the waiter woke or the limit is off, so the next close can remove the directory.
@@ -391,6 +413,47 @@ func (p *wakePlace) disarmed() {
 		return
 	}
 	os.Remove(ttlMarker(p.listener.path))
+}
+
+// pruneExpiredTTLs removes abandoned TTL handoff leases before a close decides whether the directory stays.
+func pruneExpiredTTLs(directory string) {
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".ttl") {
+			continue
+		}
+		path := filepath.Join(directory, name)
+		if ttlExpired(path) {
+			os.Remove(path)
+		}
+	}
+}
+
+// ttlExpired reads a lease without following a link. Any unreadable or malformed marker counts as expired.
+func ttlExpired(path string) bool {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return true
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return true
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || int(stat.Uid) != os.Geteuid() || stat.Nlink != 1 || info.Size() > maxTokenBytes {
+		return true
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, maxTokenBytes+1))
+	if err != nil {
+		return true
+	}
+	expiry, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	return err != nil || time.Now().Unix() > expiry
 }
 
 func quote(text string) string { return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'" }

@@ -610,6 +610,30 @@ func TestWakePlacePreservesTTLHandoffAcrossClose(t *testing.T) {
 	}
 }
 
+func TestWakePlaceAbandonedTTLHandoffExpires(t *testing.T) {
+	s := newSource(t)
+	s.maxDisconnected = 30
+	p := mustOpen(t, s)
+	p.armed()
+	directory, socket := p.directory, p.listener.path
+	p.close()
+	if _, err := os.Lstat(directory); err != nil {
+		t.Fatalf("a fresh arm lease did not keep the directory: %v", err)
+	}
+	if _, err := os.Lstat(ttlMarker(socket)); err != nil {
+		t.Fatalf("the TTL lease is gone: %v", err)
+	}
+	write(t, ttlMarker(socket), "0\n")
+	next := mustOpen(t, s)
+	if _, err := os.Lstat(ttlMarker(socket)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("an expired arm lease stays after reopen: %v", err)
+	}
+	next.close()
+	if _, err := os.Lstat(directory); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the directory stays after the expired arm close: %v", err)
+	}
+}
+
 func TestWakePlaceRemovesTTLHandoffWhenDisabled(t *testing.T) {
 	s := newSource(t)
 	s.maxDisconnected = 45

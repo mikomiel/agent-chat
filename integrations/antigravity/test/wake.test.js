@@ -380,6 +380,22 @@ test("receiver close removes the TTL handoff once the limit is disabled", async 
   assert.equal(existsSync(directory), false)
 })
 
+test("an armed waiter that never connects is cleanable after its lease expires", async t => {
+  const w = await place(t, { withState: true })
+  const timed = await w.open(30)
+  timed.armed()
+  const directory = wakeDirectory(w.temporary, w.state)
+  const socket = join(directory, `${createHash("sha256").update("conversation-1").digest("hex").slice(0, 12)}.sock`)
+  const ttl = socket.replace(/\.sock$/, ".ttl")
+  timed.close()
+  assert.equal(existsSync(ttl), true)
+  writeFileSync(ttl, "0\n", { mode: 0o600 })
+  const next = await w.open(30)
+  assert.equal(existsSync(ttl), false)
+  next.close()
+  assert.equal(existsSync(directory), false)
+})
+
 test("a waiter expiry replaces a hard-linked marker without truncating the linked file", { timeout: 10_000 }, async t => {
   const w = waiterCopy(t)
   const victim = join(w.directory, "victim")
