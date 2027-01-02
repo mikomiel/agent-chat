@@ -19,10 +19,12 @@ import uvicorn
 from playwright.sync_api import Route, expect, sync_playwright
 from psycopg import Connection, sql
 
-from agent_chat import roles, sessions, state, threads
+from agent_chat import deliveries, roles, sessions, state, threads
 from agent_chat.api import create_app
 from agent_chat.auth import authenticate, authenticate_producer
 from agent_chat.models import (
+    DeliveryClaim,
+    DeliveryResult,
     Heartbeat,
     LaneDeclaration,
     Publication,
@@ -460,9 +462,13 @@ def test_participants_and_explicit_ack_are_not_native_handoff(ui, db, credential
     expect(ui.page.locator("#participants")).to_contain_text("pi · synthetic-host")
     expect(ui.page.locator("#participants")).to_contain_text("Plan Mode: true")
     cards = ui.page.locator("#messages > li")
-    expect(cards.nth(0)).to_contain_text("przekazanie: —")
-    assert "ACK: —" not in cards.nth(0).inner_text()
-    expect(cards.nth(1)).to_contain_text("ACK: —")
+    expect(cards.nth(0).locator(".receipt-summary .receipt-pill")).to_have_text("Potwierdzono (ACK)")
+    expect(cards.nth(1).locator(".receipt-summary .receipt-pill")).to_have_text("Zapisano")
+    cards.nth(0).locator(".receipt-ledger > summary").click()
+    expect(cards.nth(0).locator(".receipt-ledger-list")).to_contain_text("przekazanie: —")
+    assert "ACK: —" not in cards.nth(0).locator(".receipt-ledger-list").inner_text()
+    cards.nth(1).locator(".receipt-ledger > summary").click()
+    expect(cards.nth(1).locator(".receipt-ledger-list")).to_contain_text("ACK: —")
     assert db.execute(
         "SELECT acknowledged_at FROM agent_chat.recipients WHERE message_id = %s", (second_message["id"],)
     ).fetchone()["acknowledged_at"] is None
@@ -554,7 +560,13 @@ def test_viewer_readonly_titles_uuid_receipts_and_layout(
         if title:
             expect(item.locator(".sender-identity")).to_have_text(identity)
         expect(item.locator(".body")).to_have_text(message["body"])
-        expect(item.locator(".receipt-summary")).to_contain_text("ACK: tak" if message == messages[0] else "ACK: —")
+        expect(item.locator(".receipt-summary .receipt-pill")).to_have_text(
+            "Potwierdzono (ACK)" if message == messages[0] else "Zapisano"
+        )
+        item.locator(".receipt-ledger > summary").click()
+        expect(item.locator(".receipt-ledger-list")).to_contain_text(
+            "ACK: tak" if message == messages[0] else "ACK: —"
+        )
         item.locator(".message-evidence > summary").click()
         expect(item.locator(".evidence-receipts")).to_be_visible()
         expect(item.locator(".evidence-grid")).to_contain_text(str(actor.session_id))
@@ -1097,7 +1109,7 @@ def test_live_refresh_replaces_only_the_rows_that_changed(ui, db, credentials, a
     db.execute("UPDATE agent_chat.sessions SET title = 'renamed <b>row</b>' WHERE id = %s", (first.session_id,))
     acknowledge(db, first, question["id"])
     row = ui.page.locator(f'#messages > li[data-message-id="{question["id"]}"]')
-    expect(row.locator(".receipt-summary")).to_contain_text("ACK: tak")
+    expect(row.locator(".receipt-summary .receipt-pill")).to_have_text("Potwierdzono (ACK)")
     expect(row.locator(".receipt-summary")).to_contain_text("renamed <b>row</b>")
     expect(changed.locator(".session-title")).to_have_text("renamed <b>row</b>")
     expect(ui.page.locator(".body")).to_have_text(["row before", "row that changes", "row after"])
@@ -1109,6 +1121,8 @@ def test_live_refresh_replaces_only_the_rows_that_changed(ui, db, credentials, a
     expect(changed.locator(".pm-session")).to_be_focused()
     expect(changed.locator(".participant-id")).to_be_visible()
     expect(_roster_row(ui.page, second.session_id)).to_contain_class("is-target")
+    row.locator(".receipt-ledger > summary").click()
+    expect(row.locator(".receipt-ledger-list")).to_contain_text("ACK: tak")
 
 
 def test_live_refresh_anchors_the_visible_message_after_page_eviction(ui, db, credentials):
@@ -1698,8 +1712,10 @@ def test_live_stream_updates_text_and_receipts_without_ack_or_draft_loss(ui, db,
                       (message["id"],)).fetchone()["acknowledged_at"] is None
     acknowledge(db, first, message["id"])
     row = ui.page.locator("#messages > li").filter(has_text="<script>not executed</script>")
-    expect(row).not_to_contain_text("ACK: —")
-    expect(row).to_contain_text("przekazanie: —")
+    expect(row.locator(".receipt-summary .receipt-pill")).to_have_text("Potwierdzono (ACK)")
+    row.locator(".receipt-ledger > summary").click()
+    expect(row.locator(".receipt-ledger-list")).not_to_contain_text("ACK: —")
+    expect(row.locator(".receipt-ledger-list")).to_contain_text("przekazanie: —")
     ui.page.locator("#live-toggle").click()
     expect(ui.page.locator("#live-status")).to_have_text("Zdarzenia na żywo wyłączone.")
 
@@ -5213,4 +5229,181 @@ def test_late_threads_response_from_old_room_cannot_render_in_new_room(ui, db, c
         expect(ui.page.locator("#threads-list")).not_to_contain_text("old-room-threads-secret")
     finally:
         ui.page.unroute(pattern)
+
+
+def _mark_ready(db: Connection[dict[str, Any]], actor: Any) -> None:
+    sessions.heartbeat(db, actor, Heartbeat(native_state="idle", stopped=False, plan_mode=False))
+
+
+def _claim_and_settle(
+    db: Connection[dict[str, Any]], actor: Any, message_id: UUID, outcome: str, reason: str | None = None
+) -> None:
+    grant = deliveries.claim(db, actor, uuid4(), DeliveryClaim(messages=(message_id,)))
+    assert grant["dispatch"] is True
+    deliveries.result(db, actor, grant["attempt"]["id"], DeliveryResult(outcome=outcome, reason=reason))
+
+
+def test_receipt_pills_surface_delivery_reasons_uncertainty_and_expand_six_stage_ledger(
+    ui: Any, db: Connection[dict[str, Any]], credentials: Any, actor_factory: Any,
+) -> None:
+    room = UUID(credentials.room)
+    operator = authenticate(db, credentials.operator)
+    peers = [actor_factory(room) for _ in range(8)]
+    for peer in peers:
+        _mark_ready(db, peer)
+
+    msg1_peers = sorted(peers[:3], key=lambda peer: str(peer.session_id))
+    msg1 = publish(db, operator, room, uuid4(), Publication(
+        kind="question", body="inline group one", recipients=tuple(peer.session_id for peer in msg1_peers),
+    ))
+    publish(db, msg1_peers[0], room, uuid4(), Publication(
+        kind="reply", body="replying now", thread_id=msg1["thread_id"], reply_to=msg1["id"],
+    ))
+    acknowledge(db, msg1_peers[1], msg1["id"])
+    _claim_and_settle(db, msg1_peers[2], msg1["id"], "handed")
+
+    msg2_peers = sorted(peers[3:6], key=lambda peer: str(peer.session_id))
+    msg2 = publish(db, operator, room, uuid4(), Publication(
+        kind="question", body="inline group two", recipients=tuple(peer.session_id for peer in msg2_peers),
+    ))
+    _claim_and_settle(db, msg2_peers[0], msg2["id"], "deferred", "busy")
+    _claim_and_settle(db, msg2_peers[1], msg2["id"], "failed", "native_unavailable")
+    _claim_and_settle(db, msg2_peers[2], msg2["id"], "uncertain", "transport_ambiguous")
+
+    msg3_peers = sorted(peers[6:8], key=lambda peer: str(peer.session_id))
+    msg3 = publish(db, operator, room, uuid4(), Publication(
+        kind="question", body="inline group three", recipients=tuple(peer.session_id for peer in msg3_peers),
+    ))
+    claim_grant = deliveries.claim(db, msg3_peers[0], uuid4(), DeliveryClaim(messages=(msg3["id"],)))
+    assert claim_grant["dispatch"] is True
+
+    ui.login()
+
+    row1 = ui.page.locator(f'#messages > li[data-message-id="{msg1["id"]}"]')
+    expect(row1.locator(".receipt-summary .receipt-pill")).to_have_text([
+        "Odpowiedziano", "Potwierdzono (ACK)", "Przekazano",
+    ])
+    row1.locator(".receipt-ledger > summary").click()
+    expect(row1.locator(".receipt-ledger-list > li")).to_have_count(3)
+    expect(row1.locator(".receipt-ledger-list > li").nth(0)).to_contain_text("odpowiedź: tak")
+    expect(row1.locator(".receipt-ledger-list > li").nth(1)).to_contain_text("ACK: tak")
+    expect(row1.locator(".receipt-ledger-list > li").nth(2)).to_contain_text("próba: handed")
+
+    row2 = ui.page.locator(f'#messages > li[data-message-id="{msg2["id"]}"]')
+    expect(row2.locator(".receipt-summary .receipt-pill")).to_have_text([
+        "Odroczone (busy)", "Błąd dostarczenia (native_unavailable)", "Niepewne (transport_ambiguous)",
+    ])
+    row2.locator(".receipt-ledger > summary").click()
+    expect(row2.locator(".receipt-ledger-list > li").nth(0)).to_contain_text("próba: deferred (busy)")
+    expect(row2.locator(".receipt-ledger-list > li").nth(1)).to_contain_text("próba: failed (native_unavailable)")
+    expect(row2.locator(".receipt-ledger-list > li").nth(2)).to_contain_text(
+        "niepewność: transport_ambiguous"
+    )
+    expect(row2.locator(".receipt-ledger-list > li").nth(2)).to_contain_text(
+        "próba: uncertain (transport_ambiguous)"
+    )
+    row2.locator(".message-evidence > summary").click()
+    expect(row2.locator(".evidence-receipts > li").nth(0)).to_contain_text("próba: deferred (busy)")
+    expect(row2.locator(".evidence-receipts > li").nth(1)).to_contain_text("próba: failed (native_unavailable)")
+    expect(row2.locator(".evidence-receipts > li").nth(2)).to_contain_text("próba: uncertain (transport_ambiguous)")
+
+    row3 = ui.page.locator(f'#messages > li[data-message-id="{msg3["id"]}"]')
+    expect(row3.locator(".receipt-summary .receipt-pill")).to_have_text(["W trakcie przekazywania", "Zapisano"])
+
+
+def test_receipt_summary_aggregates_more_than_three_recipients_and_expands_ledger(
+    ui: Any, db: Connection[dict[str, Any]], credentials: Any, actor_factory: Any,
+) -> None:
+    room = UUID(credentials.room)
+    operator = authenticate(db, credentials.operator)
+    peers = sorted((actor_factory(room) for _ in range(5)), key=lambda peer: str(peer.session_id))
+    for peer in peers:
+        _mark_ready(db, peer)
+
+    msg = publish(db, operator, room, uuid4(), Publication(
+        kind="question", body="aggregate five recipients", recipients=tuple(peer.session_id for peer in peers),
+    ))
+    acknowledge(db, peers[0], msg["id"])
+    _claim_and_settle(db, peers[1], msg["id"], "handed")
+    _claim_and_settle(db, peers[2], msg["id"], "deferred", "busy")
+
+    ui.login()
+    row = ui.page.locator(f'#messages > li[data-message-id="{msg["id"]}"]')
+    expect(row.locator(".receipt-summary > li.receipt-aggregate")).to_have_count(1)
+    pill = row.locator(".receipt-summary .receipt-pill")
+    expect(pill).to_have_attribute("data-receipt-code", "aggregate")
+    expect(pill).to_contain_class("is-deferred")
+    expect(pill).to_have_text("Potwierdzenia: 1/5 · przekazano: 1 · problemy: 1")
+    expect(row.locator(".receipt-ledger > summary")).to_have_text("Etapy dostarczenia (5)")
+    row.locator(".receipt-ledger > summary").click()
+    ledger_items = row.locator(".receipt-ledger-list > li")
+    expect(ledger_items).to_have_count(5)
+    for index, peer in enumerate(peers):
+        expect(ledger_items.nth(index)).to_contain_text(str(peer.session_id)[:8])
+    expect(ledger_items.nth(2)).to_contain_text("próba: deferred (busy)")
+    row.locator(".message-evidence > summary").click()
+    expect(row.locator(".evidence-receipts > li").nth(2)).to_contain_text("próba: deferred (busy)")
+
+    ui.page.goto("about:blank")
+    ui.page.goto(f"{ui.origin}/#lang=en")
+    expect(ui.page.locator("html")).to_have_attribute("lang", "en")
+    expect(ui.page.locator("#viewer")).to_be_visible()
+    expect(ui.page.locator("#mode-timeline")).to_be_enabled()
+    if ui.page.locator("#mode-timeline").get_attribute("aria-pressed") == "false":
+        ui.page.locator("#mode-timeline").click()
+    en_row = ui.page.locator(f'#messages > li[data-message-id="{msg["id"]}"]')
+    expect(en_row.locator(".receipt-summary .receipt-pill")).to_have_text("Confirmed: 1/5 · handed: 1 · issues: 1")
+    expect(en_row.locator(".receipt-ledger > summary")).to_have_text("Delivery stages (5)")
+    en_row.locator(".receipt-ledger > summary").click()
+    expect(en_row.locator(".receipt-ledger-list > li").nth(2)).to_contain_text("attempt: deferred (busy)")
+
+
+def test_live_refresh_keeps_open_receipt_ledger_evidence_and_expanded_long_body(
+    ui: Any, db: Connection[dict[str, Any]], credentials: Any, actors: Any,
+) -> None:
+    room, first, _second, _operator = actors
+    long_body = ("synthetic long body line " * 32).rstrip()
+    assert len(long_body) > 700
+    msg = publish(db, authenticate(db, credentials.operator), room, uuid4(), Publication(
+        kind="question", body=long_body, recipients=(first.session_id,),
+    ))
+
+    ui.login()
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+
+    row = ui.page.locator(f'#messages > li[data-message-id="{msg["id"]}"]')
+    body = row.locator(".body")
+    toggle = row.locator(".body-toggle")
+    expect(body).to_have_text(long_body)
+    assert body.locator("*").count() == 0
+    expect(body).to_contain_class("is-clamped")
+    expect(toggle).to_have_text("Pokaż całość")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+
+    toggle.click()
+    expect(body).to_contain_class("is-expanded")
+    expect(body).not_to_contain_class("is-clamped")
+    expect(toggle).to_have_text("Zwiń")
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+
+    ledger = row.locator(".receipt-ledger")
+    evidence = row.locator(".message-evidence")
+    ledger.locator("summary").click()
+    evidence_summary = evidence.locator("summary")
+    evidence_summary.click()
+    expect(ledger).to_have_attribute("open", "")
+    expect(evidence).to_have_attribute("open", "")
+    evidence_summary.focus()
+    expect(evidence_summary).to_be_focused()
+
+    acknowledge(db, first, msg["id"])
+    expect(row.locator(".receipt-summary .receipt-pill")).to_have_text("Potwierdzono (ACK)")
+    expect(body).to_contain_class("is-expanded")
+    expect(body).not_to_contain_class("is-clamped")
+    expect(toggle).to_have_text("Zwiń")
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    expect(ledger).to_have_attribute("open", "")
+    expect(evidence).to_have_attribute("open", "")
+    expect(evidence_summary).to_be_focused()
 

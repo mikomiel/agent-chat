@@ -89,7 +89,28 @@ export function reconcileRows(list, rows) {
     const shown = old.get(rowKey(row));
     if (shown && rowMarkup.get(shown) === markup) return shown;
     rowMarkup.set(row, markup);
-    if (shown?.querySelector("details")?.open) row.querySelector("details").open = true;
+    if (typeof shown?.querySelectorAll === "function" && typeof row?.querySelectorAll === "function") {
+      const nextDetails = Array.from(row.querySelectorAll("details"));
+      Array.from(shown.querySelectorAll("details")).forEach((detail, index) => {
+        if (!detail.open) return;
+        const match = detail.className
+          ? nextDetails.find((candidate) => candidate.className === detail.className)
+          : nextDetails[index];
+        if (match) match.open = true;
+      });
+    }
+    if (typeof shown?.querySelector === "function" && shown.querySelector(".body.is-expanded")) {
+      const body = row.querySelector?.(".body");
+      if (body) {
+        body.classList?.remove("is-clamped");
+        body.classList?.add("is-expanded");
+      }
+      const toggle = row.querySelector?.(".body-toggle");
+      if (toggle) {
+        toggle.setAttribute?.("aria-expanded", "true");
+        if (toggle.dataset?.collapseLabel) toggle.textContent = toggle.dataset.collapseLabel;
+      }
+    }
     if (shown?.contains(focused)) {
       focus = Array.from(row.querySelectorAll("button, summary")).find((control) =>
         control.className === focused.className && control.dataset.role === focused.dataset.role);
