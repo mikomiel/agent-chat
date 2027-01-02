@@ -29,7 +29,7 @@ PULL_INSTRUCTIONS = (
 
 READ_TOOL_NAMES = frozenset({"rooms", "who", "history", "attention", "state", "status"})
 WRITE_TOOL_NAMES = frozenset({
-    "send", "reply", "ack", "mute", "unmute", "resolve", "unresolve", "lane", "title", "work",
+    "send", "reply", "ack", "mute", "unmute", "resolve", "unresolve", "lane", "title", "work", "join",
 })
 
 # The service's refusals of the session that a call would act as.

@@ -38,6 +38,7 @@ TOOL_ROUTES = {
     ("POST", "/v1/instance/lane"),
     ("POST", "/v1/instance/title"),
     ("POST", "/v1/instance/work"),
+    ("POST", "/v1/instance/rooms"),
 }
 
 
@@ -232,6 +233,7 @@ def test_only_the_tool_routes_accept_a_key(http_api, database, key):
         "/v1/instance/lane": {"lane": None},
         "/v1/instance/title": {"title": None},
         "/v1/instance/work": {"repositories": {}},
+        "/v1/instance/rooms": {"rooms": ["homelab"]},
         "/v1/instance/deliveries/claim": {"messages": [str(uuid4())]},
         "/v1/instance/deliveries/{attempt}/result": {"outcome": "handed"},
         "/v1/instance/receipts/delivered": delivery,

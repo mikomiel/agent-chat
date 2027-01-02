@@ -277,6 +277,8 @@ def test_one_step_reply_refuses_a_message_outside_the_session_scope(cli, process
         target_token,
         {"Idempotency-Key": str(uuid4())},
     )[1]
+    revoke = "DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s"
+    db.execute(revoke, (credentials.principal, room))
     before = _message_count(db)
     code, output = cli.run("reply", hidden["id"], body=b"intrusion")
     assert code != 0 and "error" in output
@@ -353,9 +355,9 @@ def test_keyed_reply_to_a_role_without_a_room_resolves_it_in_homelab(cli, proces
 
 def test_an_unknown_room_slug_names_the_command_that_lists_the_rooms(cli):
     code, output = cli.run("who", "--room", "no-such-room")
-    assert code == 1 and output["error"] == {
-        "code": "ROOM_FORBIDDEN", "hint": "no room you have joined has this slug; status lists your rooms"
-    }
+    assert code == 1 and output["error"]["code"] == "ROOM_FORBIDDEN"
+    assert "homelab" in output["error"]["hint"]
+    assert "rooms" in output["error"]["hint"] and "join" in output["error"]["hint"]
 
 
 def test_ambiguous_alias_lists_candidates_without_sending(cli, process_api, credentials, register, db):
@@ -391,7 +393,9 @@ def test_alias_resolution_reads_second_page(cli, credentials, db):
     )
 
 
-_NO_PM_HINT = "no live pm mark in this room; address a session by UUID or label"
+_NO_PM_HINT = (
+    "no live pm mark in this room; call sessionyard who to see participants or address a session by UUID or label"
+)
 _ONE_STEP_PM_HINT = "--to pm needs a room: pass --key and --room, or the holder's session UUID"
 
 

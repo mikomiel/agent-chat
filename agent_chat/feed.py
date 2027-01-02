@@ -226,7 +226,7 @@ def history(
         if stamp is None:
             raise ChatError("INVALID_REQUEST")
     with db.transaction():
-        access = authorize_room(db, actor, room, read=True)
+        access = authorize_room(db, actor, room, read=True, by_grant=True)
         if after is not None:
             if after < _MIN_BIGINT:
                 raise ChatError("CURSOR_EXPIRED")
@@ -312,7 +312,7 @@ def attention(
     if not 1 <= limit <= 100 or waiting_for not in (None, *WAITING_FOR):
         raise ChatError("INVALID_REQUEST")
     with db.transaction():
-        access = authorize_room(db, actor, room, read=True)
+        access = authorize_room(db, actor, room, read=True, by_grant=True)
         if waiting_for is not None and access != "instance":
             raise ChatError("SESSION_FORBIDDEN")
         _clock, matched = _snapshot(

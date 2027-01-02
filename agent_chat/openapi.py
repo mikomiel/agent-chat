@@ -26,6 +26,7 @@ EXCLUDED_OPERATIONS = {
 }
 SUCCESS_SCHEMAS = {
     ("post", "/v1/sessions"): "SessionBinding",
+    ("post", "/v1/instance/rooms"): "RoomJoinResult",
     ("get", "/v1/rooms"): "RoomList",
     ("get", "/v1/rooms/{room}/participants"): "ParticipantPage",
     ("get", "/v1/rooms/{room}/history"): "HistoryPage",
@@ -77,10 +78,53 @@ def build_openapi() -> dict:
                     "session_title": {"type": ["string", "null"]},
                 },
             },
+            "RoomSession": {
+                "type": "object",
+                "required": ["session_id", "label", "host", "harness", "title", "native_state"],
+                "properties": {
+                    "session_id": {"type": "string", "format": "uuid"},
+                    "label": {"type": "string"},
+                    "host": {"type": "string"},
+                    "harness": {"type": "string"},
+                    "title": {"type": ["string", "null"]},
+                    "native_state": {"type": "string"},
+                },
+            },
             "Room": {
                 "type": "object",
                 "required": ["id", "slug", "label"],
-                "properties": {"id": {"type": "string"}, "slug": {"type": "string"}, "label": {"type": "string"}},
+                "properties": {
+                    "id": {"type": "string"},
+                    "slug": {"type": "string"},
+                    "label": {"type": "string"},
+                    "joined": {"type": "boolean"},
+                    "repositories": {"type": "array", "items": {"type": "string"}},
+                    "forges": {"type": "array", "items": {"type": "string"}},
+                    "live_sessions": {"type": "integer"},
+                    "last_message_at": {"type": ["string", "null"], "format": "date-time"},
+                    "unread_addressed": {"type": "integer"},
+                    "sessions": {"type": "array", "items": {"$ref": "#/components/schemas/RoomSession"}},
+                },
+            },
+            "RoomJoinResult": {
+                "type": "object",
+                "required": ["joined", "already_joined", "refused", "rooms"],
+                "properties": {
+                    "joined": {"type": "array", "items": {"type": "string"}},
+                    "already_joined": {"type": "array", "items": {"type": "string"}},
+                    "refused": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["room", "reason"],
+                            "properties": {
+                                "room": {"type": "string"},
+                                "reason": {"type": "string", "enum": ["INVALID_ROOM", "ROOM_FORBIDDEN"]},
+                            },
+                        },
+                    },
+                    "rooms": {"type": "array", "items": {"$ref": "#/components/schemas/Room"}},
+                },
             },
             "RoomList": {
                 "type": "object",
@@ -94,6 +138,7 @@ def build_openapi() -> dict:
                     # Present only when the request names them in `fields`.
                     "last_seen_at": {"type": ["string", "null"]},
                     "model": {"type": ["string", "null"], "maxLength": 128},
+                    "rooms": {"type": "array", "items": {"type": "string"}},
                     "recent_counterparts": {
                         "type": "array", "maxItems": 5, "items": {"type": "string", "format": "uuid"},
                     },

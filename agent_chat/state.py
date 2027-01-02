@@ -177,7 +177,7 @@ def read(
     if not 1 <= limit <= 100:
         raise ChatError("INVALID_REQUEST")
     with db.transaction():
-        access = authorize_room(db, actor, room, read=True)
+        access = authorize_room(db, actor, room, read=True, by_grant=True)
         clock = db.execute("SELECT clock_timestamp() AS now").fetchone()
         assert clock is not None
         rows = db.execute(

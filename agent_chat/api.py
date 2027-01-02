@@ -59,6 +59,7 @@ from .models import (
     Resolution,
     RoleMark,
     RoomCreation,
+    RoomJoin,
     RoomRoute,
     StateUpsert,
     TitleDeclaration,
@@ -434,6 +435,15 @@ def create_app(
             db, authenticate(db, token, connection=selector), payload, room_routes=room_routes
         )
 
+    @app.post("/v1/instance/rooms")
+    def join_instance_rooms(
+        payload: RoomJoin,
+        token: Annotated[str, Depends(bearer)],
+        selector: ByConnectionKey,
+        db: Annotated[Connection[dict[str, Any]], Depends(connection)],
+    ):
+        return sessions.join_rooms(db, authenticate(db, token, connection=selector), payload)
+
     @app.post("/v1/instance/end")
     def end(
         token: Annotated[str, Depends(bearer)],
@@ -575,6 +585,10 @@ def create_app(
                 """,
                 (actor.principal_id, scope, key),
             ).fetchone()
+            if previous is None and actor.instance_id is not None:
+                parent = db.execute("SELECT room_id FROM agent_chat.messages WHERE id = %s", (message,)).fetchone()
+                if parent is not None:
+                    sessions.join_for_publication(db, actor, parent["room_id"])
             room_id = previous["room_id"] if previous is not None else receipts.locate(db, actor, message)["room_id"]
             publication = Publication(
                 kind="reply",
@@ -590,8 +604,19 @@ def create_app(
         request: Request,
         selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
+        include_sessions: bool = False,
+        details: bool = False,
     ):
-        return {"rooms": room_store.visible(db, current_actor(request, db, selector), read=True)}
+        return {
+            "rooms": room_store.catalog(
+                db,
+                current_actor(request, db, selector),
+                read=True,
+                room_routes=room_routes,
+                include_sessions=include_sessions,
+                details=details,
+            )
+        }
 
     @app.post("/v1/rooms")
     def create_room(
@@ -789,8 +814,12 @@ def create_app(
         selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
     ):
-        stored = publish(db, current_actor(request, db, selector), room, key, payload)
-        return feed.message_view(stored)
+        actor = current_actor(request, db, selector)
+        with db.transaction():
+            event_store.lock(db)
+            if actor.instance_id is not None:
+                sessions.join_for_publication(db, actor, room)
+            return feed.message_view(publish(db, actor, room, key, payload))
 
     def database_counts(db: Connection[dict[str, Any]]) -> dict[str, Any] | None:
         return db.execute(

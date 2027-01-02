@@ -99,6 +99,8 @@ def test_a_producer_token_is_refused_on_every_other_route(http_api, database, cr
         ("POST", "/v1/instance/title"): ("/v1/instance/title", {"title": None}, None, producer.token),
         ("POST", "/v1/instance/work"): (
             "/v1/instance/work", {"repositories": {"forgejo": ["owner/repo"]}}, None, producer.token),
+        ("POST", "/v1/instance/rooms"): (
+            "/v1/instance/rooms", {"rooms": ["homelab"]}, None, producer.token),
         ("POST", "/v1/instance/end"): ("/v1/instance/end", {}, None, producer.token),
         ("GET", "/v1/instance/status"): ("/v1/instance/status", None, None, producer.token),
         ("GET", "/v1/instance/deliveries/pending"): ("/v1/instance/deliveries/pending", None, None, producer.token),
