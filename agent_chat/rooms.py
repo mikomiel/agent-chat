@@ -52,6 +52,7 @@ def catalog(
     room_routes: Mapping[str, RoomRoute] | None = None,
     include_sessions: bool = False,
     details: bool = False,
+    session_limit: int | None = None,
 ) -> list[dict[str, Any]]:
     """Every room the caller's principal is granted, with map metadata (default room first, then by slug).
 
@@ -61,6 +62,8 @@ def catalog(
     Unlike `visible`, instances also see granted rooms they have not joined yet. Viewers keep the minimal
     `id`/`slug`/`label` rows. No ungranted room, session or count is ever returned.
     """
+    if session_limit is not None and (not include_sessions or not 1 <= session_limit <= 100):
+        raise ChatError("INVALID_REQUEST")
     with db.transaction():
         access = lock_actor(db, actor, allow_closed=True, read=read)
         granted = db.execute(
@@ -206,18 +209,24 @@ def catalog(
         if include_sessions:
             for srow in db.execute(
                 """
-                SELECT m.room_id, s.id AS session_id, s.label, p.host, p.harness, s.title, s.muted, s.model,
-                       i.native_state, i.wake_ready, i.stopped, i.plan_mode, i.lane
-                FROM agent_chat.memberships m
-                JOIN agent_chat.sessions s ON s.id = m.session_id
-                JOIN agent_chat.principals p ON p.id = s.principal_id AND NOT p.revoked
-                JOIN agent_chat.principal_rooms pr ON pr.principal_id = p.id AND pr.room_id = m.room_id
-                JOIN agent_chat.instances i ON i.session_id = s.id AND i.ended_at IS NULL
-                WHERE m.room_id = ANY(%s::uuid[])
-                  AND i.heartbeat_at > clock_timestamp() - make_interval(secs => %s)
-                ORDER BY m.room_id, s.id
+                SELECT room_id, session_id, label, host, harness, title, muted, model,
+                       native_state, wake_ready, stopped, plan_mode, lane
+                FROM (
+                    SELECT m.room_id, s.id AS session_id, s.label, p.host, p.harness, s.title, s.muted, s.model,
+                           i.native_state, i.wake_ready, i.stopped, i.plan_mode, i.lane,
+                           row_number() OVER (PARTITION BY m.room_id ORDER BY s.id) AS rn
+                    FROM agent_chat.memberships m
+                    JOIN agent_chat.sessions s ON s.id = m.session_id
+                    JOIN agent_chat.principals p ON p.id = s.principal_id AND NOT p.revoked
+                    JOIN agent_chat.principal_rooms pr ON pr.principal_id = p.id AND pr.room_id = m.room_id
+                    JOIN agent_chat.instances i ON i.session_id = s.id AND i.ended_at IS NULL
+                    WHERE m.room_id = ANY(%(rooms)s::uuid[])
+                      AND i.heartbeat_at > clock_timestamp() - make_interval(secs => %(lease)s)
+                ) ranked
+                WHERE %(session_limit)s::int IS NULL OR rn <= %(session_limit)s::int
+                ORDER BY room_id, session_id
             """,
-                (granted_ids, LEASE_SECONDS),
+                {"rooms": granted_ids, "lease": LEASE_SECONDS, "session_limit": session_limit},
             ).fetchall():
                 sessions_by_room.setdefault(srow["room_id"], []).append({
                     "session_id": srow["session_id"],
