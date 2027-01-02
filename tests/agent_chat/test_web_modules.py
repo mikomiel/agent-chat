@@ -23,8 +23,10 @@ import {
   PRESERVE_ON_REFUSAL,
   REFUSAL_TEXT,
   ROSTER_OPERATOR_FIELDS,
+  THREAD_STATUS_FILTERS,
   buildParticipantsUrl,
   buildRoomsUrl,
+  buildThreadsUrl,
   refusalMessage,
 } from "./api.js";
 import { bdi, definition, el, h, reconcileRows, text } from "./dom.js";
@@ -36,9 +38,11 @@ import {
   ROLE_ORDER,
   buildParticipantSearchText,
   cursorValid,
+  fleetSummary,
   formatAge,
   formatTimestamp,
   noticeTone,
+  roomAttentionCounts,
   roomDisplayName,
   roomHasNews,
   senderInitial,
@@ -46,6 +50,8 @@ import {
   sessionName,
   slotLine,
   sortParticipantsOnlineFirst,
+  threadConsultationClosed,
+  threadTitle,
   uuid,
 } from "./format.js";
 
@@ -83,6 +89,20 @@ test("session naming, age, timestamp, and room display formatting", () => {
 });
 
 test("room news detection, participant ordering, and slot formatting", () => {
+  const rooms = [
+    { id: "r1", live_sessions: 2, attention_operator: 1, attention_questions: 3, closed_consultations: 0 },
+    { id: "r2", live_sessions: 0, attention_operator: 0, attention_questions: 0, closed_consultations: 2 },
+    { id: "r3", live_sessions: 1, attention_operator: 0, attention_questions: 0, closed_consultations: 0 },
+  ];
+  assert.deepEqual(roomAttentionCounts(rooms[0]), { operator: 1, questions: 3, closed: 0, total: 4 });
+  assert.deepEqual(fleetSummary(rooms), {
+    roomCount: 3,
+    totalLiveSessions: 3,
+    totalOperatorAttention: 1,
+    totalQuestionAttention: 3,
+    totalClosedConsultations: 2,
+    roomsNeedingAttention: 2,
+  });
   const news = new Map([["r1", "5"], ["r2", "10"]]);
   const read = new Map([["r1", "5"], ["r2", "9"]]);
   assert.equal(roomHasNews("r1", "r3", news, read), false);
@@ -103,8 +123,24 @@ test("room news detection, participant ordering, and slot formatting", () => {
   );
 });
 
-test("API URL builders preserve baseline paths and refusal allowlist", () => {
-  assert.equal(buildRoomsUrl(), "/v1/rooms");
+test("API URL builders keep viewer queries minimal and sessions queries exact", () => {
+  assert.equal(buildRoomsUrl("viewer"), "/v1/rooms");
+  assert.equal(buildRoomsUrl("viewer", { details: true, includeSessions: true }), "/v1/rooms");
+  assert.equal(buildRoomsUrl("operator"), "/v1/rooms");
+  assert.equal(buildRoomsUrl("operator", { details: false, includeSessions: false }), "/v1/rooms");
+  assert.equal(buildRoomsUrl("operator", { details: true, includeSessions: false }), "/v1/rooms?details=true");
+  assert.equal(
+    buildRoomsUrl("operator", { details: true, includeSessions: true }),
+    "/v1/rooms?details=true&include_sessions=true&session_limit=6",
+  );
+  assert.equal(
+    buildRoomsUrl("operator", { details: false, includeSessions: true, sessionLimit: 3 }),
+    "/v1/rooms?include_sessions=true&session_limit=3",
+  );
+  assert.equal(
+    buildRoomsUrl("operator", { details: false, includeSessions: true, sessionLimit: null }),
+    "/v1/rooms?include_sessions=true",
+  );
   assert.equal(buildParticipantsUrl("r1"), "/v1/rooms/r1/participants?limit=50");
   assert.equal(
     buildParticipantsUrl("r1", { limit: 100, after: "abc" }),
@@ -143,6 +179,53 @@ test("API URL builders preserve baseline paths and refusal allowlist", () => {
   assert.equal(refusalMessage(null), "");
   assert.equal(PRESERVE_ON_REFUSAL.has("ROLE_CONFLICT"), true);
   assert.equal(PRESERVE_ON_REFUSAL.has("NOT_FOUND"), false);
+  assert.deepEqual(
+    [...THREAD_STATUS_FILTERS],
+    ["all", "open", "attention", "consultation_closed", "resolved"],
+  );
+  assert.equal(buildThreadsUrl("r1"), "/v1/rooms/r1/threads?limit=50");
+  assert.equal(
+    buildThreadsUrl("room/a", { status: "attention", refOnly: true, before: "42", limit: 25 }),
+    "/v1/rooms/room%2Fa/threads?limit=25&status=attention&ref_only=true&before=42",
+  );
+  assert.equal(
+    buildThreadsUrl("r1", { status: "all", refOnly: false, before: null }),
+    "/v1/rooms/r1/threads?limit=50",
+  );
+  assert.equal(
+    buildThreadsUrl("r1", { status: "invalid", refOnly: true }),
+    "/v1/rooms/r1/threads?limit=50&ref_only=true",
+  );
+  assert.equal(buildThreadsUrl("r1", { before: 0 }), "/v1/rooms/r1/threads?limit=50&before=0");
+});
+
+test("threadTitle and threadConsultationClosed handle thread summary and message shapes", () => {
+  assert.equal(
+    threadTitle({ ref_key: "pr:acme/widget#7", thread_id: "12345678-0000-0000-0000-000000000000" }),
+    "pr:acme/widget#7",
+  );
+  assert.equal(
+    threadTitle({ root: { sender: { session_id: null } }, thread_id: "12345678-0000-0000-0000-000000000000" }),
+    "Operator",
+  );
+  assert.equal(
+    threadTitle({
+      root: { sender: { session_id: "abcdef12-0000-0000-0000-000000000000", title: "Thread author" } },
+      thread_id: "12345678-0000-0000-0000-000000000000",
+    }),
+    "Thread author",
+  );
+  assert.equal(threadTitle({ thread_id: "12345678-0000-0000-0000-000000000000" }), "12345678");
+  assert.equal(threadTitle(null), "");
+  assert.equal(threadConsultationClosed({ consultation_open: false }), true);
+  assert.equal(threadConsultationClosed({ thread_consultation_open: false }), true);
+  assert.equal(threadConsultationClosed({ consultation_open: false, resolved_at: "2027-01-01T00:00:00Z" }), false);
+  assert.equal(
+    threadConsultationClosed({ thread_consultation_open: false, thread_resolved_at: "2027-01-01T00:00:00Z" }),
+    false,
+  );
+  assert.equal(threadConsultationClosed({ consultation_open: true }), false);
+  assert.equal(threadConsultationClosed(null), false);
 });
 
 test("dom helpers insert untrusted text as text nodes and reject raw HTML props", () => {
@@ -252,10 +335,10 @@ test("noticeTone, senderInitial, and buildParticipantSearchText handle roster he
 
 def test_web_assets_allowlist_matches_files_on_disk() -> None:
     declared = [name for name, _, _ in UI_ASSETS]
-    assert len(declared) == 8
+    assert len(declared) == 10
     assert len(declared) == len(set(declared))
     assert SERVED_ASSET_NAMES == ("index.html", *declared)
-    assert len(SERVED_ASSET_NAMES) == 9
+    assert len(SERVED_ASSET_NAMES) == 11
     # Every JS/CSS/font file in agent_chat/web/ must be explicitly allowlisted (no orphans or undeclared assets).
     on_disk = sorted(
         path.name for path in WEB.iterdir()
