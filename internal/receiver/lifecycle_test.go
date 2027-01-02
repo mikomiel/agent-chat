@@ -1408,20 +1408,22 @@ func TestRunPassesWorkspaceCwdRepositories(t *testing.T) {
 	t.Setenv("AGENT_CHAT_CLAUDE_CONFIG", config)
 	t.Setenv("AGENT_CHAT_DELEGATED_CHILD", "")
 	t.Setenv("AGENT_CHAT_CONNECTION_KEY_DIGEST", "")
-	var got joinRequest
+	gotCh := make(chan joinRequest, 1)
 	ended := make(chan error, 1)
 	go func() {
 		ended <- run(local.ClaudeCode, []string{"session-1", fmt.Sprint(os.Getpid()), workspace}, func(q joinRequest) (worker, error) {
-			got = q
+			select {
+			case gotCh <- q:
+			default:
+			}
 			return nil, errors.New("stop after capture")
 		})
 	}()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if got.repositories != nil {
-			break
-		}
-		time.Sleep(time.Millisecond)
+	var got joinRequest
+	select {
+	case got = <-gotCh:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for join request")
 	}
 	if got.cwd != workspace {
 		t.Errorf("cwd = %q, want %q", got.cwd, workspace)
