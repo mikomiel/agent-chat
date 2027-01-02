@@ -6,7 +6,7 @@ Defines the browser surface of the SessionYard service: the sign-in and session 
 ## Requirements
 
 ### Requirement: The browser surface exists only with a public origin and serves a fixed asset set
-The service MUST register the page, the sign-in routes and the UI assets only when a public origin is configured, and MUST serve exactly four package assets by fixed name: the page script, the translation script, the stylesheet and one font. Every response, errors included, MUST carry a content security policy that allows only same-origin resources and no framing, `nosniff`, no referrer and `X-Frame-Options: DENY`.
+The service MUST register the page, the sign-in routes and the UI assets only when a public origin is configured, and MUST serve exactly nine package assets by fixed name: `chat.js`, `dom.js`, `format.js`, `api.js`, `overview.js`, `roster.js`, `i18n.js`, `chat.css` and `Manrope-Variable.ttf`. Every response, errors included, MUST carry a content security policy that allows only same-origin resources and no framing, `nosniff`, no referrer and `X-Frame-Options: DENY`.
 
 #### Scenario: No public origin
 - **WHEN** the service runs without a public origin and a request carries no `Origin` and no `Cookie` header
@@ -14,7 +14,7 @@ The service MUST register the page, the sign-in routes and the UI assets only wh
 - **AND** the sign-in, browser-session and sign-out routes are not registered, so a request for one of them answers HTTP 404, except a state-changing request to the sign-in path, which the origin rules refuse
 
 #### Scenario: Asset outside the set
-- **WHEN** a caller requests a name outside the four assets
+- **WHEN** a caller requests a name outside the allowlisted assets
 - **THEN** the service answers HTTP 404 with `NOT_FOUND`
 - **AND** the refusal carries the same security headers
 
@@ -610,3 +610,20 @@ The page MUST take its language from a `lang` value in the URL fragment, else fr
 #### Scenario: Switch cancelled with a draft
 - **WHEN** a draft exists and the user cancels the confirmation of a language change
 - **THEN** the language and the draft stay unchanged
+
+### Requirement: Multi-room operators land on a room overview before opening one room
+When an operator has access to more than one room, initial sign-in MUST open a room overview showing each room's live session count, online session previews, attention counts, closed consultations and last message time, while keeping the default room selected. A single-room operator or a viewer MUST open the first room directly.
+
+#### Scenario: Operator with multiple rooms
+- **WHEN** an operator with access to two or more rooms signs in
+- **THEN** the overview view opens first with one card per granted room, default room first
+- **AND** the room selector keeps the default room selected and the page reads `/v1/rooms?details=true&include_sessions=true`
+
+#### Scenario: Single-room operator or viewer
+- **WHEN** an operator with one room or a viewer with any number of rooms signs in
+- **THEN** the conversation view opens directly and the overview tab stays hidden
+- **AND** a viewer requests `/v1/rooms` without `details` or `include_sessions`
+
+#### Scenario: Opening a room from the overview
+- **WHEN** the operator clicks the room action or attention action on a room card
+- **THEN** the page switches to that room's conversation or attention view, asking before discarding a draft when changing rooms

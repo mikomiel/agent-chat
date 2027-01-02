@@ -20,7 +20,15 @@ from psycopg import Connection, sql
 from agent_chat import roles, sessions, state, threads
 from agent_chat.api import create_app
 from agent_chat.auth import authenticate, authenticate_producer
-from agent_chat.models import Heartbeat, Publication, RoomCreation, StateEntry, StateUpsert
+from agent_chat.models import (
+    Heartbeat,
+    LaneDeclaration,
+    Publication,
+    RoomCreation,
+    StateEntry,
+    StateUpsert,
+    WorkDeclaration,
+)
 from agent_chat.publication import publish
 from agent_chat.receipts import acknowledge
 from agent_chat.retention import prune
@@ -279,6 +287,8 @@ def test_refresh_preserves_the_selected_room_and_the_draft(ui, db, credentials):
     stored(db, credentials, "only in the first room")
     publish(db, operator, other["id"], uuid4(), Publication(kind="message", body="second room history"))
     ui.login()
+    expect(ui.page.locator("#overview-view")).to_be_visible()
+    ui.page.locator("#tab-chat").click()
     expect(ui.page.locator(".body")).to_have_text("only in the first room")
     ui.page.locator("#room").select_option(str(other["id"]))
     expect(ui.page.locator(".body")).to_have_text("second room history")
@@ -315,6 +325,8 @@ def test_refresh_with_a_revoked_room_requires_explicit_selection(ui, db, credent
     operator = authenticate(db, credentials.operator)
     create(db, operator, RoomCreation(slug="z-spare", label="Spare"))
     ui.login()
+    expect(ui.page.locator("#overview-view")).to_be_visible()
+    ui.page.locator("#tab-chat").click()
     ui.page.locator("#body").fill("draft survives the revoked room")
     db.execute("DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s",
                (operator.principal_id, credentials.room))
@@ -635,6 +647,13 @@ def test_only_allowlisted_assets_are_served_and_errors_keep_security_headers(ui)
     assert font.status == 200 and font.headers["content-type"].startswith("font/ttf")
     i18n = ui.context.request.get(ui.origin + "/ui/i18n.js")
     assert i18n.status == 200 and i18n.headers["content-type"].startswith("text/javascript")
+    for module in ("dom.js", "format.js", "api.js", "overview.js", "roster.js"):
+        asset = ui.context.request.get(ui.origin + f"/ui/{module}")
+        assert asset.status == 200 and asset.headers["content-type"].startswith("text/javascript")
+        mod_etag = f'"{sha256(asset.body()).hexdigest()}"'
+        assert asset.headers["etag"] == mod_etag and asset.headers["cache-control"] == "no-cache"
+        revalidated = ui.context.request.get(ui.origin + f"/ui/{module}", headers={"If-None-Match": mod_etag})
+        assert revalidated.status == 304 and revalidated.body() == b""
     etag = f'"{sha256(i18n.body()).hexdigest()}"'
     assert i18n.headers["etag"] == etag and i18n.headers["cache-control"] == "no-cache"
     for known in (etag, "W/" + etag, f'"old", W/{etag}', "*"):
@@ -1214,6 +1233,8 @@ def test_thread_filter_cannot_select_another_room_and_resets_on_room_change(ui, 
     other = create(db, actor, RoomCreation(slug="other", label="Other"))
     message = publish(db, actor, other["id"], uuid4(), Publication(kind="message", body="other room text"))
     ui.login()
+    expect(ui.page.locator("#overview-view")).to_be_visible()
+    ui.page.locator("#tab-chat").click()
     ui.page.locator("#thread").fill(str(message["thread_id"]))
     ui.page.locator("#apply-thread").click()
     expect(ui.page.locator("#notice")).to_contain_text("Filtr nie zmienia")
@@ -1824,7 +1845,7 @@ def test_live_scope_error_with_inherited_event_id_loads_older_new_scope(ui, db, 
 WIDGETS = "Widgets — acme-widgets"
 
 
-def _widgets_room(ui, db, credentials):
+def _widgets_room(ui, db, credentials, *, open_chat: bool = True):
     """A second room whose slug sorts before homelab, after a sign-in: its message writer, its id and its option."""
     operator = authenticate(db, credentials.operator)
     room = create(db, operator, RoomCreation(slug="acme-widgets", label="Widgets"))["id"]
@@ -1835,6 +1856,8 @@ def _widgets_room(ui, db, credentials):
 
     write("older than live events")
     ui.login()
+    if open_chat:
+        ui.page.locator("#tab-chat").click()
     return write, room, ui.page.locator(f'#room option[value="{room}"]')
 
 
@@ -1855,8 +1878,13 @@ def _first_stream(ui, body):
 
 
 def test_the_page_opens_the_default_room_although_another_slug_sorts_earlier(ui, db, credentials):
-    _widgets_room(ui, db, credentials)
+    _widgets_room(ui, db, credentials, open_chat=False)
     assert ui.page.locator("#room").input_value() == credentials.room
+    expect(ui.page.locator("#overview-view")).to_be_visible()
+    slugs = ui.page.locator("#overview-view .room-card").evaluate_all("cards => cards.map(c => c.dataset.slug)")
+    assert slugs == ["homelab", "acme-widgets"]
+    ui.page.locator(f'#overview-view .room-card[data-room-id="{credentials.room}"] .open-room-btn').click()
+    expect(ui.page.locator("#chat-view")).to_be_visible()
     expect(ui.page.locator(".body")).to_have_text(["home history"])
 
 
@@ -1945,6 +1973,8 @@ def test_vanished_room_keeps_the_draft_and_never_selects_another_room(ui, db, cr
     spare = create(db, operator, RoomCreation(slug="z-spare", label="Spare"))
     stored(db, credentials, "home history")
     ui.login()
+    expect(ui.page.locator("#overview-view")).to_be_visible()
+    ui.page.locator("#tab-chat").click()
     ui.page.locator("#body").fill("draft written for the room that disappears")
     ui.page.locator("#live-toggle").click()
     expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
@@ -2126,6 +2156,13 @@ def test_the_english_interface_leaves_no_polish_in_script_built_text(
     page = ui.page
     page.locator("#token").fill(credentials.operator)
     page.get_by_role("button", name="Log in", exact=True).click()
+    expect(page.locator("#overview-view")).to_be_visible()
+    expect(page.locator("#overview-view")).to_contain_text("Room overview")
+    expect(page.locator("#overview-view")).to_contain_text("Open room")
+    expect(page.locator("#overview-view")).to_contain_text("Needs operator")
+    expect(page.locator("#overview-view")).not_to_contain_text("Przegląd")
+    expect(page.locator("#overview-view")).not_to_contain_text("Otwórz pokój")
+    page.locator("#tab-chat").click()
     expect(page.locator("#notice")).to_contain_text("History snapshot")
     hint = page.locator("#targets").evaluate("node => getComputedStyle(node, '::before').content")
     assert "No recipient" in hint
@@ -3830,3 +3867,174 @@ def test_more_items_after_a_failed_read_start_from_the_first_page(ui, db, actors
     expect(ui.page.locator("#attention-count")).to_have_text("101")
     expect(rows.first.locator(".attention-excerpt")).to_have_text("blocker 001")
     expect(ui.page.locator("#attention-updated")).not_to_contain_text("Dane są nieaktualne")
+
+
+def test_multi_room_operator_overview_and_single_room_or_viewer_skip(ui, db, credentials, actors, make_viewer):
+    room, first, _second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    # Single-room operator lands directly in Chat with Overview hidden.
+    ui.login()
+    expect(ui.page.locator("#tab-overview")).to_be_hidden()
+    expect(ui.page.locator("#chat-view")).to_be_visible()
+    ui.page.locator("#logout").click()
+    expect(ui.page.locator("#login")).to_be_visible()
+
+    other = create(db, operator, RoomCreation(slug="alpha-ops", label="Alpha Ops"))["id"]
+    sessions.heartbeat(
+        db,
+        first,
+        Heartbeat(native_state="busy", stopped=False, plan_mode=False, wake_ready=False, model="claude-synthetic"),
+    )
+    sessions.declare_lane(db, first, LaneDeclaration(lane="lane/alpha::s1"))
+    publish(db, first, room, uuid4(), Publication(kind="decision_needed", body="needs operator decision"))
+    publish(db, operator, other, uuid4(), Publication(kind="message", body="alpha message"))
+
+    ui.login()
+    expect(ui.page.locator("#tab-overview")).to_be_visible()
+    expect(ui.page.locator("#overview-view")).to_be_visible()
+    home_card = ui.page.locator(f'#overview-view .room-card[data-room-id="{room}"]')
+    other_card = ui.page.locator(f'#overview-view .room-card[data-room-id="{other}"]')
+    expect(home_card).to_contain_text("niebudzalna")
+    expect(home_card).to_contain_text("lane/alpha::s1")
+    expect(home_card).to_contain_text("Wymaga operatora")
+    # Refresh preserves the active Overview view.
+    ui.page.locator("#refresh").click()
+    expect(ui.page.locator("#overview-view")).to_be_visible()
+    # Attention shortcut switches directly to that room's attention view.
+    home_card.locator(".open-attention-btn").click()
+    expect(ui.page.locator("#attention-view")).to_be_visible()
+    expect(ui.page.locator("#attention-list")).to_contain_text("needs operator decision")
+    # Back to Overview, open the second room directly into Chat.
+    ui.page.locator("#tab-overview").click()
+    other_card.locator(".open-room-btn").click()
+    expect(ui.page.locator("#chat-view")).to_be_visible()
+    assert ui.page.locator("#room").input_value() == str(other)
+    expect(ui.page.locator(".body")).to_have_text(["alpha message"])
+
+    # Viewer with two rooms never sees Overview and fetches /v1/rooms without query parameters.
+    ui.page.locator("#logout").click()
+    expect(ui.page.locator("#login")).to_be_visible()
+    room_requests: list[str] = []
+    ui.page.on("request", lambda req: room_requests.append(req.url) if "/v1/rooms" in req.url else None)
+    viewer = make_viewer(room, other)
+    ui.login(viewer.token)
+    expect(ui.page.locator("#tab-overview")).to_be_hidden()
+    expect(ui.page.locator("#chat-view")).to_be_visible()
+    catalog_calls = [url for url in room_requests if "/participants" not in url
+                     and "/history" not in url and "/state" not in url and "/attention" not in url]
+    assert catalog_calls and all(url.endswith("/v1/rooms") for url in catalog_calls)
+
+
+def test_left_room_rail_switches_rooms_and_syncs_with_selector(ui, db, credentials):
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="beta-room", label="Beta Room"))["id"]
+    stored(db, credentials, "home rail msg")
+    publish(db, operator, other, uuid4(), Publication(kind="message", body="beta rail msg"))
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    ui.page.locator("#tab-chat").click()
+    rail = ui.page.locator("#room-rail")
+    expect(rail).to_be_visible()
+    other_btn = rail.locator(f'button[data-room-id="{other}"]')
+    other_btn.click()
+    assert ui.page.locator("#room").input_value() == str(other)
+    expect(other_btn).to_have_attribute("aria-current", "page")
+    expect(ui.page.locator(".body")).to_have_text(["beta rail msg"])
+    # Narrow desktop collapses the rail while keeping the #room selector usable.
+    ui.page.set_viewport_size({"width": 900, "height": 900})
+    expect(rail).to_be_hidden()
+    expect(ui.page.locator("#room")).to_be_visible()
+
+
+def test_roster_inspector_roles_rich_metadata_wake_ready_and_offline_toggle(
+    ui, db, credentials, actors, actor_factory
+):
+    room, first, second, operator = actors
+    third = actor_factory(room)
+    sessions.heartbeat(
+        db,
+        first,
+        Heartbeat(
+            native_state="idle",
+            stopped=False,
+            plan_mode=False,
+            wake_ready=False,
+            title="Inspector Host",
+            model="claude-test-model",
+        ),
+    )
+    sessions.declare_work(db, first, WorkDeclaration(repositories={"github": ("acme/alpha",)}))
+    sessions.heartbeat(db, second, Heartbeat(native_state="idle", stopped=False, plan_mode=False))
+    roles.assign(db, operator, room, "pm", first.session_id)
+    roles.assign(db, operator, room, "github_pm", second.session_id)
+    roles.assign(db, operator, room, "delivery_manager", third.session_id)
+    publish(db, first, room, uuid4(), Publication(kind="status", body="working on PR", ref_key="pr:acme/alpha#42"))
+    # Add 6 offline sessions so operator auto-collapse activates (onlineCount > 0 and offlineCount > 5).
+    with db.transaction():
+        offline = [actor_factory(room).session_id for _ in range(6)]
+    db.execute(
+        "UPDATE agent_chat.instances SET heartbeat_at = now() - interval '100 seconds' WHERE session_id = ANY(%s)",
+        (offline,),
+    )
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    expect(ui.page.locator("#pm-mark")).to_contain_text("Inspector Host")
+    expect(ui.page.locator("#room-roles")).to_be_visible()
+    expect(ui.page.locator("#room-roles")).to_contain_text("GitHub PM")
+    expect(ui.page.locator("#room-roles")).to_contain_text("Delivery manager")
+
+    # wake_ready=False is flagged while unreported wake_ready=None stays calm.
+    first_row = _roster_row(ui.page, first.session_id)
+    second_row = _roster_row(ui.page, second.session_id)
+    expect(first_row.locator(".chip-wake")).to_have_text("niebudzalna")
+    expect(second_row.locator(".participant-sub")).to_have_count(0)
+
+    # Auto-collapsed offline rows show the toggle button and remain searchable.
+    toggle = ui.page.locator("#roster-online-toggle")
+    expect(toggle).to_be_visible()
+    expect(toggle).to_have_text("Pokaż offline (6)")
+    expect(ui.page.locator('#participants > li[data-online="false"]:not([hidden])')).to_have_count(0)
+    ui.page.locator("#roster-filter").fill(str(offline[0])[:8])
+    expect(ui.page.locator('#participants > li[data-online="false"]:not([hidden])')).to_have_count(1)
+    ui.page.locator("#roster-filter").fill("")
+    toggle.click()
+    expect(toggle).to_have_text("Ukryj offline (6)")
+    expect(ui.page.locator('#participants > li[data-online="false"]:not([hidden])')).to_have_count(6)
+
+    # Open Session Inspector and verify rich metadata, clickable ref_key, and role toggle.
+    first_row.locator("details.participant-details > summary").click()
+    expect(first_row.locator(".participant-model")).to_contain_text("claude-test-model")
+    expect(first_row.locator(".participant-seen")).to_be_visible()
+    expect(first_row.locator(".participant-repositories")).to_contain_text("acme/alpha")
+    expect(first_row.locator(".participant-rooms")).to_contain_text("homelab")
+    first_row.locator(".inspector-ref").click()
+    expect(ui.page.locator("#thread")).to_have_value("pr:acme/alpha#42")
+    expect(ui.page.locator(".body")).to_have_text(["working on PR"])
+    second_row.locator("details.participant-details > summary").click()
+    second_row.locator('.inspector-role-btn[data-role="github_pm"]').click()
+    expect(ui.page.locator("#notice")).to_contain_text("GitHub PM")
+    expect(ui.page.locator("#room-roles")).not_to_contain_text("GitHub PM")
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (1024, 768), (900, 900), (821, 700), (390, 844)])
+def test_new_harness_hues_and_responsive_no_overflow(ui, db, credentials, actors, width, height):
+    room, first, second, _operator = actors
+    db.execute(
+        "UPDATE agent_chat.principals SET harness = 'antigravity' WHERE id = %s",
+        (first.principal_id,),
+    )
+    db.execute(
+        "UPDATE agent_chat.principals SET harness = 'opencode' WHERE id = %s",
+        (second.principal_id,),
+    )
+    publish(db, first, room, uuid4(), Publication(kind="message", body="from antigravity"))
+    publish(db, second, room, uuid4(), Publication(kind="message", body="from opencode"))
+    ui.page.set_viewport_size({"width": width, "height": height})
+    ui.login()
+    if width <= 820:
+        ui.page.locator("#participants-details > summary").click()
+    expect(_roster_row(ui.page, first.session_id)).to_have_attribute("data-harness", "antigravity")
+    expect(_roster_row(ui.page, second.session_id)).to_have_attribute("data-harness", "opencode")
+    expect(ui.page.locator('#messages > li[data-harness="antigravity"]')).to_have_count(1)
+    expect(ui.page.locator('#messages > li[data-harness="opencode"]')).to_have_count(1)
+    assert ui.page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

@@ -7,23 +7,9 @@
   <title>SessionYard</title>
   <link rel="stylesheet" href="/ui/chat.css">
   <script src="/ui/i18n.js" defer></script>
-  <script src="/ui/chat.js" defer></script>
+  <script type="module" src="/ui/chat.js"></script>
 </head>
 <body>
-  <p id="notice" role="status" aria-live="polite">Sprawdzanie sesji…</p>
-
-  <section id="pending" hidden aria-label="Niepotwierdzony zapis">
-    <h2>Próba zapisu</h2>
-    <p id="write-status" role="status" aria-live="polite"></p>
-    <p id="write-key" class="meta"></p>
-    <p>Próba pozostaje tylko w pamięci tej strony. Ponowienie zachowuje ten sam klucz, treść i odbiorców.
-      Utrata potwierdzenia nie oznacza, że serwer niczego nie zapisał.</p>
-    <div class="button-row">
-      <button id="retry-write" type="button" class="primary">Ponów tę samą próbę</button>
-      <button id="abandon-write" type="button" class="danger-ghost">Porzuć lokalną próbę</button>
-    </div>
-  </section>
-
   <header class="app-bar">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">SY</span>
@@ -41,12 +27,14 @@
         <option value="en">English</option>
       </select>
       <p id="read-only-indicator" role="status" hidden>Podgląd · tylko odczyt</p>
-      <div id="live-indicator" class="live-indicator" data-live="off">
-        <span class="live-dot" aria-hidden="true"></span>
-        <p id="live-status" role="status" aria-live="polite">Zdarzenia na żywo wyłączone.</p>
-        <p id="live-count" class="meta"></p>
+      <div class="live-group">
+        <div id="live-indicator" class="live-indicator" data-live="off">
+          <span class="live-dot" aria-hidden="true"></span>
+          <p id="live-status" role="status" aria-live="polite">Zdarzenia na żywo wyłączone.</p>
+          <p id="live-count" class="meta"></p>
+        </div>
+        <button id="live-toggle" type="button" class="secondary compact" hidden>Włącz zdarzenia na żywo</button>
       </div>
-      <button id="live-toggle" type="button" class="secondary compact" hidden>Włącz zdarzenia na żywo</button>
       <details id="help" class="popover">
         <summary class="popover-button" aria-label="Pomoc">?</summary>
         <div class="popover-body help-body">
@@ -91,6 +79,20 @@
     </div>
   </header>
 
+  <p id="notice" role="status" aria-live="polite" data-tone="info">Sprawdzanie sesji…</p>
+
+  <section id="pending" hidden aria-label="Niepotwierdzony zapis">
+    <h2>Próba zapisu</h2>
+    <p id="write-status" role="status" aria-live="polite"></p>
+    <p id="write-key" class="meta"></p>
+    <p>Próba pozostaje tylko w pamięci tej strony. Ponowienie zachowuje ten sam klucz, treść i odbiorców.
+      Utrata potwierdzenia nie oznacza, że serwer niczego nie zapisał.</p>
+    <div class="button-row">
+      <button id="retry-write" type="button" class="primary">Ponów tę samą próbę</button>
+      <button id="abandon-write" type="button" class="danger-ghost">Porzuć lokalną próbę</button>
+    </div>
+  </section>
+
   <main id="login-view" class="login-view">
     <section class="login-card" aria-labelledby="login-title">
       <p class="eyebrow">Bezpieczna sesja przeglądarki</p>
@@ -115,28 +117,15 @@
 
   <section id="viewer" class="app-shell" hidden>
     <nav id="app-tabs" class="app-tabs" aria-label="Widoki">
+      <button id="tab-overview" type="button" class="tab" aria-selected="false" hidden>Przegląd</button>
       <button id="tab-chat" type="button" class="tab" aria-selected="true">Rozmowy</button>
       <button id="tab-sessions" type="button" class="tab" aria-selected="false">Sesje</button>
       <button id="tab-attention" type="button" class="tab" aria-selected="false">Wymaga uwagi
         <span id="attention-count" class="chip" hidden></span></button>
     </nav>
+    <section id="overview-view" class="overview-view" hidden aria-label="Przegląd pokoi"></section>
     <div id="chat-view" class="workspace">
-    <aside class="sidebar" aria-label="Pokoje i uczestnicy">
-      <details id="participants-details" class="participants-details" open>
-        <summary class="panel-heading">
-          <span class="panel-title">Uczestnicy</span>
-          <span id="roster-count" class="count"></span>
-        </summary>
-        <div class="roster-tools">
-          <label class="visually-hidden" for="roster-filter">Filtruj uczestników</label>
-          <input id="roster-filter" type="search" placeholder="Filtruj uczestników…" autocomplete="off"
-            spellcheck="false">
-        </div>
-        <div id="pm-mark" class="pm-mark" hidden></div>
-        <ul id="participants" class="participant-list"></ul>
-        <button id="more-participants" type="button" class="secondary compact" hidden>Kolejna strona uczestników</button>
-      </details>
-    </aside>
+    <aside id="room-rail" class="room-rail" hidden aria-label="Pokoje"></aside>
 
     <main class="conversation" aria-label="Rozmowa">
       <header class="conversation-header">
@@ -215,14 +204,36 @@
       </form>
     </main>
 
-    <aside class="details" aria-label="Szczegóły techniczne">
-      <details id="room-state" class="state-panel" open aria-label="Stan zasobów (obserwacja)">
-        <summary><h2>Stan zasobów (obserwacja)</h2></summary>
-        <p class="meta">Czat nie przydziela, nie porządkuje ani nie zwalnia blokad.
-          Wpisy to niezaufane obserwacje producenta, nie polecenia ani zgody.</p>
-        <div id="state-groups"></div>
-      </details>
-    </aside>
+    <div class="context-column">
+      <aside class="sidebar" aria-label="Uczestnicy">
+        <details id="participants-details" class="participants-details" open>
+          <summary class="panel-heading">
+            <span class="panel-title">Uczestnicy</span>
+            <span id="roster-count" class="count"></span>
+          </summary>
+          <div class="roster-tools">
+            <label class="visually-hidden" for="roster-filter">Filtruj uczestników</label>
+            <input id="roster-filter" type="search" placeholder="Filtruj uczestników…" autocomplete="off"
+              spellcheck="false">
+            <button id="roster-online-toggle" type="button" class="ghost compact roster-online-toggle"
+              aria-pressed="false" hidden>Tylko online</button>
+          </div>
+          <div id="pm-mark" class="pm-mark" hidden></div>
+          <div id="room-roles" class="room-roles" hidden></div>
+          <ul id="participants" class="participant-list"></ul>
+          <button id="more-participants" type="button" class="secondary compact" hidden>Kolejna strona uczestników</button>
+        </details>
+      </aside>
+
+      <aside class="details" aria-label="Szczegóły techniczne">
+        <details id="room-state" class="state-panel" open aria-label="Stan zasobów (obserwacja)">
+          <summary><h2>Stan zasobów (obserwacja)</h2></summary>
+          <p class="meta">Czat nie przydziela, nie porządkuje ani nie zwalnia blokad.
+            Wpisy to niezaufane obserwacje producenta, nie polecenia ani zgody.</p>
+          <div id="state-groups"></div>
+        </details>
+      </aside>
+    </div>
     </div>
 
     <section id="sessions-view" class="sessions-view" hidden aria-label="Sesje">

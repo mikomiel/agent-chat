@@ -286,7 +286,28 @@
   "Szkic został zachowany.": "The draft was preserved.",
   "znacznika {role}": "{role} mark",
   "Pokaż wątek {key}": "Show thread {key}",
-  "Bez odbiorcy: wiadomość ogólna, nie budzi sesji. Odbiorcę wybierzesz przyciskiem „Wybierz” przy uczestniku.": "No recipient: a general message that wakes no session. Choose a recipient with the \"Select\" button next to a participant."
+  "Bez odbiorcy: wiadomość ogólna, nie budzi sesji. Odbiorcę wybierzesz przyciskiem „Wybierz” przy uczestniku.": "No recipient: a general message that wakes no session. Choose a recipient with the \"Select\" button next to a participant.",
+  "Przegląd": "Overview",
+  "Przegląd pokoi": "Room overview",
+  "Stan wszystkich pokoi, do których masz dostęp. Wybierz pokój, aby otworzyć rozmowę.": "Status of every room you can access. Open a room to view its conversation.",
+  "Sesje online": "Online sessions",
+  "Wymaga operatora": "Needs operator",
+  "Otwarte pytania": "Open questions",
+  "Zamknięte konsultacje": "Closed consultations",
+  "Brak wiadomości": "No messages yet",
+  "Brak aktywnych sesji online": "No active online sessions",
+  "Ostatnia wiadomość": "Last message",
+  "Nowe wiadomości": "New messages",
+  "Otwórz pokój": "Open room",
+  "Tylko online": "Online only",
+  "Pokaż offline ({count})": "Show offline ({count})",
+  "Ukryj offline ({count})": "Hide offline ({count})",
+  "niebudzalna": "not wake-ready",
+  "Model": "Model",
+  "Ostatnio widziana": "Last seen",
+  "Repozytoria": "Repositories",
+  "Ostatnie wątki": "Recent threads",
+  "Ostatni rozmówcy": "Recent counterparts"
 };
   const normalize = (value) => value.replace(/\s+/g, " ").trim();
   const LOOKUP = Object.fromEntries(Object.entries(EN).map(([key, value]) => [normalize(key), value]));

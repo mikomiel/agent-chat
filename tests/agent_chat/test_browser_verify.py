@@ -31,7 +31,8 @@ from playwright.sync_api import sync_playwright
 
 from agent_chat import browser_verify as verify
 from agent_chat.browser_verify_artifacts import Artifacts, capture
-from agent_chat.browser_verify_run import Fence, cleanup_step, run
+from agent_chat.browser_verify_run import Fence
+from agent_chat.web_assets import SERVED_ASSET_NAMES, UI_ASSETS, cleanup_step, run
 
 from .test_ui import tls_cert as tls_cert
 
@@ -148,7 +149,8 @@ def result(capsys: Any) -> dict[str, Any]:
     assert len(captured.out) < 32768
     data = json.loads(captured.out)
     assert data["source_ref"] == "unknown"
-    assert set(data["served_hashes"]) == {"index.html", "chat.js", "i18n.js", "chat.css", "Manrope-Variable.ttf"}
+    assert set(data["served_hashes"]) == set(SERVED_ASSET_NAMES)
+    assert len(SERVED_ASSET_NAMES) == 10
     assert all(value == "unknown" or re.fullmatch(r"[0-9a-f]{64}", value) for value in data["served_hashes"].values())
     assert len(data["artifacts"]) <= 4 and data["expiry"] == "NOT_RUN"
     if data["artifacts"]:
@@ -623,11 +625,17 @@ def synthetic(tls_cert: tuple[Path, Path], browser_capability: None) -> Any:
                              "receipts": [] if fixture.fault == "missing-receipt" else [receipt]}]
                 return JSONResponse({"messages": [] if fixture.fault == "missing-message" else messages,
                                      "next_cursor": "1", "has_more": False, "position": "1", "retained_floor": "0"})
-            assets = {"": ("index.html", HTML.encode(), "text/html"),
-                      "ui/chat.js": ("chat.js", JS.encode(), "text/javascript"),
-                      "ui/i18n.js": ("i18n.js", b"", "text/javascript"),
-                      "ui/chat.css": ("chat.css", CSS.encode(), "text/css"),
-                      "ui/Manrope-Variable.ttf": ("Manrope-Variable.ttf", b"", "font/ttf")}
+            assets = {
+                "": ("index.html", HTML.encode(), "text/html"),
+                **{
+                    f"ui/{name}": (
+                        name,
+                        {"chat.js": JS.encode(), "chat.css": CSS.encode()}.get(name, b""),
+                        media,
+                    )
+                    for name, media, _kind in UI_ASSETS
+                },
+            }
             if path in assets:
                 name, content, media = assets[path]
                 fixture.asset_reads[name] = fixture.asset_reads.get(name, 0) + 1
@@ -1265,7 +1273,7 @@ def test_actual_production_assets_load_through_https_fence_without_static_copies
     observed = asyncio.run(inspect_assets())
     assert observed["served_hashes"] == {
         name: hashlib.sha256(WEB.joinpath(name).read_bytes()).hexdigest()
-        for name in ("index.html", "chat.js", "i18n.js", "chat.css", "Manrope-Variable.ttf")
+        for name in SERVED_ASSET_NAMES
     }
     assert synthetic.target_calls == [] and synthetic.logout_count == 1
 
