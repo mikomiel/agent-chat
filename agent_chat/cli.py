@@ -578,56 +578,60 @@ def _role_holder(client: Client, room: str, role: str, *, mcp: bool = False) -> 
     return str(UUID(block["session_id"]))
 
 
-def _recipients(
-    client: Client,
-    room: str | None,
-    selectors: list[str],
-    *,
-    mcp: bool = False,
-    fallback_room: str | None = None,
-) -> list[str]:
-    """Resolve recipient selectors in `room`, trying `fallback_room` when a selector does not resolve there.
+def _participants(client: Client, room: str) -> list[dict[str, Any]]:
+    """Every member row of `room`, across all roster pages."""
+    participants: list[dict[str, Any]] = []
+    after = None
+    for _ in range(100):
+        query = "" if after is None else "?" + urlencode({"after_session": str(after)})
+        page = client.request("GET", f"/v1/rooms/{room}/participants" + query)
+        rows = page["participants"]
+        if not isinstance(rows, list) or len(rows) > 100 or not all(isinstance(row, dict) for row in rows):
+            raise ChatError("INVALID_RESPONSE")
+        participants.extend(rows)
+        if page["next_session_id"] is None:
+            break
+        next_id = UUID(page["next_session_id"])
+        if after is not None and next_id <= after:
+            raise ChatError("INVALID_RESPONSE")
+        after = next_id
+    else:
+        raise ChatError("PARTICIPANT_SCAN_LIMIT")
+    return participants
 
-    `room` is None for a reply whose room the server derives: only session UUIDs resolve then.
-    """
+
+def _recipients(client: Client, room: str | None, selectors: list[str], *, mcp: bool = False) -> list[str]:
+    """`room` is None for a reply whose room the server derives: only session UUIDs resolve then."""
     if len(selectors) > 16:
         raise HintedError("INVALID_RECIPIENT", "a message takes at most 16 recipients")
     resolved: list[str] = []
-    participants_by_room: dict[str, list[dict[str, Any]]] = {}
-    holders: dict[tuple[str, str], str] = {}
-
-    def participants_of(target: str) -> list[dict[str, Any]]:
-        if target not in participants_by_room:
-            participants: list[dict[str, Any]] = []
-            after = None
-            for _ in range(100):
-                query = "" if after is None else "?" + urlencode({"after_session": str(after)})
-                page = client.request("GET", f"/v1/rooms/{target}/participants" + query)
-                rows = page["participants"]
-                if not isinstance(rows, list) or len(rows) > 100 or not all(isinstance(row, dict) for row in rows):
-                    raise ChatError("INVALID_RESPONSE")
-                participants.extend(rows)
-                if page["next_session_id"] is None:
-                    break
-                next_id = UUID(page["next_session_id"])
-                if after is not None and next_id <= after:
-                    raise ChatError("INVALID_RESPONSE")
-                after = next_id
-            else:
-                raise ChatError("PARTICIPANT_SCAN_LIMIT")
-            participants_by_room[target] = participants
-        return participants_by_room[target]
-
-    def resolve_in(target: str, selector: str, role: str | None) -> str | None:
+    participants: list[dict[str, Any]] | None = None
+    holders: dict[str, str] = {}
+    for selector in selectors:
+        try:
+            resolved.append(str(UUID(selector)))
+            continue
+        except ValueError:
+            pass
+        role = ROLE_SELECTORS.get(selector)
+        if room is None:
+            if role is not None:
+                raise HintedError(
+                    "INVALID_RECIPIENT",
+                    f"--to {selector} needs a room: pass --key and --room, or the holder's session UUID",
+                )
+            raise ChatError("INVALID_RECIPIENT")
         if role is not None:
-            # One read per role per room per command, so a repeated alias cannot meet a different holder halfway.
-            cache_key = (target, role)
-            if cache_key not in holders:
-                holders[cache_key] = _role_holder(client, target, role, mcp=mcp)
-            return holders[cache_key]
+            # One read per role per command, so a repeated alias cannot meet a different holder halfway through.
+            if role not in holders:
+                holders[role] = _role_holder(client, room, role, mcp=mcp)
+            resolved.append(holders[role])
+            continue
+        if participants is None:
+            participants = _participants(client, room)
         matches = [
             row
-            for row in participants_of(target)
+            for row in participants
             if selector
             in (
                 row["label"],
@@ -644,40 +648,40 @@ def _recipients(
                 ]
             )
         if not matches:
-            return None
-        return str(UUID(matches[0]["session_id"]))
-
-    for selector in selectors:
-        try:
-            resolved.append(str(UUID(selector)))
-            continue
-        except ValueError:
-            pass
-        role = ROLE_SELECTORS.get(selector)
-        if room is None:
-            if role is not None:
-                raise HintedError(
-                    "INVALID_RECIPIENT",
-                    f"--to {selector} needs a room: pass --key and --room, or the holder's session UUID",
-                )
-            raise ChatError("INVALID_RECIPIENT")
-        primary_error: HintedError | None = None
-        found: str | None = None
-        try:
-            found = resolve_in(room, selector, role)
-        except HintedError as error:
-            primary_error = error
-        if found is None and fallback_room is not None and fallback_room != room:
-            try:
-                found = resolve_in(fallback_room, selector, role)
-            except HintedError:
-                found = None
-        if found is None:
-            if primary_error is not None:
-                raise primary_error
             raise HintedError("INVALID_RECIPIENT", _recipient_rooms_hint(client, [selector], room, mcp=mcp))
-        resolved.append(found)
+        resolved.append(str(UUID(matches[0]["session_id"])))
     return sorted(set(resolved))
+
+
+def _routed_recipients(
+    client: Client, requested_room: str, routed_room: str, selectors: list[str], *, mcp: bool = False
+) -> list[str]:
+    """Resolve selectors for an omitted-room routed send in the room the publication will land in.
+
+    The service routes only when every recipient is a member of the repository room; otherwise the message stays in
+    the requested room. Resolve every alias in the repository room only when the complete recipient set can route,
+    and in the requested room otherwise, so a fallback publication never carries another room's alias holder.
+    """
+    if not selectors:
+        return []
+    members: set[str] | None = None
+
+    def routed_members() -> set[str]:
+        nonlocal members
+        if members is None:
+            members = {str(UUID(row["session_id"])) for row in _participants(client, routed_room)}
+        return members
+
+    explicit = [str(UUID(selector)) for selector in selectors if _is_uuid(selector)]
+    if explicit and any(item not in routed_members() for item in explicit):
+        return _recipients(client, requested_room, selectors, mcp=mcp)
+    try:
+        routed_targets = _recipients(client, routed_room, selectors, mcp=mcp)
+    except HintedError:
+        return _recipients(client, requested_room, selectors, mcp=mcp)
+    if routed_targets and all(target in routed_members() for target in routed_targets):
+        return routed_targets
+    return _recipients(client, requested_room, selectors, mcp=mcp)
 
 
 def _body() -> str:
@@ -836,11 +840,10 @@ def execute(args: argparse.Namespace, client: Client, *, body: str | None = None
             and args.ref.startswith(("pr:", "lane:"))
         )
         routed_room = _routed_room_for_ref(client, args.ref) if route_by_ref and args.to else None
-        targets = _recipients(
-            client,
-            routed_room or room,
-            args.to,
-            fallback_room=room if routed_room is not None else None,
+        targets = (
+            _routed_recipients(client, room, routed_room, args.to)
+            if routed_room is not None
+            else _recipients(client, room, args.to)
         )
         def publication_for(recipient_ids: list[str]) -> Publication:
             return Publication(

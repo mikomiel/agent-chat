@@ -40,6 +40,7 @@ from ..cli import (
     _recipients,
     _room,
     _room_map,
+    _routed_recipients,
     _routed_room_for_ref,
     _who_all_rooms,
     _with_recipient_hint,
@@ -673,12 +674,10 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
                     room is None and ref_key is not None and ref_key.startswith(("pr:", "lane:"))
                 )
                 routed = _routed_room_for_ref(client, ref_key) if route_by_ref and recipients else None
-                targets = _recipients(
-                    client,
-                    routed or room_id,
-                    recipients or [],
-                    mcp=True,
-                    fallback_room=room_id if routed is not None else None,
+                targets = (
+                    _routed_recipients(client, room_id, routed, recipients or [], mcp=True)
+                    if routed is not None
+                    else _recipients(client, room_id, recipients or [], mcp=True)
                 )
                 def publication_for(recipient_ids: list[str]) -> Publication:
                     return Publication.model_validate({

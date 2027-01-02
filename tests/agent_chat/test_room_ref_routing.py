@@ -459,7 +459,7 @@ class _AliasFakeClient(_FakeClient):
             self.payloads.append(payload)
         if self.reject_query and method == "POST" and "?" in path:
             raise ChatError("INVALID_REQUEST")
-        if method == "GET" and path == "/v1/rooms":
+        if method == "GET" and path in ("/v1/rooms", "/v1/rooms?include_sessions=true"):
             return {
                 "rooms": [
                     {
@@ -469,6 +469,9 @@ class _AliasFakeClient(_FakeClient):
                         "joined": True,
                         "repositories": [],
                         "forges": [],
+                        "sessions": [
+                            self._row(self.default_peer, "default-peer", "d1"),
+                        ],
                     },
                     {
                         "id": self.widgets,
@@ -477,6 +480,9 @@ class _AliasFakeClient(_FakeClient):
                         "joined": False,
                         "repositories": ["acme/widgets"],
                         "forges": [],
+                        "sessions": [
+                            self._row(self.widgets_peer, "widgets-peer", "w1"),
+                        ],
                     },
                 ]
             }
@@ -486,6 +492,7 @@ class _AliasFakeClient(_FakeClient):
                     "participants": [
                         self._row(self.widgets_peer, "widgets-peer", "w1"),
                         self._row(self.widgets_shared, "shared-peer", "w2"),
+                        self._row(self.widgets_pm, "widgets-pm", "w3"),
                     ],
                     "next_session_id": None,
                     "roles": {"pm": {"session_id": self.widgets_pm}},
@@ -494,6 +501,7 @@ class _AliasFakeClient(_FakeClient):
                 "participants": [
                     self._row(self.default_peer, "default-peer", "d1"),
                     self._row(self.default_shared, "shared-peer", "d2"),
+                    self._row(self.default_pm, "default-pm", "d3"),
                 ],
                 "next_session_id": None,
                 "roles": {"pm": {"session_id": self.default_pm}},
@@ -522,6 +530,19 @@ def test_cli_send_resolves_aliases_in_the_routed_repository_room() -> None:
     assert explicit.payloads[-1]["recipients"] == [explicit.default_pm]
 
 
+def test_cli_send_mixed_recipients_resolve_aliases_in_the_room_the_message_keeps() -> None:
+    homelab_only = str(uuid4())
+    client = _AliasFakeClient()
+    _cli_send(client, "--ref", "pr:acme/widgets#1", "--to", "pm", "--to", homelab_only)
+    assert client.payloads[-1] is not None
+    assert client.payloads[-1]["recipients"] == sorted([client.default_pm, homelab_only])
+
+    routed = _AliasFakeClient()
+    _cli_send(routed, "--ref", "pr:acme/widgets#1", "--to", "pm", "--to", routed.widgets_peer)
+    assert routed.payloads[-1] is not None
+    assert routed.payloads[-1]["recipients"] == sorted([routed.widgets_pm, routed.widgets_peer])
+
+
 def test_mcp_send_resolves_aliases_in_the_routed_repository_room() -> None:
     key = str(uuid4())
     for selector, attribute in (("widgets-peer", "widgets_peer"), ("pm", "widgets_pm")):
@@ -542,6 +563,33 @@ def test_mcp_send_resolves_aliases_in_the_routed_repository_room() -> None:
     assert "error" not in result, result
     assert fallback.payloads[-1] is not None
     assert fallback.payloads[-1]["recipients"] == [fallback.default_peer]
+
+
+def test_mcp_send_mixed_recipients_resolve_aliases_in_the_room_the_message_keeps() -> None:
+    key = str(uuid4())
+    homelab_only = str(uuid4())
+    client = _AliasFakeClient()
+    result = _mcp_send(
+        client,
+        {"body": "hello", "key": key, "recipients": ["pm", homelab_only], "ref_key": "pr:acme/widgets#1"},
+    )
+    assert "error" not in result, result
+    assert client.payloads[-1] is not None
+    assert client.payloads[-1]["recipients"] == sorted([client.default_pm, homelab_only])
+
+    routed = _AliasFakeClient()
+    result = _mcp_send(
+        routed,
+        {
+            "body": "hello",
+            "key": key,
+            "recipients": ["pm", routed.widgets_peer],
+            "ref_key": "pr:acme/widgets#1",
+        },
+    )
+    assert "error" not in result, result
+    assert routed.payloads[-1] is not None
+    assert routed.payloads[-1]["recipients"] == sorted([routed.widgets_pm, routed.widgets_peer])
 
 
 def test_cli_send_older_server_fallback_resolves_aliases_in_the_requested_room() -> None:
@@ -679,6 +727,22 @@ def test_cli_and_mcp_route_aliases_resolved_in_the_repository_room(
         stayed = execute(fallback_args, adapter, body="stays in homelab")
         assert stayed["room_id"] == credentials.room
         assert stayed["suggested_room"] == {"id": str(target), "slug": "widgets-room", "label": "Widgets"}
+
+        _, homelab_only = _register(client, credentials.agent, "alias-homelab-only")
+        mixed_args = cli_parser().parse_args(
+            [
+                "send", "--key", str(uuid4()), "--ref", "pr:acme/widgets#9",
+                "--to", "pm", "--to", homelab_only["session_id"],
+            ]
+        )
+        mixed = execute(mixed_args, adapter, body="mixed recipients")
+        assert mixed["room_id"] == credentials.room
+        assert {
+            str(row["session_id"])
+            for row in db.execute(
+                "SELECT session_id FROM agent_chat.recipients WHERE message_id = %s", (mixed["id"],)
+            ).fetchall()
+        } == {other["session_id"], homelab_only["session_id"]}
 
 
 
