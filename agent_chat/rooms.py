@@ -113,30 +113,101 @@ def catalog(
             ).fetchall()
         }
         unread_counts: dict[UUID, int] = {}
-        if details and actor.session_id is not None:
-            unread_counts = {
-                row["room_id"]: row["n"]
-                for row in db.execute(
-                    """
-                    SELECT m.room_id, count(*)::int AS n
-                    FROM agent_chat.recipients r
-                    JOIN agent_chat.messages m ON m.id = r.message_id
-                    WHERE r.session_id = %s
-                      AND m.room_id = ANY(%s::uuid[])
-                      AND m.body IS NOT NULL AND m.expires_at > clock_timestamp()
-                      AND m.sender_session_id IS DISTINCT FROM r.session_id
-                      AND r.acknowledged_at IS NULL AND r.replying_message_id IS NULL
-                    GROUP BY m.room_id
+        attention_operator_counts: dict[UUID, int] = {}
+        attention_question_counts: dict[UUID, int] = {}
+        closed_consultation_counts: dict[UUID, int] = {}
+        if details:
+            # Lazy import: deliveries -> receipts -> rooms.visible.
+            from . import deliveries
+
+            if actor.session_id is not None:
+                unread_counts = {
+                    row["room_id"]: row["n"]
+                    for row in db.execute(
+                        """
+                        SELECT m.room_id, count(*)::int AS n
+                        FROM agent_chat.recipients r
+                        JOIN agent_chat.messages m ON m.id = r.message_id
+                        WHERE r.session_id = %s
+                          AND m.room_id = ANY(%s::uuid[])
+                          AND m.body IS NOT NULL AND m.expires_at > clock_timestamp()
+                          AND m.sender_session_id IS DISTINCT FROM r.session_id
+                          AND r.acknowledged_at IS NULL AND r.replying_message_id IS NULL
+                        GROUP BY m.room_id
+                    """,
+                        (actor.session_id, granted_ids),
+                    ).fetchall()
+                }
+            for arow in db.execute(
+                """
+                WITH instant AS MATERIALIZED (
+                    SELECT clock_timestamp() AS now
+                ), clock AS (
+                    SELECT position, retained_floor FROM agent_chat.event_clock WHERE singleton
+                ), undecided AS MATERIALIZED (
+                    SELECT entry.id FROM (
+                        SELECT m.id, m.kind, e.position,
+                               max(e.position) FILTER (WHERE m.sender_session_id IS NULL)
+                                   OVER (PARTITION BY m.thread_id) AS answered
+                        FROM agent_chat.events e JOIN agent_chat.messages m ON m.id = e.message_id
+                        WHERE e.room_id = ANY(%(rooms)s::uuid[]) AND e.kind = 'message' AND e.position > 0
+                          AND (m.sender_session_id IS NULL OR m.kind IN ('decision_needed', 'blocked_on'))
+                    ) entry
+                    WHERE entry.kind IN ('decision_needed', 'blocked_on')
+                      AND (entry.answered IS NULL OR entry.answered <= entry.position)
+                )
+                SELECT e.room_id,
+                       count(*) FILTER (WHERE m.id IN (SELECT id FROM undecided))::int AS attention_operator,
+                       count(*) FILTER (
+                           WHERE m.kind IN ('question', 'consultation')
+                             AND EXISTS (
+                                 SELECT 1 FROM agent_chat.recipients r
+                                 WHERE r.message_id = m.id AND r.acknowledged_at IS NULL
+                                   AND r.replying_message_id IS NULL
+                                   AND r.session_id IS DISTINCT FROM m.sender_session_id
+                             )
+                       )::int AS attention_questions
+                FROM clock CROSS JOIN instant
+                JOIN agent_chat.events e ON e.kind = 'message' AND e.room_id = ANY(%(rooms)s::uuid[])
+                 AND e.position > clock.retained_floor AND e.position <= clock.position
+                JOIN agent_chat.messages m ON m.id = e.message_id
+                JOIN agent_chat.threads t ON t.id = m.thread_id
+                WHERE t.resolved_at IS NULL
+                  AND m.body IS NOT NULL AND m.expires_at > instant.now
+                GROUP BY e.room_id
                 """,
-                    (actor.session_id, granted_ids),
-                ).fetchall()
-            }
+                {"rooms": granted_ids},
+            ).fetchall():
+                attention_operator_counts[arow["room_id"]] = arow["attention_operator"]
+                attention_question_counts[arow["room_id"]] = arow["attention_questions"]
+            for crow in db.execute(
+                """
+                WITH instant AS MATERIALIZED (
+                    SELECT clock_timestamp() AS now
+                )
+                SELECT t.room_id, count(*)::int AS n
+                FROM instant
+                JOIN agent_chat.threads t ON t.room_id = ANY(%(rooms)s::uuid[])
+                """
+                + deliveries.CONSULTATION
+                + """
+                WHERE t.resolved_at IS NULL
+                  AND NOT consultation.open
+                  AND EXISTS (
+                      SELECT 1 FROM agent_chat.messages m
+                      WHERE m.thread_id = t.id AND m.body IS NOT NULL AND m.expires_at > instant.now
+                  )
+                GROUP BY t.room_id
+                """,
+                {**deliveries.consultation_params(), "rooms": granted_ids},
+            ).fetchall():
+                closed_consultation_counts[crow["room_id"]] = crow["n"]
         sessions_by_room: dict[UUID, list[dict[str, Any]]] = {}
         if include_sessions:
             for srow in db.execute(
                 """
-                SELECT m.room_id, s.id AS session_id, s.label, p.host, p.harness, s.title,
-                       i.native_state, i.wake_ready
+                SELECT m.room_id, s.id AS session_id, s.label, p.host, p.harness, s.title, s.muted, s.model,
+                       i.native_state, i.wake_ready, i.stopped, i.plan_mode, i.lane
                 FROM agent_chat.memberships m
                 JOIN agent_chat.sessions s ON s.id = m.session_id
                 JOIN agent_chat.principals p ON p.id = s.principal_id AND NOT p.revoked
@@ -156,6 +227,11 @@ def catalog(
                     "title": srow["title"],
                     "native_state": srow["native_state"],
                     "wake_ready": srow["wake_ready"],
+                    "muted": srow["muted"],
+                    "stopped": srow["stopped"],
+                    "plan_mode": srow["plan_mode"],
+                    "model": srow["model"],
+                    "lane": srow["lane"],
                 })
         require_current(db, actor, access)
         routes = room_routes or {}
@@ -174,6 +250,9 @@ def catalog(
                 entry["live_sessions"] = live_counts.get(row["id"], 0)
                 entry["last_message_at"] = last_messages.get(row["id"])
                 entry["unread_addressed"] = unread_counts.get(row["id"], 0)
+                entry["attention_operator"] = attention_operator_counts.get(row["id"], 0)
+                entry["attention_questions"] = attention_question_counts.get(row["id"], 0)
+                entry["closed_consultations"] = closed_consultation_counts.get(row["id"], 0)
             if include_sessions:
                 entry["sessions"] = sessions_by_room.get(row["id"], [])
             result.append(entry)

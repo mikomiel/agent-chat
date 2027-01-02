@@ -7,9 +7,17 @@ from uuid import UUID
 
 from psycopg import Connection
 
-from . import receipts
+from . import deliveries, receipts
 from .auth import Access, authorize_room, lock_actor, require_current
-from .models import LEASE_SECONDS, ROLE_FILTER_STAMPS, WAITING_FOR, Actor, ChatError
+from .models import (
+    LEASE_SECONDS,
+    MESSAGE_KINDS,
+    ROLE_FILTER_STAMPS,
+    THREAD_STATUSES,
+    WAITING_FOR,
+    Actor,
+    ChatError,
+)
 from .rooms import visible
 
 
@@ -34,7 +42,8 @@ def _check_cursor(after: int, clock: dict[str, Any]) -> None:
         raise ChatError("INVALID_CURSOR")
 
 
-_HISTORY_HEAD = """
+_HISTORY_HEAD = (
+    """
     WITH instant AS MATERIALIZED (
         SELECT clock_timestamp() AS now
     ), clock AS (
@@ -46,6 +55,9 @@ _HISTORY_HEAD = """
                principal.harness AS sender_harness, principal.host AS sender_host,
                t.ref_key AS thread_ref_key, t.resolved_at AS thread_resolved_at,
                t.resolved_by_principal_id AS thread_resolved_by_principal_id,
+               consultation.open AS thread_consultation_open,
+               thread_class.direct AS thread_direct,
+               t.agent_replies AS thread_agent_replies,
                ARRAY(SELECT r.session_id FROM agent_chat.recipients r
                      WHERE r.message_id = m.id ORDER BY r.session_id) AS recipients
         FROM clock CROSS JOIN instant
@@ -55,6 +67,9 @@ _HISTORY_HEAD = """
          AND e.position <= clock.position
         JOIN agent_chat.messages m ON m.id = e.message_id
         JOIN agent_chat.threads t ON t.id = m.thread_id
+        """
+    + deliveries.CONSULTATION
+    + """
         LEFT JOIN agent_chat.sessions sender ON sender.id = m.sender_session_id
         JOIN agent_chat.principals principal ON principal.id = m.sender_principal_id
         WHERE COALESCE(%(after)s::bigint, clock.retained_floor) BETWEEN clock.retained_floor AND clock.position
@@ -62,7 +77,10 @@ _HISTORY_HEAD = """
           AND (%(thread)s::uuid IS NULL OR m.thread_id = %(thread)s)
           AND (%(ref_key)s::text IS NULL OR t.ref_key = %(ref_key)s)
           AND (%(sender_role)s::text IS NULL OR m.sender_role = %(sender_role)s)
+          AND (%(kind)s::text IS NULL OR m.kind = %(kind)s)
+          AND (%(sender_session)s::uuid IS NULL OR m.sender_session_id = %(sender_session)s)
 """
+)
 _HISTORY_TAIL = (
     """
     ),
@@ -181,8 +199,191 @@ _SNAPSHOT_META_KEYS = ("clock_position", "clock_retained_floor", "receipt_messag
 _MIN_BIGINT = -(1 << 63)
 _NO_UPPER_BOUND = 9223372036854775807
 EVENT_PAGE = 16
-# The most characters of a body that an attention item shows; a cut body ends with an ellipsis inside this length.
+# The most characters of a body that an attention item or thread preview shows; a cut body ends with an ellipsis.
 EXCERPT_CHARS = 240
+# The most participant summaries a thread summary returns inline alongside `participant_count`.
+THREAD_PARTICIPANTS = 8
+
+_THREADS = (
+    """
+    WITH instant AS MATERIALIZED (
+        SELECT clock_timestamp() AS now
+    ), clock AS (
+        SELECT position, retained_floor FROM agent_chat.event_clock WHERE singleton
+    ), undecided AS MATERIALIZED (
+        SELECT entry.id FROM (
+            SELECT m.id, m.kind, e.position,
+                   max(e.position) FILTER (WHERE m.sender_session_id IS NULL)
+                       OVER (PARTITION BY m.thread_id) AS answered
+            FROM clock
+            JOIN agent_chat.events e ON e.room_id = %(room)s AND e.kind = 'message' AND e.position > 0
+             AND e.position <= clock.position
+            JOIN agent_chat.messages m ON m.id = e.message_id
+            WHERE m.sender_session_id IS NULL OR m.kind IN ('decision_needed', 'blocked_on')
+        ) entry
+        WHERE entry.kind IN ('decision_needed', 'blocked_on')
+          AND (entry.answered IS NULL OR entry.answered <= entry.position)
+    ), retained AS MATERIALIZED (
+        SELECT m.thread_id, m.id, e.position, m.kind, m.sender_session_id
+        FROM clock CROSS JOIN instant
+        JOIN agent_chat.events e ON e.kind = 'message' AND e.room_id = %(room)s
+         AND e.position > clock.retained_floor AND e.position <= clock.position
+        JOIN agent_chat.messages m ON m.id = e.message_id
+        WHERE m.body IS NOT NULL AND m.expires_at > instant.now
+    ), thread_stats AS (
+        SELECT t.id AS thread_id, t.ref_key, t.resolved_at,
+               consultation.open AS consultation_open,
+               thread_class.direct AS direct,
+               t.agent_replies,
+               CASE WHEN thread_class.direct THEN %(direct_reply_limit)s ELSE %(reply_limit)s END AS reply_limit,
+               agg.first_position, agg.last_position, agg.first_message_id, agg.last_message_id,
+               agg.message_count,
+               CASE WHEN t.resolved_at IS NULL THEN agg.raw_operator_count ELSE 0 END AS open_operator_count,
+               CASE WHEN t.resolved_at IS NULL THEN agg.raw_questions_count ELSE 0 END AS open_questions_count
+        FROM (
+            SELECT r.thread_id,
+                   min(r.position) AS first_position,
+                   max(r.position) AS last_position,
+                   (array_agg(r.id ORDER BY r.position))[1] AS first_message_id,
+                   (array_agg(r.id ORDER BY r.position DESC))[1] AS last_message_id,
+                   count(*)::int AS message_count,
+                   count(*) FILTER (WHERE r.id IN (SELECT id FROM undecided))::int AS raw_operator_count,
+                   count(*) FILTER (
+                       WHERE r.kind IN ('question', 'consultation')
+                         AND EXISTS (
+                             SELECT 1 FROM agent_chat.recipients rec
+                             WHERE rec.message_id = r.id AND rec.acknowledged_at IS NULL
+                               AND rec.replying_message_id IS NULL
+                               AND rec.session_id IS DISTINCT FROM r.sender_session_id
+                         )
+                   )::int AS raw_questions_count
+            FROM retained r
+            GROUP BY r.thread_id
+        ) agg
+        JOIN agent_chat.threads t ON t.id = agg.thread_id
+        """
+    + deliveries.CONSULTATION
+    + """
+    ), page AS MATERIALIZED (
+        SELECT ts.*,
+               (ts.resolved_at IS NULL AND (ts.open_operator_count > 0 OR NOT ts.consultation_open))
+                   AS needs_operator,
+               (ts.open_operator_count + ts.open_questions_count) AS open_attention_count
+        FROM thread_stats ts
+        WHERE ts.last_position < %(before)s::bigint
+          AND (NOT %(ref_only)s::boolean OR ts.ref_key IS NOT NULL)
+          AND (
+              %(status)s::text = 'all'
+              OR (%(status)s::text = 'open' AND ts.resolved_at IS NULL)
+              OR (%(status)s::text = 'resolved' AND ts.resolved_at IS NOT NULL)
+              OR (%(status)s::text = 'consultation_closed'
+                  AND ts.resolved_at IS NULL AND NOT ts.consultation_open)
+              OR (%(status)s::text = 'attention' AND ts.resolved_at IS NULL
+                  AND (ts.open_operator_count > 0 OR ts.open_questions_count > 0 OR NOT ts.consultation_open))
+          )
+        ORDER BY ts.last_position DESC
+        LIMIT %(limit)s
+    ), mentions AS (
+        SELECT r.thread_id, r.sender_session_id AS session_id, max(r.position) AS last_pos
+        FROM retained r
+        JOIN page ON page.thread_id = r.thread_id
+        WHERE r.sender_session_id IS NOT NULL
+        GROUP BY r.thread_id, r.sender_session_id
+        UNION ALL
+        SELECT r.thread_id, rec.session_id, max(r.position) AS last_pos
+        FROM retained r
+        JOIN page ON page.thread_id = r.thread_id
+        JOIN agent_chat.recipients rec ON rec.message_id = r.id
+        GROUP BY r.thread_id, rec.session_id
+    ), ranked_participants AS (
+        SELECT thread_id, session_id, max(last_pos) AS last_pos,
+               count(*) OVER (PARTITION BY thread_id)::int AS participant_count,
+               row_number() OVER (PARTITION BY thread_id ORDER BY max(last_pos) DESC, session_id) AS rn
+        FROM mentions
+        GROUP BY thread_id, session_id
+    ), participants_map AS MATERIALIZED (
+        SELECT rk.thread_id,
+               max(rk.participant_count)::int AS participant_count,
+               jsonb_agg(
+                   jsonb_build_object(
+                       'session_id', rk.session_id,
+                       'title', s.title,
+                       'harness', p.harness,
+                       'host', p.host,
+                       'online', EXISTS (
+                           SELECT 1 FROM agent_chat.instances i
+                           JOIN agent_chat.principals ip ON ip.id = s.principal_id AND NOT ip.revoked
+                           JOIN agent_chat.principal_rooms pr ON pr.principal_id = ip.id AND pr.room_id = %(room)s
+                           JOIN agent_chat.memberships member ON member.session_id = s.id AND member.room_id = %(room)s
+                           CROSS JOIN instant
+                           WHERE i.session_id = s.id AND i.ended_at IS NULL
+                             AND i.heartbeat_at > instant.now - make_interval(secs => %(lease)s)
+                       )
+                   ) ORDER BY rk.rn
+               ) FILTER (WHERE rk.rn <= %(participant_limit)s) AS participants
+        FROM ranked_participants rk
+        JOIN agent_chat.sessions s ON s.id = rk.session_id
+        JOIN agent_chat.principals p ON p.id = s.principal_id
+        GROUP BY rk.thread_id
+    )
+    SELECT clock.position AS clock_position, clock.retained_floor AS clock_retained_floor,
+           page.*,
+           rm.id AS root_id, rm.kind AS root_kind, rm.body AS root_body, rm.created_at AS root_created_at,
+           rm.sender_principal_id AS root_sender_principal_id, rm.sender_session_id AS root_sender_session_id,
+           rm.sender_role AS root_sender_role, rs.title AS root_sender_title,
+           rs.native_session_id AS root_sender_native_session_id,
+           rp.harness AS root_sender_harness, rp.host AS root_sender_host,
+           lm.id AS latest_id, lm.kind AS latest_kind, lm.body AS latest_body, lm.created_at AS latest_created_at,
+           lm.sender_principal_id AS latest_sender_principal_id, lm.sender_session_id AS latest_sender_session_id,
+           lm.sender_role AS latest_sender_role, ls.title AS latest_sender_title,
+           ls.native_session_id AS latest_sender_native_session_id,
+           lp.harness AS latest_sender_harness, lp.host AS latest_sender_host,
+           COALESCE(pm.participants, '[]'::jsonb) AS participants,
+           COALESCE(pm.participant_count, 0) AS participant_count
+    FROM clock
+    LEFT JOIN page ON true
+    LEFT JOIN agent_chat.messages rm ON rm.id = page.first_message_id
+    LEFT JOIN agent_chat.sessions rs ON rs.id = rm.sender_session_id
+    LEFT JOIN agent_chat.principals rp ON rp.id = rm.sender_principal_id
+    LEFT JOIN agent_chat.messages lm ON lm.id = page.last_message_id
+    LEFT JOIN agent_chat.sessions ls ON ls.id = lm.sender_session_id
+    LEFT JOIN agent_chat.principals lp ON lp.id = lm.sender_principal_id
+    LEFT JOIN participants_map pm ON pm.thread_id = page.thread_id
+    ORDER BY page.last_position DESC
+"""
+)
+
+
+def _excerpt(body: str) -> str:
+    return body if len(body) <= EXCERPT_CHARS else body[: EXCERPT_CHARS - 1] + "\u2026"
+
+
+def _thread_preview(row: dict[str, Any], prefix: str) -> dict[str, Any]:
+    raw = {
+        "id": row[f"{prefix}_id"],
+        "kind": row[f"{prefix}_kind"],
+        "body": row[f"{prefix}_body"],
+        "created_at": row[f"{prefix}_created_at"],
+        "sender_principal_id": row[f"{prefix}_sender_principal_id"],
+        "sender_session_id": row[f"{prefix}_sender_session_id"],
+        "sender_role": row[f"{prefix}_sender_role"],
+        "sender_title": row[f"{prefix}_sender_title"],
+        "sender_native_session_id": row[f"{prefix}_sender_native_session_id"],
+        "sender_harness": row[f"{prefix}_sender_harness"],
+        "sender_host": row[f"{prefix}_sender_host"],
+    }
+    message = message_view(raw)
+    return {
+        "id": message["id"],
+        "kind": message["kind"],
+        "sender": message["sender"],
+        "excerpt": _excerpt(row[f"{prefix}_body"]),
+        "created_at": message["created_at"],
+    }
+
+
+def _thread_participant(raw: dict[str, Any]) -> dict[str, Any]:
+    return {**raw, "session_id": UUID(raw["session_id"])}
 
 
 def _snapshot(
@@ -213,12 +414,14 @@ def history(
     before: int | None = None,
     ref_key: str | None = None,
     sender_role: str | None = None,
+    kind: str | None = None,
+    sender_session_id: UUID | None = None,
 ) -> dict[str, Any]:
     """Forward pages start at `after` (default: the retained floor). A `before` page holds the newest
     messages below that cursor, in commit order; a cursor above the clock reads the newest page. `sender_role`
-    keeps only the messages the service stamped with that role."""
+    keeps only the messages the service stamped with that role; `kind` and `sender_session_id` narrow further."""
     exclusive = (after is not None and before is not None) or (thread is not None and ref_key is not None)
-    if not 1 <= limit <= 100 or exclusive:
+    if not 1 <= limit <= 100 or exclusive or (kind is not None and kind not in MESSAGE_KINDS):
         raise ChatError("INVALID_REQUEST")
     stamp = None
     if sender_role is not None:
@@ -242,12 +445,15 @@ def history(
             access,
             _OLDEST_FIRST if before is None else _NEWEST_FIRST,
             {
+                **deliveries.consultation_params(),
                 "room": room,
                 "after": after,
                 "before": _NO_UPPER_BOUND if before is None else before,
                 "thread": thread,
                 "ref_key": ref_key,
                 "sender_role": stamp,
+                "kind": kind,
+                "sender_session": sender_session_id,
                 "limit": limit + 1,
             },
         )
@@ -278,7 +484,7 @@ def history(
 def _attention_item(row: dict[str, Any]) -> dict[str, Any]:
     message, body = message_view(row), row["body"]
     item = {key: message[key] for key in ("id", "kind", "sender", "thread_id", "thread_ref_key", "created_at")}
-    item["excerpt"] = body if len(body) <= EXCERPT_CHARS else body[: EXCERPT_CHARS - 1] + "\u2026"
+    item["excerpt"] = _excerpt(body)
     if row["kind"] in ("question", "consultation"):
         item["open_recipients"] = [
             {
@@ -321,12 +527,15 @@ def attention(
             access,
             _ATTENTION,
             {
+                **deliveries.consultation_params(),
                 "room": room,
                 "after": after,
                 "before": _NO_UPPER_BOUND,
                 "thread": None,
                 "ref_key": None,
                 "sender_role": None,
+                "kind": None,
+                "sender_session": None,
                 "asked": actor.session_id if waiting_for == "me" else None,
                 "asker": actor.session_id if waiting_for == "others" else None,
                 "lease": LEASE_SECONDS,
@@ -337,6 +546,76 @@ def attention(
         return {
             "items": [_attention_item(row) for row in matched[:limit]],
             "next_cursor": str(matched[limit - 1]["position"]) if len(matched) > limit else None,
+        }
+
+
+def threads(
+    db: Connection[dict[str, Any]],
+    actor: Actor,
+    room: UUID,
+    *,
+    status: str = "all",
+    ref_only: bool = False,
+    before: int | None = None,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Bounded thread summaries for a room, newest activity first, from one MVCC snapshot."""
+    if not 1 <= limit <= 100 or status not in THREAD_STATUSES:
+        raise ChatError("INVALID_REQUEST")
+    if before is not None and (before < _MIN_BIGINT or before > _NO_UPPER_BOUND):
+        raise ChatError("INVALID_CURSOR")
+    with db.transaction():
+        access = authorize_room(db, actor, room, read=True, by_grant=True)
+        # Page, previews and participants all come from this single statement so concurrent publication or pruning
+        # cannot tear a summary or drop a selected preview mid-read.
+        rows = db.execute(
+            _THREADS,
+            {
+                **deliveries.consultation_params(),
+                "room": room,
+                "before": _NO_UPPER_BOUND if before is None else before,
+                "status": status,
+                "ref_only": ref_only,
+                "lease": LEASE_SECONDS,
+                "participant_limit": THREAD_PARTICIPANTS,
+                "limit": limit + 1,
+            },
+        ).fetchall()
+        require_current(db, actor, access)
+        if not rows:
+            raise ChatError("SCHEMA_MISMATCH")
+        clock = {"position": rows[0]["clock_position"], "retained_floor": rows[0]["clock_retained_floor"]}
+        matched = [row for row in rows if row["thread_id"] is not None]
+        has_more = len(matched) > limit
+        page = matched[:limit]
+        summaries = [
+            {
+                "thread_id": row["thread_id"],
+                "ref_key": row["ref_key"],
+                "resolved_at": row["resolved_at"],
+                "consultation_open": row["consultation_open"],
+                "direct": row["direct"],
+                "agent_replies": row["agent_replies"],
+                "reply_limit": row["reply_limit"],
+                "message_count": row["message_count"],
+                "open_operator_count": row["open_operator_count"],
+                "open_questions_count": row["open_questions_count"],
+                "open_attention_count": row["open_attention_count"],
+                "needs_operator": row["needs_operator"],
+                "last_cursor": str(row["last_position"]),
+                "root": _thread_preview(row, "root"),
+                "latest": _thread_preview(row, "latest"),
+                "participants": [_thread_participant(item) for item in row["participants"] or ()],
+                "participant_count": row["participant_count"],
+            }
+            for row in page
+        ]
+        return {
+            "threads": summaries,
+            "next_cursor": str(page[-1]["last_position"]) if has_more else None,
+            "has_more": has_more,
+            "retained_floor": str(clock["retained_floor"]),
+            "position": str(clock["position"]),
         }
 
 

@@ -94,6 +94,18 @@ ROLE_FILTER_STAMPS = ROLE_SELECTORS
 # The attention filter: the questions that the calling session has not answered, or the open ones it asked.
 WAITING_FOR = ("me", "others")
 
+# The closed set of message kinds and thread-list status filters.
+MESSAGE_KINDS = (
+    "message", "status", "question", "consultation", "reply",
+    "heads_up", "blocked_on", "decision_needed", "intent",
+)
+MessageKind = Literal[
+    "message", "status", "question", "consultation", "reply",
+    "heads_up", "blocked_on", "decision_needed", "intent",
+]
+THREAD_STATUSES = ("all", "open", "resolved", "attention", "consultation_closed")
+ThreadStatus = Literal["all", "open", "resolved", "attention", "consultation_closed"]
+
 # Kinds that record coordination material. Delivery lists its kinds explicitly, so none of these is ever
 # pending, claimed or woken; like `status`, they never count toward the reply cap.
 COORDINATION_KINDS = ("heads_up", "blocked_on", "decision_needed", "intent")
@@ -161,9 +173,7 @@ class ProducerActor:
 class Publication(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    kind: Literal[
-        "message", "status", "question", "consultation", "reply", "heads_up", "blocked_on", "decision_needed", "intent"
-    ]
+    kind: MessageKind
     body: str = Field(strict=True, min_length=1)
     recipients: tuple[UUID, ...] = Field(default=(), max_length=16)
     thread_id: UUID | None = None
