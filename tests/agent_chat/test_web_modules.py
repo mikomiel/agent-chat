@@ -115,7 +115,22 @@ test("sortParticipantsOnlineFirst preserves API order within each group", () => 
 
 test("API URL builders keep viewer queries minimal and sessions queries exact", () => {
   assert.equal(buildRoomsUrl("viewer"), "/v1/rooms");
-  assert.equal(buildRoomsUrl("operator"), "/v1/rooms?details=true&include_sessions=true");
+  assert.equal(buildRoomsUrl("viewer", { details: true, includeSessions: true }), "/v1/rooms");
+  assert.equal(buildRoomsUrl("operator"), "/v1/rooms");
+  assert.equal(buildRoomsUrl("operator", { details: false, includeSessions: false }), "/v1/rooms");
+  assert.equal(buildRoomsUrl("operator", { details: true, includeSessions: false }), "/v1/rooms?details=true");
+  assert.equal(
+    buildRoomsUrl("operator", { details: true, includeSessions: true }),
+    "/v1/rooms?details=true&include_sessions=true&session_limit=6",
+  );
+  assert.equal(
+    buildRoomsUrl("operator", { details: false, includeSessions: true, sessionLimit: 3 }),
+    "/v1/rooms?include_sessions=true&session_limit=3",
+  );
+  assert.equal(
+    buildRoomsUrl("operator", { details: false, includeSessions: true, sessionLimit: null }),
+    "/v1/rooms?include_sessions=true",
+  );
   assert.equal(
     buildParticipantsUrl("r1", { access: "viewer", limit: 50, extended: true }),
     "/v1/rooms/r1/participants?limit=50",

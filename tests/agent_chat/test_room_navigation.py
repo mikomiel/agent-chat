@@ -147,7 +147,7 @@ def test_room_map_shows_granted_rooms_and_keeps_event_stream_joined_only(
         assert by_slug["alpha"]["closed_consultations"] == 0
         assert "sessions" not in by_slug["alpha"]
 
-        # include_sessions=true returns live sessions per granted room.
+        # include_sessions=true returns live sessions per granted room; session_limit caps previews only.
         with_sessions = client.get(
             "/v1/rooms?include_sessions=true", headers={"Authorization": f"Bearer {caller_token}"}
         )
@@ -158,6 +158,11 @@ def test_room_map_shows_granted_rooms_and_keeps_event_stream_joined_only(
             "session_id", "label", "host", "harness", "title", "native_state", "wake_ready",
             "muted", "stopped", "plan_mode", "model", "lane",
         }
+        refused_limit = client.get(
+            "/v1/rooms?details=true&session_limit=2", headers={"Authorization": f"Bearer {caller_token}"}
+        )
+        assert refused_limit.status_code == 422
+        assert refused_limit.json()["error"]["code"] == "INVALID_REQUEST"
 
         # Event stream stays strictly joined-only: caller does NOT receive alpha's event until joining.
         actor = Actor(credentials.principal, UUID(caller["session_id"]), UUID(caller["instance_id"]))
@@ -234,6 +239,21 @@ def test_room_map_reports_attention_and_closed_consultations(
             {"muted", "stopped", "plan_mode", "model", "lane"} <= set(s)
             for s in by_slug["alpha"]["sessions"]
         )
+        assert by_slug["alpha"]["live_sessions"] == 3
+        assert len(by_slug["alpha"]["sessions"]) == 3
+
+        # session_limit caps the per-room preview list while keeping live_sessions exact.
+        limited = client.get(
+            "/v1/rooms?details=true&include_sessions=true&session_limit=2",
+            headers={"Authorization": f"Bearer {credentials.operator}"},
+        )
+        assert limited.status_code == 200
+        limited_alpha = {item["slug"]: item for item in limited.json()["rooms"]}["alpha"]
+        assert limited_alpha["live_sessions"] == 3
+        assert len(limited_alpha["sessions"]) == 2
+        assert [s["session_id"] for s in limited_alpha["sessions"]] == [
+            s["session_id"] for s in by_slug["alpha"]["sessions"][:2]
+        ]
 
         # Operator messages clear the blocker and reopen the consultation.
         publish(db, op_actor, UUID(credentials.room), uuid4(),

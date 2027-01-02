@@ -10,8 +10,20 @@ export const ROSTER_OPERATOR_FIELDS = [
   "last_seen_at", "recent_refs", "model", "recent_counterparts", "rooms",
 ].join(",");
 
-export function buildRoomsUrl(access) {
-  return access === "operator" ? "/v1/rooms?details=true&include_sessions=true" : "/v1/rooms";
+export const OVERVIEW_SESSION_LIMIT = 6;
+
+export function buildRoomsUrl(
+  access,
+  { details = false, includeSessions = false, sessionLimit = OVERVIEW_SESSION_LIMIT } = {},
+) {
+  if (access !== "operator" || (!details && !includeSessions)) return "/v1/rooms";
+  const query = new URLSearchParams();
+  if (details) query.set("details", "true");
+  if (includeSessions) {
+    query.set("include_sessions", "true");
+    if (sessionLimit != null) query.set("session_limit", String(sessionLimit));
+  }
+  return `/v1/rooms?${query}`;
 }
 
 export function buildParticipantsUrl(roomId, { access, limit = 50, after = null, extended = false } = {}) {

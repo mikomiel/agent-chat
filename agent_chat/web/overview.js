@@ -158,14 +158,18 @@ export function renderOverview(container, rooms, {
       ? h("time", { className: "overview-card-time", dateTime: lastAt, title: lastAt }, formatTimestamp(lastAt, formatTime))
       : text("span", t("Brak wiadomości"), "overview-card-time");
 
+    const shown = Math.min(sessions.length, 6);
+    const overflow = Math.max(0, live - shown);
     const sessionArea = sessions.length
       ? h(
         "ul",
         { className: "overview-session-list" },
         ...sessions.slice(0, 6).map((session) => sessionPreviewChip(session, t)),
-        sessions.length > 6 ? text("li", `+${sessions.length - 6}`, "overview-session-more") : null,
+        overflow > 0 ? text("li", `+${overflow}`, "overview-session-more") : null,
       )
-      : text("p", t("Brak aktywnych sesji online"), "meta overview-empty-sessions");
+      : live > 0
+        ? text("p", `${t("Sesje online")}: ${live}`, "meta overview-empty-sessions")
+        : text("p", t("Brak aktywnych sesji online"), "meta overview-empty-sessions");
 
     const card = h(
       "article",

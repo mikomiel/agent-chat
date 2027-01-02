@@ -617,7 +617,7 @@ When an operator has access to more than one room, initial sign-in MUST open a r
 #### Scenario: Operator with multiple rooms
 - **WHEN** an operator with access to two or more rooms signs in
 - **THEN** the overview view opens first with one card per granted room, default room first
-- **AND** the room selector keeps the default room selected and the page reads `/v1/rooms?details=true&include_sessions=true`
+- **AND** the room selector keeps the default room selected and the page uses plain `/v1/rooms` for scope checks and `/v1/rooms?details=true&include_sessions=true&session_limit=6` for the overview
 
 #### Scenario: Single-room operator or viewer
 - **WHEN** an operator with one room or a viewer with any number of rooms signs in

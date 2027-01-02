@@ -48,6 +48,8 @@ function acceptSession(data) {
   }
   if (principal !== data.principal_id || access !== data.access) {
     scopeEpoch += 1;
+    clearRoom();
+    clearCatalog({ clearSelector: true });
     selectThread(null);
   }
   principal = data.principal_id;
@@ -75,6 +77,7 @@ let rosterOnlineOnly = false;
 let rosterOnlineExplicit = false;
 let selectedRoom = "";
 let availableRooms = [];
+let overviewSessionsFresh = false;
 // Event positions by room id: the newest message event of a room, and the last history read while it was open. A
 // room that is not selected is marked while the first is above the second.
 const roomNews = new Map();
@@ -308,6 +311,24 @@ function clearRoom() {
   syncComposer();
 }
 
+function clearCatalog({ clearSelector = false } = {}) {
+  availableRooms = [];
+  overviewSessionsFresh = false;
+  el("tab-overview").hidden = true;
+  el("room-rail").hidden = true;
+  el("room-rail").replaceChildren();
+  el("overview-view").replaceChildren();
+  if (view === "overview") selectView("chat");
+  if (clearSelector) {
+    selectedRoom = "";
+    roomNews.clear();
+    roomRead.clear();
+    el("room-news").textContent = "";
+    el("room").replaceChildren();
+  }
+  armCatalog();
+}
+
 function lock() {
   stopLive();
   clearState();
@@ -320,18 +341,9 @@ function lock() {
   pending = controlRequest = null;
   clearDraft();
   el("write-key").textContent = el("write-status").textContent = "";
-  selectedRoom = "";
-  availableRooms = [];
-  roomNews.clear();
-  roomRead.clear();
-  el("room-news").textContent = "";
+  clearCatalog({ clearSelector: true });
   el("token").value = "";
   el("room-slug").value = el("room-label").value = el("member-session").value = "";
-  el("room").replaceChildren();
-  el("room-rail").hidden = true;
-  el("room-rail").replaceChildren();
-  el("overview-view").replaceChildren();
-  el("tab-overview").hidden = true;
   el("viewer").hidden = true;
   el("logout").hidden = el("live-toggle").hidden = true;
   el("app-room").hidden = true;
@@ -394,12 +406,15 @@ function failed(error, current, { saved = "", denied = t("Sesja wygasła lub dos
   if (error.status === 401 || error.status === 403) {
     lock();
     setNotice(prefix + denied, "error");
-  } else if (error.status === 429) {
-    setNotice(prefix + t("Zbyt wiele żądań lub nieudanych prób logowania. Spróbuj ponownie za minutę."), "error");
   } else {
-    setNotice(prefix + t(saved
-      ? "Nie udało się odczytać danych. Odśwież widok; nie wysyłaj wiadomości ponownie."
-      : "Nie udało się odczytać danych. Odśwież widok lub zaloguj się ponownie."), "error");
+    clearCatalog({ clearSelector: false });
+    if (error.status === 429) {
+      setNotice(prefix + t("Zbyt wiele żądań lub nieudanych prób logowania. Spróbuj ponownie za minutę."), "error");
+    } else {
+      setNotice(prefix + t(saved
+        ? "Nie udało się odczytać danych. Odśwież widok; nie wysyłaj wiadomości ponownie."
+        : "Nie udało się odczytać danych. Odśwież widok lub zaloguj się ponownie."), "error");
+    }
   }
   return true;
 }
@@ -974,7 +989,13 @@ async function control(path, payload, { matches, success, label, updateRooms = f
     if (stale(controlRequest, attempt, current)) return;
     if (!matches(data)) throw new Error("UNCONFIRMED_CONTROL");
     confirmed = true;
-    if (updateRooms) await roomOptions(current);
+    if (updateRooms) {
+      await roomOptions(current, { details: false, includeSessions: false });
+      if (stale(controlRequest, attempt, current)) return;
+      if (access === "operator" && availableRooms.length > 1) {
+        await roomOptions(current, { details: true, includeSessions: view === "overview" });
+      }
+    }
     if (stale(controlRequest, attempt, current)) return;
     if (selectedRoom) await Promise.all([participants(current, after), history(current, historyAfter),
       roomState(current), attention(current)]);
@@ -1051,9 +1072,13 @@ function showView(next) {
   if (next === "sessions") requestSessions();
   else armSessions();
   armCatalog();
-  if (next === "overview" && live !== null) {
-    live.catalogDirty = true;
-    scheduleLive(live, 0);
+  if (next === "overview" && access === "operator" && availableRooms.length > 1) {
+    if (live !== null) {
+      live.catalogDirty = true;
+      scheduleLive(live, 0);
+    } else if (!overviewSessionsFresh && !busy()) {
+      read(() => roomOptions(generation, { details: true, includeSessions: true }), generation);
+    }
   }
 }
 
@@ -1561,10 +1586,40 @@ function markRooms() {
   renderNavigation();
 }
 
-async function roomOptions(current) {
-  const data = await request(buildRoomsUrl(access));
+async function roomOptions(current, { details = false, includeSessions = false } = {}) {
+  const data = await request(buildRoomsUrl(access, { details, includeSessions }));
   if (current !== generation) return;
-  availableRooms = Array.isArray(data.rooms) ? data.rooms : [];
+  const incoming = Array.isArray(data.rooms) ? data.rooms : [];
+  if (access !== "operator") {
+    availableRooms = incoming;
+    overviewSessionsFresh = false;
+  } else if (includeSessions) {
+    availableRooms = incoming;
+    overviewSessionsFresh = true;
+  } else if (details) {
+    availableRooms = incoming.map((row) => ({ ...row, sessions: [] }));
+    overviewSessionsFresh = false;
+  } else {
+    const prevById = new Map(availableRooms.map((row) => [row.id, row]));
+    const detailKeys = [
+      "live_sessions",
+      "last_message_at",
+      "unread_addressed",
+      "attention_operator",
+      "attention_questions",
+      "closed_consultations",
+      "sessions",
+    ];
+    availableRooms = incoming.map((row) => {
+      const prev = prevById.get(row.id);
+      if (!prev) return row;
+      const merged = { ...row };
+      for (const key of detailKeys) {
+        if (Object.prototype.hasOwnProperty.call(prev, key)) merged[key] = prev[key];
+      }
+      return merged;
+    });
+  }
   const empty = text("option", t("Wybierz pokój"));
   empty.value = "";
   el("room").replaceChildren(empty, ...availableRooms.map((r) => {
@@ -1598,8 +1653,12 @@ async function roomOptions(current) {
 // reported and never replaced by another one unasked.
 async function rooms(current, { initial = false, keepDraft = false } = {}) {
   const hadSelection = Boolean(selectedRoom);
-  const available = await roomOptions(current);
+  let available = await roomOptions(current, { details: false, includeSessions: false });
   if (current !== generation) return;
+  if (access === "operator" && available.length > 1) {
+    available = await roomOptions(current, { details: true, includeSessions: initial || view === "overview" });
+    if (current !== generation) return;
+  }
   if (!available.length) {
     clearRoom();
     controlsReady = true;
@@ -1742,7 +1801,8 @@ function connectLive(owner) {
 async function refreshLive(owner) {
   if (live !== owner || reads || writesBusy()) { scheduleLive(owner); return; }
   owner.loading = true;
-  const fullRead = owner.dirty || owner.resync || !owner.source;
+  const fullRead = owner.dirty || owner.resync || !owner.source || !composerReady || !controlsReady;
+  const wantCatalog = owner.catalogDirty;
   owner.dirty = false;
   owner.catalogDirty = false;
   const current = invalidate();
@@ -1753,10 +1813,23 @@ async function refreshLive(owner) {
     if (stale(live, owner, current)) return;
     if (session.principal_id !== owner.principal || session.csrf_token !== owner.csrf || session.access !== access)
       throw Object.assign(new Error("BINDING_CHANGED"), { status: 401 });
-    const available = await roomOptions(current);
+    let available = await roomOptions(current, {
+      details: wantCatalog && access === "operator",
+      includeSessions: wantCatalog && access === "operator" && view === "overview",
+    });
     if (stale(live, owner, current)) return;
     const scope = available.map((r) => r.id).sort().join(",");
-    if (scope !== owner.rooms) { owner.rooms = scope; owner.resync = true; }
+    if (scope !== owner.rooms) {
+      owner.rooms = scope;
+      owner.resync = true;
+      if (access === "operator" && available.length > 1 && !wantCatalog) {
+        available = await roomOptions(current, {
+          details: true,
+          includeSessions: view === "overview",
+        });
+        if (stale(live, owner, current)) return;
+      }
+    }
     if (!selectedRoom) {
       stopLive(available.length ? t("Nie wybrano pokoju; zdarzenia wyłączone.") : t("Brak dostępnych pokoi; zdarzenia wyłączone."));
       controlsReady = true;
@@ -1781,8 +1854,8 @@ async function refreshLive(owner) {
       // Detect HTTP cursor refusals before EventSource, whose error hides the status.
       if (!owner.source) await request(`${roomPath()}/history?after=${owner.cursor}&limit=1`);
       if (stale(live, owner, current)) return;
+      composerReady = controlsReady = true;
     }
-    composerReady = controlsReady = true;
     el("viewer").hidden = false;
     owner.backoff = 1000;
     if (!owner.source) connectLive(owner);
@@ -1925,8 +1998,8 @@ el("logout").addEventListener("click", async () => {
 
 el("room").addEventListener("change", async () => {
   if (busy() || !mayDiscard()) { el("room").value = selectedRoom; return; }
-  await room();
-  if (view === "overview") showView("chat");
+  const loaded = await room();
+  if (loaded && selectedRoom && view === "overview") showView("chat");
 });
 el("refresh").addEventListener("click", async () => {
   if (busy()) return;
