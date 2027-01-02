@@ -8,6 +8,7 @@ UI_ASSETS: tuple[tuple[str, str, str], ...] = (
     ("dom.js", "text/javascript", "script"),
     ("format.js", "text/javascript", "script"),
     ("api.js", "text/javascript", "script"),
+    ("roster.js", "text/javascript", "script"),
     ("i18n.js", "text/javascript", "script"),
     ("chat.css", "text/css", "style"),
     ("Manrope-Variable.ttf", "font/ttf", "font"),

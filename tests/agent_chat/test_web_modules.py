@@ -22,6 +22,7 @@ import { test } from "node:test";
 import {
   PRESERVE_ON_REFUSAL,
   REFUSAL_TEXT,
+  ROSTER_OPERATOR_FIELDS,
   buildParticipantsUrl,
   buildRoomsUrl,
   refusalMessage,
@@ -33,11 +34,14 @@ import {
   REF_KEY,
   ROLE_LABELS,
   ROLE_ORDER,
+  buildParticipantSearchText,
   cursorValid,
   formatAge,
   formatTimestamp,
+  noticeTone,
   roomDisplayName,
   roomHasNews,
+  senderInitial,
   sessionIdentity,
   sessionName,
   slotLine,
@@ -110,6 +114,25 @@ test("API URL builders preserve baseline paths and refusal allowlist", () => {
     buildParticipantsUrl("room/a", { limit: 50 }),
     "/v1/rooms/room%2Fa/participants?limit=50",
   );
+  assert.equal(
+    buildParticipantsUrl("r1", { access: "operator", limit: 50, extended: true }),
+    `/v1/rooms/r1/participants?limit=50&fields=${encodeURIComponent(ROSTER_OPERATOR_FIELDS)}`,
+  );
+  assert.equal(
+    buildParticipantsUrl("r1", { access: "viewer", limit: 50, extended: true }),
+    "/v1/rooms/r1/participants?limit=50",
+  );
+  assert.equal(
+    buildParticipantsUrl("r1", { access: "operator", limit: 50, extended: false }),
+    "/v1/rooms/r1/participants?limit=50",
+  );
+  const rosterFields = ROSTER_OPERATOR_FIELDS.split(",");
+  assert.equal(rosterFields.length, new Set(rosterFields).size);
+  for (const field of [
+    "wake_ready", "model", "last_seen_at", "repositories", "recent_refs", "recent_counterparts", "rooms",
+  ]) {
+    assert.ok(rosterFields.includes(field), `missing ${field}`);
+  }
   assert.ok(Object.prototype.hasOwnProperty.call(REFUSAL_TEXT, "ROLE_CONFLICT"));
   assert.equal(
     refusalMessage({ code: "ROLE_CONFLICT" }),
@@ -196,15 +219,43 @@ test("dom helpers insert untrusted text as text nodes and reject raw HTML props"
   assert.throws(() => h("div", { outerHTML: payload }), /FORBIDDEN_DOM_PROP:outerHTML/);
   assert.throws(() => h("div", { insertAdjacentHTML: payload }), /FORBIDDEN_DOM_PROP:insertAdjacentHTML/);
 });
+
+test("noticeTone, senderInitial, and buildParticipantSearchText handle roster helpers", () => {
+  assert.equal(noticeTone("Zapisano abc", null), "success");
+  assert.equal(noticeTone("Zmiana niepotwierdzona", null), "error");
+  assert.equal(noticeTone("Wybrany wątek już nie istnieje", null), "warn");
+  assert.equal(noticeTone("Migawka historii.", null), "info");
+  assert.equal(noticeTone("", null), "info");
+  assert.equal(noticeTone("Zapisano", "error"), "error");
+  assert.equal(noticeTone("anything", "warn"), "warn");
+  assert.equal(noticeTone("anything", "success"), "success");
+  assert.equal(noticeTone("anything", "info"), "info");
+  assert.equal(senderInitial({ session_id: null }), "OP");
+  assert.equal(senderInitial({ session_id: "s1", harness: "antigravity" }), "AN");
+  assert.equal(senderInitial({ session_id: "s2", harness: "opencode" }), "OP");
+  assert.equal(senderInitial({ session_id: "s3" }), "A");
+  const search = buildParticipantSearchText({
+    session_id: "abcdef12-0000-0000-0000-000000000000",
+    harness: "claude",
+    host: "node-a",
+    title: "Roster Worker",
+    lane: "org/repo::lane-1",
+    model: "claude-test",
+  });
+  assert.ok(search.includes("roster worker"));
+  assert.ok(search.includes("claude · node-a · abcdef12"));
+  assert.ok(search.includes("org/repo::lane-1"));
+  assert.ok(search.includes("claude-test"));
+});
 """
 
 
 def test_web_assets_allowlist_matches_files_on_disk() -> None:
     declared = [name for name, _, _ in UI_ASSETS]
-    assert len(declared) == 7
+    assert len(declared) == 8
     assert len(declared) == len(set(declared))
     assert SERVED_ASSET_NAMES == ("index.html", *declared)
-    assert len(SERVED_ASSET_NAMES) == 8
+    assert len(SERVED_ASSET_NAMES) == 9
     # Every JS/CSS/font file in agent_chat/web/ must be explicitly allowlisted (no orphans or undeclared assets).
     on_disk = sorted(
         path.name for path in WEB.iterdir()

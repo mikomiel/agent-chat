@@ -2,13 +2,22 @@
 
 const identity = (value) => value;
 
+// Exact list from agent_chat/rooms.py ROSTER_FIELDS; requested only by operators in the roster drawer.
+export const ROSTER_OPERATOR_FIELDS = [
+  "session_id", "label", "title", "host", "harness", "native_session_id", "muted", "instance_id",
+  "heartbeat_at", "online", "native_state", "stopped", "plan_mode", "wake_ready", "lane", "lane_since",
+  "lane_age_seconds", "repositories", "last_published_at", "messages_24h", "announced_prs",
+  "last_seen_at", "recent_refs", "model", "recent_counterparts", "rooms",
+].join(",");
+
 export function buildRoomsUrl() {
   return "/v1/rooms";
 }
 
-export function buildParticipantsUrl(roomId, { limit = 50, after = null } = {}) {
+export function buildParticipantsUrl(roomId, { access, limit = 50, after = null, extended = false } = {}) {
   const query = new URLSearchParams({ limit: String(limit) });
   if (after !== null) query.set("after_session", after);
+  if (extended && access === "operator") query.set("fields", ROSTER_OPERATOR_FIELDS);
   return `/v1/rooms/${encodeURIComponent(roomId)}/participants?${query}`;
 }
 

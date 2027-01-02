@@ -15,14 +15,15 @@ import {
   cursorValid,
   formatAge,
   formatTimestamp,
+  noticeTone,
   roomDisplayName,
   roomHasNews,
+  senderInitial,
   sessionIdentity,
   sessionName,
-  slotLine,
-  sortParticipantsOnlineFirst,
   uuid,
 } from "./format.js";
+import { applyRosterFilter, renderParticipantsPanel, renderStatePanel } from "./roster.js";
 
 const t = window.AgentChatI18n.t;
 const UI_LOCALE = window.AgentChatI18n.locale;
@@ -32,6 +33,12 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   let csrf = null;
   let principal = null;
   let access = null;
+
+  function setNotice(message, tone = null) {
+    const node = el("notice");
+    node.textContent = message;
+    node.dataset.tone = noticeTone(message, tone);
+  }
 
   function acceptSession(data) {
     if (!uuid(data.principal_id) || typeof data.csrf_token !== "string" || !/^[0-9a-f]{64}$/.test(data.csrf_token)
@@ -64,6 +71,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   // True while the loaded roster page is not the whole room: a next page exists, or this page is not the first. The
   // server sends a page and a cursor, never a room-wide total, so the roster counts describe the loaded page only.
   let rosterPartial = false;
+  let rosterOnlineOnly = false;
+  let rosterOnlineExplicit = false;
   let selectedRoom = "";
   // Event positions by room id: the newest message event of a room, and the last history read while it was open. A
   // room that is not selected is marked while the first is above the second.
@@ -144,6 +153,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   const refusal = (error) => refusalMessage(error, t);
   const TIME_FORMAT = new Intl.DateTimeFormat(UI_LOCALE, { dateStyle: "short", timeStyle: "short" });
   const UPDATED_FORMAT = new Intl.DateTimeFormat(UI_LOCALE, { dateStyle: "short", timeStyle: "medium" });
+  const displayTimestamp = (value) => formatTimestamp(value, TIME_FORMAT);
 
   // Secondary panels are disclosures where they would crowd the conversation: below 821 px the roster and the resource
   // observations stack under the app bar and start collapsed.
@@ -167,7 +177,9 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   // refuse while busy(); only a write or a missing composer disables these controls.
   function syncRowControls() {
     const writable = access === "operator";
-    for (const button of document.querySelectorAll(".reply, .mute-session, .pm-session, .role-session, .resolve-thread, .choose-target")) {
+    for (const button of document.querySelectorAll(
+      ".reply, .mute-session, .pm-session, .role-session, .inspector-role-btn, .resolve-thread, .choose-target",
+    )) {
       button.disabled = !writable || writesBusy() || !composerReady;
       button.hidden = !writable;
     }
@@ -254,6 +266,9 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     el("messages").replaceChildren();
     el("participants").replaceChildren();
     el("pm-mark").hidden = true;
+    el("room-roles").hidden = true;
+    el("room-roles").replaceChildren();
+    el("roster-online-toggle").hidden = true;
     if (keepSessions) markSessionsStale();
     else clearSessions();
     clearAttention();
@@ -315,6 +330,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     el("roster-count").textContent = "";
     el("roster-count").removeAttribute("title");
     rosterPartial = false;
+    rosterOnlineOnly = false;
+    rosterOnlineExplicit = false;
     el("login").hidden = false;
     el("login-view").hidden = false;
     selectView("chat");
@@ -367,13 +384,13 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     const prefix = saved ? `${saved} ` : "";
     if (error.status === 401 || error.status === 403) {
       lock();
-      el("notice").textContent = prefix + denied;
+      setNotice(prefix + denied, "error");
     } else if (error.status === 429) {
-      el("notice").textContent = prefix + t("Zbyt wiele żądań lub nieudanych prób logowania. Spróbuj ponownie za minutę.");
+      setNotice(prefix + t("Zbyt wiele żądań lub nieudanych prób logowania. Spróbuj ponownie za minutę."), "error");
     } else {
-      el("notice").textContent = prefix + t(saved
+      setNotice(prefix + t(saved
         ? "Nie udało się odczytać danych. Odśwież widok; nie wysyłaj wiadomości ponownie."
-        : "Nie udało się odczytać danych. Odśwież widok lub zaloguj się ponownie.");
+        : "Nie udało się odczytać danych. Odśwież widok lub zaloguj się ponownie."), "error");
     }
     return true;
   }
@@ -392,12 +409,6 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   function senderName(m) {
     return m.sender.session_id === null ? "Operator" : sessionName(senderInfo(m));
   }
-
-  function senderInitial(m) {
-    return m.sender.session_id === null ? "OP" : (senderInfo(m).harness ?? "A").slice(0, 2).toUpperCase();
-  }
-
-  const displayTimestamp = (value) => formatTimestamp(value, TIME_FORMAT);
 
   // Desktop scrolls #messages; the narrow layout scrolls the document instead.
   const mobileLayout = () => window.matchMedia("(max-width: 820px)").matches;
@@ -444,180 +455,16 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     return item;
   }
 
-  // The room's one PM mark is a coordination label and never authority. It is a room-level line, so it shows
-  // even when its holder sits on another roster page; the holder's row also carries a badge.
-  function renderPmMark(pm) {
-    const line = el("pm-mark");
-    line.replaceChildren();
-    line.hidden = false;
-    line.classList.toggle("is-set", pm !== null && pm !== undefined);
-    if (!pm) {
-      line.append(t("Znacznik PM: brak."));
-      return;
-    }
-    const holder = participantNames.get(pm.session_id);
-    const more = document.createElement("details");
-    more.className = "pm-mark-details";
-    more.open = pmDetailsOpen;
-    more.addEventListener("toggle", () => { pmDetailsOpen = more.open; });
-    const times = text("p", t("{session} · ustawiony {set} · ostatnia aktywność {activity} · wygasa {expires}.", {
-      session: pm.session_id, set: displayTimestamp(pm.set_at),
-      activity: displayTimestamp(pm.last_activity_at), expires: displayTimestamp(pm.expires_at),
-    }), "pm-mark-times");
-    // The text shows local times; the tooltip keeps the exact server values.
-    times.title = t("ustawiony: {set} · ostatnia aktywność: {activity} · wygasa: {expires}", {
-      set: pm.set_at, activity: pm.last_activity_at, expires: pm.expires_at,
+  function syncRosterFilter() {
+    applyRosterFilter({
+      listEl: el("participants"),
+      filterInput: el("roster-filter"),
+      toggleBtn: el("roster-online-toggle"),
+      onlineOnly: rosterOnlineOnly,
+      access,
+      partial: rosterPartial,
+      t,
     });
-    more.append(text("summary", t("Znacznik nie nadaje uprawnień.")), times);
-    line.append(t("Znacznik PM: "), holder ? bdi(sessionName(holder)) : t("sesja z innej strony listy"), more);
-  }
-
-  // A chip names only what needs attention: a confirmed "off" stays quiet, anything else (on, unknown) shows.
-  function attentionChip(label, value) {
-    return value === false ? null
-      : text("span", value === true ? label : `${label}: ${value ?? "unknown"}`, "chip chip-flag");
-  }
-
-  // The visible word is short; the exact session UUID stays in the accessible name for assistive tools.
-  function rosterButton(className, shown, accessibleName, onClick) {
-    const button = text("button", shown, className);
-    button.type = "button";
-    button.setAttribute("aria-label", accessibleName);
-    button.addEventListener("click", onClick);
-    return button;
-  }
-
-  // Client-side narrowing of the rows already loaded; it never asks the server and never selects a recipient. It
-  // owns which rows show and where the group headings sit: CSS draws a heading from the data attributes of the first
-  // row of a group that is still shown, so narrowing never leaves a group without one. The count in a heading is the
-  // group's size on the loaded page, like #roster-count (and says "na stronie" while the page is partial), not the
-  // number of rows the filter lets through.
-  function applyRosterFilter() {
-    const query = el("roster-filter").value.trim().toLowerCase();
-    const rows = [...el("participants").children];
-    const sizes = { true: 0, false: 0 };
-    for (const row of rows) sizes[row.dataset.online] += 1;
-    const headed = new Set();
-    for (const row of rows) {
-      row.hidden = query !== "" && !(row.dataset.search ?? "").includes(query);
-      delete row.dataset.group;
-      delete row.dataset.count;
-      if (row.hidden || headed.has(row.dataset.online)) continue;
-      headed.add(row.dataset.online);
-      row.dataset.group = row.dataset.online === "true" ? "Online" : "Offline";
-      row.dataset.count = `${sizes[row.dataset.online]}${rosterPartial ? t(" na stronie") : ""}`;
-    }
-  }
-
-  function renderParticipants(rows, pm = null, partial = false) {
-    rosterPartial = partial;
-    participantNames.clear();
-    for (const p of rows)
-      participantNames.set(p.session_id, p);
-    renderPmMark(pm);
-    // Online sessions first, the server's order inside each group. The group headings are drawn by CSS from data
-    // attributes that applyRosterFilter places, so the list keeps exactly one <li> per participant.
-    const ordered = sortParticipantsOnlineFirst(rows);
-    const onlineCount = rows.length - ordered.filter((p) => !p.online).length;
-    // The counts describe the loaded page. While it is the whole room they stand bare; otherwise they say so, and the
-    // tooltip explains it, because the server sends no room-wide total.
-    el("roster-count").textContent = `${partial ? t("na stronie: ") : ""}${onlineCount} online · ${rows.length}`;
-    if (partial) el("roster-count").title = t("Liczby dotyczą załadowanej strony uczestników, nie całego pokoju.");
-    else el("roster-count").removeAttribute("title");
-    reconcileRows(el("participants"), ordered.map((p) => {
-      const label = sessionName(p);
-      if (targets.has(p.session_id)) targets.set(p.session_id, label);
-      const item = document.createElement("li");
-      item.dataset.sessionId = p.session_id;
-      item.dataset.online = String(Boolean(p.online));
-      item.dataset.search = `${label} ${sessionIdentity(p)} ${p.session_id} ${p.lane ?? ""}`.toLowerCase();
-      const holder = pm !== null && pm.session_id === p.session_id;
-      item.classList.toggle("is-pm", holder);
-      const dot = text("span", "", `status-dot ${p.online ? "status-online" : "status-offline"}`);
-      dot.setAttribute("role", "img");
-      dot.setAttribute("aria-label", p.online ? "online" : "offline");
-      dot.title = p.online ? "online" : "offline";
-      item.append(dot);
-      const top = document.createElement("div");
-      top.className = "participant-top";
-      const name = text("bdi", label, p.title ? "session-title" : "session-title participant-identity");
-      if (p.title) name.title = p.title;
-      top.append(name);
-      if (holder) top.append(text("span", "PM", "status-pill pm-badge"));
-      const nativeState = text("span", p.native_state, "native-state");
-      item.append(top);
-      const sub = document.createElement("div");
-      sub.className = "participant-sub";
-      if (p.title) {
-        sub.append(text("bdi", sessionIdentity(p), "participant-identity"), nativeState);
-      } else {
-        top.append(nativeState);
-      }
-      for (const [flag, value] of [["mute", p.muted], ["stop", p.stopped], ["Plan Mode", p.plan_mode]]) {
-        const chip = attentionChip(flag, value);
-        if (chip) sub.append(chip);
-      }
-      // Advisory only: the declaration is neither an entitlement nor evidence of what the session is doing.
-      // The row shows a short chip; the full wording, with the disclaimer, is one disclosure away.
-      const laneNote = p.lane
-        ? ` · ${t("zadeklarowany {minutes} min temu · deklaracja, nie uprawnienie", { minutes: Math.floor((p.lane_age_seconds ?? 0) / 60) })}`
-        : "";
-      if (p.lane) {
-        const chip = document.createElement("span");
-        chip.className = "chip chip-lane";
-        chip.title = `lane: ${p.lane}${laneNote}`;
-        chip.append("lane: ", bdi(p.lane));
-        sub.append(chip);
-      }
-      if (sub.childElementCount) item.append(sub);
-      const actions = document.createElement("div");
-      actions.className = "participant-actions";
-      actions.append(rosterButton("choose-target", t("Wybierz"), t("Wybierz {id}", { id: p.session_id }), () => {
-        if (access !== "operator" || writesBusy() || !composerReady) return;
-        if (targets.size === 16 && !targets.has(p.session_id)) {
-          el("notice").textContent = t("Można wybrać najwyżej 16 sesji.");
-          return;
-        }
-        targets.set(p.session_id, label);
-        syncComposer();
-      }));
-      if (typeof p.muted === "boolean") {
-        const verb = p.muted ? t("Cofnij wyciszenie") : t("Wycisz");
-        actions.append(rosterButton("mute-session", verb, `${verb} ${p.session_id}`,
-          () => muteSession(p.session_id, !p.muted)));
-      }
-      const mark = holder ? t("Zdejmij PM") : t("Ustaw PM");
-      actions.append(rosterButton("pm-session", mark, `${mark} ${p.session_id}`, () => setPm(p.session_id, !holder)));
-      item.append(actions);
-      // The exact selector stays on the row, one disclosure away, and is never replaced by the title.
-      const details = document.createElement("details");
-      details.className = "participant-details";
-      details.addEventListener("toggle", () => {
-        if (details.open) openRows.add(p.session_id);
-        else openRows.delete(p.session_id);
-      });
-      const selector = document.createElement("div");
-      selector.className = "participant-label";
-      selector.append(bdi(p.label));
-      details.append(text("summary", t("Szczegóły")), text("div", p.session_id, "participant-id"), selector,
-        text("div", `${p.online ? "online" : "offline"} · ${p.native_state} · ` +
-          `mute: ${p.muted} · stop: ${p.stopped} · Plan Mode: ${p.plan_mode}`, "participant-flags"));
-      if (p.lane) {
-        const lane = document.createElement("div");
-        lane.className = "participant-lane";
-        lane.append("lane: ", bdi(p.lane), laneNote);
-        details.append(lane);
-      }
-      item.append(details);
-      return item;
-    }));
-    for (const row of el("participants").children)
-      row.querySelector("details").open = openRows.has(row.dataset.sessionId);
-    applyRosterFilter();
-    // Participant names make a sender identity readable; repaint the current page once they are known.
-    if (lastMessages.length) renderMessages(lastMessages, { follow: atBottom() });
-    renderAttention();
-    syncComposer();
   }
 
   function captureReadingPosition() {
@@ -710,7 +557,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       item.dataset.messageId = m.id;
       item.className = `${operator ? "message-operator " : ""}msg-${m.kind}`;
       item.dataset.harness = operator ? "operator" : (senderInfo(m).harness ?? "");
-      item.append(text("span", senderInitial(m), "message-avatar"));
+      item.append(text("span", senderInitial(m.sender.session_id === null ? m.sender : senderInfo(m)), "message-avatar"));
       const main = document.createElement("div");
       main.className = "message-main";
       main.append(messageHeader(m));
@@ -781,79 +628,16 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     el("state-groups").replaceChildren();
   }
 
-  function renderStateValue(entry) {
-    const box = document.createElement("div");
-    const value = entry.value;
-    if (entry.stale) {
-      box.append(text("p", entry.stale_reason === "revoked"
-        ? t("nieznany (producent odwołany)")
-        : t("nieznany, ostatnio widziany {seconds} s temu", { seconds: entry.age_seconds })));
-    } else if (value.schema === "agent-chat.validation-lease.v1") {
-      if (value.scan === "unknown") box.append(text("p", t("nieznany ({reason})", { reason: value.reason ?? "—" })));
-      else {
-        // Times are local and absolute; the exact ISO value stays in the tooltip.
-        for (const slot of (Array.isArray(value.slots) ? value.slots : []).slice(0, 16)) {
-          const line = text("p", slotLine(slot && typeof slot === "object" ? slot : {}, displayTimestamp(entry.changed_at), t));
-          if (slot?.state === "held") line.title = `od: ${entry.changed_at}`;
-          box.append(line);
-        }
-        for (const waiter of (Array.isArray(value.waiters) ? value.waiters : []).slice(0, 16)) {
-          const w = waiter && typeof waiter === "object" ? waiter : {};
-          const line = text("p", t("Oczekuje: {who} od {since}", {
-            who: [w.lane ?? w.owner, w.branch].filter(Boolean).join(", "),
-            since: w.waiting_since ? displayTimestamp(w.waiting_since) : "—",
-          }));
-          if (w.waiting_since) line.title = `od: ${w.waiting_since}`;
-          box.append(line);
-        }
-      }
-    } else {
-      box.append(text("pre", JSON.stringify(value, null, 1).slice(0, 2000)));
-    }
-    return box;
-  }
-
   function renderState(data) {
     clearTimeout(stateTimer);
     stateTimer = null;
-    const groups = new Map();
-    for (const entry of data.entries) {
-      const key = entry.ref_key ?? "";
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(entry);
-    }
-    if (!data.entries.length) {
-      el("state-groups").replaceChildren(text("p", t("Brak obserwacji stanu."), "meta"));
-      return;
-    }
-    el("state-groups").replaceChildren(...Array.from(groups, ([key, entries]) => {
-      const group = document.createElement("div");
-      group.append(key ? bdi(key) : text("span", t("Bez klucza wątku")));
-      if (key) {
-        const show = text("button", t("Pokaż wątek"), "show-thread");
-        show.type = "button";
-        show.setAttribute("aria-label", t("Pokaż wątek {key}", { key }));
-        show.addEventListener("click", () => filterThread(key));
-        group.append(" ", show);
-      }
-      const list = document.createElement("ul");
-      for (const entry of entries) {
-        const item = document.createElement("li");
-        // Local, absolute times: a snapshot ages, so "3 min ago" would be wrong. The exact ISO values sit in the tooltip.
-        const meta = text("p", `${entry.state_key} · ${entry.producer.producer}@${entry.producer.host} · ` +
-          t("zmiana: {changed} · obserwacja: {observed}", {
-            changed: displayTimestamp(entry.changed_at), observed: displayTimestamp(entry.observed_at),
-          }), "meta");
-        meta.title = t("zmiana: {changed} · obserwacja: {observed}", {
-          changed: entry.changed_at, observed: entry.observed_at,
-        });
-        item.append(meta, renderStateValue(entry));
-        list.append(item);
-      }
-      group.append(list);
-      return group;
-    }));
-    if (data.next_key) el("state-groups").append(text("p", t("Wyświetlono pierwsze wpisy; reszta wymaga sessionyard state."), "meta"));
+    renderStatePanel({
+      container: el("state-groups"),
+      data,
+      formatTime: TIME_FORMAT,
+      onOpenThread: filterThread,
+      t,
+    });
     // Staleness comes from the server's flags; this timer only asks it again just after the soonest fresh entry lapses.
     const lives = data.entries.filter((entry) => !entry.stale).map((entry) => entry.expires_in_seconds);
     if (lives.length) {
@@ -887,9 +671,53 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   }
 
   async function participants(current, after = null) {
-    const data = await request(buildParticipantsUrl(selectedRoom, { limit: 50, after }));
+    const data = await request(buildParticipantsUrl(selectedRoom, {
+      access,
+      limit: 50,
+      after,
+      extended: access === "operator",
+    }));
     if (current !== generation) return;
-    renderParticipants(data.participants, data.pm ?? null, after !== null || data.next_session_id !== null);
+    rosterPartial = after !== null || data.next_session_id !== null;
+    const counts = renderParticipantsPanel({
+      listEl: el("participants"),
+      countEl: el("roster-count"),
+      pmEl: el("pm-mark"),
+      rolesEl: el("room-roles"),
+      rows: data.participants,
+      pm: data.pm ?? null,
+      roles: data.roles ?? null,
+      partial: rosterPartial,
+      access,
+      participantNames,
+      targets,
+      openRows,
+      pmDetailsOpen,
+      onPmToggle: (open) => { pmDetailsOpen = open; },
+      onChoose: (sessionId, label) => {
+        if (access !== "operator" || writesBusy() || !composerReady) return;
+        if (targets.size === 16 && !targets.has(sessionId)) {
+          setNotice(t("Można wybrać najwyżej 16 sesji."), "warn");
+          return;
+        }
+        targets.set(sessionId, label);
+        syncComposer();
+      },
+      onMute: muteSession,
+      onSetPm: setPm,
+      onSetRole: setRole,
+      onOpenRef: (refKey) => filterThread(refKey),
+      formatTime: TIME_FORMAT,
+      t,
+    });
+    if (!rosterOnlineExplicit) {
+      rosterOnlineOnly = access === "operator" && counts.onlineCount > 0 && counts.offlineCount > 5;
+    }
+    syncRosterFilter();
+    // Participant names make a sender identity readable; repaint the current page once they are known.
+    if (lastMessages.length) renderMessages(lastMessages, { follow: atBottom() });
+    renderAttention();
+    syncComposer();
     participantPageStart = after;
     participantCursor = data.next_session_id;
     el("more-participants").hidden = participantCursor === null;
@@ -1010,7 +838,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       el("tab-chat").focus(); // the pressed button is hidden with its view
     });
     main.append(open);
-    item.append(text("span", senderInitial(m), "message-avatar"), main);
+    item.append(text("span", senderInitial(m.sender.session_id === null ? m.sender : senderInfo(m)), "message-avatar"), main);
     return item;
   }
 
@@ -1026,8 +854,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   }
 
   // Reports a settled read. A thread that this read found gone stays part of the report.
-  function settled(message) {
-    el("notice").textContent = lostThread ? `${message} ${lostThread}` : message;
+  function settled(message, tone = null) {
+    setNotice(lostThread ? `${message} ${lostThread}` : message, lostThread ? "warn" : tone);
   }
 
   async function history(current, before = null) {
@@ -1044,7 +872,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       await history(current);
       if (current !== generation) return;
       lostThread = t("Wybrany wątek już nie istnieje w tym pokoju. Pokazano całą historię pokoju.");
-      el("notice").textContent = lostThread;
+      setNotice(lostThread, "warn");
       return;
     }
     threadSeen ||= data.messages.length > 0 && (selectedThread !== null || selectedRef !== null);
@@ -1094,7 +922,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   async function filterThread(thread) {
     if (busy() || !composerReady) return;
     if (thread !== null && !uuid(thread) && !REF_KEY.test(thread)) {
-      el("notice").textContent = t("Podaj poprawny UUID wątku, klucz wątku albo pozostaw puste pole.");
+      setNotice(t("Podaj poprawny UUID wątku, klucz wątku albo pozostaw puste pole."), "error");
       return;
     }
     const current = invalidate();
@@ -1104,10 +932,10 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     historyCursor = historyPageStart = null;
     el("more-messages").hidden = true;
     el("latest").hidden = true;
-    el("notice").textContent = t("Odczyt historii…");
+    setNotice(t("Odczyt historii…"), "info");
     await read(async () => {
       await history(current);
-      if (current === generation) el("notice").textContent = t("Migawka historii. Filtr nie zmienia szkicu ani odbiorców.");
+      if (current === generation) setNotice(t("Migawka historii. Filtr nie zmienia szkicu ani odbiorców."), "info");
     }, current);
   }
 
@@ -1115,12 +943,12 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     if (busy() || !composerReady || historyPageStart === null) return;
     const current = invalidate();
     el("latest").disabled = true;
-    el("notice").textContent = t("Powrót do najnowszych…");
+    setNotice(t("Powrót do najnowszych…"), "info");
     await read(async () => {
       await history(current);
       if (current === generation) {
         scrollMessagesToBottom();
-        settled(t("Migawka historii. Filtr nie zmienia szkicu ani odbiorców."));
+        settled(t("Migawka historii. Filtr nie zmienia szkicu ani odbiorców."), "info");
       }
     }, current);
     syncComposer();
@@ -1136,7 +964,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     attentionOwed = true;
     syncComposer();
     let confirmed = false;
-    el("notice").textContent = t("Zapisywanie zmiany…");
+    setNotice(t("Zapisywanie zmiany…"), "info");
     try {
       const data = await request(path, { method: "POST", body: payload, csrfToken: attempt.csrfToken });
       if (stale(controlRequest, attempt, current)) return;
@@ -1148,7 +976,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         roomState(current), attention(current)]);
       if (stale(controlRequest, attempt, current)) return;
       controlsReady = true;
-      settled(success(data));
+      settled(success(data), "success");
       return data;
     } catch (error) {
       if (stale(controlRequest, attempt, current)) return;
@@ -1159,16 +987,16 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       const detail = !confirmed && error.status !== 401 && error.status !== 403 ? refusal(error) : "";
       if (error.status === 401 || error.status === 403) {
         failed(error, current);
-        el("notice").textContent = `${result} ${t("Dostęp wygasł lub został cofnięty. Zaloguj się ponownie.")}`;
+        setNotice(`${result} ${t("Dostęp wygasł lub został cofnięty. Zaloguj się ponownie.")}`, "error");
       } else if (detail && PRESERVE_ON_REFUSAL.has(error.code)) {
         // These refusals cannot mask a revoked room or session scope.
-        el("notice").textContent = `${result} ${detail}`;
+        setNotice(`${result} ${detail}`, "error");
       } else {
         invalidate();
         clearRoom();
-        el("notice").textContent = detail
+        setNotice(detail
           ? `${result} ${detail} ${t("Odśwież stan przed następną decyzją.")}`
-          : `${result} ${t("Odśwież stan przed następną decyzją; nie ponawiamy operacji automatycznie.")}`;
+          : `${result} ${t("Odśwież stan przed następną decyzją; nie ponawiamy operacji automatycznie.")}`, "error");
       }
     } finally {
       if (controlRequest === attempt) controlRequest = null;
@@ -1370,7 +1198,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         failed(error, generation);
         return;
       }
-      el("notice").textContent = t("Nie udało się pobrać kolejnej strony sesji. Spróbuj ponownie.");
+      setNotice(t("Nie udało się pobrać kolejnej strony sesji. Spróbuj ponownie."), "error");
     } finally {
       sessionsLoadingMore = false;
       if (sessionsPage) renderSessions();
@@ -1588,7 +1416,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     const slug = el("room-slug").value;
     const label = el("room-label").value;
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(slug) || !label || [...label].length > 128 || /[\x00-\x1f\x7f]/.test(label)) {
-      el("notice").textContent = t("Niepoprawny identyfikator lub nazwa pokoju.");
+      setNotice(t("Niepoprawny identyfikator lub nazwa pokoju."), "error");
       return;
     }
     const result = await control("/v1/rooms", { slug, label }, {
@@ -1605,7 +1433,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     if (access !== "operator" || busy() || !composerReady) return;
     const session = el("member-session").value.trim().toLowerCase();
     const targetRoom = selectedRoom;
-    if (!uuid(session)) { el("notice").textContent = t("Podaj dokładny UUID sesji."); return; }
+    if (!uuid(session)) { setNotice(t("Podaj dokładny UUID sesji."), "error"); return; }
     const result = await control(`${roomPath(targetRoom)}/memberships`, { session_id: session }, {
       matches: (data) => data.room_id === targetRoom && data.session_id === session,
       success: () => t("Członkostwo zapisane: {session}. Uprawnienia poświadczenia nie zostały rozszerzone.", { session }),
@@ -1618,7 +1446,11 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   // `keep` re-reads the same room without discarding its draft.
   async function room(saved = "", keep = false) {
     const current = invalidate();
-    if (selectedRoom !== el("room").value) selectThread(null);
+    if (selectedRoom !== el("room").value) {
+      selectThread(null);
+      rosterOnlineOnly = false;
+      rosterOnlineExplicit = false;
+    }
     selectedRoom = el("room").value;
     markRooms();
     clearRoom();
@@ -1629,7 +1461,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       syncComposer();
       return;
     }
-    el("notice").textContent = saved ? `${saved} ${t("Odczyt pokoju…")}` : t("Odczyt pokoju…");
+    setNotice(saved ? `${saved} ${t("Odczyt pokoju…")}` : t("Odczyt pokoju…"), "info");
     await read(async () => {
       await Promise.all([participants(current), history(current), roomState(current), attention(current)]);
       if (current === generation) {
@@ -1638,7 +1470,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         syncComposer();
         // The composer changes the list height; keep the newest page at its true bottom.
         if (historyPageStart === null) scrollMessagesToBottom();
-        settled(saved || t("Migawka historii. Odczyt nie potwierdza przetworzenia wiadomości."));
+        settled(saved || t("Migawka historii. Odczyt nie potwierdza przetworzenia wiadomości."), saved ? "success" : "info");
         if (view === "sessions") requestSessions();
         resumeLive();
       }
@@ -1679,8 +1511,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       selectedRoom = "";
       clearRoom();
       selectThread(null);
-      el("notice").textContent = t("Wybrany pokój nie jest już dostępny. Wybierz pokój z listy.") +
-        (composerDraft() ? ` ${t("Szkic został zachowany.")}` : "");
+      setNotice(t("Wybrany pokój nie jest już dostępny. Wybierz pokój z listy.") +
+        (composerDraft() ? ` ${t("Szkic został zachowany.")}` : ""), "error");
     }
     markRooms();
     el("room").value = selectedRoom;
@@ -1697,8 +1529,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       clearRoom();
       controlsReady = true;
       syncComposer();
-      el("notice").textContent = access === "operator"
-        ? t("Brak dostępnych pokoi. Możesz utworzyć pokój.") : t("Brak dostępnych pokoi.");
+      setNotice(access === "operator"
+        ? t("Brak dostępnych pokoi. Możesz utworzyć pokój.") : t("Brak dostępnych pokoi."), "info");
       return;
     }
     if (selectedRoom) {
@@ -1713,7 +1545,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     controlsReady = true;
     syncComposer();
     if (!hadSelection)
-      el("notice").textContent = t("Wybierz pokój, aby otworzyć rozmowę. Szkic pozostaje w pamięci tej strony.");
+      setNotice(t("Wybierz pokój, aby otworzyć rozmowę. Szkic pozostaje w pamięci tej strony."), "info");
   }
 
   function stopLive(message = t("Zdarzenia na żywo wyłączone.")) {
@@ -1750,7 +1582,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     clearSnapshot(!owner.resync);
     queueSessions();
     if (pending) el("viewer").hidden = true;
-    if (controlRequest) el("notice").textContent = t("Zmiana administracyjna niepotwierdzona; wymagany świeży odczyt.");
+    if (controlRequest) setNotice(t("Zmiana administracyjna niepotwierdzona; wymagany świeży odczyt."), "error");
     el("live-indicator").dataset.live = "off";
     el("live-status").textContent = resync ? t("Wymagana resynchronizacja historii i zakresu.") : t("Połączenie przerwane; ponowny odczyt przed połączeniem.");
     scheduleLive(owner, 1000);
@@ -1872,7 +1704,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       if (error.status === 401 || error.status === 403) {
         stopLive();
         lock();
-        el("notice").textContent = t("Sesja lub zakres zmieniły się. Zaloguj się ponownie; nie przyjmujemy innego powiązania automatycznie.");
+        setNotice(t("Sesja lub zakres zmieniły się. Zaloguj się ponownie; nie przyjmujemy innego powiązania automatycznie."), "error");
       } else if (error.status === 422) {
         disconnectLive(owner);
         stopLive(t("Niepoprawny kursor. Odśwież widok ręcznie."));
@@ -1954,7 +1786,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     const current = invalidate();
     el("login").hidden = true;
     el("login-view").hidden = true;
-    el("notice").textContent = t("Logowanie…");
+    setNotice(t("Logowanie…"), "info");
     const reported = await read(async () => {
       const challenge = await request("/v1/login");
       if (current !== generation) return;
@@ -1984,21 +1816,21 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     lock(); // Hide private data immediately, even if the network is unavailable.
     const current = generation;
     el("login").hidden = true;
-    el("notice").textContent = t("Wylogowywanie…");
+    setNotice(t("Wylogowywanie…"), "info");
     try {
       await request("/v1/logout", { method: "POST", body: {}, csrfToken: oldCsrf });
       if (current !== generation) return;
-      el("notice").textContent = t("Wylogowano.");
+      setNotice(t("Wylogowano."), "success");
       el("login").hidden = false;
     } catch (error) {
       if (current !== generation) return;
       if (error.status === 401) {
-        el("notice").textContent = t("Sesja nie jest już aktywna.");
+        setNotice(t("Sesja nie jest już aktywna."), "warn");
         el("login").hidden = false;
       } else {
         csrf = oldCsrf;
         el("logout").hidden = false;
-        el("notice").textContent = t("Wylogowanie niepotwierdzone. Ponów wylogowanie; nie zamykaj tego okna jako potwierdzenia.");
+        setNotice(t("Wylogowanie niepotwierdzone. Ponów wylogowanie; nie zamykaj tego okna jako potwierdzenia."), "error");
       }
     }
   });
@@ -2068,7 +1900,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         : selectedRef !== null && data.thread_ref_key !== selectedRef;
       const saved = t("Zapisano {id}. To nie jest potwierdzenie wybudzenia ani ACK.", { id: data.id }) +
         (elsewhere ? ` ${t("Wiadomość jest poza wybranym wątkiem; filtr pozostał bez zmian.")}` : "");
-      el("notice").textContent = saved;
+      setNotice(saved, "success");
       await room(saved);
       scrollMessagesToBottom();
     } catch (error) {
@@ -2094,17 +1926,17 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     const body = el("body").value;
     const kind = replyTarget ? "reply" : el("kind").value;
     if (!body || body.includes("\u0000") || new TextEncoder().encode(body).length > 16384) {
-      el("notice").textContent = t("Treść musi zawierać od 1 do 16384 bajtów UTF-8, bez NUL.");
+      setNotice(t("Treść musi zawierać od 1 do 16384 bajtów UTF-8, bez NUL."), "error");
       return;
     }
     // Empty replies otherwise implicitly address the parent sender on the server.
     if ((["question", "consultation"].includes(kind) || replyTarget?.senderSession) && !targets.size) {
-      el("notice").textContent = t("Wybierz konkretnego odbiorcę.");
+      setNotice(t("Wybierz konkretnego odbiorcę."), "error");
       return;
     }
     const refKey = el("ref-key").value.trim();
     if (refKey && (replyTarget || ["question", "consultation"].includes(kind) || !REF_KEY.test(refKey))) {
-      el("notice").textContent = t("Niepoprawny klucz wątku albo rodzaj wiadomości, który go nie przyjmuje.");
+      setNotice(t("Niepoprawny klucz wątku albo rodzaj wiadomości, który go nie przyjmuje."), "error");
       return;
     }
     const key = crypto.randomUUID();
@@ -2124,7 +1956,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     // leaving a disabled but submitted value that the server would refuse.
     if (QUESTION_KINDS.has(el("kind").value) && el("ref-key").value) {
       el("ref-key").value = "";
-      el("notice").textContent = t("Usunięto klucz wątku: pytanie i konsultacja nie przyjmują klucza wątku.");
+      setNotice(t("Usunięto klucz wątku: pytanie i konsultacja nie przyjmują klucza wątku."), "warn");
     }
     syncComposer();
   });
@@ -2136,7 +1968,12 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   });
   el("clear-draft").addEventListener("click", () => { if (!writesBusy() && mayDiscard()) clearDraft(); });
   el("clear-targets").addEventListener("click", () => { if (!writesBusy()) { targets.clear(); syncComposer(); } });
-  el("roster-filter").addEventListener("input", applyRosterFilter);
+  el("roster-filter").addEventListener("input", syncRosterFilter);
+  el("roster-online-toggle").addEventListener("click", () => {
+    rosterOnlineExplicit = true;
+    rosterOnlineOnly = !rosterOnlineOnly;
+    syncRosterFilter();
+  });
   let languageUnload = false;
   window.agentChatMayDiscardForLanguage = () => {
     if (!writesBusy() && !hasDraft()) return true;
