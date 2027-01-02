@@ -4673,3 +4673,36 @@ def test_controls_refresh_room_rail_when_live_events_are_off(ui, db, credentials
     expect(home_rail.locator(".rail-live")).to_have_text("3")
     expect(ui.page.locator("#live-indicator")).to_have_attribute("data-live", "off")
 
+
+def test_opening_overview_during_preserving_refresh_still_completes_room_load(ui, db, credentials, actors):
+    _room, first, _second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="lambda-room", label="Lambda Room"))["id"]
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (first.principal_id, other))
+    db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (other, first.session_id))
+    db.execute("UPDATE agent_chat.sessions SET title = 'Lambda peer' WHERE id = %s", (first.session_id,))
+    stored(db, credentials, "before refresh")
+
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    ui.page.locator("#tab-chat").click()
+    ui.page.locator("#refresh").click()
+    expect(ui.page.locator("#messages")).to_contain_text("before refresh")
+
+    stored(db, credentials, "after refresh")
+    pattern = re.compile(r"/v1/rooms\?details=true$")
+    held_details = hold_response(ui.page, pattern, fetch=True, first=True)
+    try:
+        ui.page.locator("#refresh").click()
+        wait_held(ui.page, held_details)
+        ui.page.locator("#tab-overview").click()
+        held_details[0][0].fulfill(response=held_details[0][1])
+
+        expect(ui.page.locator("#overview-view")).to_contain_text("Lambda peer")
+        ui.page.locator("#tab-chat").click()
+        expect(ui.page.locator("#messages")).to_contain_text("after refresh")
+        expect(ui.page.get_by_role("button", name="Wyślij", exact=True)).to_be_enabled()
+        expect(ui.page.locator("#room")).to_be_enabled()
+    finally:
+        ui.page.unroute(pattern)
+

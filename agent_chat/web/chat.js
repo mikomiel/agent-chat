@@ -1114,7 +1114,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       if (live !== null) {
         live.catalogDirty = true;
         scheduleLive(live, 0);
-      } else if (!overviewSessionsFresh && !busy()) {
+      } else if (!overviewSessionsFresh && !busy() && controlsReady) {
         refreshOverviewSnapshot();
       }
     }
@@ -1587,6 +1587,10 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         settled(saved || t("Migawka historii. Odczyt nie potwierdza przetworzenia wiadomości."), saved ? "success" : "info");
         if (view === "sessions") requestSessions();
         resumeLive();
+        if (view === "overview" && access === "operator" && availableRooms.length > 1
+            && live === null && !overviewSessionsFresh) {
+          refreshOverviewSnapshot();
+        }
       }
     }, current, { saved });
     return !failedRead && current === generation && epoch === scopeEpoch && roomId === selectedRoom
@@ -1731,6 +1735,10 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     }
     controlsReady = true;
     syncComposer();
+    if (view === "overview" && access === "operator" && availableRooms.length > 1
+        && live === null && !overviewSessionsFresh) {
+      refreshOverviewSnapshot();
+    }
     if (!hadSelection)
       setNotice(t("Wybierz pokój, aby otworzyć rozmowę. Szkic pozostaje w pamięci tej strony."), "info");
   }
