@@ -1,6 +1,6 @@
 {
   "name": "sessionyard-codex",
-  "version": "0.25.0",
+  "version": "0.26.0",
   "private": true,
   "description": "Codex plugin for SessionYard: a per-session receiver and hook commands over the product's worker protocol.",
   "license": "AGPL-3.0-only",
