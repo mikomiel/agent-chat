@@ -406,3 +406,54 @@ def test_room_threads_filters_paging_redacted_root_and_history_filters(
 
     bad_status, bad = http_api("GET", f"/v1/rooms/{room}/history?kind=not_a_kind", token=credentials.operator)
     assert bad_status == 422 and bad["error"]["code"] == "INVALID_REQUEST"
+
+
+def test_threads_reads_page_previews_and_participants_from_one_snapshot(db, actors, actor_factory, database):
+    from agent_chat import feed
+
+    room, sender, target, operator = actors
+    third = actor_factory(room)
+    root = publish(
+        db, sender, room, uuid4(),
+        Publication(kind="message", body="initial post", recipients=(target.session_id,)),
+    )
+
+    class _SnapshotGuard:
+        """Wraps a connection and triggers concurrent publish + redaction if a second data query ever runs."""
+
+        def __init__(self, inner):
+            self._inner = inner
+            self.snapshot_queries = 0
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def execute(self, query, params=None):
+            sql = str(query)
+            if "clock_position" in sql or "WITH instant AS MATERIALIZED" in sql:
+                self.snapshot_queries += 1
+            elif self.snapshot_queries >= 1 and "agent_chat.messages" in sql:
+                with connect(database) as other_db:
+                    other_db.execute("UPDATE agent_chat.messages SET body = NULL WHERE id = %s", (root["id"],))
+                    publish(
+                        other_db,
+                        third,
+                        room,
+                        uuid4(),
+                        Publication(
+                            kind="reply", body="concurrent reply", thread_id=root["thread_id"], reply_to=root["id"]
+                        ),
+                    )
+                self.snapshot_queries += 1
+            return self._inner.execute(query, params)
+
+    guarded = _SnapshotGuard(db)
+    page = feed.threads(guarded, operator, room)
+    assert guarded.snapshot_queries == 1
+    assert len(page["threads"]) == 1
+    summary = page["threads"][0]
+    assert summary["message_count"] == 1
+    assert summary["root"]["id"] == root["id"] and summary["root"]["excerpt"] == "initial post"
+    assert summary["latest"]["id"] == root["id"] and summary["latest"]["excerpt"] == "initial post"
+    assert summary["participant_count"] == 2
+    assert {p["session_id"] for p in summary["participants"]} == {sender.session_id, target.session_id}

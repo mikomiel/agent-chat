@@ -283,10 +283,72 @@ _THREADS = (
           )
         ORDER BY ts.last_position DESC
         LIMIT %(limit)s
+    ), mentions AS (
+        SELECT r.thread_id, r.sender_session_id AS session_id, max(r.position) AS last_pos
+        FROM retained r
+        JOIN page ON page.thread_id = r.thread_id
+        WHERE r.sender_session_id IS NOT NULL
+        GROUP BY r.thread_id, r.sender_session_id
+        UNION ALL
+        SELECT r.thread_id, rec.session_id, max(r.position) AS last_pos
+        FROM retained r
+        JOIN page ON page.thread_id = r.thread_id
+        JOIN agent_chat.recipients rec ON rec.message_id = r.id
+        GROUP BY r.thread_id, rec.session_id
+    ), ranked_participants AS (
+        SELECT thread_id, session_id, max(last_pos) AS last_pos,
+               count(*) OVER (PARTITION BY thread_id)::int AS participant_count,
+               row_number() OVER (PARTITION BY thread_id ORDER BY max(last_pos) DESC, session_id) AS rn
+        FROM mentions
+        GROUP BY thread_id, session_id
+    ), participants_map AS MATERIALIZED (
+        SELECT rk.thread_id,
+               max(rk.participant_count)::int AS participant_count,
+               jsonb_agg(
+                   jsonb_build_object(
+                       'session_id', rk.session_id,
+                       'title', s.title,
+                       'harness', p.harness,
+                       'host', p.host,
+                       'online', EXISTS (
+                           SELECT 1 FROM agent_chat.instances i
+                           JOIN agent_chat.principals ip ON ip.id = s.principal_id AND NOT ip.revoked
+                           JOIN agent_chat.principal_rooms pr ON pr.principal_id = ip.id AND pr.room_id = %(room)s
+                           JOIN agent_chat.memberships member ON member.session_id = s.id AND member.room_id = %(room)s
+                           CROSS JOIN instant
+                           WHERE i.session_id = s.id AND i.ended_at IS NULL
+                             AND i.heartbeat_at > instant.now - make_interval(secs => %(lease)s)
+                       )
+                   ) ORDER BY rk.rn
+               ) FILTER (WHERE rk.rn <= %(participant_limit)s) AS participants
+        FROM ranked_participants rk
+        JOIN agent_chat.sessions s ON s.id = rk.session_id
+        JOIN agent_chat.principals p ON p.id = s.principal_id
+        GROUP BY rk.thread_id
     )
-    SELECT clock.position AS clock_position, clock.retained_floor AS clock_retained_floor, page.*
+    SELECT clock.position AS clock_position, clock.retained_floor AS clock_retained_floor,
+           page.*,
+           rm.id AS root_id, rm.kind AS root_kind, rm.body AS root_body, rm.created_at AS root_created_at,
+           rm.sender_principal_id AS root_sender_principal_id, rm.sender_session_id AS root_sender_session_id,
+           rm.sender_role AS root_sender_role, rs.title AS root_sender_title,
+           rs.native_session_id AS root_sender_native_session_id,
+           rp.harness AS root_sender_harness, rp.host AS root_sender_host,
+           lm.id AS latest_id, lm.kind AS latest_kind, lm.body AS latest_body, lm.created_at AS latest_created_at,
+           lm.sender_principal_id AS latest_sender_principal_id, lm.sender_session_id AS latest_sender_session_id,
+           lm.sender_role AS latest_sender_role, ls.title AS latest_sender_title,
+           ls.native_session_id AS latest_sender_native_session_id,
+           lp.harness AS latest_sender_harness, lp.host AS latest_sender_host,
+           COALESCE(pm.participants, '[]'::jsonb) AS participants,
+           COALESCE(pm.participant_count, 0) AS participant_count
     FROM clock
     LEFT JOIN page ON true
+    LEFT JOIN agent_chat.messages rm ON rm.id = page.first_message_id
+    LEFT JOIN agent_chat.sessions rs ON rs.id = rm.sender_session_id
+    LEFT JOIN agent_chat.principals rp ON rp.id = rm.sender_principal_id
+    LEFT JOIN agent_chat.messages lm ON lm.id = page.last_message_id
+    LEFT JOIN agent_chat.sessions ls ON ls.id = lm.sender_session_id
+    LEFT JOIN agent_chat.principals lp ON lp.id = lm.sender_principal_id
+    LEFT JOIN participants_map pm ON pm.thread_id = page.thread_id
     ORDER BY page.last_position DESC
 """
 )
@@ -296,15 +358,32 @@ def _excerpt(body: str) -> str:
     return body if len(body) <= EXCERPT_CHARS else body[: EXCERPT_CHARS - 1] + "\u2026"
 
 
-def _thread_preview(row: dict[str, Any]) -> dict[str, Any]:
-    message = message_view(row)
+def _thread_preview(row: dict[str, Any], prefix: str) -> dict[str, Any]:
+    raw = {
+        "id": row[f"{prefix}_id"],
+        "kind": row[f"{prefix}_kind"],
+        "body": row[f"{prefix}_body"],
+        "created_at": row[f"{prefix}_created_at"],
+        "sender_principal_id": row[f"{prefix}_sender_principal_id"],
+        "sender_session_id": row[f"{prefix}_sender_session_id"],
+        "sender_role": row[f"{prefix}_sender_role"],
+        "sender_title": row[f"{prefix}_sender_title"],
+        "sender_native_session_id": row[f"{prefix}_sender_native_session_id"],
+        "sender_harness": row[f"{prefix}_sender_harness"],
+        "sender_host": row[f"{prefix}_sender_host"],
+    }
+    message = message_view(raw)
     return {
         "id": message["id"],
         "kind": message["kind"],
         "sender": message["sender"],
-        "excerpt": _excerpt(row["body"]),
+        "excerpt": _excerpt(row[f"{prefix}_body"]),
         "created_at": message["created_at"],
     }
+
+
+def _thread_participant(raw: dict[str, Any]) -> dict[str, Any]:
+    return {**raw, "session_id": UUID(raw["session_id"])}
 
 
 def _snapshot(
@@ -480,13 +559,15 @@ def threads(
     before: int | None = None,
     limit: int = 50,
 ) -> dict[str, Any]:
-    """Bounded thread summaries for a room, newest activity first. Read-only and granted-room scoped."""
+    """Bounded thread summaries for a room, newest activity first, from one MVCC snapshot."""
     if not 1 <= limit <= 100 or status not in THREAD_STATUSES:
         raise ChatError("INVALID_REQUEST")
     if before is not None and (before < _MIN_BIGINT or before > _NO_UPPER_BOUND):
         raise ChatError("INVALID_CURSOR")
     with db.transaction():
         access = authorize_room(db, actor, room, read=True, by_grant=True)
+        # Page, previews and participants all come from this single statement so concurrent publication or pruning
+        # cannot tear a summary or drop a selected preview mid-read.
         rows = db.execute(
             _THREADS,
             {
@@ -495,98 +576,18 @@ def threads(
                 "before": _NO_UPPER_BOUND if before is None else before,
                 "status": status,
                 "ref_only": ref_only,
+                "lease": LEASE_SECONDS,
+                "participant_limit": THREAD_PARTICIPANTS,
                 "limit": limit + 1,
             },
         ).fetchall()
+        require_current(db, actor, access)
         if not rows:
-            require_current(db, actor, access)
             raise ChatError("SCHEMA_MISMATCH")
         clock = {"position": rows[0]["clock_position"], "retained_floor": rows[0]["clock_retained_floor"]}
         matched = [row for row in rows if row["thread_id"] is not None]
         has_more = len(matched) > limit
         page = matched[:limit]
-        previews: dict[UUID, dict[str, Any]] = {}
-        participants_by_thread: dict[UUID, list[dict[str, Any]]] = {}
-        participant_counts: dict[UUID, int] = {}
-        if page:
-            thread_ids = [row["thread_id"] for row in page]
-            preview_ids = list({row["first_message_id"] for row in page} | {row["last_message_id"] for row in page})
-            for prow in db.execute(
-                """
-                SELECT m.id, m.kind, m.body, m.created_at,
-                       m.sender_principal_id, m.sender_session_id, m.sender_role,
-                       sender.title AS sender_title, sender.native_session_id AS sender_native_session_id,
-                       principal.harness AS sender_harness, principal.host AS sender_host
-                FROM agent_chat.messages m
-                LEFT JOIN agent_chat.sessions sender ON sender.id = m.sender_session_id
-                JOIN agent_chat.principals principal ON principal.id = m.sender_principal_id
-                WHERE m.id = ANY(%s::uuid[])
-                """,
-                (preview_ids,),
-            ).fetchall():
-                previews[prow["id"]] = _thread_preview(prow)
-            for trow in db.execute(
-                """
-                WITH instant AS MATERIALIZED (
-                    SELECT clock_timestamp() AS now
-                ), clock AS (
-                    SELECT position, retained_floor FROM agent_chat.event_clock WHERE singleton
-                ), mentions AS (
-                    SELECT m.thread_id, m.sender_session_id AS session_id, max(e.position) AS last_pos
-                    FROM clock CROSS JOIN instant
-                    JOIN agent_chat.events e ON e.kind = 'message' AND e.room_id = %(room)s
-                     AND e.position > clock.retained_floor AND e.position <= clock.position
-                    JOIN agent_chat.messages m ON m.id = e.message_id
-                    WHERE m.thread_id = ANY(%(threads)s::uuid[])
-                      AND m.body IS NOT NULL AND m.expires_at > instant.now
-                      AND m.sender_session_id IS NOT NULL
-                    GROUP BY m.thread_id, m.sender_session_id
-                    UNION ALL
-                    SELECT m.thread_id, r.session_id, max(e.position) AS last_pos
-                    FROM clock CROSS JOIN instant
-                    JOIN agent_chat.events e ON e.kind = 'message' AND e.room_id = %(room)s
-                     AND e.position > clock.retained_floor AND e.position <= clock.position
-                    JOIN agent_chat.messages m ON m.id = e.message_id
-                    JOIN agent_chat.recipients r ON r.message_id = m.id
-                    WHERE m.thread_id = ANY(%(threads)s::uuid[])
-                      AND m.body IS NOT NULL AND m.expires_at > instant.now
-                    GROUP BY m.thread_id, r.session_id
-                ), ranked AS (
-                    SELECT thread_id, session_id, max(last_pos) AS last_pos,
-                           count(*) OVER (PARTITION BY thread_id)::int AS participant_count,
-                           row_number() OVER (PARTITION BY thread_id ORDER BY max(last_pos) DESC, session_id) AS rn
-                    FROM mentions
-                    GROUP BY thread_id, session_id
-                )
-                SELECT rk.thread_id, rk.session_id, rk.participant_count,
-                       s.title, p.harness, p.host,
-                       EXISTS (
-                           SELECT 1 FROM agent_chat.instances i
-                           JOIN agent_chat.principals ip ON ip.id = s.principal_id AND NOT ip.revoked
-                           JOIN agent_chat.principal_rooms pr ON pr.principal_id = ip.id AND pr.room_id = %(room)s
-                           JOIN agent_chat.memberships member ON member.session_id = s.id AND member.room_id = %(room)s
-                           CROSS JOIN instant
-                           WHERE i.session_id = s.id AND i.ended_at IS NULL
-                             AND i.heartbeat_at > instant.now - make_interval(secs => %(lease)s)
-                       ) AS online
-                FROM ranked rk
-                JOIN agent_chat.sessions s ON s.id = rk.session_id
-                JOIN agent_chat.principals p ON p.id = s.principal_id
-                WHERE rk.rn <= %(limit)s
-                ORDER BY rk.thread_id, rk.rn
-                """,
-                {"room": room, "threads": thread_ids, "lease": LEASE_SECONDS, "limit": THREAD_PARTICIPANTS},
-            ).fetchall():
-                tid = trow["thread_id"]
-                participant_counts[tid] = trow["participant_count"]
-                participants_by_thread.setdefault(tid, []).append({
-                    "session_id": trow["session_id"],
-                    "title": trow["title"],
-                    "harness": trow["harness"],
-                    "host": trow["host"],
-                    "online": trow["online"],
-                })
-        require_current(db, actor, access)
         summaries = [
             {
                 "thread_id": row["thread_id"],
@@ -602,10 +603,10 @@ def threads(
                 "open_attention_count": row["open_attention_count"],
                 "needs_operator": row["needs_operator"],
                 "last_cursor": str(row["last_position"]),
-                "root": previews[row["first_message_id"]],
-                "latest": previews[row["last_message_id"]],
-                "participants": participants_by_thread.get(row["thread_id"], []),
-                "participant_count": participant_counts.get(row["thread_id"], 0),
+                "root": _thread_preview(row, "root"),
+                "latest": _thread_preview(row, "latest"),
+                "participants": [_thread_participant(item) for item in row["participants"] or ()],
+                "participant_count": row["participant_count"],
             }
             for row in page
         ]
