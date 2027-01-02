@@ -31,6 +31,7 @@ func antigravityFields() map[string]field {
 	delete(own, "idleWakeHoldSeconds")
 	delete(own, "mcpSessionArgument")
 	own["idleWake"] = field{false, boolean}
+	own["idleWaiterMaxDisconnectedSeconds"] = field{false, integerFrom(0)}
 	return own
 }
 

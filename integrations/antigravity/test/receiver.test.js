@@ -55,7 +55,7 @@ function hookDouble(receipt = "written") {
 }
 
 // `handlers` override one worker operation each, and `joins[n]` is what join n does instead of the ordinary answer.
-async function rig({ handlers = {}, joins = [], config = {}, alive = () => true, startTime = () => null, wakeText = () => null, latch } = {}) {
+async function rig({ handlers = {}, joins = [], config = {}, alive = () => true, startTime = () => null, wakeText = () => null, wakeExpired = () => false, latch } = {}) {
   const clock = scheduler()
   const r = { clock, log: [], bootIds: [], stops: 0, events: [], exitCode: undefined }
   const answers = {
@@ -80,7 +80,7 @@ async function rig({ handlers = {}, joins = [], config = {}, alive = () => true,
   }
   r.receiver = createReceiver({ ...baseConfig, ...config }, { sessionId: "conversation-1", ownerPid: 4242 }, {
     startProcess, now: clock.now, mono: clock.now, since: clock.now, random: () => 0.5, ...clock.impls,
-    alive: pid => alive(pid), startTime: pid => startTime(pid), wakeText, ...(latch ? { latch: (...args) => { r.events.push("latch"); return latch(...args) } } : {}),
+    alive: pid => alive(pid), startTime: pid => startTime(pid), wakeText, wakeExpired, ...(latch ? { latch: (...args) => { r.events.push("latch"); return latch(...args) } } : {}),
     release: () => r.events.push("release"), exit: code => { r.exitCode = code; r.events.push(`exit:${code}`) },
   })
   void r.receiver.start()
@@ -583,6 +583,17 @@ test("the end of a turn asks for a waiter once, and again only after a wake or a
   waiter.leave()
   await r.op(turn())
   assert.deepEqual(await r.op(stop()), [{ ok: true, arm: ARM }])
+})
+
+test("a retired waiter marker suppresses one Stop and a later turn arms again", async () => {
+  let expired = true
+  const r = await rig({ wakeText: () => ARM, wakeExpired: () => { const found = expired; expired = false; return found } })
+  await r.clock.advance(2_000)
+  await r.op(turn())
+  assert.equal(r.receiver.checkWakeExpired(), true)
+  assert.deepEqual(await r.op(stop()), [{ ok: true }], "the TTL wakeup turn does not re-arm")
+  await r.op(turn())
+  assert.deepEqual(await r.op(stop()), [{ ok: true, arm: ARM }], "a later turn asks again")
 })
 
 test("nothing asks for a waiter in Plan Mode, after a cancel, in a newer turn, before a join, with delivery off, with a waiter or without a place", async () => {

@@ -96,16 +96,22 @@ func (r *receiver) onAntigravityStop(q hookRequest, l *link) {
 	}
 	r.stopped = r.stopped || q.stopped
 	r.within(r.report(true), reportWait)
+	if r.wake.place != nil && r.wake.place.listener != nil && consumeExpired(r.wake.place.listener.path) {
+		r.wake.asked, r.wake.expired = true, true
+	}
 	// The waiter of an earlier receiver connects within this time. A request before that would leave the session with two.
 	if early := r.wake.opened + reconnectTime - r.host.mono(); early > 0 && r.wakeRequest() != "" {
 		r.within(nil, early)
 	}
 	arm := r.wakeRequest()
 	if arm == "" {
+		if r.wake.expired {
+			r.wake.asked, r.wake.expired = false, false
+		}
 		r.send(l, statusReply{OK: true})
 		return
 	}
-	r.wake.asked = true
+	r.wake.asked, r.wake.expired = true, false
 	if !r.send(l, statusReply{OK: true, Arm: arm}) || r.receipt(l, refusalWait) == "refused" {
 		r.wake.asked = false
 	}

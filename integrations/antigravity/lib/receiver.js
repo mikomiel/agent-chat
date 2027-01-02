@@ -80,6 +80,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   startTime = processStartTime,
   notice = () => {}, // Antigravity has no place that shows it to the user, and it must not reach the model
   wakeText = () => null, // the text that asks for a waiter; null when there is no place for one
+  wakeExpired = () => false, // consumes a retired waiter's marker; true when one was there
   latch = () => false, // records the latch for the hooks that come after this process; false when it cannot
   release = () => {},
   exit = () => {},
@@ -101,6 +102,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   const waiters = [] // the connected idle waiters, the newest last
   const woken = new Map() // the message ids that a wake was sent for, each with the time of the wake
   let asked = false // the model was asked for a waiter; only a wake clears it
+  let expiredAsked = false // asked was set by a retired waiter's marker; clear it after that Stop
   let inflight = 0
   let connecting = false
   let uncertainJoin = false
@@ -363,6 +365,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
       active = mono() // the turn that this starts must find this receiver
       for (const id of fresh) woken.set(id, active)
       asked = false
+      expiredAsked = false
     }))
   }
 
@@ -408,19 +411,33 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
 
   // Plan Mode stays until the next turn says otherwise.
   const idleWakeEnabled = config.idleWake !== false
+  function noteExpired() {
+    if (!wakeExpired()) return false
+    asked = true
+    expiredAsked = true
+    return true
+  }
   async function onStop(request, link) {
     active = mono()
     if (native !== "plan") native = "idle"
     if (request.stopped === true) stopped = true
     await within(report(), 3_000)
     if (!idleWakeEnabled) return link.send({ ok: true })
+    noteExpired()
     const due = () => (joined && chatState() === null && !deliveryOff && !waiters.length && !asked ? wakeText() : null)
     // The waiter of an earlier receiver connects within this time. An ask before that would leave the session with two.
     const early = born + RECONNECT_MS - mono()
     if (early > 0 && due() !== null) await new Promise(resolve => setTimeoutImpl(resolve, early))
     const arm = due()
-    if (arm === null) return link.send({ ok: true })
+    if (arm === null) {
+      if (expiredAsked) {
+        asked = false
+        expiredAsked = false
+      }
+      return link.send({ ok: true })
+    }
     asked = true
+    expiredAsked = false
     if (!(await link.send({ ok: true, arm })) || isDone(await link.next(1_000), "refused")) asked = false
   }
 
@@ -491,7 +508,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     return connect().catch(disable)
   }
 
-  return { handle, onWaiter, start, shutdown, state: chatState }
+  return { handle, onWaiter, start, shutdown, state: chatState, checkWakeExpired: noteExpired }
 }
 
 export async function runReceiver(argv, env) {
@@ -506,6 +523,7 @@ export async function runReceiver(argv, env) {
   let wake = null
   const receiver = createReceiver(config, { sessionId, ownerPid: Number(owner), connectionKeyHash: env[CONNECTION_KEY_DIGEST_ENV] ?? null }, {
     wakeText: () => wake?.text ?? null,
+    wakeExpired: () => wake?.takeExpired() ?? false,
     latch: (pid, start) => writeLatch(where.socket, pid, start, identity),
     release: () => { listener?.close(); wake?.close() },
     exit: code => process.exit(code),
@@ -514,7 +532,8 @@ export async function runReceiver(argv, env) {
   void receiver.start()
   if (config.idleWake !== false) {
     const temporary = typeof env.TMPDIR === "string" && isAbsolute(env.TMPDIR) ? env.TMPDIR : os.tmpdir()
-    wake = await openWake(sessionId, receiver.onWaiter, temporary, config.directory).catch(() => null)
+    wake = await openWake(sessionId, receiver.onWaiter, temporary, config.directory, config.idleWaiterMaxDisconnectedSeconds ?? 0).catch(() => null)
+    if (wake) receiver.checkWakeExpired()
   }
   return 0
 }

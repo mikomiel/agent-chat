@@ -41,14 +41,15 @@ var LikeNode = json.JoinOptions(jsontext.AllowDuplicateNames(true), jsontext.All
 
 // Config is one accepted config file, with the defaults filled in. It holds the host token: never print it.
 type Config struct {
-	Directory    string // as the file spells it; StateDirectory resolves it
-	ServerOrigin string
-	HostToken    string
-	NoticeBodies bool
-	ToolRoute    string
-	Hold         time.Duration // of the idle-wake waiter
-	IdleWake     bool          // of the Antigravity package: it can ask for an idle waiter
-	IdleRelease  time.Duration // 0 is never
+	Directory                 string // as the file spells it; StateDirectory resolves it
+	ServerOrigin              string
+	HostToken                 string
+	NoticeBodies              bool
+	ToolRoute                 string
+	Hold                      time.Duration // of the idle-wake waiter
+	IdleWake                  bool          // of the Antigravity package: it can ask for an idle waiter
+	IdleRelease               time.Duration // 0 is never
+	IdleWaiterMaxDisconnected time.Duration // of the Antigravity idle waiter: 0 waits without a limit
 
 	data    map[string]any
 	rawData map[string]jsontext.Value
@@ -148,6 +149,9 @@ func (p Package) Load() *Config {
 	}
 	if n, ok := data["idleReleaseSeconds"].(float64); ok {
 		config.IdleRelease = seconds(n, 0, math.MaxInt64)
+	}
+	if n, ok := data["idleWaiterMaxDisconnectedSeconds"].(float64); ok {
+		config.IdleWaiterMaxDisconnected = seconds(n, 0, math.MaxInt64)
 	}
 	return config
 }

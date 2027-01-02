@@ -236,6 +236,22 @@ func TestAntigravityOwner(t *testing.T) {
 	})
 }
 
+func TestAntigravityExpiredMarkerSuppressesStop(t *testing.T) {
+	wakeTest(t, "a retired waiter suppresses one Stop and a later turn arms again", nil, nil, func(t *testing.T, r *rig) {
+		socket := filepath.Join(t.TempDir(), "w") + ".sock"
+		marker := socket + ".expired"
+		write(t, marker, "")
+		r.locked(func() { r.wake.place = &wakePlace{listener: &listener{path: socket}} })
+		r.advance(reconnectTime)
+		r.wantReply(agyStop, ok)
+		if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+			t.Errorf("the marker stays: %v", err)
+		}
+		r.op(agyTurn)
+		r.wantReply(agyStop, armed)
+	})
+}
+
 func TestAntigravitySetup(t *testing.T) {
 	agyTest(t, "the owner has another one", nil, nil, func(t *testing.T, r *rig) {
 		r.greet()

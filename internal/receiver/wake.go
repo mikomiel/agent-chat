@@ -63,6 +63,7 @@ type wake struct {
 	poll    *timer     // while one is connected
 	woken   map[string]time.Duration
 	asked   bool          // the model was asked for a waiter; only a wake clears it
+	expired bool          // a waiter retired after a disconnect; the next Stop stays quiet
 	opened  time.Duration // when the place was, on the monotonic clock
 }
 
@@ -85,9 +86,10 @@ func (r *receiver) openWake() {
 	}
 	source := wakeSource{
 		session: r.sessionID, state: r.directory, temporary: os.TempDir(),
-		program: "/proc/self/exe", // also after an update has replaced the file at its path
-		script:  filepath.Join(filepath.Dir(self), "..", "..", "scripts", waiterScript),
-		runs:    local.RunsPrograms,
+		program:         "/proc/self/exe", // also after an update has replaced the file at its path
+		script:          filepath.Join(filepath.Dir(self), "..", "..", "scripts", waiterScript),
+		runs:            local.RunsPrograms,
+		maxDisconnected: int64(r.idleWaiterMaxDisconnected / time.Second),
 	}
 	for end := time.Now().Add(placeWait); ; time.Sleep(placePause) {
 		place, err := openPlace(source, r.onWaiter)
@@ -112,6 +114,9 @@ func (r *receiver) takePlace(place *wakePlace) bool {
 		return false
 	}
 	r.wake.place, r.wake.request, r.wake.opened = place, place.request, r.host.mono()
+	if place.expired {
+		r.wake.asked, r.wake.expired = true, true
+	}
 	return true
 }
 
@@ -165,19 +170,20 @@ func (r *receiver) pollForWaiters() {
 		for _, id := range fresh {
 			r.wake.woken[id] = r.active
 		}
-		r.wake.asked = false
+		r.wake.asked, r.wake.expired = false, false
 		return nil
 	}, true)
 }
 
 // wakeSource is what a place is made of.
 type wakeSource struct {
-	session   string // of the harness
-	state     string // the resolved state directory
-	temporary string
-	program   string            // the file of this program
-	script    string            // scripts/wait.js of the package
-	runs      func(string) bool // whether a directory permits programs
+	session         string // of the harness
+	state           string // the resolved state directory
+	temporary       string
+	program         string            // the file of this program
+	script          string            // scripts/wait.js of the package
+	runs            func(string) bool // whether a directory permits programs
+	maxDisconnected int64             // seconds of continuous waiter disconnect before it retires; 0 waits forever
 }
 
 // wakePlace is the directory, the socket and the waiter of one session.
@@ -185,6 +191,7 @@ type wakePlace struct {
 	directory, lock string
 	listener        *listener
 	request         string
+	expired         bool // a valid <socket>.expired mark was consumed while opening
 }
 
 // openPlace is openWake in wake.js. All sessions of one state directory share the directory and the waiter in it.
@@ -213,7 +220,7 @@ func openPlace(source wakeSource, onWaiter func(jsontext.Value, *link)) (*wakePl
 	if len(socket) > local.MaxSocketPath {
 		return nil, errSocketPath
 	}
-	command, err := source.putWaiter(place.directory, id, socket)
+	command, err := source.putWaiter(place.directory, id, socket, source.maxDisconnected)
 	if err != nil {
 		return nil, err
 	}
@@ -221,6 +228,7 @@ func openPlace(source wakeSource, onWaiter func(jsontext.Value, *link)) (*wakePl
 	if place.listener, err = listen(socket, onWaiter); err != nil {
 		return nil, err
 	}
+	place.expired = consumeExpired(socket)
 	return place, nil
 }
 
@@ -235,7 +243,10 @@ func (p *wakePlace) close() {
 	}
 	defer os.Remove(p.lock)
 	entries, err := os.ReadDir(p.directory)
-	if err != nil || slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() != waiterProgram && e.Name() != waiterScript }) {
+	if err != nil || slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+		name := e.Name()
+		return name != waiterProgram && name != waiterScript && !strings.HasSuffix(name, ".expired")
+	}) {
 		return
 	}
 	for _, entry := range entries {
@@ -317,13 +328,41 @@ func putFile(path string, mode fs.FileMode, content io.Reader) error {
 
 // putWaiter puts the waiter into the directory and returns the command that runs it. The sandbox runs this program when the
 // file system of the directory permits that, and otherwise Node with its script.
-func (s wakeSource) putWaiter(directory, id, socket string) (command string, err error) {
+func (s wakeSource) putWaiter(directory, id, socket string, maxDisconnected ...int64) (command string, err error) {
+	var seconds int64
+	if len(maxDisconnected) > 0 {
+		seconds = maxDisconnected[0]
+	}
 	if s.runs(directory) {
 		path := filepath.Join(directory, waiterProgram)
-		return fmt.Sprintf("%s idle %s", quote(path), quote(socket)), keepCopy(path, s.program, 0o700)
+		command = fmt.Sprintf("%s idle %s", quote(path), quote(socket))
+		if seconds > 0 {
+			command += fmt.Sprintf(" %d", seconds)
+		}
+		return command, keepCopy(path, s.program, 0o700)
 	}
 	path := filepath.Join(directory, waiterScript)
-	return fmt.Sprintf("node %s %s", quote(path), quote(id)), keepCopy(path, s.script, 0o600)
+	command = fmt.Sprintf("node %s %s", quote(path), quote(id))
+	if seconds > 0 {
+		command += fmt.Sprintf(" %d", seconds)
+	}
+	return command, keepCopy(path, s.script, 0o600)
+}
+
+// consumeExpired checks and removes the marker of a retired waiter. It reads nothing from it, and refuses a link, another
+// owner, a second name and any content: a command in the sandbox can write to the directory.
+func consumeExpired(socket string) bool {
+	path := socket + ".expired"
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || int(stat.Uid) != os.Geteuid() || stat.Nlink != 1 || info.Size() != 0 {
+		return false
+	}
+	os.Remove(path)
+	return true
 }
 
 func quote(text string) string { return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'" }

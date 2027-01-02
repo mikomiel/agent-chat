@@ -182,6 +182,18 @@ function wakeSocket(directory, conversationId) {
   return socket
 }
 
+// Checks and removes the empty marker of a retired waiter. It reads nothing from it, and refuses a link, another owner, a
+// second name and any content: a command in the sandbox can write to the directory.
+export function consumeExpired(socket) {
+  const path = `${socket}.expired`
+  try {
+    const info = lstatSync(path, { bigint: true })
+    if (!info.isFile() || info.uid !== BigInt(process.geteuid()) || info.nlink !== 1n || info.size !== 0n) return false
+  } catch { return false }
+  safeUnlink(path)
+  return true
+}
+
 export function wakeDirectory(temporary = os.tmpdir(), stateDirectory = null) {
   return resolveWakeDirectory(validatedTemp(temporary), stateDirectory)
 }
@@ -189,7 +201,7 @@ export function wakeDirectory(temporary = os.tmpdir(), stateDirectory = null) {
 function cleanupWakeDirectory(directory) {
   try {
     const entries = readdirSync(directory)
-    if (!entries.every(name => WAITERS.has(name))) return // a socket of another conversation, for example
+    if (!entries.every(name => WAITERS.has(name) || name.endsWith(".expired"))) return // a socket of another conversation, for example
     for (const name of entries) safeUnlink(join(directory, name)) // what is no file stays, and so does the directory
     rmdirSync(directory)
   } catch (error) {
@@ -198,7 +210,7 @@ function cleanupWakeDirectory(directory) {
 }
 
 // Rejects when the directory is not private or the socket cannot be served: there is then no wake, and nothing asks for one.
-export async function openWake(conversationId, onWaiter, temporary = os.tmpdir(), stateDirectory = null) {
+export async function openWake(conversationId, onWaiter, temporary = os.tmpdir(), stateDirectory = null, maxDisconnectedSeconds = 0) {
   const realTemp = validatedTemp(temporary)
   const uid = BigInt(process.geteuid())
   activeOpens.set(realTemp, (activeOpens.get(realTemp) ?? 0) + 1)
@@ -242,7 +254,15 @@ export async function openWake(conversationId, onWaiter, temporary = os.tmpdir()
         try { drop = tryLockSync(join(stateDirectory, "wake.lock")) } catch { return }
         if (drop) try { cleanupWakeDirectory(directory) } finally { drop() }
       }
-      return { text: armText(`node ${quote(script)} ${quote(basename(socket, ".sock"))}`), close }
+      const maxDisconnected = Number.isInteger(maxDisconnectedSeconds) && maxDisconnectedSeconds > 0 ? maxDisconnectedSeconds : 0
+      const command = `node ${quote(script)} ${quote(basename(socket, ".sock"))}` + (maxDisconnected > 0 ? ` ${maxDisconnected}` : "")
+      let sawExpired = consumeExpired(socket)
+      const takeExpired = () => {
+        const found = sawExpired || consumeExpired(socket)
+        sawExpired = false
+        return found
+      }
+      return { text: armText(command), close, expired: sawExpired, takeExpired }
     } finally { unlock?.() }
   } finally {
     const left = (activeOpens.get(realTemp) ?? 1) - 1

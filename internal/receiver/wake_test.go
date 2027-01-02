@@ -2,6 +2,8 @@ package receiver
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -487,6 +489,98 @@ func TestWaiterCopy(t *testing.T) {
 			}
 			if kept := os.SameFile(before, after) && after.ModTime().Equal(before.ModTime()); kept != c.kept {
 				t.Errorf("the file was kept: %v", kept)
+			}
+		})
+	}
+}
+
+func TestPutWaiterMaxDisconnected(t *testing.T) {
+	s := newSource(t)
+	socket := filepath.Join(s.temporary, "id.sock")
+	for _, c := range []struct {
+		name       string
+		runs       bool
+		max        int64
+		wantSuffix string
+	}{
+		{"native disabled", true, 0, ""},
+		{"native enabled", true, 30, " 30"},
+		{"node disabled", false, 0, ""},
+		{"node enabled", false, 30, " 30"},
+	} {
+		src := s
+		src.runs = func(string) bool { return c.runs }
+		command, err := src.putWaiter(s.temporary, "id", socket, c.max)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want string
+		if c.runs {
+			want = fmt.Sprintf("%s idle %s", quote(filepath.Join(s.temporary, waiterProgram)), quote(socket))
+		} else {
+			want = fmt.Sprintf("node %s %s", quote(filepath.Join(s.temporary, waiterScript)), quote("id"))
+		}
+		if want += c.wantSuffix; command != want {
+			t.Errorf("%s: %q, want %q", c.name, command, want)
+		}
+	}
+	withLimit := s
+	withLimit.maxDisconnected = 45
+	p := mustOpen(t, withLimit)
+	command := fmt.Sprintf("%s idle %s 45", quote(filepath.Join(p.directory, waiterProgram)), quote(p.listener.path))
+	if !strings.Contains(p.request, "`"+command+"`") {
+		t.Errorf("the request is %q", p.request)
+	}
+}
+
+func TestWakePlaceConsumesExpired(t *testing.T) {
+	s := newSource(t)
+	directory, err := wakeDirectory(s.temporary, s.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(s.session))
+	socket := filepath.Join(directory, hex.EncodeToString(sum[:])[:12]+".sock")
+	write(t, socket+".expired", "")
+	p, err := openPlace(s, func(jsontext.Value, *link) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	if !p.expired {
+		t.Error("the place did not report the expired waiter")
+	}
+	if _, err := os.Lstat(socket + ".expired"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the marker stays: %v", err)
+	}
+}
+
+func TestWakePlaceCloseRemovesExpired(t *testing.T) {
+	s := newSource(t)
+	p := mustOpen(t, s)
+	write(t, p.listener.path+".expired", "")
+	p.close()
+	wantNames(t, s.temporary)
+}
+
+func TestConsumeExpiredChecks(t *testing.T) {
+	for name, prepare := range map[string]struct {
+		make    func(t *testing.T, path string)
+		consume bool
+	}{
+		"empty":     {func(t *testing.T, path string) { write(t, path, "") }, true},
+		"content":   {func(t *testing.T, path string) { write(t, path, "x") }, false},
+		"symlink":   {func(t *testing.T, path string) { os.Symlink("nowhere", path) }, false},
+		"hard link": {func(t *testing.T, path string) { write(t, path, ""); os.Link(path, path+".2") }, false},
+		"directory": {func(t *testing.T, path string) { os.Mkdir(path, 0o700) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			directory := t.TempDir()
+			socket := filepath.Join(directory, "s")
+			path := socket + ".expired"
+			prepare.make(t, path)
+			if got := consumeExpired(socket); got != prepare.consume {
+				t.Errorf("consume is %v, want %v", got, prepare.consume)
 			}
 		})
 	}
