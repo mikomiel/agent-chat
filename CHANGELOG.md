@@ -5,6 +5,27 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.0](https://github.com/mikomiel/sessionyard/compare/v0.25.0...v0.26.0) (2027-01-02)
+
+
+### Features
+
+* add room map, join by name, join on use and cross-room who ([#655](https://github.com/mikomiel/sessionyard/issues/655)) ([700855e](https://github.com/mikomiel/sessionyard/commit/700855e298b6b53a03f44710f7eaed377d023951))
+* **api,integrations:** expose advisory wake_ready and native_state hints ([#660](https://github.com/mikomiel/sessionyard/issues/660)) ([d928169](https://github.com/mikomiel/sessionyard/commit/d9281698c76b4afd8ca8dfa82dc160a142e04565))
+* **api:** add optional session_limit query param to GET /v1/rooms ([#664](https://github.com/mikomiel/sessionyard/issues/664)) ([3a773a8](https://github.com/mikomiel/sessionyard/commit/3a773a837a5a8f087041cce8c84875688e1a5033))
+* **api:** add room threads endpoint, room attention counts, and history filters ([#662](https://github.com/mikomiel/sessionyard/issues/662)) ([5ac597b](https://github.com/mikomiel/sessionyard/commit/5ac597b75a3e76986c64288a3fe14cfc034e07cd))
+* **api:** tell the sender that its message closed the thread ([#645](https://github.com/mikomiel/sessionyard/issues/645)) ([3d43a19](https://github.com/mikomiel/sessionyard/commit/3d43a190520ddb10ba9710d10a54db76e734abae))
+* **notice:** name the stored role of the sending session ([#646](https://github.com/mikomiel/sessionyard/issues/646)) ([07c7751](https://github.com/mikomiel/sessionyard/commit/07c77514570546d16e89414dfa5ee9286c6b07d5))
+* **web:** multi-room operator overview and left room rail ([#670](https://github.com/mikomiel/sessionyard/issues/670)) ([c5ab30c](https://github.com/mikomiel/sessionyard/commit/c5ab30c6ec42e73ba920e35ea1dfe836d4d33162))
+* **web:** right context drawer, inline session inspector and room roles ([#669](https://github.com/mikomiel/sessionyard/issues/669)) ([d1c3366](https://github.com/mikomiel/sessionyard/commit/d1c3366fb8966fd91973a4479e35ffd2c284762e))
+* **web:** semantic delivery receipt pills, 6-stage ledger and long-body clamp ([#672](https://github.com/mikomiel/sessionyard/issues/672)) ([c47c3ba](https://github.com/mikomiel/sessionyard/commit/c47c3bacebdcaf1eedac6c3a2af6cc801da6530b))
+* **web:** threads default view, timeline toggle and consultation alerts ([#671](https://github.com/mikomiel/sessionyard/issues/671)) ([f675ef7](https://github.com/mikomiel/sessionyard/commit/f675ef7852f3ab9d18ec44cc9a1b710ca38e6901))
+
+
+### Bug Fixes
+
+* **mcp:** bound history page size and compact default rows ([#654](https://github.com/mikomiel/sessionyard/issues/654)) ([bef40df](https://github.com/mikomiel/sessionyard/commit/bef40df713db86cd28cbf7d4f45006fb1288a602))
+
 ## [0.25.0](https://github.com/mikomiel/agent-chat/compare/v0.24.0...v0.25.0) (2026-12-31)
 
 
