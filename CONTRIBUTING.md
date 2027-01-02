@@ -202,13 +202,13 @@ status published from the default branch, and a complete policy evaluation.
 
 - The reviewer is the configured GitHub App. A comment is not an approval; an
   approval is valid only for the head it names.
-- `exactmerge review` and `exactmerge merge` enforce `.github/exactmerge.toml`.
+- `exactmerge.yml` enforces `.github/exactmerge.toml`.
   Every approval, also one from a maintainer, must end with the line
   `Reviewed-Head: <full head SHA>` and must not be edited later. A new head needs
   a new approval. `.github/exactmerge.toml` lists the guides in `docs/` by name
   and one level of test modules, so a person merges a new guide or a deeper test
   directory until the list has it.
-- After each merge, `exactmerge advance` updates one approved pull request of this
+- After each merge job, `advance` in `exactmerge.yml` updates one approved pull request of this
   repository that is behind `main`, so that its checks run again. It never merges.
 - By the maintainer decision of 2026-12-22 the merge policy admits these ordinary
   paths:
@@ -242,7 +242,10 @@ status published from the default branch, and a complete policy evaluation.
 
 This is a spare-time project with one maintainer. Expect an acknowledgement
 within a few days, not an immediate review. A new commit restarts CI and the
-review cycle; an approval from before the latest commit does not count.
+review cycle; an approval from before the latest commit does not count. If a
+pull request receives review feedback or a follow-up question and there is no
+reply within 48 hours, the maintainer may take over the task to finish it in a
+fresh pull request (crediting you) and close the stalled pull request.
 
 ## Releases
 
@@ -281,7 +284,7 @@ release-please uses a fine-grained personal access token stored as
 `RELEASE_PLEASE_TOKEN`, with Contents and pull-request write on this repository.
 The default `GITHUB_TOKEN` cannot be used: its pull request runs no required
 check, its tag starts no release, and its merge starts no `push` run (so
-`exactmerge merge` calls `release-please.yml`). Renew the token before it expires.
+`exactmerge.yml` calls `release-please.yml`). Renew the token before it expires.
 
 Recovery when the `release-please` job itself failed:
 

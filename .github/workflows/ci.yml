@@ -312,7 +312,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-go-
       # tidy, verify, gofmt, vet, race tests and one cross-build for each target.
-      - uses: mikomiel/exactmerge/actions/go-check@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
+      - uses: mikomiel/exactmerge/actions/go-check@a4a4a23a7809055ed2ea0ee7b4b80140011a23e4  # v0.28.1
         with:
           targets: |
             linux/amd64
@@ -551,7 +551,7 @@ jobs:
   # The scan of the tree, the whole history and the commit messages. On a pull request it reads
   # .gitleaks.toml from the base commit, so the pull request cannot change the rules of its own scan.
   shared-scan:
-    uses: mikomiel/exactmerge/.github/workflows/reusable-public-content.yml@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
+    uses: mikomiel/exactmerge/.github/workflows/reusable-public-content.yml@a4a4a23a7809055ed2ea0ee7b4b80140011a23e4  # v0.28.1
     with:
       check-identifiers: true
       blob-config: .gitleaks.toml
