@@ -106,7 +106,6 @@ func (r *receiver) onWait(q hookRequest, l *link) {
 			r.native = nativePlan
 		}
 		r.stopped = false
-		r.report(false)
 	}
 	r.leaveWaiter()
 	w := &waiter{link: l, ends: math.Inf(1)}
@@ -120,8 +119,14 @@ func (r *receiver) onWait(q hookRequest, l *link) {
 	}
 	w.poll = r.every(wakePollEvery, r.wakePoll)
 	r.waiter = w
+	if q.resume {
+		r.report(false)
+	} else {
+		r.reportPassive()
+	}
 	r.wait(l.closed)
 	if r.waiter == w {
 		r.dropWaiter()
+		r.reportPassive()
 	}
 }

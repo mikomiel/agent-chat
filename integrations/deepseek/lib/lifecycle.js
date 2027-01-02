@@ -74,10 +74,10 @@ const DELIVERY_REASONS = {
 const requestFailure = (error, operation) => Object.assign(error ?? new Error("CHAT_LIFECYCLE_FAILED"), { operation })
 
 const STATE = reason => {
-  if (reason === null) return { native_state: "idle", stopped: false, plan_mode: false }
-  if (reason === "busy") return { native_state: "busy", stopped: false, plan_mode: false }
-  if (reason === "plan") return { native_state: "unknown", stopped: false, plan_mode: true }
-  return { native_state: "unknown", stopped: true, plan_mode: false }
+  if (reason === null) return { native_state: "idle", stopped: false, plan_mode: false, wake_ready: true }
+  if (reason === "busy") return { native_state: "busy", stopped: false, plan_mode: false, wake_ready: true }
+  if (reason === "plan") return { native_state: "unknown", stopped: false, plan_mode: true, wake_ready: false }
+  return { native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false }
 }
 
 // The clock that counts a reservation (reservation.js): milliseconds on a clock that counts time spent suspended, which neither the wall

@@ -164,7 +164,7 @@ The service MUST report an instance as online only while it has not ended and it
 
 #### Scenario: Heartbeats stop
 - **WHEN** the service receives no heartbeat from an instance for 90 seconds
-- **THEN** participants report that instance offline with native state `unknown`
+- **THEN** participants report that instance offline with native state `unknown` and `wake_ready` `false`
 - **AND** no message becomes acknowledged
 
 #### Scenario: Instance ends
@@ -254,6 +254,18 @@ The service MUST commit a message, its recipients, its thread membership, its ro
 - **WHEN** a caller repeats a key after its instance lease lapsed or ended, after its principal was revoked, or after it lost access to the room
 - **THEN** the service refuses with `STALE_INSTANCE`, `UNAUTHENTICATED` or `ROOM_FORBIDDEN`, as for any other publication
 - **AND** it does not return the stored message
+
+### Requirement: Heartbeats and delivery hints expose idle-wake readiness
+`POST /v1/instance/heartbeat` MUST accept optional boolean `wake_ready` (`true`, `false`, or `null`; omitted stores `null`) and echo it. `status`, `participants` and `rooms?include_sessions=true` MUST return `wake_ready`, and ending or lapsing MUST report `false` in `participants`. Both publication routes MUST include `native_state` and `wake_ready` in `delivery_hints`: `no_instance` (`null`, `false`), `stopped` (instance `native_state`, `false`), and `live` (instance values).
+
+#### Scenario: Idle recipient with and without a waiter
+- **WHEN** one live idle recipient heartbeats with `wake_ready: true`, a second with `wake_ready: false`, and a third omits `wake_ready`
+- **THEN** `delivery_hints` reports `state: "live"` and `native_state: "idle"` for all three, with `wake_ready` `true`, `false`, and `null` respectively
+- **AND** `participants` and `rooms?include_sessions=true` report the same `wake_ready` values
+
+#### Scenario: Blocked or lapsed recipient
+- **WHEN** a recipient is muted, stopped, in Plan Mode, has `native_state: "unknown"`, or has no live lease
+- **THEN** `delivery_hints` reports `wake_ready` `false`, with `native_state` `null` for `no_instance` and the live instance's `native_state` for `stopped`
 
 ### Requirement: A publication answer says whether its thread is open
 The answer of both publication routes MUST hold the boolean `consultation_open`. It MUST be `false` when the thread of the message has reached its agent-reply limit or tripped its loop detector, by the same judgement that publication, the pending view and the claim use, and `true` otherwise. It MUST state what the server observes when it builds the answer, also for a repeated key. The CLI and the MCP tools MUST pass it on.
@@ -393,7 +405,7 @@ The service MUST answer history, threads, attention, participants and state read
 - **THEN** the service returns only retained messages matching both filters and refuses an unknown `kind` with HTTP 422
 
 ### Requirement: A room map lists every granted room without widening the event stream
-`GET /v1/rooms` MUST list granted rooms (default room first, then by slug). Operators and instances get `joined`, `repositories` and `forges`; `?details=true` adds `live_sessions`, `last_message_at`, `unread_addressed`, `attention_operator`, `attention_questions` and `closed_consultations`; `?include_sessions=true` adds live `sessions` with `muted`, `stopped`, `plan_mode`, `model` and `lane`. Viewers keep `id`, `slug` and `label` only. `/v1/events` MUST stay joined-only for instances.
+`GET /v1/rooms` MUST list granted rooms (default first, then slug). Operators and instances get `joined`, `repositories` and `forges`; `?details=true` adds `live_sessions`, `last_message_at`, `unread_addressed`, `attention_operator`, `attention_questions` and `closed_consultations`; `?include_sessions=true` adds live `sessions` (`wake_ready`, `muted`, `stopped`, `plan_mode`, `model`, `lane`). Viewers keep `id`, `slug`, `label` only. `/v1/events` MUST stay joined-only for instances.
 
 #### Scenario: Room map includes unjoined granted rooms
 - **WHEN** an instance holds a grant to a room it has not joined

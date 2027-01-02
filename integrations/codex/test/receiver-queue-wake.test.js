@@ -36,6 +36,22 @@ test("an idle session is woken by one command: pending and status, no claim and 
   assert.equal(r.worker.ops("claim").length, 0)
 })
 
+test("queue wake reports wake_ready true while idle or busy and false in Plan Mode", async () => {
+  const queue = queueDouble()
+  const r = await rig({ config, queue })
+  await r.begin()
+  await r.op(turn())
+  assert.equal(r.worker.ops("heartbeat").at(-1).state.wake_ready, true)
+  await r.op(stop)
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, {
+    native_state: "idle", stopped: false, plan_mode: false, wake_ready: true,
+  })
+  await r.op(turn({ permission_mode: "plan" }))
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, {
+    native_state: "unknown", stopped: false, plan_mode: true, wake_ready: false,
+  })
+})
+
 test("a mark that another receiver left holds the wake back", async () => {
   const queue = queueDouble({ stored: true })
   const r = await rig({ config, queue, handlers: pending() })

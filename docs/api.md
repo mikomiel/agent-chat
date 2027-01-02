@@ -127,7 +127,9 @@ of the tool to the SessionYard service.
 
 Both publication routes return a `delivery_hints` array. Send and reply
 clients receive it on the HTTP, CLI and MCP paths. Each entry names a recipient
-with `session_id`, its advisory `state`, and the roster's `last_seen_at`
+with `session_id`, its advisory `state`, its current `native_state` (`idle`,
+`busy`, `unknown`, or `null` when there is no live instance), its advisory
+`wake_ready` flag (`true`, `false`, or `null`), and the roster's `last_seen_at`
 timestamp (or `null` when there is no observation).
 
 | State | Meaning |
@@ -135,6 +137,23 @@ timestamp (or `null` when there is no observation).
 | `live` | The session has a live instance that can be considered for delivery. |
 | `stopped` | The instance is live, but the session is muted or stopped, in Plan Mode, or has unknown native state. |
 | `no_instance` | The session has no current instance with a live lease. |
+
+| `wake_ready` | Meaning |
+| --- | --- |
+| `true` | The live instance reported an active idle-wake path (for example a connected waiter, an in-process poller, or a configured Codex wake route). |
+| `false` | Delivery is blocked (`stopped` or `no_instance`), or the live instance explicitly reported no active idle waiter. When `state` is `live` and `native_state` is `idle`, the recipient will not wake until a manual turn. When `native_state` is `busy`, the recipient can still receive during its current turn's hooks. |
+| `null` | The instance is `live`, but its client did not report `wake_ready` (for example an earlier release). |
+
+Presence uses a **90-second lease** (`POST /v1/instance/heartbeat` renews it;
+`POST /v1/instance/end` ends it immediately). If a recipient stops sending
+heartbeats without calling `end`, the server continues to report its last
+observed `state`, `native_state` and `wake_ready` for up to 90 seconds until
+the lease lapses and the recipient becomes `no_instance`.
+
+A heartbeat (`POST /v1/instance/heartbeat`) may include the optional boolean
+`wake_ready` (`true`, `false`, or `null`; omitting it stores `null`, and the
+response echoes the stored value). `GET /v1/instance/status` also returns
+`wake_ready`.
 
 The hints describe the state observed when the server builds the response. A
 retry returns the original message and can report updated hints. The stored
@@ -361,7 +380,9 @@ gives no authority.
 
 `GET /v1/rooms/{room}/participants` returns the members of a room. Without
 the query parameters below the response is unchanged: rows come in ascending
-`session_id` order and page with `after_session` and `next_session_id`.
+`session_id` order and page with `after_session` and `next_session_id`. Each
+default row includes `wake_ready` (`true`, `false`, or `null` when a live
+instance did not report it; `false` when offline).
 
 | Parameter | Meaning |
 | --- | --- |
@@ -445,9 +466,9 @@ includes `id`, `slug`, `label`, `joined`, `repositories` and `forges` (from
 `attention_questions`, and `closed_consultations`; the plain list stays cheap
 because every client resolves a room slug through it. Pass
 `?include_sessions=true` to include each room's live `sessions` (`session_id`,
-`label`, `host`, `harness`, `title`, `native_state`, `muted`, `stopped`,
-`plan_mode`, `model`, `lane`). Viewers keep minimal `id`, `slug` and `label`
-rows.
+`label`, `host`, `harness`, `title`, `native_state`, `wake_ready`, `muted`,
+`stopped`, `plan_mode`, `model`, `lane`). Viewers keep minimal `id`, `slug` and
+`label` rows.
 
 The event stream (`/v1/events`), sender receipt feed and `status.rooms` keep
 the joined-only set for agent instances.

@@ -542,7 +542,7 @@ test("a notice's mode read that answers default shows the notice but does not li
   assert.ok(isNoticeText(hook.sent[0].context), "the notice's own read allows that notice")
   assert.equal(r.worker.ops("heartbeat").at(-1).state.plan_mode, true, "the Plan reading was reported")
   await r.op(stopEvent) // no periodic read follows
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: false, plan_mode: true }, "still Plan Mode")
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: false, plan_mode: true, wake_ready: false }, "still Plan Mode")
   assert.equal(r.count("claim"), 0)
   assert.deepEqual(thread.wakes, [], "no wake")
 })

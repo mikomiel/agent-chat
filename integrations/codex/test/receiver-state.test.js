@@ -13,7 +13,7 @@ test("an interrupt reports stopped, survives a stop and a tool event, and only a
   await r.op(turn())
   r.worker.log.length = 0
   await r.op({ op: "interrupt" })
-  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "unknown", stopped: true, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false })
   assert.equal(r.receiver.state(), "stopped")
   await r.op({ op: "stop", permission_mode: "default" })
   assert.equal(r.receiver.state(), "stopped", "a later Stop does not clear it")
@@ -40,7 +40,7 @@ test("an app-server read that finds the newest turn interrupted reports stopped 
   await idleSession(r)
   await r.clock.advance(30_000)
   assert.equal(r.receiver.state(), "stopped")
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false })
   await r.op(turn())
   assert.equal(r.receiver.state(), "busy", "a hook event discards the earlier read")
 })
@@ -97,7 +97,7 @@ test("a session start after a turn that died resets the running state: the heart
   assert.equal(r.receiver.state(), "unknown")
   await r.clock.advance(30_000)
   assert.equal(thread.calls.filter(call => call === "observe").length, 1, "the heartbeat read the thread")
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false })
 })
 
 // The start resets the state, and the heartbeat says so at once: a session left busy by a turn that died is not shown busy
@@ -110,7 +110,7 @@ test("a session start after a turn that left the session busy sends a heartbeat 
   r.worker.log.length = 0
   const hook = await r.op({ op: "start", wait_ms: 5000 })
   await settle()
-  assert.deepEqual(r.worker.ops("heartbeat").map(entry => entry.state), [{ native_state: "unknown", stopped: true, plan_mode: false }])
+  assert.deepEqual(r.worker.ops("heartbeat").map(entry => entry.state), [{ native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false }])
   assert.equal(typeof hook.sent[0].context, "string", "the binding was announced")
 })
 
@@ -150,7 +150,7 @@ test("a session start does not clear an interrupt that was latched: the state st
   await r.op({ op: "start", wait_ms: 5000 })
   assert.equal(r.receiver.state(), "stopped")
   await r.clock.advance(30_000)
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false })
   await r.op(turn())
   assert.equal(r.receiver.state(), "busy", "a prompt clears it")
 })
@@ -201,15 +201,15 @@ test("an app-server that cannot be read leaves the hooks' state in place", async
   await idleSession(r)
   await r.clock.advance(30_000)
   assert.equal(r.receiver.state(), null)
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false })
 })
 
 test("the hook's plan hint yields to the app-server read, which is the authority", async () => {
   const cases = [
-    { mode: "plan", plan: false, expected: { native_state: "idle", stopped: false, plan_mode: false } },
-    { mode: "default", plan: true, expected: { native_state: "unknown", stopped: false, plan_mode: true } },
-    { mode: "plan", plan: null, expected: { native_state: "unknown", stopped: true, plan_mode: true } },
-    { mode: "default", plan: null, expected: { native_state: "unknown", stopped: true, plan_mode: false } },
+    { mode: "plan", plan: false, expected: { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false } },
+    { mode: "default", plan: true, expected: { native_state: "unknown", stopped: false, plan_mode: true, wake_ready: false } },
+    { mode: "plan", plan: null, expected: { native_state: "unknown", stopped: true, plan_mode: true, wake_ready: false } },
+    { mode: "default", plan: null, expected: { native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false } },
   ]
   for (const { mode, plan, expected } of cases) {
     const thread = threadDouble({ observation: { reason: plan === null ? "unknown" : plan ? "plan" : null, observed: { status: "idle", stopped: false, plan } } })
@@ -227,8 +227,8 @@ test("the hook's plan hint yields to the app-server read, which is the authority
 // turn failed, or there is none), and the state stays unknown, not idle.
 test("a read that confirmed the mode but not the running state keeps its plan answer, over the hint, and stays unknown", async () => {
   for (const [plan, hint, expected] of [
-    [false, "plan", { native_state: "unknown", stopped: true, plan_mode: false }],
-    [true, "default", { native_state: "unknown", stopped: true, plan_mode: true }],
+    [false, "plan", { native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false }],
+    [true, "default", { native_state: "unknown", stopped: true, plan_mode: true, wake_ready: false }],
   ]) {
     const thread = threadDouble({ observation: { reason: "unknown", observed: { status: "unknown", stopped: false, plan } } })
     const r = await rig({ thread })
@@ -257,7 +257,7 @@ for (const [label, observation] of [
     assert.equal(r.receiver.state(), null, "control: the Stop hook alone says idle")
     await r.clock.advance(30_000)
     assert.equal(r.receiver.state(), "unknown")
-    assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: false })
+    assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false })
   })
 }
 
@@ -269,7 +269,7 @@ test("an unknown read with no mode leaves Plan Mode to the hint, and the running
   await r.op({ op: "stop", permission_mode: "plan" })
   r.worker.log.length = 0
   await r.clock.advance(30_000)
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: true })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: true, wake_ready: false })
   await r.op({ op: "stop", permission_mode: "default" }) // a hook event drops the read; the next one is read again
   await r.clock.advance(30_000)
   assert.equal(r.receiver.state(), "unknown", "the hint is default now, and the read still does not know the running state")
@@ -283,7 +283,7 @@ test("a Plan Mode hint and then a systemError read report unknown and stopped, i
   await r.op(turn({ permission_mode: "plan" }))
   await r.op({ op: "stop", permission_mode: "plan" })
   await r.clock.advance(30_000)
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: true })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: true, wake_ready: false })
   assert.equal(r.receiver.state(), "plan", "delivery is still decided by Plan Mode first")
 })
 
@@ -294,7 +294,7 @@ test("a read that shows Plan Mode and an interrupted newest turn reports both, w
   const r = await rig({ thread })
   await idleSession(r)
   await r.clock.advance(30_000)
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: true })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: true, wake_ready: false })
   assert.equal(r.receiver.state(), "plan", "delivery is decided as before")
 })
 
@@ -473,7 +473,7 @@ test("the heartbeat's plan_mode follows the newest read that confirmed the mode:
   await r.begin()
   await r.op(turn()) // its read finds Plan Mode
   await r.clock.advance(30_000) // the tick reports it
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: false, plan_mode: true })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: false, plan_mode: true, wake_ready: false })
   for (const [label, answer] of [["an unknown mode", { plan: null }], ["a failed read", null]]) {
     mode = answer
     await r.op(turn({ event: "tool" })) // the hook says default
@@ -483,7 +483,7 @@ test("the heartbeat's plan_mode follows the newest read that confirmed the mode:
   assert.deepEqual(r.worker.ops("claim"), [])
   mode = { plan: false }
   const hook = await r.op(turn({ event: "tool" }))
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "busy", stopped: false, plan_mode: false }, "a newer read lifts it")
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "busy", stopped: false, plan_mode: false, wake_ready: false }, "a newer read lifts it")
   assert.match(hook.sent[0].context, DELIVERED)
   // A hint that says plan reports Plan Mode again, over a read that a hook event before it took.
   await r.op(turn({ event: "tool", permission_mode: "plan" }))
@@ -537,12 +537,12 @@ test("a read before the first user message is unknown: the heartbeat says so, an
   await r.op({ op: "start", wait_ms: 5000, permission_mode: "default" })
   await r.clock.advance(30_000)
   assert.equal(r.receiver.state(), "unknown")
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false })
   assert.equal(r.worker.state.stops, 0, "the worker is not stopped")
   observation = IDLE
   await r.clock.advance(30_000)
   assert.equal(r.receiver.state(), null, "the next read decides")
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false })
 })
 
 // ---- a read and a bind that are out when something newer arrives -----------------------------------------------
@@ -557,7 +557,7 @@ test("a bind that leaves the thread unbound drops the read's answer: state and h
   await idleSession(r)
   await r.clock.advance(30_000) // the tick reads: interrupted
   assert.equal(r.receiver.state(), "stopped")
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false })
   answer = { status: "stale_binding" }
   refuse = true
   await r.clock.advance(30_000) // the next tick reads, then finds the lease gone: the worker is retired
@@ -566,7 +566,7 @@ test("a bind that leaves the thread unbound drops the read's answer: state and h
   await r.clock.advance(3750) // the rejoin binds: the provider changed, so the thread joins unbound
   assert.equal(r.worker.bootIds.length, 2)
   assert.equal(r.receiver.state(), null, "the hooks said idle: no hook event came, and the read is gone")
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false })
 })
 
 // A read that refuses moves the epoch, so the older read that lands after it does not replace it.
@@ -582,7 +582,7 @@ test("an idle read that started before a refusing read and lands after it does n
   release() // the first one answers idle, and no hook event has made it stale
   await settle()
   assert.equal(r.receiver.state(), "stopped", "the older read is not the newest word on the thread")
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false })
 })
 
 test("a default-mode read that started before a Plan Mode read and lands after it does not replace it", async () => {
@@ -597,7 +597,7 @@ test("a default-mode read that started before a Plan Mode read and lands after i
   release() // the first one answers default mode, and no hook event has made it stale
   await settle()
   assert.equal(r.receiver.state(), "plan", "the older read is not the newest word on the thread")
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: false, plan_mode: true })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: false, plan_mode: true, wake_ready: false })
 })
 
 // The heartbeat's reading is ordered by when the read started, not by whether it was kept: a read that started later and

@@ -207,7 +207,7 @@ def catalog(
             for srow in db.execute(
                 """
                 SELECT m.room_id, s.id AS session_id, s.label, p.host, p.harness, s.title, s.muted, s.model,
-                       i.native_state, i.stopped, i.plan_mode, i.lane
+                       i.native_state, i.wake_ready, i.stopped, i.plan_mode, i.lane
                 FROM agent_chat.memberships m
                 JOIN agent_chat.sessions s ON s.id = m.session_id
                 JOIN agent_chat.principals p ON p.id = s.principal_id AND NOT p.revoked
@@ -226,6 +226,7 @@ def catalog(
                     "harness": srow["harness"],
                     "title": srow["title"],
                     "native_state": srow["native_state"],
+                    "wake_ready": srow["wake_ready"],
                     "muted": srow["muted"],
                     "stopped": srow["stopped"],
                     "plan_mode": srow["plan_mode"],
@@ -312,8 +313,8 @@ def join(db: Connection[dict[str, Any]], actor: Actor, room: UUID, session: UUID
 # The row keys `fields` may name: the default row, plus keys that exist only on request.
 ROSTER_FIELDS = (
     "session_id", "label", "title", "host", "harness", "native_session_id", "muted", "instance_id", "heartbeat_at",
-    "online", "native_state", "stopped", "plan_mode", "lane", "lane_since", "lane_age_seconds", "repositories",
-    "last_published_at", "messages_24h", "announced_prs", "last_seen_at", "recent_refs",
+    "online", "native_state", "stopped", "plan_mode", "wake_ready", "lane", "lane_since", "lane_age_seconds",
+    "repositories", "last_published_at", "messages_24h", "announced_prs", "last_seen_at", "recent_refs",
     "model", "recent_counterparts", "rooms",
 )
 RECENT_REFS = 5
@@ -364,7 +365,7 @@ def participants(
             """
             SELECT s.id AS session_id, s.label, s.title, s.model, p.host, p.harness, s.native_session_id,
                    s.muted, i.id AS instance_id, i.heartbeat_at, liveness.online,
-                   i.native_state, i.stopped, i.plan_mode,
+                   i.native_state, i.stopped, i.plan_mode, i.wake_ready,
                    i.lane, i.lane_since,
                    floor(extract(epoch FROM clock_timestamp() - i.lane_since))::integer AS lane_age_seconds,
                    COALESCE(i.repositories, '{}'::jsonb) AS repositories,
@@ -512,6 +513,7 @@ def participants(
             if not row["online"]:
                 row["native_state"] = "unknown"
                 row["stopped"] = row["plan_mode"] = True
+                row["wake_ready"] = False
                 row["repositories"] = {}
         # The activity order has no continuation: its sort key moves while a caller would page.
         next_session = page[-1]["session_id"] if len(rows) > limit and not activity else None

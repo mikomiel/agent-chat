@@ -46,8 +46,8 @@ const JOINED = {
   instance_file: "/tmp/agent-chat-state/boot-1.json",
 }
 const MESSAGE = { id: "44444444-4444-4444-8444-444444444444", kind: "message", room_id: JOINED.room_id, history_after: "42" }
-const BUSY = { native_state: "busy", stopped: false, plan_mode: false }
-const UNKNOWN = { native_state: "unknown", stopped: true, plan_mode: false }
+const BUSY = { native_state: "busy", stopped: false, plan_mode: false, wake_ready: false }
+const UNKNOWN = { native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false }
 const HANDED = { outcome: "handed", reason: null }
 const UNCERTAIN = { outcome: "uncertain", reason: "transport_ambiguous" }
 const DEFERRED = { outcome: "deferred", reason: "offline" }

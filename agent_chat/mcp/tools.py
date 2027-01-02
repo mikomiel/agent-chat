@@ -121,15 +121,20 @@ def _query(**values: Any) -> str:
 # this process does not have; a test keeps the two equal.
 ROSTER_FIELDS = (
     "session_id", "label", "title", "host", "harness", "native_session_id", "muted", "instance_id", "heartbeat_at",
-    "online", "native_state", "stopped", "plan_mode", "lane", "lane_since", "lane_age_seconds", "repositories",
-    "last_published_at", "messages_24h", "announced_prs", "last_seen_at", "recent_refs",
+    "online", "native_state", "stopped", "plan_mode", "wake_ready", "lane", "lane_since", "lane_age_seconds",
+    "repositories", "last_published_at", "messages_24h", "announced_prs", "last_seen_at", "recent_refs",
     "model", "recent_counterparts", "rooms",
 )
 # The row of a `who` without `fields`: enough to address a session and to see whether it is live. `fields="all"` asks
 # for every key.
 COMPACT_ROSTER_FIELDS = (
-    "session_id", "label", "title", "host", "harness", "online", "native_state", "muted", "lane", "repositories",
-    "rooms",
+    "session_id", "label", "title", "host", "harness", "online", "native_state", "wake_ready", "muted", "lane",
+    "repositories", "rooms",
+)
+# Additive roster keys omitted in stages when default or `fields="all"` `who` talks to an older server.
+_ROSTER_FALLBACK_DROPS: tuple[frozenset[str], ...] = (
+    frozenset({"wake_ready"}),
+    frozenset({"wake_ready", "rooms"}),
 )
 # MCP `history` defaults keep a busy-room read inside harness tool-result limits.
 DEFAULT_HISTORY_LIMIT = 20
@@ -457,9 +462,9 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
         all_rooms: Annotated[bool, Field(description="List live sessions across all granted rooms")] = False,
     ) -> dict[str, Any]:
         """List participants in a room, or across all granted rooms
-        with ``all_rooms: true`` (paged with ``after_session``). Each compact row includes ``rooms`` (granted rooms of
-        that session). By default rows come in ascending session-id order. Filters apply before paging and combine.
-        With ``fields`` only those keys are returned."""
+        with ``all_rooms: true`` (paged with ``after_session``). Each compact row includes ``wake_ready`` and
+        ``rooms`` (granted rooms of that session). By default rows come in ascending session-id order. Filters apply
+        before paging and combine. With ``fields`` only those keys are returned."""
         row_keys = ",".join(fields) if isinstance(fields, list) else fields
 
         def call(client: Client) -> dict[str, Any]:
@@ -501,11 +506,20 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
                 try:
                     return page(names)
                 except ChatError as error:
-                    # A service older than the `rooms` key refuses it. Only a key set that the caller did not
-                    # spell out is asked again without it.
+                    # A service older than `wake_ready` (migration 021) or `rooms` refuses unknown keys in
+                    # `fields`. Only a key set that the caller did not spell out is asked again without them.
                     if error.code != "INVALID_REQUEST" or row_keys not in (None, "all"):
                         raise
-                    return page(",".join(key for key in str(names).split(",") if key != "rooms"))
+                    last_error = error
+                    for drop in _ROSTER_FALLBACK_DROPS:
+                        reduced = ",".join(key for key in str(names).split(",") if key not in drop)
+                        try:
+                            return page(reduced)
+                        except ChatError as retry_error:
+                            if retry_error.code != "INVALID_REQUEST":
+                                raise
+                            last_error = retry_error
+                    raise last_error from None
             except ChatError as error:
                 raise _with_room_forbidden_hint(client, error, mcp=True) from None
         return _run(connect, call)
@@ -632,8 +646,10 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
         """Publish a message to a room using the caller's idempotency UUID, which the answer repeats as
         ``idempotency_key``.
 
-        The response includes advisory delivery hints. If all targets report ``no_instance``,
-        consider another recipient or a non-waking room message. Use receipts to confirm delivery.
+        The response includes advisory delivery hints (``state``, ``native_state``, ``wake_ready``, ``last_seen_at``).
+        If targets report ``no_instance``, or ``native_state: "idle"`` with ``wake_ready: false``, the recipient has
+        no active idle waiter and will not wake until a manual turn (and a stopped heartbeat can stay ``live`` for up
+        to the 90-second lease). Use receipts to confirm delivery.
         ``consultation_open: false``: the thread delivers nothing more, this message included if it is not
         delivered yet, and refuses replies until an operator message in it.
         After ``REQUEST_UNCERTAIN`` or ``CLI_INTERRUPTED``, repeat the same call with the same ``key``
@@ -685,8 +701,9 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
 
         Omit ``key`` to derive the room and retry key from the parent. The result, or the error of a failed
         publication, holds the ``idempotency_key`` that was used. With ``key`` and no ``room``, the room also comes
-        from the parent, unless a recipient is a label or role: that resolves in the default room. If all targets
-        report ``no_instance``, consider another recipient or a non-waking room message.
+        from the parent, unless a recipient is a label or role: that resolves in the default room. Check
+        ``delivery_hints``: ``no_instance``, or ``native_state: "idle"`` with ``wake_ready: false``, means no active
+        idle waiter (and a stopped heartbeat can stay ``live`` for up to the 90-second lease).
         ``consultation_open: false``: the thread delivers nothing more, this reply included if it is not
         delivered yet, and refuses replies until an operator message in it. After ``REQUEST_UNCERTAIN``
         or ``CLI_INTERRUPTED``, repeat the same call while ``status`` still names the same session.

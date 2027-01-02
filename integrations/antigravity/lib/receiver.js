@@ -117,11 +117,14 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   const attempted = new Promise(resolve => { firstAttempt = resolve })
 
   // Worker requests are one in flight; sequences take turns through this queue.
-  function exclusive(task) {
-    inflight += 1
-    const run = tail.then(task).finally(() => { inflight -= 1 })
+  function lane(task) {
+    const run = tail.then(task)
     tail = run.catch(() => {})
     return run
+  }
+  function exclusive(task) {
+    inflight += 1
+    return lane(task).finally(() => { inflight -= 1 })
   }
   const guard = promise => promise.catch(error => handleFailure(error))
   const within = (promise, ms) => new Promise(resolve => {
@@ -143,6 +146,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
       native_state: state === null ? "idle" : state === "busy" ? "busy" : "unknown",
       stopped: state === "plan" ? stopped : ![null, "busy"].includes(state),
       plan_mode: state === "plan",
+      wake_ready: (state === null || state === "busy") && waiters.length > 0,
     }
   }
 
@@ -200,9 +204,9 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     if (!brief(result)) check(result, "heartbeat")
   }
 
-  function report() {
+  function report({ counted = true } = {}) {
     if (!joined || JSON.stringify(heartbeatState()) === reported) return Promise.resolve()
-    return guard(exclusive(beat))
+    return guard((counted ? exclusive : lane)(beat))
   }
 
   function stopLive() {
@@ -367,11 +371,13 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     if (closed || link.closed) return undefined
     waiters.push(link)
     pollTimer ??= setIntervalImpl(() => { void wakePoll() }, POLL_MS)
+    if (waiters.length === 1) void report({ counted: false })
     return new Promise(resolve => link.onClose(() => {
       waiters.splice(waiters.indexOf(link), 1)
       if (!waiters.length) {
         clearIntervalImpl(pollTimer)
         pollTimer = null
+        void report({ counted: false })
       }
       resolve()
     }))

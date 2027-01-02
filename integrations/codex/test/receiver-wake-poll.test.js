@@ -75,11 +75,11 @@ test("a hook event that lands while the refresh read is out drops that read: the
   await r.clock.advance(WAKE_POLL_MS) // the refresh read is out
   assert.equal(typeof release, "function")
   await r.op({ op: "stop", permission_mode: "default" }) // newer than the read
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false, wake_ready: true })
   release() // the older read answers Plan Mode
   await settle()
   assert.equal(r.receiver.state(), null, "the read is not current: it is not kept")
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false }, "and nothing older is published")
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false, wake_ready: true }, "and nothing older is published")
 })
 
 test("polls that fire while a slow refresh read is out make one read: the poll is single flight", async () => {

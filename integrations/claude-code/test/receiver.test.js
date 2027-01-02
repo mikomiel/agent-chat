@@ -166,7 +166,7 @@ const turn = (extra = {}) => ({ op: "turn", permission_mode: "default", patience
 test("a session start joins, reports unknown and stopped, and announces the binding", async () => {
   const r = await rig()
   assert.equal(r.worker.bootIds.length, 1)
-  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "unknown", stopped: true, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false })
   const hook = await r.op({ op: "start", wait_ms: 5000 })
   const reply = hook.sent[0]
   assert.equal(reply.ack, true)
@@ -180,7 +180,7 @@ test("a session start joins, reports unknown and stopped, and announces the bind
   assert.equal(binding.instance_file, `/tmp/agent-chat-state/${r.worker.bootIds[0]}.json`)
   assert.ok(bytes(reply.context) <= 4096)
   assert.doesNotMatch(JSON.stringify(reply), /synthetic-host-token/)
-  assert.deepEqual(Object.keys(r.worker.log.find(entry => entry.op === "heartbeat").state).sort(), ["native_state", "plan_mode", "stopped"])
+  assert.deepEqual(Object.keys(r.worker.log.find(entry => entry.op === "heartbeat").state).sort(), ["native_state", "plan_mode", "stopped", "wake_ready"])
 })
 
 test("the join notice names the room and the session, and the model context does not", async () => {
@@ -413,7 +413,7 @@ test("a prompt event reports busy and delivers a claimed batch before it settles
   await r.begin()
   const hook = await r.op(turn(), hookDouble({ events: r.events }))
   assert.deepEqual(r.events, ["heartbeat:busy", "pending", "claim", "status", "write", "receipt", "settle:handed"])
-  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "busy", stopped: false, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "busy", stopped: false, plan_mode: false, wake_ready: false })
   const [frame] = hook.sent
   assert.equal(frame.ack, true)
   assert.ok(frame.context.startsWith(CHAT_PREFIX))
@@ -677,7 +677,7 @@ test("Plan Mode is reported and nothing is claimed", async () => {
   const r = await rig({ handlers: { pending: () => ({ messages: ["m1"] }) } })
   await r.begin()
   const hook = await r.op(turn({ permission_mode: "plan" }))
-  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "unknown", stopped: false, plan_mode: true })
+  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "unknown", stopped: false, plan_mode: true, wake_ready: false })
   assert.deepEqual(r.worker.ops("pending"), [])
   assert.deepEqual(r.worker.ops("claim"), [])
   assert.deepEqual(hook.sent, [{ context: null }])
@@ -820,7 +820,7 @@ test("a stop event reports idle and starts no delivery", async () => {
   await r.op(turn())
   r.worker.log.length = 0
   const hook = await r.op({ op: "stop", permission_mode: "default" })
-  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "idle", stopped: false, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false })
   assert.deepEqual(r.worker.ops("pending"), [])
   assert.deepEqual(hook.sent, [{ ok: true }])
 })
@@ -887,7 +887,7 @@ test("an idle waiter wakes the session with an addressed batch, then settles han
   assert.deepEqual(wake.sent, [], "nothing to deliver yet")
   queued = ["m7"]
   await r.clock.advance(2000)
-  assert.deepEqual(r.events, ["pending", "pending", "claim", "status", "write", "receipt", "settle:handed", "heartbeat:busy"])
+  assert.deepEqual(r.events, ["heartbeat:idle", "pending", "pending", "claim", "status", "write", "receipt", "settle:handed", "heartbeat:busy"])
   assert.match(wake.sent[0].context, /"id":"m7"/)
   assert.ok(wake.sent[0].context.startsWith(CHAT_PREFIX))
   assert.equal(r.receiver.state(), "busy", "the notice starts a turn; the next stop reports idle")
@@ -2309,7 +2309,7 @@ for (const op of ["start", "turn"]) {
 const resumeWait = (extra = {}) => ({ op: "wait", resume: true, owner_pid: 4242, hold_ms: 600_000, ...extra })
 const pendingOne = { pending: () => ({ messages: ["m1"] }) }
 const lastState = r => r.worker.ops("heartbeat").at(-1).state
-const idleState = { native_state: "idle", stopped: false, plan_mode: false }
+const idleState = { native_state: "idle", stopped: false, plan_mode: false, wake_ready: true }
 
 for (const order of ["before", "after"]) {
   test(`a resume wait ${order} the start claims a pending message and hands it to the waiter`, async () => {
@@ -2589,4 +2589,20 @@ test("a prompt during that sequence ends the held resume wait, so that no next r
   await settle()
   assert.deepEqual(wake.sent, [{ cancelled: true }])
   assert.equal(r.receiver.state(), "busy")
+})
+
+test("wake_ready flips immediately when an idle waiter connects and disconnects", async () => {
+  const r = await rig()
+  await r.begin()
+  await r.op(turn())
+  await r.op({ op: "stop", permission_mode: "default" })
+  assert.deepEqual(lastState(r), { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false })
+  const wake = hookDouble()
+  const waiting = r.receiver.handle({ op: "wait" }, wake)
+  await settle()
+  assert.deepEqual(lastState(r), { native_state: "idle", stopped: false, plan_mode: false, wake_ready: true })
+  wake.close()
+  await waiting
+  await settle()
+  assert.deepEqual(lastState(r), { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false })
 })

@@ -587,7 +587,10 @@ def test_013_upgrades_a_database_at_012_and_offers_a_batch_that_three_busy_defer
             storage.migrate(client)
         room = client.execute("SELECT id FROM agent_chat.rooms WHERE slug = 'homelab'").fetchone()["id"]
         sender, recipient = seed_actor(client, room), seed_actor(client, room)
-        sessions.heartbeat(client, recipient, models.Heartbeat(native_state="idle", stopped=False, plan_mode=False))
+        client.execute(
+            "UPDATE agent_chat.instances SET native_state = 'idle', stopped = false, plan_mode = false WHERE id = %s",
+            (recipient.instance_id,),
+        )
         message, batch = uuid4(), uuid4()
         with client.transaction():
             thread = uuid4()
@@ -1779,7 +1782,10 @@ def test_017_backfills_attempt_messages_and_settles_exhausted_young_batches(data
             storage.migrate(client)
         room = client.execute("SELECT id FROM agent_chat.rooms WHERE slug = 'homelab'").fetchone()["id"]
         sender, recipient = seed_actor(client, room), seed_actor(client, room)
-        sessions.heartbeat(client, recipient, models.Heartbeat(native_state="idle", stopped=False, plan_mode=False))
+        client.execute(
+            "UPDATE agent_chat.instances SET native_state = 'idle', stopped = false, plan_mode = false WHERE id = %s",
+            (recipient.instance_id,),
+        )
 
         def seed_batch(message_ids, attempt_specs, *, age="1 hour", acked_ids=()):
             batch_id = uuid4()

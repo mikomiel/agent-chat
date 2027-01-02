@@ -656,7 +656,8 @@ def _end_principal_instances(db: psycopg.Connection[dict[str, Any]], principal_i
     """End unended instances of a principal; caller holds `principals` row lock first (`auth.lock_actor`)."""
     db.execute(
         """UPDATE agent_chat.instances
-        SET ended_at = clock_timestamp(), native_state = 'unknown', stopped = true, plan_mode = true
+        SET ended_at = clock_timestamp(), native_state = 'unknown', stopped = true, plan_mode = true,
+            wake_ready = false
         WHERE id IN (
             SELECT i.id FROM agent_chat.instances i JOIN agent_chat.sessions s ON s.id = i.session_id
             WHERE s.principal_id = %s AND i.ended_at IS NULL ORDER BY i.id FOR UPDATE OF i
