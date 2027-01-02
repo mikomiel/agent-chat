@@ -364,6 +364,7 @@ def test_late_old_room_response_cannot_render_in_new_room(ui, db, credentials):
     stored(db, credentials, "old-room-private-text")
     other = create(db, authenticate(db, credentials.operator), RoomCreation(slug="other", label="Other"))
     ui.login()
+    ui.page.locator("#tab-chat").click()
     old_data = ui.context.request.get(ui.origin + f"/v1/rooms/{credentials.room}/history").json()
     assert old_data["messages"][0]["body"] == "old-room-private-text"
     # Model a transport whose result cannot be canceled. Keep real fetch/JSON/DOM semantics;
@@ -631,7 +632,9 @@ def test_session_labels_are_isolated_from_the_flags_beside_them(ui, db, actors):
     ui.login()
     entry = ui.page.locator("#participants > li").filter(has_text=str(first.session_id))
     assert entry.evaluate("""item => [...item.querySelectorAll('bdi')].map(node => node.textContent)""") == [
-        f"pi · synthetic-host · {str(first.session_id)[:8]}", f"pi@synthetic-host/{spoof}",
+        f"pi · synthetic-host · {str(first.session_id)[:8]}",
+        f"pi@synthetic-host/{spoof}",
+        "homelab",
     ]
     # The state flags are plain text outside every isolate, so a control cannot reorder them.
     assert entry.evaluate("""item => [...item.childNodes].filter(node => node.nodeName === '#text')
@@ -2374,11 +2377,12 @@ def test_a_participant_shows_its_advisory_lane_and_age_and_others_show_nothing(u
     expect(entry).to_contain_text("lane: owner/project::abc123-def456")
     expect(entry).to_contain_text("zadeklarowany 7 min temu")
     expect(entry).to_contain_text("deklaracja, nie uprawnienie")
-    # Name, lane chip, selector label and the lane line in the details; both lane copies are isolated.
-    assert entry.locator("bdi").count() == 4
+    # Name, lane chip, selector label, lane line in details, and joined room slug; both lane copies are isolated.
+    assert entry.locator("bdi").count() == 5
     expect(entry.locator("bdi", has_text="owner/project::abc123-def456")).to_have_count(2)
+    expect(entry.locator(".participant-rooms bdi")).to_have_text(["homelab"])
     quiet = ui.page.locator("#participants > li").filter(has_text=str(second.session_id))
-    assert "lane:" not in quiet.inner_text() and quiet.locator("bdi").count() == 2
+    assert "lane:" not in quiet.inner_text() and quiet.locator("bdi").count() == 3
 
 
 def test_the_state_card_renders_observations_as_text_and_never_as_free_or_known_when_stale(
@@ -3793,6 +3797,7 @@ def test_a_late_attention_reply_of_another_room_is_dropped(ui, db, credentials, 
     other = create(db, operator, RoomCreation(slug="other", label="Other"))
     publish(db, operator, other["id"], uuid4(), Publication(kind="blocked_on", body="new-room item"))
     ui.login()
+    ui.page.locator("#tab-chat").click()
     old_data = ui.context.request.get(ui.origin + f"/v1/rooms/{room}/attention").json()
     assert len(old_data["items"]) == 1
     # As in the history test above: a transport that cannot be cancelled proves the fence, not the cancellation.
@@ -4061,3 +4066,27 @@ def test_revoking_all_rooms_clears_rail_overview_tab_and_cards(ui, db, credentia
     expect(ui.page.locator("#tab-overview")).to_be_hidden()
     expect(ui.page.locator("#overview-view")).to_be_empty()
     expect(ui.page.locator("#messages")).to_be_empty()
+
+
+def test_overview_live_updates_when_receipt_clears_unselected_room_question(ui, db, credentials, actors):
+    _room, first, second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="delta-room", label="Delta Room"))["id"]
+    for actor in (first, second):
+        db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (actor.principal_id, other))
+        db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (other, actor.session_id))
+    question = publish(
+        db,
+        first,
+        other,
+        uuid4(),
+        Publication(kind="question", body="needs ack in other room", recipients=(second.session_id,)),
+    )
+    ui.login()
+    other_card = ui.page.locator(f'#overview-view .room-card[data-room-id="{other}"]')
+    questions_count = other_card.locator(".overview-pill", has_text="Otwarte pytania").locator(".overview-pill-value")
+    expect(questions_count).to_have_text("1")
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+    acknowledge(db, second, question["id"])
+    expect(questions_count).to_have_text("0")

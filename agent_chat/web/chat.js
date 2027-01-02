@@ -1700,7 +1700,7 @@ function connectLive(owner) {
         if (["message", "receipt", "thread"].includes(kind)) attentionOwed = true;
         owner.dirty = true;
         scheduleLive(owner);
-      } else if (view === "overview" && ["message", "control", "thread"].includes(kind)) {
+      } else if (view === "overview" && ["message", "receipt", "control", "thread"].includes(kind)) {
         owner.dirty = true;
         scheduleLive(owner);
       }
