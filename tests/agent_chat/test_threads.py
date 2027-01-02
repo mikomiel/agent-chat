@@ -323,7 +323,11 @@ def test_room_threads_filters_paging_redacted_root_and_history_filters(
     # Empty room still returns clock position and retained floor.
     status, empty = http_api("GET", f"/v1/rooms/{other}/threads", token=credentials.operator)
     assert status == 403  # ungranted room is refused
-    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (operator.principal_id, other))
+    http_operator = db.execute(
+        "SELECT id FROM agent_chat.principals WHERE credential_hash = %s",
+        (sha256(credentials.operator.encode()).hexdigest(),),
+    ).fetchone()["id"]
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (http_operator, other))
     status, empty = http_api("GET", f"/v1/rooms/{other}/threads", token=credentials.operator)
     assert status == 200
     assert empty["threads"] == [] and empty["next_cursor"] is None and empty["has_more"] is False

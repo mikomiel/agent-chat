@@ -188,16 +188,12 @@ def test_room_map_reports_attention_and_closed_consultations(
         caller_token, caller = _register_client(client, credentials.agent, "att-caller")
         peer_token, peer = _register_client(client, peer_agent, "att-peer")
         third_token, third = _register_client(client, third_agent, "att-third")
-        assert client.post(
-            "/v1/instance/rooms",
-            headers={"Authorization": f"Bearer {peer_token}"},
-            json={"rooms": ["alpha"]},
-        ).status_code == 200
-        assert client.post(
-            "/v1/instance/rooms",
-            headers={"Authorization": f"Bearer {third_token}"},
-            json={"rooms": ["alpha"]},
-        ).status_code == 200
+        for member_token in (caller_token, peer_token, third_token):
+            assert client.post(
+                "/v1/instance/rooms",
+                headers={"Authorization": f"Bearer {member_token}"},
+                json={"rooms": ["alpha"]},
+            ).status_code == 200
         caller_actor = Actor(credentials.principal, UUID(caller["session_id"]), UUID(caller["instance_id"]))
         peer_actor = Actor(peer_principal, UUID(peer["session_id"]), UUID(peer["instance_id"]))
         third_actor = Actor(third_principal, UUID(third["session_id"]), UUID(third["instance_id"]))
