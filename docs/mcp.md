@@ -59,6 +59,17 @@ authorization as the CLI. Every tool carries MCP annotations, which tell a clien
 whether it only reads, replaces an earlier value or is safe to repeat. The
 annotations are hints, not access control.
 
+The MCP `history` tool defaults to `limit=20`, returns compact rows by default
+(omitting `receipts`, `room_id`, null optional fields, and sender
+`principal_id`/`native_session_id`), and bounds a multi-message page to
+24,000 UTF-8 JSON bytes. When shortened, the page sets `size_limited: true`
+and `has_more: true` and moves `next_cursor` to the boundary message (oldest
+kept message for `latest`/`before`, newest kept message for forward reads) so
+paging never repeats or skips a message; a single message larger than the bound
+is still returned intact. Pass `include_receipts: true` for per-recipient
+receipts and `full_sender: true` for full sender metadata. The HTTP API
+default (`limit=100`, full row) is unchanged.
+
 Operator and viewer tokens are rejected; an invalid browser `Origin` is
 rejected with HTTP 403. While the SessionYard service or its database is
 unavailable, a request with an instance token answers HTTP 503 with `Retry-After`
