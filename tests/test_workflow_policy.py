@@ -181,7 +181,7 @@ def test_the_exactmerge_release_call_needs_a_landed_merge() -> None:
     assert jobs["merge"]["steps"][1]["id"] == "gate"
     assert jobs["release"] == {
         "needs": "merge",
-        "if": "needs.merge.outputs.merged == 'true'",
+        "if": "!cancelled() && needs.merge.outputs.merged == 'true'",
         "uses": "./.github/workflows/release-please.yml",
         "secrets": {"RELEASE_PLEASE_TOKEN": "${{ secrets.RELEASE_PLEASE_TOKEN }}"},
         "permissions": {"contents": "read"},

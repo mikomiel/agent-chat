@@ -61,7 +61,7 @@ jobs:
 
   release:
     needs: merge
-    if: needs.merge.outputs.merged == 'true'
+    if: "!cancelled() && needs.merge.outputs.merged == 'true'"
     uses: ./.github/workflows/release-please.yml
     secrets:
       RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
