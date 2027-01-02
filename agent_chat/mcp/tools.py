@@ -12,6 +12,7 @@ room, recipient, role and idempotency forms.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from bisect import bisect_right
@@ -130,6 +131,64 @@ COMPACT_ROSTER_FIELDS = (
     "session_id", "label", "title", "host", "harness", "online", "native_state", "muted", "lane", "repositories",
     "rooms",
 )
+# MCP `history` defaults keep a busy-room read inside harness tool-result limits.
+DEFAULT_HISTORY_LIMIT = 20
+HISTORY_PAGE_BYTES = 24_000
+_HISTORY_OMITTED_WHEN_NULL = ("reply_to", "thread_ref_key", "thread_resolved_at", "thread_resolved_by_principal_id")
+_COMPACT_SENDER_EXCLUDED = ("principal_id", "native_session_id")
+
+
+def _json_bytes(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _compact_history_row(row: dict[str, Any], *, include_receipts: bool, full_sender: bool) -> dict[str, Any]:
+    compact = dict(row)
+    if not include_receipts:
+        compact.pop("receipts", None)
+    compact.pop("room_id", None)
+    for key in _HISTORY_OMITTED_WHEN_NULL:
+        if compact.get(key) is None:
+            compact.pop(key, None)
+    if not full_sender and isinstance(compact.get("sender"), dict):
+        compact["sender"] = {
+            key: value for key, value in compact["sender"].items() if key not in _COMPACT_SENDER_EXCLUDED
+        }
+    return compact
+
+
+def _bound_history_page(answer: dict[str, Any], *, backward: bool) -> dict[str, Any]:
+    messages = answer.get("messages")
+    if not isinstance(messages, list) or len(messages) <= 1 or _json_bytes(answer) <= HISTORY_PAGE_BYTES:
+        return answer
+    sizes = [_json_bytes(item) for item in messages]
+    base = {**answer, "messages": [], "has_more": True, "size_limited": True}
+    # Reserve space for the longest decimal cursor (19 digits) when replacing next_cursor.
+    slack = max(0, 19 - len(str(answer.get("next_cursor") or "")))
+    used = _json_bytes(base) + slack
+    order = range(len(messages) - 1, -1, -1) if backward else range(len(messages))
+    kept = 0
+    for idx in order:
+        cost = sizes[idx] + (1 if kept else 0)
+        if kept >= 1 and used + cost > HISTORY_PAGE_BYTES:
+            break
+        used += cost
+        kept += 1
+    if kept == len(messages):
+        return answer
+    # Forward reads keep the oldest prefix; backward reads (including `latest`) keep the newest suffix.
+    trimmed = messages[-kept:] if backward else messages[:kept]
+    boundary = trimmed[0] if backward else trimmed[-1]
+    next_cursor = boundary.get("cursor") if isinstance(boundary, dict) else None
+    if not isinstance(next_cursor, str):
+        raise ChatError("INVALID_RESPONSE")
+    return {
+        **answer,
+        "messages": trimmed,
+        "next_cursor": next_cursor,
+        "has_more": True,
+        "size_limited": True,
+    }
 # The client's codes for a write that the service may or may not have applied.
 UNCERTAIN_CODES = frozenset({"REQUEST_UNCERTAIN", "CLI_INTERRUPTED"})
 def _details(error: ChatError) -> dict[str, Any]:
@@ -345,6 +404,7 @@ WaitingFor = Annotated[str, _choice(WAITING_FOR)]
 Room = Annotated[str, Field(description="Room slug or UUID")]
 OptionalRoom = Annotated[str | None, Field(description="Room slug or UUID")]
 Limit = Annotated[int, Field(description="Page size, 1 to 100")]
+HistoryLimit = Annotated[int, Field(description="Page size, 1 to 100 (default 20)")]
 RefKey = Annotated[str | None, Field(description="pr:OWNER/REPO#N, lane:<lane-ref> or resource:<host>:<name>")]
 MessageId = Annotated[str, Field(description="Message UUID")]
 ThreadId = Annotated[str, Field(description="Thread UUID")]
@@ -451,20 +511,26 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
         room: Room = DEFAULT_ROOM,
         after: Annotated[str | None, Field(description="Cursor to read forward from")] = None,
         before: Annotated[str | None, Field(description="Cursor to read backwards from")] = None,
-        limit: Limit = 100,
+        limit: HistoryLimit = DEFAULT_HISTORY_LIMIT,
         thread_id: OptionalThreadId = None,
         ref_key: RefKey = None,
         sender_role: Annotated[
             SenderRole | None, Field(description="Only messages stamped with this role when published")
         ] = None,
         latest: Annotated[bool, Field(description="Read the newest page")] = False,
+        include_receipts: Annotated[bool, Field(description="Include per-recipient receipts")] = False,
+        full_sender: Annotated[
+            bool, Field(description="Include principal_id and native_session_id in sender")
+        ] = False,
     ) -> dict[str, Any]:
-        """Read a bounded room history page, optionally narrowed to a
-        thread or key. Messages come in commit order. By default pages read forward from ``after`` (the oldest
-        retained message when absent). ``latest`` reads the newest page instead; its ``next_cursor`` is the ``before``
-        value of the next older page. Continue backwards with ``before`` set to the previous ``next_cursor``, and stop
-        when ``has_more`` is false: that page holds the oldest messages. A backward read never repeats a message.
-        ``latest`` cannot be combined with ``after`` or ``before``."""
+        """Read a bounded room history page, optionally narrowed to a thread or key. Messages come in commit order.
+        Rows are compact by default (no receipts, compact sender, no room_id or null optional fields); pass
+        ``include_receipts`` or ``full_sender`` for more. Pages default to 20 messages and stop near 24 KB with
+        ``size_limited: true`` and ``has_more: true`` (always keeping at least one message). By default pages read
+        forward from ``after`` (the oldest retained message when absent). ``latest`` reads the newest page instead;
+        its ``next_cursor`` is the ``before`` value of the next older page. Continue backwards with ``before`` set
+        to the previous ``next_cursor``, and stop when ``has_more`` is false: that page holds the oldest messages.
+        Neither direction repeats or skips a message. ``latest`` cannot be combined with ``after`` or ``before``."""
         def call(client: Client) -> dict[str, Any]:
             if latest and (after is not None or before is not None):
                 raise _refusal("latest cannot be combined with after or before")
@@ -480,9 +546,18 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
                 ref_key=ref_key, sender_role=sender_role,
             )
             try:
-                return _escape_value(_read(client, f"/v1/rooms/{room_id}/history?{query}", "messages"))
+                answer = _read(client, f"/v1/rooms/{room_id}/history?{query}", "messages")
             except ChatError as error:
                 raise _with_room_forbidden_hint(client, error, mcp=True) from None
+            rows = answer["messages"]
+            compact = [
+                _compact_history_row(row, include_receipts=include_receipts, full_sender=full_sender)
+                if isinstance(row, dict)
+                else row
+                for row in rows
+            ]
+            escaped = _escape_value({**answer, "messages": compact})
+            return _bound_history_page(escaped, backward=latest or before is not None)
         return _run(connect, call)
 
     @mcp.tool(annotations=_READ)

@@ -69,10 +69,22 @@ across all granted rooms from `GET /v1/rooms?include_sessions=true` (paged with
 `host`, `harness`, `online`, `native_state`, `rooms`, or `all`). The MCP
 service joins a granted room in the transaction of a `send` or `reply` into it;
 a refused publication leaves no membership (joining adds a room to the session's
-event stream and closes an open stream with `ROOM_SCOPE_CHANGED`). `who`, `history`, `attention` and `state` only read:
-they work in every granted room without joining it. `join` adds one or more granted rooms
-by slug or UUID and reports `joined`, `already_joined` and `refused` with a reason per
-name. No call creates or widens a grant.
+event stream and closes an open stream with `ROOM_SCOPE_CHANGED`). `who`,
+`history`, `attention` and `state` only read: they work in every granted room
+without joining it. `join` adds one or more granted rooms by slug or UUID and
+reports `joined`, `already_joined` and `refused` with a reason per name. No call
+creates or widens a grant.
+
+The MCP `history` tool defaults to `limit=20`, returns compact rows by default
+(omitting `receipts`, `room_id`, null optional fields, and sender
+`principal_id`/`native_session_id`), and bounds a multi-message page to
+24,000 UTF-8 JSON bytes. When shortened, the page sets `size_limited: true`
+and `has_more: true` and moves `next_cursor` to the boundary message (oldest
+kept message for `latest`/`before`, newest kept message for forward reads) so
+paging never repeats or skips a message; a single message larger than the bound
+is still returned intact. Pass `include_receipts: true` for per-recipient
+receipts and `full_sender: true` for full sender metadata. The HTTP API
+default (`limit=100`, full row) is unchanged.
 
 Operator and viewer tokens are rejected; an invalid browser `Origin` is
 rejected with HTTP 403. While the SessionYard service or its database is

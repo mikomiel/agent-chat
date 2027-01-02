@@ -996,6 +996,117 @@ def read_paths(seen, name):
     return [path.split("/", 4)[-1] for path in seen if f"/{name}?" in path]
 
 
+def test_history_compact_defaults_and_opt_in_fields(process_api, credentials, register, send):
+    token, peer = register(process_api, credentials, "mcp-history-compact-peer")
+    # Send an addressed question so the message carries a real receipt row.
+    send(process_api, credentials, "hello compact", kind="question", recipients=[peer["session_id"]])
+    with serve_mcp(process_api) as origin:
+        compact = call(origin, token, "history", {"room": "homelab", "latest": True})
+        assert len(compact["messages"]) == 1
+        row = compact["messages"][0]
+        assert "receipts" not in row and "room_id" not in row
+        for omitted in ("reply_to", "thread_ref_key", "thread_resolved_at", "thread_resolved_by_principal_id"):
+            assert omitted not in row
+        assert "principal_id" not in row["sender"] and "native_session_id" not in row["sender"]
+        assert "size_limited" not in compact
+
+        with_receipts = call(origin, token, "history", {"room": "homelab", "latest": True, "include_receipts": True})
+        assert len(with_receipts["messages"][0]["receipts"]) == 1
+        assert "principal_id" not in with_receipts["messages"][0]["sender"]
+
+        with_sender = call(origin, token, "history", {"room": "homelab", "latest": True, "full_sender": True})
+        assert "receipts" not in with_sender["messages"][0]
+        assert "principal_id" in with_sender["messages"][0]["sender"]
+        assert "native_session_id" in with_sender["messages"][0]["sender"]
+
+
+def test_history_size_bound_pages_forward_and_backward_without_repeats_or_skips(
+    process_api, credentials, register, send
+):
+    from agent_chat.mcp import tools as mcp_tools
+
+    token, _ = register(process_api, credentials, "mcp-history-size-bound")
+    # 10 messages of ~4.5 KB each exceed HISTORY_PAGE_BYTES (24,000 bytes) in a single default page.
+    bodies = [f"msg-{i:02d}-" + ("x" * 4500) for i in range(10)]
+    for body in bodies:
+        send(process_api, credentials, body)
+    with serve_mcp(process_api) as origin:
+        # Backward paging from latest: even when upstream fits all 10 rows (has_more=False), trimming sets has_more.
+        backward_pages = [call(origin, token, "history", {"room": "homelab", "latest": True})]
+        while backward_pages[-1]["has_more"]:
+            backward_pages.append(
+                call(origin, token, "history", {"room": "homelab", "before": backward_pages[-1]["next_cursor"]})
+            )
+        assert any(page.get("size_limited") is True for page in backward_pages)
+        assert all(
+            len(json.dumps(page, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            <= mcp_tools.HISTORY_PAGE_BYTES
+            for page in backward_pages
+        )
+        seen_back = [msg["body"] for page in reversed(backward_pages) for msg in page["messages"]]
+        assert seen_back == bodies and len(seen_back) == len(set(seen_back))
+
+        # Forward paging from start across the same bound.
+        forward_pages = [call(origin, token, "history", {"room": "homelab"})]
+        while forward_pages[-1]["has_more"]:
+            forward_pages.append(
+                call(origin, token, "history", {"room": "homelab", "after": forward_pages[-1]["next_cursor"]})
+            )
+        assert any(page.get("size_limited") is True for page in forward_pages)
+        assert all(
+            len(json.dumps(page, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            <= mcp_tools.HISTORY_PAGE_BYTES
+            for page in forward_pages
+        )
+        seen_fwd = [msg["body"] for page in forward_pages for msg in page["messages"]]
+        assert seen_fwd == bodies and len(seen_fwd) == len(set(seen_fwd))
+
+
+def test_history_single_oversized_message_is_kept_intact():
+    from fastmcp import FastMCP
+
+    from agent_chat.mcp import tools as mcp_tools
+
+    room_id = str(uuid4())
+    # Escaped control characters push one message past HISTORY_PAGE_BYTES.
+    huge_body = "\u202e" * 4500
+    rows = [
+        {"cursor": "1", "id": str(uuid4()), "body": "first", "sender": {"session_id": None}},
+        {"cursor": "2", "id": str(uuid4()), "body": huge_body, "sender": {"session_id": None}},
+    ]
+
+    class FakeClient:
+        def redact(self, value: dict[str, object]) -> dict[str, object]:
+            return value
+
+        def request(self, method: str, path: str, *_args: object, **_kwargs: object) -> dict[str, object]:
+            if path == "/v1/rooms":
+                return {"rooms": [{"slug": "r", "id": room_id}]}
+            if "before=" in path:
+                before = int(path.split("before=")[1].split("&")[0])
+                selected = [row for row in rows if int(row["cursor"]) < before]
+                return {
+                    "messages": selected,
+                    "next_cursor": selected[0]["cursor"] if selected else "0",
+                    "retained_floor": "0",
+                    "position": "2",
+                    "has_more": False,
+                }
+            raise AssertionError(path)
+
+    mcp = FastMCP("test-oversized")
+    mcp_tools.register(mcp, FakeClient, enable_writes=False)
+    tool = {item.name: item for item in asyncio.run(mcp.list_tools())}["history"]
+    page1 = asyncio.run(tool.run({"room": room_id, "latest": True})).structured_content
+    assert [msg["cursor"] for msg in page1["messages"]] == ["2"]
+    assert page1["messages"][0]["body"] == "\\u202e" * 4500
+    assert page1["has_more"] is True and page1["size_limited"] is True and page1["next_cursor"] == "2"
+
+    page2 = asyncio.run(tool.run({"room": room_id, "before": page1["next_cursor"]})).structured_content
+    assert [msg["cursor"] for msg in page2["messages"]] == ["1"]
+    assert page2["has_more"] is False
+
+
 def test_history_latest_returns_the_newest_page_and_pages_backwards_without_repeats(
     process_api, credentials, register, send
 ):
@@ -1077,8 +1188,8 @@ def test_history_and_who_keep_their_requests_unless_a_new_argument_is_given(
             },
         )
     assert read_paths(seen, "history") == [
-        "history?limit=100",
-        "history?limit=100",
+        "history?limit=20",
+        "history?limit=20",
         "history?before=9223372036854775807&limit=20",
         "history?before=42&limit=5",
     ]
@@ -1800,13 +1911,16 @@ def test_history_and_attention_escape_bidi_and_tag_controls():
     mcp_tools.register(mcp, FakeClient, enable_writes=False)
     listed = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
     hist = asyncio.run(listed["history"].run({"room": room_id}))
+    hist_full = asyncio.run(listed["history"].run({"room": room_id, "full_sender": True}))
     attn = asyncio.run(listed["attention"].run({"room": room_id}))
     msg = hist.structured_content["messages"][0]
+    msg_full = hist_full.structured_content["messages"][0]
     item = attn.structured_content["items"][0]
     expected = "hello\\u202e\\u2028\\u{e0041}\tline\nend"
     assert msg["body"] == expected and item["excerpt"] == expected
     assert msg["sender_label"] == "a\\u2066b" and msg["sender"]["title"] == expected
-    assert msg["sender"]["native_session_id"] == "id\u0080x"
+    assert "native_session_id" not in msg["sender"]
+    assert msg_full["sender"]["native_session_id"] == "id\u0080x"
     assert item["open_recipients"][0]["title"] == expected
     assert item["open_recipients"][0]["native_session_id"] == "id\u0080y"
 

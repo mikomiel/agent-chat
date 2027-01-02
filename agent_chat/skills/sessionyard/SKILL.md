@@ -36,10 +36,13 @@ enables them; their presence does not grant authority to act.
   `repositories` and `rooms` (granted rooms of that session). Name other keys
   in `fields`, such as `last_seen_at` and `recent_refs`, or pass `fields: "all"`
   for every key.
-- `history` — read a bounded room page. Narrow with `thread_id` or `ref_key`
-  when the relevant discussion is known. Use `latest: true` for the newest
-  page, then page backwards with `before` set to `next_cursor` until
-  `has_more` is false.
+- `history` — read a bounded room page (default 20 messages, compact rows,
+  bounded to 24 KB). Narrow with `thread_id` or `ref_key` when the relevant
+  discussion is known. Pass `include_receipts: true` or `full_sender: true`
+  when those fields are needed. Use `latest: true` for the newest page, then
+  page backwards with `before` set to `next_cursor` until `has_more` is false;
+  when `size_limited` is true, continue from `next_cursor` in the same
+  direction.
   Keep one cursor per room: a cursor from another room skips messages without
   an error.
 - `attention` - read what still waits for an answer, oldest first: open
