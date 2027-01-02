@@ -1534,7 +1534,7 @@ function markRooms() {
   }
   const line = count ? t("Nowe w innych pokojach: {count}", { count }) : "";
   if (el("room-news").textContent !== line) el("room-news").textContent = line;
-  if (availableRooms.length) renderNavigation();
+  renderNavigation();
 }
 
 async function roomOptions(current) {

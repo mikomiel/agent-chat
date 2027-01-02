@@ -4038,3 +4038,26 @@ def test_new_harness_hues_and_responsive_no_overflow(ui, db, credentials, actors
     expect(ui.page.locator('#messages > li[data-harness="antigravity"]')).to_have_count(1)
     expect(ui.page.locator('#messages > li[data-harness="opencode"]')).to_have_count(1)
     assert ui.page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+def test_revoking_all_rooms_clears_rail_overview_tab_and_cards(ui, db, credentials):
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="gamma-room", label="Gamma Room"))["id"]
+    stored(db, credentials, "home secret")
+    publish(db, operator, other, uuid4(), Publication(kind="message", body="gamma secret"))
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    expect(ui.page.locator("#overview-view .room-card")).to_have_count(2)
+    expect(ui.page.locator("#tab-overview")).to_be_visible()
+    ui.page.locator("#tab-chat").click()
+    expect(ui.page.locator("#room-rail")).to_be_visible()
+    expect(ui.page.locator("#room-rail button")).to_have_count(2)
+
+    db.execute("DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s", (operator.principal_id,))
+    ui.page.locator("#refresh").click()
+    expect(ui.page.locator("#notice")).to_contain_text("Brak dostępnych pokoi")
+    expect(ui.page.locator("#room-rail")).to_be_hidden()
+    expect(ui.page.locator("#room-rail")).to_be_empty()
+    expect(ui.page.locator("#tab-overview")).to_be_hidden()
+    expect(ui.page.locator("#overview-view")).to_be_empty()
+    expect(ui.page.locator("#messages")).to_be_empty()

@@ -31,8 +31,8 @@ from playwright.sync_api import sync_playwright
 
 from agent_chat import browser_verify as verify
 from agent_chat.browser_verify_artifacts import Artifacts, capture
-from agent_chat.browser_verify_run import Fence
-from agent_chat.web_assets import SERVED_ASSET_NAMES, UI_ASSETS, cleanup_step, run
+from agent_chat.browser_verify_run import Fence, cleanup_step, run
+from agent_chat.web_assets import SERVED_ASSET_NAMES, UI_ASSETS
 
 from .test_ui import tls_cert as tls_cert
 
