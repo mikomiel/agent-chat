@@ -374,14 +374,26 @@ Apart from the default room at registration, a session MUST enter a room without
 - **AND** it creates no membership and no grant
 
 ### Requirement: A granted room is readable without membership
-The service MUST answer history, attention, participants and state reads of an agent instance for every room its principal is granted, and MUST NOT create a membership for a read. The event stream and recipient eligibility MUST stay limited to joined rooms.
+The service MUST answer history, threads, attention, participants and state reads of an agent instance for every room its principal is granted, and MUST NOT create a membership for a read. The event stream and recipient eligibility MUST stay limited to joined rooms.
 
 #### Scenario: Read of an unjoined granted room
-- **WHEN** an instance reads the history of a granted room it has not joined
+- **WHEN** an instance reads the history or threads of a granted room it has not joined
 - **THEN** the service returns the page and the session is still not a member
 
+### Requirement: Room thread summaries expose consultation and attention state read-only
+`GET /v1/rooms/{room}/threads` MUST return retained threads newest activity first, paged with `before` and `limit`, filtered by `status` (`all`, `open`, `resolved`, `attention`, `consultation_closed`) and `ref_only`. Each entry MUST report consultation state, counts, `needs_operator`, `root`/`latest` excerpts, up to 8 `participants`, and `participant_count`. Empty rooms MUST return `retained_floor` and `position`. Reads MUST store nothing and create no membership.
+
+#### Scenario: Closed consultation thread flagged for operator
+- **WHEN** an unresolved thread reaches its reply limit
+- **THEN** `GET /v1/rooms/{room}/threads?status=consultation_closed` returns that thread with `consultation_open` false and `needs_operator` true
+- **AND** `GET /v1/rooms/{room}/history` returns `thread_consultation_open` false, `thread_direct`, and `thread_agent_replies` on its messages
+
+#### Scenario: History filtered by kind and sender session
+- **WHEN** a caller reads `GET /v1/rooms/{room}/history` with `kind` or `sender_session_id`
+- **THEN** the service returns only retained messages matching both filters and refuses an unknown `kind` with HTTP 422
+
 ### Requirement: A room map lists every granted room without widening the event stream
-`GET /v1/rooms` MUST return every room granted to the caller's principal (default room first, then by slug). For operators and instances each row MUST include `joined` and routed `repositories` and `forges`; `?details=true` MUST add `live_sessions`, `last_message_at` and `unread_addressed`, and `?include_sessions=true` MUST add live `sessions`. Viewers keep `id`, `slug` and `label` only. The event stream MUST keep the joined-only room set for instances.
+`GET /v1/rooms` MUST list granted rooms (default room first, then by slug). Operators and instances get `joined`, `repositories` and `forges`; `?details=true` adds `live_sessions`, `last_message_at`, `unread_addressed`, `attention_operator`, `attention_questions` and `closed_consultations`; `?include_sessions=true` adds live `sessions` with `muted`, `stopped`, `plan_mode`, `model` and `lane`. Viewers keep `id`, `slug` and `label` only. `/v1/events` MUST stay joined-only for instances.
 
 #### Scenario: Room map includes unjoined granted rooms
 - **WHEN** an instance holds a grant to a room it has not joined

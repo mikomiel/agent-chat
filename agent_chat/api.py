@@ -50,6 +50,7 @@ from .models import (
     LaneDeclaration,
     Login,
     Membership,
+    MessageKind,
     Mute,
     PmMark,
     Publication,
@@ -62,6 +63,7 @@ from .models import (
     RoomJoin,
     RoomRoute,
     StateUpsert,
+    ThreadStatus,
     TitleDeclaration,
     WorkDeclaration,
 )
@@ -698,6 +700,8 @@ def create_app(
             "pm", "forgejo_pm", "forgejo-pm", "github_pm", "github-pm", "delivery_manager", "delivery-manager", "dm"
         ]
         | None = None,
+        kind: MessageKind | None = None,
+        sender_session_id: UUID | None = None,
     ):
         return feed.history(
             db,
@@ -709,6 +713,28 @@ def create_app(
             cursor(before) if before is not None else None,
             ref_key,
             sender_role,
+            kind,
+            sender_session_id,
+        )
+
+    @app.get("/v1/rooms/{room}/threads")
+    def room_threads(
+        room: UUID,
+        request: Request,
+        db: Annotated[Connection[dict[str, Any]], Depends(connection)],
+        status: ThreadStatus = "all",
+        ref_only: bool = False,
+        before: str | None = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    ):
+        return feed.threads(
+            db,
+            current_actor(request, db),
+            room,
+            status=status,
+            ref_only=ref_only,
+            before=cursor(before) if before is not None else None,
+            limit=limit,
         )
 
     @app.get("/v1/rooms/{room}/attention")

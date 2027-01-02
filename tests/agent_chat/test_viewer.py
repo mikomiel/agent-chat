@@ -164,6 +164,8 @@ def test_granted_reads_use_shared_views_without_presence_or_receipt_effects(
     status, history = http_api("GET", f"/v1/rooms/{room}/history", headers=headers)
     assert status == 200 and [row["id"] for row in history["messages"]] == [str(message["id"])]
     assert history["messages"][0]["receipts"][0]["session_id"] == str(second.session_id)
+    status, room_threads = http_api("GET", f"/v1/rooms/{room}/threads", headers=headers)
+    assert status == 200 and [row["thread_id"] for row in room_threads["threads"]] == [str(message["thread_id"])]
     status, coordination = http_api("GET", f"/v1/rooms/{room}/state", headers=headers)
     assert status == 200 and coordination["entries"][0]["value"] == {"synthetic": True}
     actor = resolved_actor(db, headers)
@@ -171,7 +173,7 @@ def test_granted_reads_use_shared_views_without_presence_or_receipt_effects(
     assert {frame["data"]["room_id"] for frame in batch["events"]} == {room}
     assert batch["rooms"] == (room,)
     for denied in (hidden, uuid4()):
-        for route in ("participants", "history", "attention", "state"):
+        for route in ("participants", "history", "threads", "attention", "state"):
             assert http_api("GET", f"/v1/rooms/{denied}/{route}", headers=headers) == (
                 403,
                 {"error": {"code": "ROOM_FORBIDDEN", "message": "ROOM_FORBIDDEN"}},

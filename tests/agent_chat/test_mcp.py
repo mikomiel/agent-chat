@@ -1005,7 +1005,10 @@ def test_history_compact_defaults_and_opt_in_fields(process_api, credentials, re
         assert len(compact["messages"]) == 1
         row = compact["messages"][0]
         assert "receipts" not in row and "room_id" not in row
-        for omitted in ("reply_to", "thread_ref_key", "thread_resolved_at", "thread_resolved_by_principal_id"):
+        for omitted in (
+            "reply_to", "thread_ref_key", "thread_resolved_at", "thread_resolved_by_principal_id",
+            "thread_consultation_open", "thread_direct", "thread_agent_replies",
+        ):
             assert omitted not in row
         assert "principal_id" not in row["sender"] and "native_session_id" not in row["sender"]
         assert "size_limited" not in compact

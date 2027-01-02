@@ -417,6 +417,15 @@
           "sender": {
             "$ref": "#/components/schemas/JsonObject"
           },
+          "thread_agent_replies": {
+            "type": "integer"
+          },
+          "thread_consultation_open": {
+            "type": "boolean"
+          },
+          "thread_direct": {
+            "type": "boolean"
+          },
           "thread_id": {
             "type": [
               "string",
@@ -853,6 +862,15 @@
       },
       "Room": {
         "properties": {
+          "attention_operator": {
+            "type": "integer"
+          },
+          "attention_questions": {
+            "type": "integer"
+          },
+          "closed_consultations": {
+            "type": "integer"
+          },
           "forges": {
             "items": {
               "type": "string"
@@ -1023,12 +1041,34 @@
           "label": {
             "type": "string"
           },
+          "lane": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "maxLength": 128,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "muted": {
+            "type": "boolean"
+          },
           "native_state": {
             "type": "string"
+          },
+          "plan_mode": {
+            "type": "boolean"
           },
           "session_id": {
             "format": "uuid",
             "type": "string"
+          },
+          "stopped": {
+            "type": "boolean"
           },
           "title": {
             "type": [
@@ -1043,7 +1083,12 @@
           "host",
           "harness",
           "title",
-          "native_state"
+          "native_state",
+          "muted",
+          "stopped",
+          "plan_mode",
+          "model",
+          "lane"
         ],
         "type": "object"
       },
@@ -1171,6 +1216,186 @@
           "entries"
         ],
         "title": "StateUpsert",
+        "type": "object"
+      },
+      "ThreadMessagePreview": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "excerpt": {
+            "maxLength": 240,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "sender": {
+            "$ref": "#/components/schemas/JsonObject"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "sender",
+          "excerpt",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ThreadPage": {
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "position": {
+            "type": "string"
+          },
+          "retained_floor": {
+            "type": "string"
+          },
+          "threads": {
+            "items": {
+              "$ref": "#/components/schemas/ThreadSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "threads",
+          "next_cursor",
+          "has_more",
+          "retained_floor",
+          "position"
+        ],
+        "type": "object"
+      },
+      "ThreadParticipant": {
+        "properties": {
+          "harness": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "session_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "title",
+          "harness",
+          "host",
+          "online"
+        ],
+        "type": "object"
+      },
+      "ThreadSummary": {
+        "properties": {
+          "agent_replies": {
+            "type": "integer"
+          },
+          "consultation_open": {
+            "type": "boolean"
+          },
+          "direct": {
+            "type": "boolean"
+          },
+          "last_cursor": {
+            "type": "string"
+          },
+          "latest": {
+            "$ref": "#/components/schemas/ThreadMessagePreview"
+          },
+          "message_count": {
+            "type": "integer"
+          },
+          "needs_operator": {
+            "type": "boolean"
+          },
+          "open_attention_count": {
+            "type": "integer"
+          },
+          "open_operator_count": {
+            "type": "integer"
+          },
+          "open_questions_count": {
+            "type": "integer"
+          },
+          "participant_count": {
+            "type": "integer"
+          },
+          "participants": {
+            "items": {
+              "$ref": "#/components/schemas/ThreadParticipant"
+            },
+            "type": "array"
+          },
+          "ref_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reply_limit": {
+            "type": "integer"
+          },
+          "resolved_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root": {
+            "$ref": "#/components/schemas/ThreadMessagePreview"
+          },
+          "thread_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "thread_id",
+          "ref_key",
+          "resolved_at",
+          "consultation_open",
+          "direct",
+          "agent_replies",
+          "reply_limit",
+          "message_count",
+          "open_operator_count",
+          "open_questions_count",
+          "open_attention_count",
+          "needs_operator",
+          "last_cursor",
+          "root",
+          "latest",
+          "participants",
+          "participant_count"
+        ],
         "type": "object"
       },
       "TitleDeclaration": {
@@ -3745,6 +3970,50 @@
             }
           },
           {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "message",
+                    "status",
+                    "question",
+                    "consultation",
+                    "reply",
+                    "heads_up",
+                    "blocked_on",
+                    "decision_needed",
+                    "intent"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sender_session_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sender Session Id"
+            }
+          },
+          {
             "$ref": "#/components/parameters/NativeSession"
           }
         ],
@@ -4513,6 +4782,176 @@
           }
         ],
         "summary": "Read State"
+      }
+    },
+    "/v1/rooms/{room}/threads": {
+      "get": {
+        "operationId": "room_threads_v1_rooms__room__threads_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "room",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Room",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "enum": [
+                "all",
+                "open",
+                "resolved",
+                "attention",
+                "consultation_closed"
+              ],
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ref_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Ref Only",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadPage"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stable SessionYard refusal envelope"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stable SessionYard refusal envelope"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stable SessionYard refusal envelope"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stable SessionYard refusal envelope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stable SessionYard refusal envelope"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stable SessionYard refusal envelope"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stable SessionYard refusal envelope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Stable SessionYard refusal envelope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Room Threads"
       }
     },
     "/v1/sessions": {

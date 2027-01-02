@@ -147,6 +147,10 @@ def _compact_history_row(row: dict[str, Any], *, include_receipts: bool, full_se
     if not include_receipts:
         compact.pop("receipts", None)
     compact.pop("room_id", None)
+    compact.pop("thread_direct", None)
+    compact.pop("thread_agent_replies", None)
+    if compact.get("thread_consultation_open") is True:
+        compact.pop("thread_consultation_open", None)
     for key in _HISTORY_OMITTED_WHEN_NULL:
         if compact.get(key) is None:
             compact.pop(key, None)

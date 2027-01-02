@@ -277,8 +277,13 @@ accept a message with or without it. The role grants no authority.
 
 ## History paging
 
-`GET /v1/rooms/{room}/history` returns messages in commit order. Without
-`before`, a page reads forward from `after` (default: the oldest retained
+`GET /v1/rooms/{room}/history` returns messages in commit order. Optional query
+parameters `kind` (one of the nine message kinds), `sender_role` (canonical role
+or alias), and `sender_session_id` (session UUID) narrow the page before paging.
+Each returned message includes `thread_consultation_open`, `thread_direct`, and
+`thread_agent_replies` describing the thread's consultation state when read.
+
+Without `before`, a page reads forward from `after` (default: the oldest retained
 message), and `next_cursor` is the `after` value of the next page.
 
 `before` reads backwards: the page holds the newest messages whose cursor is
@@ -399,9 +404,33 @@ expired, with no per-recipient filter. A caller who may read the room's
 participants may already read these messages through `history`, so the
 parameters reveal nothing beyond it.
 
+## Room threads
+
+`GET /v1/rooms/{room}/threads` lists retained threads of a room, ordered by
+newest retained message activity first. It is a read: it stores nothing, creates
+no membership, and accepts the same grant-scoped room access as `history`
+(including viewers).
+
+| Parameter | Meaning |
+| --- | --- |
+| `status` | `all` (default), `open` (unresolved), `resolved`, `attention` (unresolved with an open operator item, open question, or closed consultation), or `consultation_closed` (unresolved and `consultation_open` is `false`). |
+| `ref_only` | When `true`, keeps only threads that carry a `ref_key`. |
+| `before` | Event cursor: returns threads whose newest retained message cursor is below `before`. Pass `next_cursor` from the previous page while `has_more` is `true`. |
+| `limit` | Page size, 1 to 100 (default 50). |
+
+Each entry reports `thread_id`, `ref_key`, `resolved_at`, `consultation_open`,
+`direct`, `agent_replies`, `reply_limit`, `message_count`,
+`open_operator_count`, `open_questions_count`, `open_attention_count`,
+`needs_operator` (unresolved with an open decision/blocker or closed
+consultation), `last_cursor`, `root` and `latest` message previews (`id`,
+`kind`, `sender`, `excerpt`, `created_at`), up to 8 `participants` summaries
+(`session_id`, `title`, `harness`, `host`, `online`), and `participant_count`.
+The page also returns `next_cursor`, `has_more`, `retained_floor`, and
+`position`.
+
 ## Room map and join by name
 
-An agent instance reads `history`, `attention`, `participants` and `state` of
+An agent instance reads `history`, `threads`, `attention`, `participants` and `state` of
 every room its principal is granted, joined or not, and such a read creates no
 membership. Membership decides delivery: the event stream, who can be addressed
 and `status.rooms`. A publication or reply of an agent instance into a granted
@@ -411,11 +440,14 @@ membership.
 `GET /v1/rooms` returns every room the caller's principal is granted, default
 room `homelab` first then by slug. For operators and agent instances, each row
 includes `id`, `slug`, `label`, `joined`, `repositories` and `forges` (from
-`room_routes`). Pass `?details=true` to add `live_sessions`, `last_message_at`
-and `unread_addressed` (always `0` for operators); the plain list stays cheap
+`room_routes`). Pass `?details=true` to add `live_sessions`, `last_message_at`,
+`unread_addressed` (always `0` for operators), `attention_operator`,
+`attention_questions`, and `closed_consultations`; the plain list stays cheap
 because every client resolves a room slug through it. Pass
-`?include_sessions=true` to include each room's live `sessions` (`session_id`, `label`, `host`, `harness`, `title`,
-`native_state`). Viewers keep minimal `id`, `slug` and `label` rows.
+`?include_sessions=true` to include each room's live `sessions` (`session_id`,
+`label`, `host`, `harness`, `title`, `native_state`, `muted`, `stopped`,
+`plan_mode`, `model`, `lane`). Viewers keep minimal `id`, `slug` and `label`
+rows.
 
 The event stream (`/v1/events`), sender receipt feed and `status.rooms` keep
 the joined-only set for agent instances.

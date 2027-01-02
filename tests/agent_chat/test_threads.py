@@ -309,3 +309,100 @@ def test_a_thread_event_is_streamed_as_an_invalidation_without_a_message(process
         frame = event(response)
     assert frame["event"] == "thread"
     assert frame["data"] == {"room_id": credentials.room, "thread_id": str(thread)}
+
+
+def test_room_threads_filters_paging_redacted_root_and_history_filters(
+    http_api, credentials, db, actors, actor_factory
+):
+    from agent_chat.models import REPLY_LIMIT
+
+    room, sender, target, operator = actors
+    third = actor_factory(room)
+    other = other_room(db)
+
+    # Empty room still returns clock position and retained floor.
+    status, empty = http_api("GET", f"/v1/rooms/{other}/threads", token=credentials.operator)
+    assert status == 403  # ungranted room is refused
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (operator.principal_id, other))
+    status, empty = http_api("GET", f"/v1/rooms/{other}/threads", token=credentials.operator)
+    assert status == 200
+    assert empty["threads"] == [] and empty["next_cursor"] is None and empty["has_more"] is False
+    assert empty["position"] and empty["retained_floor"]
+
+    # Thread 1: keyed thread, later resolved, root redacted after expiry.
+    t1_root = keyed(db, sender, room, PR, kind="status", body="original root body")
+    t1_follow = publish(
+        db,
+        target,
+        room,
+        uuid4(),
+        Publication(kind="message", body="surviving follow-up", thread_id=t1_root["thread_id"]),
+    )
+    threads.resolve(db, operator, t1_root["thread_id"], True)
+    db.execute("UPDATE agent_chat.messages SET body = NULL WHERE id = %s", (t1_root["id"],))
+
+    # Thread 2: decision_needed waiting on operator.
+    t2_root = publish(db, sender, room, uuid4(), Publication(kind="decision_needed", body="approve release"))
+
+    # Thread 3: non-direct thread (3 sessions) closed at REPLY_LIMIT.
+    t3_root = publish(
+        db, sender, room, uuid4(),
+        Publication(kind="message", body="group start", recipients=(target.session_id, third.session_id)),
+    )
+    cycle = (target, third, sender)
+    for index in range(REPLY_LIMIT):
+        publish(
+            db, cycle[index % 3], room, uuid4(),
+            Publication(kind="reply", body=f"reply {index}", thread_id=t3_root["thread_id"], reply_to=t3_root["id"]),
+        )
+
+    # All threads ordered newest activity first, paged one per request with no duplicates.
+    p1_status, p1 = http_api("GET", f"/v1/rooms/{room}/threads?limit=1", token=credentials.operator)
+    assert p1_status == 200 and p1["has_more"] is True and p1["next_cursor"] is not None
+    p2_status, p2 = http_api(
+        "GET", f"/v1/rooms/{room}/threads?limit=1&before={p1['next_cursor']}", token=credentials.operator
+    )
+    p3_status, p3 = http_api(
+        "GET", f"/v1/rooms/{room}/threads?limit=1&before={p2['next_cursor']}", token=credentials.operator
+    )
+    assert p2_status == 200 and p3_status == 200 and p3["has_more"] is False and p3["next_cursor"] is None
+    ordered_ids = [page["threads"][0]["thread_id"] for page in (p1, p2, p3)]
+    assert ordered_ids == [str(t3_root["thread_id"]), str(t2_root["thread_id"]), str(t1_root["thread_id"])]
+
+    # Status and ref_only filters.
+    _, closed = http_api("GET", f"/v1/rooms/{room}/threads?status=consultation_closed", token=credentials.operator)
+    assert [row["thread_id"] for row in closed["threads"]] == [str(t3_root["thread_id"])]
+    t3 = closed["threads"][0]
+    assert t3["consultation_open"] is False and t3["direct"] is False and t3["needs_operator"] is True
+    assert t3["agent_replies"] == REPLY_LIMIT and t3["reply_limit"] == REPLY_LIMIT
+    assert t3["participant_count"] == 3 and len(t3["participants"]) == 3
+    assert all(p["online"] for p in t3["participants"])
+
+    _, att = http_api("GET", f"/v1/rooms/{room}/threads?status=attention", token=credentials.operator)
+    assert {row["thread_id"] for row in att["threads"]} == {str(t2_root["thread_id"]), str(t3_root["thread_id"])}
+
+    _, resolved = http_api(
+        "GET", f"/v1/rooms/{room}/threads?status=resolved&ref_only=true", token=credentials.operator
+    )
+    assert [row["thread_id"] for row in resolved["threads"]] == [str(t1_root["thread_id"])]
+    assert resolved["threads"][0]["root"]["id"] == str(t1_follow["id"])
+    assert resolved["threads"][0]["root"]["excerpt"] == "surviving follow-up"
+    assert resolved["threads"][0]["needs_operator"] is False
+
+    # History exposes consultation metadata and supports kind + sender_session_id filters.
+    _, h_closed = http_api(
+        "GET", f"/v1/rooms/{room}/history?thread_id={t3_root['thread_id']}", token=credentials.operator
+    )
+    assert all(
+        m["thread_consultation_open"] is False and m["thread_direct"] is False for m in h_closed["messages"]
+    )
+    assert all(m["thread_agent_replies"] == REPLY_LIMIT for m in h_closed["messages"])
+
+    _, h_kind = http_api(
+        "GET", f"/v1/rooms/{room}/history?kind=decision_needed&sender_session_id={sender.session_id}",
+        token=credentials.operator,
+    )
+    assert [m["id"] for m in h_kind["messages"]] == [str(t2_root["id"])]
+
+    bad_status, bad = http_api("GET", f"/v1/rooms/{room}/history?kind=not_a_kind", token=credentials.operator)
+    assert bad_status == 422 and bad["error"]["code"] == "INVALID_REQUEST"
