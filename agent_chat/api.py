@@ -86,6 +86,7 @@ from .storage import (
     schema_current,
     wrong_encoding,
 )
+from .web_assets import UI_ASSETS
 
 # A free-text roster filter: bounded, and free of control characters, so a NUL never reaches the database.
 RosterText = Annotated[str | None, Query(max_length=128, pattern=r"^[^\x00-\x1f\x7f]+$")]
@@ -284,12 +285,7 @@ def create_app(
     if public_origin is not None:
         # No generic directory mount, path joining from arbitrary input or index listing.
         assets: dict[str, tuple[bytes, str, str]] = {}
-        for name, media_type in (
-            ("chat.js", "text/javascript"),
-            ("i18n.js", "text/javascript"),
-            ("chat.css", "text/css"),
-            ("Manrope-Variable.ttf", "font/ttf"),
-        ):
+        for name, media_type, _kind in UI_ASSETS:
             content = files("agent_chat").joinpath("web", name).read_bytes()
             assets[name] = (content, media_type, f'"{sha256(content).hexdigest()}"')
 
@@ -625,6 +621,7 @@ def create_app(
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
         include_sessions: bool = False,
         details: bool = False,
+        session_limit: Annotated[int | None, Query(ge=1, le=100)] = None,
     ):
         return {
             "rooms": room_store.catalog(
@@ -634,6 +631,7 @@ def create_app(
                 room_routes=room_routes,
                 include_sessions=include_sessions,
                 details=details,
+                session_limit=session_limit,
             )
         }
 

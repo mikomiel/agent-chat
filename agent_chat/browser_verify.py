@@ -30,6 +30,8 @@ from typing import Any, NoReturn
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from .web_assets import SERVED_ASSET_NAMES
+
 VIEWPORTS = ((1280, 720), (390, 844))
 RUN_SECONDS = 120
 CLEANUP_SECONDS = 10
@@ -246,7 +248,7 @@ def evidence(request: Request | None = None, binding: Binding | None = None) -> 
         "source_ref": "unknown",
         "served_hashes": {
             name: "unknown"
-            for name in ("index.html", "chat.js", "i18n.js", "chat.css", "Manrope-Variable.ttf")
+            for name in SERVED_ASSET_NAMES
         },
         "assertions": [], "artifacts": [], "retention": "NOT_RUN", "retention_seconds": None, "expiry": "NOT_RUN",
         "cleanup": {key: "NOT_RUN" for key in ("logout", "context", "browser", "children", "temporary")}

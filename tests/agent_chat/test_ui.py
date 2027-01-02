@@ -20,7 +20,7 @@ from psycopg import Connection, sql
 from agent_chat import roles, sessions, state, threads
 from agent_chat.api import create_app
 from agent_chat.auth import authenticate, authenticate_producer
-from agent_chat.models import Heartbeat, Publication, RoomCreation, StateEntry, StateUpsert
+from agent_chat.models import Heartbeat, Publication, RoomCreation, StateEntry, StateUpsert, WorkDeclaration
 from agent_chat.publication import publish
 from agent_chat.receipts import acknowledge
 from agent_chat.retention import prune
@@ -619,7 +619,9 @@ def test_session_labels_are_isolated_from_the_flags_beside_them(ui, db, actors):
     ui.login()
     entry = ui.page.locator("#participants > li").filter(has_text=str(first.session_id))
     assert entry.evaluate("""item => [...item.querySelectorAll('bdi')].map(node => node.textContent)""") == [
-        f"pi · synthetic-host · {str(first.session_id)[:8]}", f"pi@synthetic-host/{spoof}",
+        f"pi · synthetic-host · {str(first.session_id)[:8]}",
+        f"pi@synthetic-host/{spoof}",
+        "homelab",
     ]
     # The state flags are plain text outside every isolate, so a control cannot reorder them.
     assert entry.evaluate("""item => [...item.childNodes].filter(node => node.nodeName === '#text')
@@ -635,6 +637,13 @@ def test_only_allowlisted_assets_are_served_and_errors_keep_security_headers(ui)
     assert font.status == 200 and font.headers["content-type"].startswith("font/ttf")
     i18n = ui.context.request.get(ui.origin + "/ui/i18n.js")
     assert i18n.status == 200 and i18n.headers["content-type"].startswith("text/javascript")
+    for module in ("dom.js", "format.js", "api.js", "roster.js"):
+        asset = ui.context.request.get(ui.origin + f"/ui/{module}")
+        assert asset.status == 200 and asset.headers["content-type"].startswith("text/javascript")
+        mod_etag = f'"{sha256(asset.body()).hexdigest()}"'
+        assert asset.headers["etag"] == mod_etag and asset.headers["cache-control"] == "no-cache"
+        revalidated = ui.context.request.get(ui.origin + f"/ui/{module}", headers={"If-None-Match": mod_etag})
+        assert revalidated.status == 304 and revalidated.body() == b""
     etag = f'"{sha256(i18n.body()).hexdigest()}"'
     assert i18n.headers["etag"] == etag and i18n.headers["cache-control"] == "no-cache"
     for known in (etag, "W/" + etag, f'"old", W/{etag}', "*"):
@@ -2337,11 +2346,12 @@ def test_a_participant_shows_its_advisory_lane_and_age_and_others_show_nothing(u
     expect(entry).to_contain_text("lane: owner/project::abc123-def456")
     expect(entry).to_contain_text("zadeklarowany 7 min temu")
     expect(entry).to_contain_text("deklaracja, nie uprawnienie")
-    # Name, lane chip, selector label and the lane line in the details; both lane copies are isolated.
-    assert entry.locator("bdi").count() == 4
+    # Name, lane chip, selector label, lane line in details, and joined room slug; both lane copies are isolated.
+    assert entry.locator("bdi").count() == 5
     expect(entry.locator("bdi", has_text="owner/project::abc123-def456")).to_have_count(2)
+    expect(entry.locator(".participant-rooms bdi")).to_have_text(["homelab"])
     quiet = ui.page.locator("#participants > li").filter(has_text=str(second.session_id))
-    assert "lane:" not in quiet.inner_text() and quiet.locator("bdi").count() == 2
+    assert "lane:" not in quiet.inner_text() and quiet.locator("bdi").count() == 3
 
 
 def test_the_state_card_renders_observations_as_text_and_never_as_free_or_known_when_stale(
@@ -3830,3 +3840,149 @@ def test_more_items_after_a_failed_read_start_from_the_first_page(ui, db, actors
     expect(ui.page.locator("#attention-count")).to_have_text("101")
     expect(rows.first.locator(".attention-excerpt")).to_have_text("blocker 001")
     expect(ui.page.locator("#attention-updated")).not_to_contain_text("Dane są nieaktualne")
+
+
+def test_delayed_i18n_module_still_initializes_ui(ui, db, credentials):
+    held = hold_response(ui.page, "**/ui/i18n.js", fetch=True, first=True)
+    loaded: set[str] = set()
+    expected_scripts = {"/ui/chat.js", "/ui/api.js", "/ui/dom.js", "/ui/format.js"}
+
+    def record_script(response: Any) -> None:
+        if response.status != 200 or not response.url.startswith(ui.origin + "/"):
+            return
+        path = response.url.removeprefix(ui.origin)
+        if path.startswith("/ui/") and path.endswith(".js"):
+            loaded.add(path)
+
+    ui.page.on("response", record_script)
+    try:
+        # Leave the fixture's origin/ document so #lang=en triggers a full module load instead of a hash jump.
+        ui.page.goto("about:blank")
+        ui.page.goto(f"{ui.origin}/#lang=en", wait_until="commit")
+        deadline = time.monotonic() + 5
+        while not (held and expected_scripts <= loaded):
+            assert time.monotonic() < deadline, (
+                f"missing delayed module load: held={len(held)} loaded={sorted(loaded)}"
+            )
+            ui.page.wait_for_timeout(10)
+        assert "/ui/i18n.js" not in loaded
+        assert ui.errors == []
+        held[0][0].fulfill(response=held[0][1])
+        expect(ui.page.locator("html")).to_have_attribute("lang", "en")
+        expect(ui.page.get_by_role("button", name="Log in", exact=True)).to_be_visible()
+        ui.page.locator("#token").fill(credentials.operator)
+        ui.page.get_by_role("button", name="Log in", exact=True).click()
+        expect(ui.page.locator("#viewer")).to_be_visible()
+        expect(ui.page.locator("#notice")).to_contain_text("History snapshot")
+        assert ui.errors == []
+    finally:
+        ui.page.remove_listener("response", record_script)
+        ui.page.unroute("**/ui/i18n.js")
+
+
+def test_roster_inspector_roles_rich_metadata_wake_ready_and_offline_toggle(
+    ui, db, credentials, actors, actor_factory
+):
+    room, first, second, operator = actors
+    third = actor_factory(room)
+    sessions.heartbeat(
+        db,
+        first,
+        Heartbeat(
+            native_state="idle",
+            stopped=False,
+            plan_mode=False,
+            wake_ready=False,
+            title="Inspector Host",
+            model="claude-test-model",
+        ),
+    )
+    sessions.declare_work(db, first, WorkDeclaration(repositories={"github": ("acme/alpha",)}))
+    sessions.heartbeat(db, second, Heartbeat(native_state="idle", stopped=False, plan_mode=False))
+    roles.assign(db, operator, room, "pm", first.session_id)
+    roles.assign(db, operator, room, "github_pm", second.session_id)
+    roles.assign(db, operator, room, "delivery_manager", third.session_id)
+    publish(db, first, room, uuid4(), Publication(kind="status", body="working on PR", ref_key="pr:acme/alpha#42"))
+    # Add 6 offline sessions so operator auto-collapse activates (onlineCount > 0 and offlineCount > 5).
+    with db.transaction():
+        offline = [actor_factory(room).session_id for _ in range(6)]
+    db.execute(
+        "UPDATE agent_chat.instances SET heartbeat_at = now() - interval '100 seconds' WHERE session_id = ANY(%s)",
+        (offline,),
+    )
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    expect(ui.page.locator("#pm-mark")).to_contain_text("Inspector Host")
+    expect(ui.page.locator("#room-roles")).to_be_visible()
+    expect(ui.page.locator("#room-roles")).to_contain_text("GitHub PM")
+    expect(ui.page.locator("#room-roles")).to_contain_text("Delivery manager")
+
+    # wake_ready=False is flagged while unreported wake_ready=None stays calm.
+    first_row = _roster_row(ui.page, first.session_id)
+    second_row = _roster_row(ui.page, second.session_id)
+    expect(first_row.locator(".chip-wake")).to_have_text("niebudzalna")
+    expect(second_row.locator(".participant-sub")).to_have_count(0)
+
+    # Auto-collapsed offline rows show the toggle button and remain searchable.
+    toggle = ui.page.locator("#roster-online-toggle")
+    expect(toggle).to_be_visible()
+    expect(toggle).to_have_text("Pokaż offline (6)")
+    expect(ui.page.locator('#participants > li[data-online="false"]:not([hidden])')).to_have_count(0)
+    ui.page.locator("#roster-filter").fill(str(offline[0])[:8])
+    expect(ui.page.locator('#participants > li[data-online="false"]:not([hidden])')).to_have_count(1)
+    ui.page.locator("#roster-filter").fill("")
+    # Dropping back to 5 offline rows clears automatic collapsing until the operator toggles explicitly.
+    db.execute(
+        "UPDATE agent_chat.instances SET heartbeat_at = clock_timestamp() WHERE session_id = %s",
+        (offline[5],),
+    )
+    ui.page.locator("#refresh").click()
+    expect(ui.page.locator('#participants > li[data-online="false"]:not([hidden])')).to_have_count(5)
+    db.execute(
+        "UPDATE agent_chat.instances SET heartbeat_at = now() - interval '100 seconds' WHERE session_id = %s",
+        (offline[5],),
+    )
+    ui.page.locator("#refresh").click()
+    expect(toggle).to_have_text("Pokaż offline (6)")
+    expect(ui.page.locator('#participants > li[data-online="false"]:not([hidden])')).to_have_count(0)
+    toggle.click()
+    expect(toggle).to_have_text("Ukryj offline (6)")
+    expect(ui.page.locator('#participants > li[data-online="false"]:not([hidden])')).to_have_count(6)
+
+    # Open Session Inspector and verify rich metadata, clickable ref_key, and role toggle.
+    first_row.locator("details.participant-details > summary").click()
+    expect(first_row.locator(".participant-model")).to_contain_text("claude-test-model")
+    expect(first_row.locator(".participant-seen")).to_be_visible()
+    expect(first_row.locator(".participant-repositories")).to_contain_text("acme/alpha")
+    expect(first_row.locator(".participant-rooms")).to_contain_text("homelab")
+    first_row.locator(".inspector-ref").click()
+    expect(ui.page.locator("#thread")).to_have_value("pr:acme/alpha#42")
+    expect(ui.page.locator(".body")).to_have_text(["working on PR"])
+    second_row.locator("details.participant-details > summary").click()
+    second_row.locator('.inspector-role-btn[data-role="github_pm"]').click()
+    expect(ui.page.locator("#notice")).to_contain_text("GitHub PM")
+    expect(ui.page.locator("#room-roles")).not_to_contain_text("GitHub PM")
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (1024, 768), (900, 900), (821, 700), (390, 844)])
+def test_new_harness_hues_and_responsive_no_overflow(ui, db, credentials, actors, width, height):
+    room, first, second, _operator = actors
+    db.execute(
+        "UPDATE agent_chat.principals SET harness = 'antigravity' WHERE id = %s",
+        (first.principal_id,),
+    )
+    db.execute(
+        "UPDATE agent_chat.principals SET harness = 'opencode' WHERE id = %s",
+        (second.principal_id,),
+    )
+    publish(db, first, room, uuid4(), Publication(kind="message", body="from antigravity"))
+    publish(db, second, room, uuid4(), Publication(kind="message", body="from opencode"))
+    ui.page.set_viewport_size({"width": width, "height": height})
+    ui.login()
+    if width <= 820:
+        ui.page.locator("#participants-details > summary").click()
+    expect(_roster_row(ui.page, first.session_id)).to_have_attribute("data-harness", "antigravity")
+    expect(_roster_row(ui.page, second.session_id)).to_have_attribute("data-harness", "opencode")
+    expect(ui.page.locator('#messages > li[data-harness="antigravity"]')).to_have_count(1)
+    expect(ui.page.locator('#messages > li[data-harness="opencode"]')).to_have_count(1)
+    assert ui.page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

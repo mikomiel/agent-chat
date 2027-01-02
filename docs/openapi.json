@@ -3646,6 +3646,24 @@
             }
           },
           {
+            "in": "query",
+            "name": "session_limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 100,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session Limit"
+            }
+          },
+          {
             "$ref": "#/components/parameters/NativeSession"
           }
         ],
