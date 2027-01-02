@@ -455,6 +455,9 @@ func (r *receiver) dispatch(q hookRequest, l *link) {
 		droppedWaiter = r.adoptOwner(q.owner)
 	}
 	if differs {
+		if droppedWaiter && q.op == "start" {
+			r.reportPassive()
+		}
 		if resume { // no later hook of that process may come, so it is held until the delivery has ended
 			r.wait(r.claiming)
 			r.dispatch(q, l)

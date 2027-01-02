@@ -131,6 +131,11 @@ COMPACT_ROSTER_FIELDS = (
     "session_id", "label", "title", "host", "harness", "online", "native_state", "wake_ready", "muted", "lane",
     "repositories", "rooms",
 )
+# Additive roster keys omitted in stages when default or `fields="all"` `who` talks to an older server.
+_ROSTER_FALLBACK_DROPS: tuple[frozenset[str], ...] = (
+    frozenset({"wake_ready"}),
+    frozenset({"wake_ready", "rooms"}),
+)
 # MCP `history` defaults keep a busy-room read inside harness tool-result limits.
 DEFAULT_HISTORY_LIMIT = 20
 HISTORY_PAGE_BYTES = 24_000
@@ -453,9 +458,9 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
         all_rooms: Annotated[bool, Field(description="List live sessions across all granted rooms")] = False,
     ) -> dict[str, Any]:
         """List participants in a room, or across all granted rooms
-        with ``all_rooms: true`` (paged with ``after_session``). Each compact row includes ``rooms`` (granted rooms of
-        that session). By default rows come in ascending session-id order. Filters apply before paging and combine.
-        With ``fields`` only those keys are returned."""
+        with ``all_rooms: true`` (paged with ``after_session``). Each compact row includes ``wake_ready`` and
+        ``rooms`` (granted rooms of that session). By default rows come in ascending session-id order. Filters apply
+        before paging and combine. With ``fields`` only those keys are returned."""
         row_keys = ",".join(fields) if isinstance(fields, list) else fields
 
         def call(client: Client) -> dict[str, Any]:
@@ -497,11 +502,20 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
                 try:
                     return page(names)
                 except ChatError as error:
-                    # A service older than the `rooms` key refuses it. Only a key set that the caller did not
-                    # spell out is asked again without it.
+                    # A service older than `wake_ready` (migration 021) or `rooms` refuses unknown keys in
+                    # `fields`. Only a key set that the caller did not spell out is asked again without them.
                     if error.code != "INVALID_REQUEST" or row_keys not in (None, "all"):
                         raise
-                    return page(",".join(key for key in str(names).split(",") if key != "rooms"))
+                    last_error = error
+                    for drop in _ROSTER_FALLBACK_DROPS:
+                        reduced = ",".join(key for key in str(names).split(",") if key not in drop)
+                        try:
+                            return page(reduced)
+                        except ChatError as retry_error:
+                            if retry_error.code != "INVALID_REQUEST":
+                                raise
+                            last_error = retry_error
+                    raise last_error from None
             except ChatError as error:
                 raise _with_room_forbidden_hint(client, error, mcp=True) from None
         return _run(connect, call)

@@ -327,29 +327,45 @@ def test_room_map_falls_back_to_the_plain_list_on_an_older_service() -> None:
         _room_map(OlderService(), include_sessions=True)
 
 
-def test_mcp_who_drops_the_rooms_key_only_for_an_older_service() -> None:
-    class OlderService:
-        def __init__(self) -> None:
-            self.paths: list[str] = []
+def test_mcp_who_drops_additive_keys_only_for_an_older_service() -> None:
+    def run_against(rejected: frozenset[str], args: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        paths: list[str] = []
 
-        def redact(self, value: dict[str, Any]) -> dict[str, Any]:
-            return value
+        class OlderService:
+            def redact(self, value: dict[str, Any]) -> dict[str, Any]:
+                return value
 
-        def request(self, method: str, path: str) -> dict[str, Any]:
-            self.paths.append(path)
-            if "rooms%2C" in path or "%2Crooms" in path:
-                raise ChatError("INVALID_REQUEST")
-            return {"participants": [], "next_session_id": None}
+            def request(self, method: str, path: str) -> dict[str, Any]:
+                paths.append(path)
+                fields_param = path.partition("fields=")[2]
+                requested = set(fields_param.split("%2C")) if fields_param else set()
+                if requested & rejected:
+                    raise ChatError("INVALID_REQUEST")
+                return {"participants": [], "next_session_id": None}
 
-    service = OlderService()
-    mcp = FastMCP("older-service")
-    mcp_tools.register(mcp, lambda: service, enable_writes=False)
-    who = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}["who"]
+        mcp = FastMCP("older-service")
+        mcp_tools.register(mcp, OlderService, enable_writes=False)
+        who = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}["who"]
+        return asyncio.run(who.run(args)).structured_content, paths
+
     room = str(uuid4())
-    assert asyncio.run(who.run({"room": room})).structured_content["participants"] == []
-    assert len(service.paths) == 2
-    refused = asyncio.run(who.run({"room": room, "fields": "session_id,rooms"}))
-    assert refused.structured_content["error"]["code"] == "INVALID_REQUEST"
+    # Pre-021 server with `rooms` drops `wake_ready` alone and keeps `rooms`.
+    res, paths = run_against(frozenset({"wake_ready"}), {"room": room})
+    assert res["participants"] == [] and len(paths) == 2
+    last_fields = set(paths[-1].partition("fields=")[2].split("%2C"))
+    assert "wake_ready" not in last_fields and "rooms" in last_fields
+
+    # Pre-#655 server without `wake_ready` or `rooms` drops both for default and `fields="all"`.
+    for args in ({"room": room}, {"room": room, "fields": "all"}):
+        res, paths = run_against(frozenset({"wake_ready", "rooms"}), args)
+        assert res["participants"] == [] and len(paths) == 3
+        last_fields = set(paths[-1].partition("fields=")[2].split("%2C"))
+        assert "wake_ready" not in last_fields and "rooms" not in last_fields
+
+    # Explicit fields spelled out by the caller are never silently dropped.
+    for explicit in ("session_id,wake_ready", "session_id,rooms"):
+        res, paths = run_against(frozenset({"wake_ready", "rooms"}), {"room": room, "fields": explicit})
+        assert res["error"]["code"] == "INVALID_REQUEST" and len(paths) == 1
 
 
 def test_reply_to_a_granted_unjoined_room_joins_it_and_a_refusal_does_not(
