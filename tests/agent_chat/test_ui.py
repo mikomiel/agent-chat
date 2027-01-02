@@ -4377,3 +4377,102 @@ def test_frequent_scope_only_events_do_not_starve_catalog_timer(ui, db, credenti
     ui.page.clock.fast_forward(15_000)
     ui.page.clock.fast_forward(1_000)
     expect(online_count).to_have_text("0")
+
+
+def test_masked_control_refusal_clears_multi_room_catalog(ui, db, credentials, actors):
+    room, first, _second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="secret-b", label="Secret B"))["id"]
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (first.principal_id, other))
+    db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (other, first.session_id))
+    db.execute("UPDATE agent_chat.sessions SET title = 'Secret B peer' WHERE id = %s", (first.session_id,))
+    publish(db, first, room, uuid4(), Publication(kind="message", body="inside", ref_key=RESOURCE))
+
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    expect(ui.page.locator("#overview-view")).to_contain_text("Secret B")
+    expect(ui.page.locator("#overview-view")).to_contain_text("Secret B peer")
+    ui.page.locator("#tab-chat").click()
+    expect(ui.page.locator("#room-rail button")).to_have_count(2)
+    expect(ui.page.locator("#tab-overview")).to_be_visible()
+    ui.page.locator("#thread").fill(RESOURCE)
+    ui.page.locator("#apply-thread").click()
+    expect(ui.page.locator("#thread-header")).to_contain_text(RESOURCE)
+
+    db.execute("DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s", (operator.principal_id,))
+    with ui.page.expect_response(
+        lambda response: "/resolution" in response.url and response.request.method == "POST"
+    ) as response:
+        ui.page.get_by_role("button", name="Oznacz jako rozwiązany", exact=True).click()
+    assert response.value.status == 404
+    expect(ui.page.locator("#notice")).to_contain_text("NOT_FOUND")
+    expect(ui.page.locator("#messages")).to_be_empty()
+    expect(ui.page.locator("#participants")).to_be_empty()
+    expect(ui.page.locator("#overview-view")).to_be_empty()
+    expect(ui.page.locator("#room-rail")).to_be_hidden()
+    expect(ui.page.locator("#room-rail")).to_be_empty()
+    expect(ui.page.locator("#tab-overview")).to_be_hidden()
+    assert ui.page.locator("#room option").count() == 0
+    html = ui.page.content()
+    assert "Secret B" not in html
+    assert "Secret B peer" not in html
+
+    db.execute(
+        "INSERT INTO agent_chat.principal_rooms(principal_id, room_id) VALUES (%s, %s)",
+        (operator.principal_id, room),
+    )
+    ui.page.locator("#refresh").click()
+    expect(ui.page.locator("#notice")).to_contain_text("Migawka historii")
+    expect(ui.page.locator(".body")).to_have_text("inside")
+    expect(ui.page.locator("#tab-overview")).to_be_hidden()
+    expect(ui.page.locator("#room-rail")).to_be_hidden()
+    assert "Secret B" not in ui.page.content()
+
+
+def test_publication_refusal_and_partial_regrant_retry_do_not_expose_revoked_catalog(ui, db, credentials, actors):
+    _room, first, _second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="secret-c", label="Secret C"))["id"]
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (first.principal_id, other))
+    db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (other, first.session_id))
+    db.execute("UPDATE agent_chat.sessions SET title = 'Secret C peer' WHERE id = %s", (first.session_id,))
+
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    expect(ui.page.locator("#overview-view")).to_contain_text("Secret C")
+    expect(ui.page.locator("#overview-view")).to_contain_text("Secret C peer")
+    ui.page.locator("#tab-chat").click()
+    expect(ui.page.locator("#room-rail button")).to_have_count(2)
+    lose_first_publication(ui, "committed before multi-room refusal")
+
+    db.execute("DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s", (operator.principal_id,))
+    ui.page.locator("#retry-write").click()
+    expect(ui.page.locator("#write-status")).to_contain_text("Brak dostępu")
+    expect(ui.page.locator("#viewer")).to_be_hidden()
+    expect(ui.page.locator("#pending")).to_be_visible()
+    expect(ui.page.locator("#overview-view")).to_be_empty()
+    expect(ui.page.locator("#room-rail")).to_be_hidden()
+    expect(ui.page.locator("#room-rail")).to_be_empty()
+    expect(ui.page.locator("#tab-overview")).to_be_hidden()
+    assert ui.page.locator("#room option").count() == 0
+    html = ui.page.content()
+    assert "Secret C" not in html
+    assert "Secret C peer" not in html
+
+    db.execute(
+        "INSERT INTO agent_chat.principal_rooms(principal_id, room_id) VALUES (%s, %s)",
+        (operator.principal_id, credentials.room),
+    )
+    ui.page.locator("#retry-write").click()
+    expect(ui.page.locator("#notice")).to_contain_text("Zapisano")
+    expect(ui.page.locator("#viewer")).to_be_visible()
+    expect(ui.page.locator("#pending")).to_be_hidden()
+    expect(ui.page.locator("#messages")).to_contain_text("committed before multi-room refusal")
+    expect(ui.page.locator("#tab-overview")).to_be_hidden()
+    expect(ui.page.locator("#room-rail")).to_be_hidden()
+    expect(ui.page.locator("#room-rail")).to_be_empty()
+    expect(ui.page.locator("#overview-view")).to_be_empty()
+    assert ui.page.locator("#room option").count() == 2
+    after_html = ui.page.content()
+    assert "Secret C" not in after_html
+    assert "Secret C peer" not in after_html

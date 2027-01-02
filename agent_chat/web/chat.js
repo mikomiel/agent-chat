@@ -311,7 +311,7 @@ function clearRoom() {
   syncComposer();
 }
 
-function clearCatalog({ clearSelector = false } = {}) {
+function clearCatalog({ clearSelector = false, clearOptions = false } = {}) {
   availableRooms = [];
   overviewSessionsFresh = false;
   el("tab-overview").hidden = true;
@@ -319,12 +319,14 @@ function clearCatalog({ clearSelector = false } = {}) {
   el("room-rail").replaceChildren();
   el("overview-view").replaceChildren();
   if (view === "overview") selectView("chat");
+  if (clearSelector || clearOptions) {
+    el("room-news").textContent = "";
+    el("room").replaceChildren();
+  }
   if (clearSelector) {
     selectedRoom = "";
     roomNews.clear();
     roomRead.clear();
-    el("room-news").textContent = "";
-    el("room").replaceChildren();
   }
   armCatalog();
 }
@@ -1021,6 +1023,7 @@ async function control(path, payload, { matches, success, label, updateRooms = f
     } else {
       invalidate();
       clearRoom();
+      clearCatalog({ clearOptions: true });
       setNotice(detail
         ? `${result} ${detail} ${t("Odśwież stan przed następną decyzją.")}`
         : `${result} ${t("Odśwież stan przed następną decyzją; nie ponawiamy operacji automatycznie.")}`, "error");
@@ -1724,12 +1727,13 @@ function disconnectLive(owner, resync = false) {
   owner.source = null;
   owner.resync ||= resync;
   owner.dirty = true;
-  if (access === "operator" && availableRooms.length > 1) owner.catalogDirty = true;
+  if (access === "operator" && (availableRooms.length > 1 || owner.rooms.includes(","))) owner.catalogDirty = true;
   // Fence old reads without aborting an outstanding, immutable mutation.
   invalidate(false);
   scopeEpoch += 1;
   // A lost connection leaves the sessions table readable but marked old; a changed scope clears it too.
   clearSnapshot(!owner.resync);
+  clearCatalog({ clearOptions: Boolean(owner.resync) });
   queueSessions();
   if (pending) el("viewer").hidden = true;
   if (controlRequest) setNotice(t("Zmiana administracyjna niepotwierdzona; wymagany świeży odczyt."), "error");
@@ -2089,6 +2093,26 @@ async function sendPending() {
     const saved = t("Zapisano {id}. To nie jest potwierdzenie wybudzenia ani ACK.", { id: data.id }) +
       (elsewhere ? ` ${t("Wiadomość jest poza wybranym wątkiem; filtr pozostał bez zmian.")}` : "");
     setNotice(saved, "success");
+    let roomAvailable = false;
+    const readback = invalidate();
+    const failedCatalog = await read(async () => {
+      let available = await roomOptions(readback, { details: false, includeSessions: false });
+      if (readback !== generation) return;
+      if (access === "operator" && available.length > 1) {
+        available = await roomOptions(readback, { details: true, includeSessions: view === "overview" });
+        if (readback !== generation) return;
+      }
+      roomAvailable = available.some((r) => r.id === attempt.room);
+      if (roomAvailable) el("room").value = attempt.room;
+    }, readback, { saved });
+    if (failedCatalog || readback !== generation) return;
+    if (!roomAvailable) {
+      el("viewer").hidden = false;
+      controlsReady = true;
+      syncComposer();
+      setNotice(`${saved} ${t("Wybrany pokój nie jest już dostępny. Wybierz pokój z listy.")}`, "warn");
+      return;
+    }
     await room(saved);
     scrollMessagesToBottom();
   } catch (error) {
@@ -2097,6 +2121,7 @@ async function sendPending() {
     el("write-status").textContent = t("Zapis niepotwierdzony. Ponów tę samą próbę lub sprawdź historię w osobnym oknie.");
     if (error.status === 401 || error.status === 403) {
       clearRoom();
+      clearCatalog({ clearSelector: true });
       el("viewer").hidden = true;
       el("body").value = "";
       el("write-status").textContent += " " + t("Brak dostępu; nie zmieniamy tożsamości ani klucza próby.");
