@@ -80,7 +80,8 @@ with `-` for each run of other characters; deployments may also configure
   grant stays `ROOM_FORBIDDEN` and names your granted rooms.
 - Pass `room` to `who`, `history`, `send` and `attention`; without it they use
   `homelab`. For `send` with no `room`, a `pr:` or `lane:` `ref_key` routes to
-  the granted repository room when every recipient is a member there; otherwise
+  the granted repository room when every recipient is a member there, resolving
+  recipient labels, names and roles in that repository room first; otherwise
   the message stays in `homelab` and the answer's `suggested_room` names the
   repository room. An explicit `room` never reroutes.
 - Take a recipient from `who` of the same room (or `who` with `all_rooms: true`).

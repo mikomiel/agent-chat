@@ -34,6 +34,7 @@ from .models import (
     Reply,
     StateUpsert,
     TitleDeclaration,
+    ref_key_repository,
 )
 from .producer import produce, read_credential
 from .protocol import MAX_CURSOR, cursor, session_label
@@ -335,6 +336,32 @@ def _room_rows(client: Client) -> list[dict[str, Any]]:
     return [row for row in rows if isinstance(row, dict)]
 
 
+def _routed_room_for_ref(client: Client, ref_key: str | None) -> str | None:
+    """The one granted room whose explicit `repositories` route names the ref's repository, or None.
+
+    Mirrors the service rule for `route_by_ref=true` so an omitted-room `pr:`/`lane:` send resolves labels and roles
+    in the room the message will land in.
+    """
+    if ref_key is None:
+        return None
+    repository = ref_key_repository(ref_key)
+    if repository is None:
+        return None
+    wanted = repository.lower()
+    matches = [
+        row
+        for row in _room_rows(client)
+        if isinstance(row.get("repositories"), list)
+        and any(isinstance(name, str) and name.lower() == wanted for name in row["repositories"])
+    ]
+    if len(matches) != 1 or not isinstance(matches[0].get("id"), str):
+        return None
+    try:
+        return str(UUID(matches[0]["id"]))
+    except ValueError:
+        return None
+
+
 def _room_map(client: Client, *, include_sessions: bool = False) -> dict[str, Any]:
     """The room list with counts, for the `rooms` command and tool.
 
@@ -551,39 +578,31 @@ def _role_holder(client: Client, room: str, role: str, *, mcp: bool = False) -> 
     return str(UUID(block["session_id"]))
 
 
-def _recipients(client: Client, room: str | None, selectors: list[str], *, mcp: bool = False) -> list[str]:
-    """`room` is None for a reply whose room the server derives: only session UUIDs resolve then."""
+def _recipients(
+    client: Client,
+    room: str | None,
+    selectors: list[str],
+    *,
+    mcp: bool = False,
+    fallback_room: str | None = None,
+) -> list[str]:
+    """Resolve recipient selectors in `room`, trying `fallback_room` when a selector does not resolve there.
+
+    `room` is None for a reply whose room the server derives: only session UUIDs resolve then.
+    """
     if len(selectors) > 16:
         raise HintedError("INVALID_RECIPIENT", "a message takes at most 16 recipients")
     resolved: list[str] = []
-    participants: list[dict[str, Any]] | None = None
-    holders: dict[str, str] = {}
-    for selector in selectors:
-        try:
-            resolved.append(str(UUID(selector)))
-            continue
-        except ValueError:
-            pass
-        role = ROLE_SELECTORS.get(selector)
-        if role is not None:
-            if room is None:
-                raise HintedError(
-                    "INVALID_RECIPIENT",
-                    f"--to {selector} needs a room: pass --key and --room, or the holder's session UUID",
-                )
-            # One read per role per command, so a repeated alias cannot meet a different holder halfway through.
-            if role not in holders:
-                holders[role] = _role_holder(client, room, role, mcp=mcp)
-            resolved.append(holders[role])
-            continue
-        if room is None:
-            raise ChatError("INVALID_RECIPIENT")
-        if participants is None:
-            participants = []
+    participants_by_room: dict[str, list[dict[str, Any]]] = {}
+    holders: dict[tuple[str, str], str] = {}
+
+    def participants_of(target: str) -> list[dict[str, Any]]:
+        if target not in participants_by_room:
+            participants: list[dict[str, Any]] = []
             after = None
             for _ in range(100):
                 query = "" if after is None else "?" + urlencode({"after_session": str(after)})
-                page = client.request("GET", f"/v1/rooms/{room}/participants" + query)
+                page = client.request("GET", f"/v1/rooms/{target}/participants" + query)
                 rows = page["participants"]
                 if not isinstance(rows, list) or len(rows) > 100 or not all(isinstance(row, dict) for row in rows):
                     raise ChatError("INVALID_RESPONSE")
@@ -596,9 +615,19 @@ def _recipients(client: Client, room: str | None, selectors: list[str], *, mcp: 
                 after = next_id
             else:
                 raise ChatError("PARTICIPANT_SCAN_LIMIT")
+            participants_by_room[target] = participants
+        return participants_by_room[target]
+
+    def resolve_in(target: str, selector: str, role: str | None) -> str | None:
+        if role is not None:
+            # One read per role per room per command, so a repeated alias cannot meet a different holder halfway.
+            cache_key = (target, role)
+            if cache_key not in holders:
+                holders[cache_key] = _role_holder(client, target, role, mcp=mcp)
+            return holders[cache_key]
         matches = [
             row
-            for row in participants
+            for row in participants_of(target)
             if selector
             in (
                 row["label"],
@@ -615,8 +644,39 @@ def _recipients(client: Client, room: str | None, selectors: list[str], *, mcp: 
                 ]
             )
         if not matches:
+            return None
+        return str(UUID(matches[0]["session_id"]))
+
+    for selector in selectors:
+        try:
+            resolved.append(str(UUID(selector)))
+            continue
+        except ValueError:
+            pass
+        role = ROLE_SELECTORS.get(selector)
+        if room is None:
+            if role is not None:
+                raise HintedError(
+                    "INVALID_RECIPIENT",
+                    f"--to {selector} needs a room: pass --key and --room, or the holder's session UUID",
+                )
+            raise ChatError("INVALID_RECIPIENT")
+        primary_error: HintedError | None = None
+        found: str | None = None
+        try:
+            found = resolve_in(room, selector, role)
+        except HintedError as error:
+            primary_error = error
+        if found is None and fallback_room is not None and fallback_room != room:
+            try:
+                found = resolve_in(fallback_room, selector, role)
+            except HintedError:
+                found = None
+        if found is None:
+            if primary_error is not None:
+                raise primary_error
             raise HintedError("INVALID_RECIPIENT", _recipient_rooms_hint(client, [selector], room, mcp=mcp))
-        resolved.append(str(UUID(matches[0]["session_id"])))
+        resolved.append(found)
     return sorted(set(resolved))
 
 
@@ -771,7 +831,17 @@ def execute(args: argparse.Namespace, client: Client, *, body: str | None = None
             if args.sender_role is not None:
                 params["sender_role"] = args.sender_role
             return client.request("GET", f"/v1/rooms/{room}/history?" + urlencode(params))
-        targets = _recipients(client, room, args.to)
+        route_by_ref = (
+            command == "send" and args.room is None and args.ref is not None
+            and args.ref.startswith(("pr:", "lane:"))
+        )
+        routed_room = _routed_room_for_ref(client, args.ref) if route_by_ref and args.to else None
+        targets = _recipients(
+            client,
+            routed_room or room,
+            args.to,
+            fallback_room=room if routed_room is not None else None,
+        )
         # Room publication binds reply-parent validation to the same room used for aliases.
         assert request_body is not None
         request = Publication(
@@ -784,10 +854,6 @@ def execute(args: argparse.Namespace, client: Client, *, body: str | None = None
             receipts=args.receipts,
         )
         path = f"/v1/rooms/{room}/messages"
-        route_by_ref = (
-            command == "send" and args.room is None and args.ref is not None
-            and args.ref.startswith(("pr:", "lane:"))
-        )
         if route_by_ref:
             try:
                 return client.request("POST", path + "?route_by_ref=true", _payload(request), str(args.key))

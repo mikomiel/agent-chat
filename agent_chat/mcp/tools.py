@@ -40,6 +40,7 @@ from ..cli import (
     _recipients,
     _room,
     _room_map,
+    _routed_room_for_ref,
     _who_all_rooms,
     _with_recipient_hint,
     _with_room_forbidden_hint,
@@ -668,7 +669,17 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
 
             def publish() -> dict[str, Any]:
                 room_id = _room(client, DEFAULT_ROOM if room is None else room, mcp=True)
-                targets = _recipients(client, room_id, recipients or [], mcp=True)
+                route_by_ref = (
+                    room is None and ref_key is not None and ref_key.startswith(("pr:", "lane:"))
+                )
+                routed = _routed_room_for_ref(client, ref_key) if route_by_ref and recipients else None
+                targets = _recipients(
+                    client,
+                    routed or room_id,
+                    recipients or [],
+                    mcp=True,
+                    fallback_room=room_id if routed is not None else None,
+                )
                 publication = Publication.model_validate({
                     "kind": kind,
                     "body": body,
@@ -677,9 +688,6 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
                     "ref_key": ref_key,
                     "receipts": receipts,
                 })
-                route_by_ref = (
-                    room is None and ref_key is not None and ref_key.startswith(("pr:", "lane:"))
-                )
                 path = f"/v1/rooms/{room_id}/messages"
                 try:
                     if route_by_ref:

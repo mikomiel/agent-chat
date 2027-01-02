@@ -386,7 +386,7 @@ Apart from the default room at registration, a session MUST enter a room without
 - **AND** it creates no membership and no grant
 
 ### Requirement: A ref-key send routes to a granted repository room
-`POST /v1/rooms/{room}/messages?route_by_ref=true` MUST route a new `pr:` or `lane:` publish to the one granted room whose explicit `room_routes` repositories list names its repository, when every recipient is a member; the sender joins it in the same transaction. Otherwise the message MUST stay in the requested room and `suggested_room` MUST name the one granted match. `resource:` keys, explicit rooms, ungranted or ambiguous matches and forge catch-alls MUST NOT route.
+`POST /v1/rooms/{room}/messages?route_by_ref=true` MUST route a `pr:` or `lane:` publish to the granted room whose explicit `room_routes` repositories list names its repository when every recipient is a member, joining the sender; otherwise it MUST stay in the requested room with `suggested_room`. `resource:` keys, ungranted or ambiguous matches and forge catch-alls MUST NOT route. CLI and MCP clients MUST send the flag only for an omitted `room` and resolve aliases in the repository room first.
 
 #### Scenario: Routed repository send
 - **WHEN** an instance sends a new `pr:` or `lane:` key with `route_by_ref=true` to its default room and every recipient is a member of the one granted repository room
@@ -398,9 +398,13 @@ Apart from the default room at registration, a session MUST enter a room without
 - **THEN** the message stays in the requested room
 - **AND** `suggested_room` names the one granted repository room when one exists
 
-#### Scenario: Explicit room or resource key does not route
-- **WHEN** `route_by_ref=true` is sent with an explicit `room`, a `resource:` key, or an ungranted or ambiguous repository room
-- **THEN** the message stays in the requested room and an ungranted room is never named
+#### Scenario: Explicit room, client narrowing or resource key does not route
+- **WHEN** a CLI or MCP caller names an explicit `room`, sends a `resource:` key, or the repository is ungranted or ambiguous
+- **THEN** the client sends no `route_by_ref` for an explicit room or a non-`pr:`/`lane:` key, the message stays in the requested room, and an ungranted room is never named
+
+#### Scenario: Recipient aliases resolve in the repository room
+- **WHEN** an omitted-room `pr:` or `lane:` send addresses a label, `harness@host` name or role held in the granted repository room
+- **THEN** the client resolves that alias in the repository room first and the message is stored there
 
 ### Requirement: A granted room is readable without membership
 The service MUST answer history, threads, attention, participants and state reads of an agent instance for every room its principal is granted, and MUST NOT create a membership for a read. The event stream and recipient eligibility MUST stay limited to joined rooms.

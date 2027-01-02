@@ -7,6 +7,7 @@ import secrets
 from contextlib import contextmanager
 from hashlib import sha256
 from typing import Any
+from urllib.parse import parse_qsl
 from uuid import UUID, uuid4
 
 import pytest
@@ -417,6 +418,207 @@ def test_mcp_send_falls_back_for_an_older_server_rejecting_the_query() -> None:
         f"/v1/rooms/{client.homelab}/messages?route_by_ref=true",
         f"/v1/rooms/{client.homelab}/messages",
     ]
+
+
+class _AliasFakeClient(_FakeClient):
+    """A granted repository room with its own participants and PM mark, distinct from homelab."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.widgets = str(uuid4())
+        self.widgets_peer = str(uuid4())
+        self.widgets_pm = str(uuid4())
+        self.default_peer = str(uuid4())
+        self.default_pm = str(uuid4())
+        self.payloads: list[dict[str, Any] | None] = []
+
+    @staticmethod
+    def _row(session_id: str, label: str, native: str) -> dict[str, Any]:
+        return {
+            "session_id": session_id,
+            "label": label,
+            "title": None,
+            "host": "box",
+            "harness": "claude",
+            "native_session_id": native,
+            "online": True,
+        }
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        key: str | None = None,
+        **options: Any,
+    ) -> dict[str, Any]:
+        if method == "GET" and path == "/v1/rooms":
+            self.paths.append((method, path))
+            return {
+                "rooms": [
+                    {
+                        "id": self.homelab,
+                        "slug": "homelab",
+                        "label": "Homelab",
+                        "joined": True,
+                        "repositories": [],
+                        "forges": [],
+                    },
+                    {
+                        "id": self.widgets,
+                        "slug": "widgets",
+                        "label": "Widgets",
+                        "joined": False,
+                        "repositories": ["acme/widgets"],
+                        "forges": [],
+                    },
+                ]
+            }
+        if method == "GET" and "/participants" in path:
+            self.paths.append((method, path))
+            if f"/v1/rooms/{self.widgets}/participants" in path:
+                return {
+                    "participants": [self._row(self.widgets_peer, "widgets-peer", "w1")],
+                    "next_session_id": None,
+                    "roles": {"pm": {"session_id": self.widgets_pm}},
+                }
+            return {
+                "participants": [self._row(self.default_peer, "default-peer", "d1")],
+                "next_session_id": None,
+                "roles": {"pm": {"session_id": self.default_pm}},
+            }
+        if method == "POST":
+            self.paths.append((method, path))
+            self.payloads.append(payload)
+            return {"id": str(uuid4()), "room_id": self.homelab, "body": (payload or {}).get("body")}
+        raise AssertionError((method, path))
+
+
+def test_cli_send_resolves_aliases_in_the_routed_repository_room() -> None:
+    for selector, attribute in (("widgets-peer", "widgets_peer"), ("pm", "widgets_pm")):
+        client = _AliasFakeClient()
+        _cli_send(client, "--ref", "pr:acme/widgets#1", "--to", selector)
+        assert client.paths[-1] == ("POST", f"/v1/rooms/{client.homelab}/messages?route_by_ref=true")
+        assert client.payloads[-1] is not None
+        assert client.payloads[-1]["recipients"] == [getattr(client, attribute)]
+
+    fallback = _AliasFakeClient()
+    _cli_send(fallback, "--ref", "lane:acme/widgets::task-1", "--to", "default-peer")
+    assert fallback.payloads[-1] is not None
+    assert fallback.payloads[-1]["recipients"] == [fallback.default_peer]
+
+    explicit = _AliasFakeClient()
+    _cli_send(explicit, "--room", "homelab", "--ref", "pr:acme/widgets#1", "--to", "pm")
+    assert explicit.payloads[-1] is not None
+    assert explicit.payloads[-1]["recipients"] == [explicit.default_pm]
+
+
+def test_mcp_send_resolves_aliases_in_the_routed_repository_room() -> None:
+    key = str(uuid4())
+    for selector, attribute in (("widgets-peer", "widgets_peer"), ("pm", "widgets_pm")):
+        client = _AliasFakeClient()
+        result = _mcp_send(
+            client, {"body": "hello", "key": key, "recipients": [selector], "ref_key": "pr:acme/widgets#1"}
+        )
+        assert "error" not in result, result
+        assert client.paths[-1] == ("POST", f"/v1/rooms/{client.homelab}/messages?route_by_ref=true")
+        assert client.payloads[-1] is not None
+        assert client.payloads[-1]["recipients"] == [getattr(client, attribute)]
+
+    fallback = _AliasFakeClient()
+    result = _mcp_send(
+        fallback,
+        {"body": "hello", "key": key, "recipients": ["default-peer"], "ref_key": "pr:acme/widgets#1"},
+    )
+    assert "error" not in result, result
+    assert fallback.payloads[-1] is not None
+    assert fallback.payloads[-1]["recipients"] == [fallback.default_peer]
+
+
+class _TestClientAdapter:
+    """The small Client surface over a Starlette TestClient, for real CLI and MCP integration paths."""
+
+    def __init__(self, test_client: TestClient, token: str) -> None:
+        self.test_client = test_client
+        self.token = token
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        key: str | None = None,
+        **options: Any,
+    ) -> dict[str, Any]:
+        base, _, query = path.partition("?")
+        params = dict(parse_qsl(query)) if query else None
+        headers = {"Authorization": f"Bearer {self.token}"}
+        if key is not None:
+            headers["Idempotency-Key"] = key
+        if method == "GET":
+            response = self.test_client.get(base, headers=headers, params=params)
+        else:
+            response = self.test_client.request(method, base, headers=headers, params=params, json=payload)
+        if response.status_code >= 400:
+            error = response.json().get("error", {})
+            raise ChatError(str(error.get("code", "INVALID_REQUEST")))
+        return response.json()
+
+    def redact(self, value: dict[str, Any]) -> dict[str, Any]:
+        return value
+
+
+def test_cli_and_mcp_route_aliases_resolved_in_the_repository_room(
+    db: Any, database: str, credentials: Any
+) -> None:
+    operator_principal = db.execute(
+        "SELECT id FROM agent_chat.principals WHERE kind = 'operator' LIMIT 1"
+    ).fetchone()["id"]
+    target = _make_room(db, "widgets-room", "Widgets", UUID(credentials.principal), operator_principal)
+    routes = {"widgets-room": RoomRoute(repositories=["acme/widgets"])}
+    with _routed_client(database, routes) as client:
+        sender_token, _sender = _register(client, credentials.agent, "alias-sender")
+        member_token, member = _register(client, credentials.agent, "alias-member")
+        _join(client, member_token, "widgets-room")
+        _, other = _register(client, credentials.agent, "alias-other")
+        for room_id, holder in ((target, member["session_id"]), (UUID(credentials.room), other["session_id"])):
+            response = client.post(
+                f"/v1/rooms/{room_id}/roles",
+                headers={"Authorization": f"Bearer {credentials.operator}"},
+                json={"role": "pm", "session_id": holder, "assigned": True},
+            )
+            assert response.status_code == 200, response.text
+        other_label = db.execute(
+            "SELECT label FROM agent_chat.sessions WHERE id = %s", (other["session_id"],)
+        ).fetchone()["label"]
+        adapter = _TestClientAdapter(client, sender_token)
+
+        args = cli_parser().parse_args(
+            ["send", "--key", str(uuid4()), "--ref", "pr:acme/widgets#9", "--to", "pm"]
+        )
+        routed = execute(args, adapter, body="routed alias")
+        assert routed["room_id"] == str(target)
+        assert {
+            str(row["session_id"])
+            for row in db.execute(
+                "SELECT session_id FROM agent_chat.recipients WHERE message_id = %s", (routed["id"],)
+            ).fetchall()
+        } == {member["session_id"]}
+
+        mcp_result = _mcp_send(
+            adapter,
+            {"body": "routed alias", "key": str(uuid4()), "recipients": ["pm"], "ref_key": "pr:acme/widgets#9"},
+        )
+        assert "error" not in mcp_result, mcp_result
+        assert mcp_result["room_id"] == str(target)
+
+        fallback_args = cli_parser().parse_args(
+            ["send", "--key", str(uuid4()), "--ref", "pr:acme/widgets#9", "--to", other_label]
+        )
+        stayed = execute(fallback_args, adapter, body="stays in homelab")
+        assert stayed["room_id"] == credentials.room
+        assert stayed["suggested_room"] == {"id": str(target), "slug": "widgets-room", "label": "Widgets"}
+
 
 
 def test_openapi_documents_the_route_flag_and_suggested_room() -> None:
