@@ -783,7 +783,19 @@ def execute(args: argparse.Namespace, client: Client, *, body: str | None = None
             ref_key=args.ref if command == "send" else None,
             receipts=args.receipts,
         )
-        return client.request("POST", f"/v1/rooms/{room}/messages", _payload(request), str(args.key))
+        path = f"/v1/rooms/{room}/messages"
+        route_by_ref = (
+            command == "send" and args.room is None and args.ref is not None
+            and args.ref.startswith(("pr:", "lane:"))
+        )
+        if route_by_ref:
+            try:
+                return client.request("POST", path + "?route_by_ref=true", _payload(request), str(args.key))
+            except ChatError as error:
+                # A server older than the parameter rejects any POST query with INVALID_REQUEST before routing.
+                if error.code != "INVALID_REQUEST":
+                    raise
+        return client.request("POST", path, _payload(request), str(args.key))
     except ChatError as error:
         if error.code == "ROOM_FORBIDDEN":
             raise _with_room_forbidden_hint(client, error) from None

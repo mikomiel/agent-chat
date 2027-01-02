@@ -176,6 +176,11 @@ def test_a_query_string_is_refused_on_a_mutation():
     refused(
         cross(method="POST", path="/v1/events", query=b"after=1", headers=[("origin", ORIGIN)]), 422, "INVALID_REQUEST"
     )
+    assert cross(method="POST", path=ROOM + "/messages", query=b"route_by_ref=true") == (200, None, True)
+    for query in (b"after=1", b"route_by_ref=true&route_by_ref=false"):
+        refused(cross(method="POST", path=ROOM + "/messages", query=query), 422, "INVALID_REQUEST")
+    refused(cross(method="POST", path="/v1/sessions", query=b"route_by_ref=true"), 422, "INVALID_REQUEST")
+    refused(cross(method="GET", path=ROOM + "/messages", query=b"route_by_ref=true"), 422, "INVALID_REQUEST")
 
 
 ROSTER_QUERY = (

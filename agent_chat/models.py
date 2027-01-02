@@ -144,6 +144,18 @@ def pr_ref_parts(ref: str) -> tuple[str, int] | None:
     return None if match is None else (match["repository"], int(match["number"]))
 
 
+def ref_key_repository(ref: str) -> str | None:
+    """The repository named by a `pr:` or `lane:` key, or None for another key or malformed text."""
+    if ref.startswith("pr:"):
+        parts = pr_ref_parts(ref)
+        return None if parts is None else parts[0]
+    if ref.startswith("lane:"):
+        repository, separator, _ = ref[5:].partition("::")
+        if separator and re.fullmatch(REPOSITORY_PATTERN, repository):
+            return repository
+    return None
+
+
 STATE_KEY_PATTERN = r"^[a-z0-9][a-z0-9-]{0,62}:[a-z0-9][a-z0-9-]{0,62}:[a-z0-9][a-z0-9.-]{0,62}$"
 STATE_REF_KEY_PATTERN = r"^resource:[a-z0-9][a-z0-9-]{0,62}:[a-z0-9][a-z0-9-]{0,62}$"
 STATE_VALUE_BYTES = 4096

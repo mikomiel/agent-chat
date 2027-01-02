@@ -91,6 +91,23 @@ from .storage import (
 RosterText = Annotated[str | None, Query(max_length=128, pattern=r"^[^\x00-\x1f\x7f]+$")]
 
 
+def _recipients_are_members(
+    db: Connection[dict[str, Any]], room: UUID, recipients: tuple[UUID, ...]
+) -> bool:
+    """Whether every named session is still a member of `room`; the publication validates them again."""
+    rows = db.execute(
+        """
+        SELECT s.id FROM agent_chat.sessions s
+        JOIN agent_chat.principals p ON p.id = s.principal_id AND NOT p.revoked
+        JOIN agent_chat.principal_rooms pr ON pr.principal_id = p.id AND pr.room_id = %s
+        JOIN agent_chat.memberships m ON m.session_id = s.id AND m.room_id = %s
+        WHERE s.id = ANY(%s::uuid[])
+        """,
+        (room, room, list(recipients)),
+    ).fetchall()
+    return len(rows) == len(set(recipients))
+
+
 def _log_handled(
     level: int, request: Request, code: str, status: int, error: Exception, *, mid_stream: bool = False
 ) -> None:
@@ -839,13 +856,51 @@ def create_app(
         request: Request,
         selector: ByConnectionKey,
         db: Annotated[Connection[dict[str, Any]], Depends(connection)],
+        route_by_ref: Annotated[
+            bool,
+            Query(
+                description=(
+                    "Route a pr: or lane: key to its granted repository room when every recipient is a member"
+                )
+            ),
+        ] = False,
     ):
         actor = current_actor(request, db, selector)
         with db.transaction():
             event_store.lock(db)
-            if actor.instance_id is not None:
-                sessions.join_for_publication(db, actor, room)
-            return feed.message_view(publish(db, actor, room, key, payload))
+            scope = actor.session_id or actor.principal_id
+            effective_room = room
+            suggested_room = None
+            is_replay = False
+            if route_by_ref:
+                previous = db.execute(
+                    """
+                    SELECT m.room_id FROM agent_chat.requests req
+                    JOIN agent_chat.messages m ON m.id = req.message_id
+                    WHERE req.principal_id = %s AND req.scope_id = %s AND req.key = %s
+                    """,
+                    (actor.principal_id, scope, key),
+                ).fetchone()
+                if previous is not None:
+                    effective_room = previous["room_id"]
+                    is_replay = True
+                elif payload.ref_key is not None:
+                    target = room_store.routed_room_for_ref(db, actor, payload.ref_key, room_routes)
+                    if target is not None and target["id"] != room:
+                        if payload.recipients and _recipients_are_members(db, target["id"], payload.recipients):
+                            effective_room = target["id"]
+                        else:
+                            suggested_room = {
+                                "id": str(target["id"]),
+                                "slug": target["slug"],
+                                "label": target["label"],
+                            }
+            if not is_replay and actor.instance_id is not None:
+                sessions.join_for_publication(db, actor, effective_room)
+            view = feed.message_view(publish(db, actor, effective_room, key, payload))
+            if suggested_room is not None:
+                view["suggested_room"] = suggested_room
+            return view
 
     def database_counts(db: Connection[dict[str, Any]]) -> dict[str, Any] | None:
         return db.execute(

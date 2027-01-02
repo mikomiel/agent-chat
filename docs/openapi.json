@@ -726,6 +726,26 @@
           "sender": {
             "$ref": "#/components/schemas/JsonObject"
           },
+          "suggested_room": {
+            "description": "The one granted repository room for a pr: or lane: ref_key when the message stayed in the requested room instead of routing there.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "slug": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "slug",
+              "label"
+            ],
+            "type": "object"
+          },
           "thread_id": {
             "type": [
               "string",
@@ -4173,6 +4193,18 @@
               "format": "uuid",
               "title": "Room",
               "type": "string"
+            }
+          },
+          {
+            "description": "Route a pr: or lane: key to its granted repository room when every recipient is a member",
+            "in": "query",
+            "name": "route_by_ref",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Route a pr: or lane: key to its granted repository room when every recipient is a member",
+              "title": "Route By Ref",
+              "type": "boolean"
             }
           },
           {

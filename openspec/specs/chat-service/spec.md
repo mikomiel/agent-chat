@@ -385,6 +385,23 @@ Apart from the default room at registration, a session MUST enter a room without
 - **THEN** the service refuses with `INVALID_RECIPIENT`
 - **AND** it creates no membership and no grant
 
+### Requirement: A ref-key send routes to a granted repository room
+`POST /v1/rooms/{room}/messages?route_by_ref=true` MUST route a new `pr:` or `lane:` publish to the one granted room whose explicit `room_routes` repositories list names its repository, when every recipient is a member; the sender joins it in the same transaction. Otherwise the message MUST stay in the requested room and `suggested_room` MUST name the one granted match. `resource:` keys, explicit rooms, ungranted or ambiguous matches and forge catch-alls MUST NOT route.
+
+#### Scenario: Routed repository send
+- **WHEN** an instance sends a new `pr:` or `lane:` key with `route_by_ref=true` to its default room and every recipient is a member of the one granted repository room
+- **THEN** the message is stored in the repository room and the sender joins it
+- **AND** `suggested_room` is absent
+
+#### Scenario: Repository room suggested but not used
+- **WHEN** a recipient is not a member of the repository room, the recipient list is empty, or no single granted room matches
+- **THEN** the message stays in the requested room
+- **AND** `suggested_room` names the one granted repository room when one exists
+
+#### Scenario: Explicit room or resource key does not route
+- **WHEN** `route_by_ref=true` is sent with an explicit `room`, a `resource:` key, or an ungranted or ambiguous repository room
+- **THEN** the message stays in the requested room and an ungranted room is never named
+
 ### Requirement: A granted room is readable without membership
 The service MUST answer history, threads, attention, participants and state reads of an agent instance for every room its principal is granted, and MUST NOT create a membership for a read. The event stream and recipient eligibility MUST stay limited to joined rooms.
 

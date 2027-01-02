@@ -634,7 +634,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
     def send(
         body: Body,
         key: Annotated[str, Field(description="Idempotency UUID; keep it for a repeat")],
-        room: Room = DEFAULT_ROOM,
+        room: OptionalRoom = None,
         kind: Annotated[Kind, Field(description="Message kind")] = "message",
         recipients: Annotated[
             list[str] | None, Field(description="Session UUIDs, labels, harness@host or roles such as pm")
@@ -646,6 +646,8 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
         """Publish a message to a room using the caller's idempotency UUID, which the answer repeats as
         ``idempotency_key``.
 
+        Without ``room``, a ``pr:`` or ``lane:`` ``ref_key`` routes to the granted repository room when every
+        recipient is a member there (otherwise the answer names it in ``suggested_room``).
         The response includes advisory delivery hints (``state``, ``native_state``, ``wake_ready``, ``last_seen_at``).
         If targets report ``no_instance``, or ``native_state: "idle"`` with ``wake_ready: false``, the recipient has
         no active idle waiter and will not wake until a manual turn (and a stopped heartbeat can stay ``live`` for up
@@ -665,7 +667,7 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
             publication_key = _uuid("key", key)
 
             def publish() -> dict[str, Any]:
-                room_id = _room(client, room, mcp=True)
+                room_id = _room(client, DEFAULT_ROOM if room is None else room, mcp=True)
                 targets = _recipients(client, room_id, recipients or [], mcp=True)
                 publication = Publication.model_validate({
                     "kind": kind,
@@ -675,8 +677,21 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
                     "ref_key": ref_key,
                     "receipts": receipts,
                 })
+                route_by_ref = (
+                    room is None and ref_key is not None and ref_key.startswith(("pr:", "lane:"))
+                )
+                path = f"/v1/rooms/{room_id}/messages"
                 try:
-                    return _publish(client, f"/v1/rooms/{room_id}/messages", _payload(publication), publication_key)
+                    if route_by_ref:
+                        try:
+                            return _publish(
+                                client, path + "?route_by_ref=true", _payload(publication), publication_key
+                            )
+                        except ChatError as error:
+                            # A server older than the parameter rejects any POST query with INVALID_REQUEST.
+                            if error.code != "INVALID_REQUEST":
+                                raise
+                    return _publish(client, path, _payload(publication), publication_key)
                 except ChatError as error:
                     if error.code == "ROOM_FORBIDDEN":
                         raise _with_room_forbidden_hint(client, error, mcp=True) from None

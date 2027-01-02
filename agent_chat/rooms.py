@@ -10,7 +10,15 @@ from psycopg import Connection
 
 from . import roles
 from .auth import authorize_room, lock_actor, require_current
-from .models import LEASE_SECONDS, Actor, ChatError, RoomCreation, RoomRoute, pr_ref_parts
+from .models import (
+    LEASE_SECONDS,
+    Actor,
+    ChatError,
+    RoomCreation,
+    RoomRoute,
+    pr_ref_parts,
+    ref_key_repository,
+)
 
 
 def visible(db: Connection[dict[str, Any]], actor: Actor, *, read: bool = False) -> list[dict[str, Any]]:
@@ -257,6 +265,46 @@ def catalog(
                 entry["sessions"] = sessions_by_room.get(row["id"], [])
             result.append(entry)
         return result
+
+
+def routed_room_for_ref(
+    db: Connection[dict[str, Any]],
+    actor: Actor,
+    ref_key: str | None,
+    room_routes: Mapping[str, RoomRoute] | None,
+) -> dict[str, Any] | None:
+    """The one room granted to the actor whose explicit route names the repository of `ref_key`.
+
+    Only explicit `repositories` routes match, as in `resolve_work_rooms` priority 1; catch-all `forges` routes
+    and the default repository-name slug never route a message. An ungranted room is ignored, and ambiguity returns
+    None so callers keep the requested room rather than guess.
+    """
+    if ref_key is None:
+        return None
+    repository = ref_key_repository(ref_key)
+    if repository is None:
+        return None
+    wanted = repository.lower()
+    slugs = {
+        slug
+        for slug, route in (room_routes or {}).items()
+        if any(name.lower() == wanted for name in route.repositories)
+    }
+    if not slugs:
+        return None
+    with db.transaction():
+        rows = db.execute(
+            """
+            SELECT r.id, r.slug, r.label FROM agent_chat.rooms r
+            JOIN agent_chat.principal_rooms pr ON pr.room_id = r.id AND pr.principal_id = %s
+            WHERE r.slug = ANY(%s::text[]) ORDER BY r.id
+            """,
+            (actor.principal_id, sorted(slugs)),
+        ).fetchall()
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    return {"id": row["id"], "slug": row["slug"], "label": row["label"]}
 
 
 def create(db: Connection[dict[str, Any]], actor: Actor, request: RoomCreation) -> dict[str, Any]:

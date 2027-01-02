@@ -118,6 +118,8 @@ class RequestBoundary:
                         "after_session", "limit", "online",
                         "sort", "harness", "host", "repository", "ref", "q", "fields",
                     }
+            elif scope["method"] == "POST" and re.fullmatch(r"/v1/rooms/[^/]+/messages", scope["path"]):
+                allowed = {"route_by_ref"}
             try:
                 if len(scope["query_string"]) > 4096:
                     raise ValueError

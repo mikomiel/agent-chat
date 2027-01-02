@@ -473,6 +473,26 @@ because every client resolves a room slug through it. Pass
 The event stream (`/v1/events`), sender receipt feed and `status.rooms` keep
 the joined-only set for agent instances.
 
+### Ref-key room routing
+
+`POST /v1/rooms/{room}/messages?route_by_ref=true` routes a new publication
+whose `ref_key` is `pr:` or `lane:` to the room of that repository when exactly
+one room granted to the caller has its repository explicitly listed in
+`room_routes` (case-insensitive, ignoring forge; catch-all `forges` routes and
+the default repository-name slug never route a message). The route is used only
+when the recipient list is non-empty and every recipient is a member of that
+room. The sender joins the repository room in the same transaction.
+
+Otherwise the message stays in the requested room (the default room for the
+CLI and MCP when `room` is omitted), and the answer adds
+`suggested_room: {"id", "slug", "label"}` naming the repository room, never an
+ungranted or ambiguous one. An explicit `room`, a `resource:` key, or a
+repository without exactly one granted routed room keeps the message in the
+requested room; `suggested_room` is omitted unless one granted repository room
+matches. The flag does not change idempotency: a replay returns the original
+message in its original room even if recipient memberships changed since the
+first attempt.
+
 `POST /v1/instance/rooms` takes `{"rooms": ["slug-a", "slug-b"]}` (1 to 16
 entries, 1 to 63 characters without control characters) and accepts a
 connection key. It additively joins granted rooms without creating grants or

@@ -361,6 +361,19 @@ def build_openapi() -> dict:
                         "maxItems": 16,
                         "items": {"$ref": "#/components/schemas/DeliveryHint"},
                     },
+                    "suggested_room": {
+                        "type": "object",
+                        "description": (
+                            "The one granted repository room for a pr: or lane: ref_key when the message stayed "
+                            "in the requested room instead of routing there."
+                        ),
+                        "required": ["id", "slug", "label"],
+                        "properties": {
+                            "id": {"type": "string"},
+                            "slug": {"type": "string"},
+                            "label": {"type": "string"},
+                        },
+                    },
                 },
             },
             "StatePage": {

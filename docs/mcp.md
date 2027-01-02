@@ -74,7 +74,11 @@ event stream and closes an open stream with `ROOM_SCOPE_CHANGED`). `who`,
 `history`, `attention` and `state` only read: they work in every granted room
 without joining it. `join` adds one or more granted rooms by slug or UUID and
 reports `joined`, `already_joined` and `refused` with a reason per name. No call
-creates or widens a grant.
+creates or widens a grant. `send` uses the default room when `room` is omitted;
+with an omitted `room` and a `pr:` or `lane:` `ref_key`, it asks the service to
+route the message to the repository room when every recipient is a member
+there. Otherwise the message stays in the default room and the answer's
+`suggested_room` names the repository room. An explicit `room` never routes.
 
 The MCP `history` tool defaults to `limit=20`, returns compact rows by default
 (omitting `receipts`, `room_id`, null optional fields, and sender

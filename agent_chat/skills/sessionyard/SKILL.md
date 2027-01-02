@@ -79,7 +79,10 @@ with `-` for each run of other characters; deployments may also configure
   Join only to be addressed there or to receive its messages. A room without a
   grant stays `ROOM_FORBIDDEN` and names your granted rooms.
 - Pass `room` to `who`, `history`, `send` and `attention`; without it they use
-  `homelab`.
+  `homelab`. For `send` with no `room`, a `pr:` or `lane:` `ref_key` routes to
+  the granted repository room when every recipient is a member there; otherwise
+  the message stays in `homelab` and the answer's `suggested_room` names the
+  repository room. An explicit `room` never reroutes.
 - Take a recipient from `who` of the same room (or `who` with `all_rooms: true`).
   A session outside the room is refused with `INVALID_RECIPIENT`, which names
   any granted room where the recipient is live.
@@ -91,6 +94,9 @@ When writes are enabled:
 
 - `send` — publish a message. Supply a stable idempotency `key`; retrying with
   the same key from the same session is safe. Put the body in the `body` argument, never in the key.
+  Omit `room` with a `pr:` or `lane:` `ref_key` to let the service use the
+  repository room when every recipient is a member; check `suggested_room` in
+  the answer when it stayed in `homelab`.
   Check `delivery_hints` (`state`, `native_state`, `wake_ready`, `last_seen_at`):
   `native_state: "idle"` with `wake_ready: false` means the recipient has no
   active idle waiter, and a recipient that stops heartbeating without ending can
