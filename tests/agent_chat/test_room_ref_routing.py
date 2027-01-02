@@ -17,6 +17,7 @@ from starlette.testclient import TestClient
 from agent_chat.api import create_app
 from agent_chat.cli import execute
 from agent_chat.cli import parser as cli_parser
+from agent_chat.contract import HintedError
 from agent_chat.mcp import tools as mcp_tools
 from agent_chat.models import ChatError, RoomRoute, ref_key_repository
 from agent_chat.openapi import build_openapi
@@ -432,6 +433,8 @@ class _AliasFakeClient(_FakeClient):
         self.default_peer = str(uuid4())
         self.default_pm = str(uuid4())
         self.default_shared = str(uuid4())
+        self.widgets_roles: dict[str, Any] | None = None
+        self.widgets_extra: list[dict[str, Any]] = []
         self.payloads: list[dict[str, Any] | None] = []
 
     @staticmethod
@@ -493,9 +496,14 @@ class _AliasFakeClient(_FakeClient):
                         self._row(self.widgets_peer, "widgets-peer", "w1"),
                         self._row(self.widgets_shared, "shared-peer", "w2"),
                         self._row(self.widgets_pm, "widgets-pm", "w3"),
+                        *self.widgets_extra,
                     ],
                     "next_session_id": None,
-                    "roles": {"pm": {"session_id": self.widgets_pm}},
+                    "roles": (
+                        self.widgets_roles
+                        if self.widgets_roles is not None
+                        else {"pm": {"session_id": self.widgets_pm}}
+                    ),
                 }
             return {
                 "participants": [
@@ -520,9 +528,10 @@ def test_cli_send_resolves_aliases_in_the_routed_repository_room() -> None:
         assert client.payloads[-1]["recipients"] == [getattr(client, attribute)]
 
     fallback = _AliasFakeClient()
-    _cli_send(fallback, "--ref", "lane:acme/widgets::task-1", "--to", "default-peer")
-    assert fallback.payloads[-1] is not None
-    assert fallback.payloads[-1]["recipients"] == [fallback.default_peer]
+    with pytest.raises(HintedError) as refused:
+        _cli_send(fallback, "--ref", "lane:acme/widgets::task-1", "--to", "default-peer")
+    assert refused.value.code == "INVALID_RECIPIENT"
+    assert [path for method, path in fallback.paths if method == "POST"] == []
 
     explicit = _AliasFakeClient()
     _cli_send(explicit, "--room", "homelab", "--ref", "pr:acme/widgets#1", "--to", "pm")
@@ -543,6 +552,28 @@ def test_cli_send_mixed_recipients_resolve_aliases_in_the_room_the_message_keeps
     assert routed.payloads[-1]["recipients"] == sorted([routed.widgets_pm, routed.widgets_peer])
 
 
+def test_cli_refuses_a_missing_repository_room_role_instead_of_using_homelab_alias() -> None:
+    client = _AliasFakeClient()
+    client.widgets_roles = {}
+    client.widgets_extra = [client._row(client.default_pm, "default-pm", "d3")]
+    with pytest.raises(HintedError) as refused:
+        _cli_send(client, "--ref", "pr:acme/widgets#1", "--to", "pm")
+    assert refused.value.code == "INVALID_RECIPIENT"
+    assert [path for method, path in client.paths if method == "POST"] == []
+
+
+def test_mcp_refuses_a_missing_repository_room_role_instead_of_using_homelab_alias() -> None:
+    client = _AliasFakeClient()
+    client.widgets_roles = {}
+    client.widgets_extra = [client._row(client.default_pm, "default-pm", "d3")]
+    result = _mcp_send(
+        client,
+        {"body": "hello", "key": str(uuid4()), "recipients": ["pm"], "ref_key": "pr:acme/widgets#1"},
+    )
+    assert result["error"]["code"] == "INVALID_RECIPIENT"
+    assert [path for method, path in client.paths if method == "POST"] == []
+
+
 def test_mcp_send_resolves_aliases_in_the_routed_repository_room() -> None:
     key = str(uuid4())
     for selector, attribute in (("widgets-peer", "widgets_peer"), ("pm", "widgets_pm")):
@@ -560,9 +591,8 @@ def test_mcp_send_resolves_aliases_in_the_routed_repository_room() -> None:
         fallback,
         {"body": "hello", "key": key, "recipients": ["default-peer"], "ref_key": "pr:acme/widgets#1"},
     )
-    assert "error" not in result, result
-    assert fallback.payloads[-1] is not None
-    assert fallback.payloads[-1]["recipients"] == [fallback.default_peer]
+    assert result["error"]["code"] == "INVALID_RECIPIENT"
+    assert [path for method, path in fallback.paths if method == "POST"] == []
 
 
 def test_mcp_send_mixed_recipients_resolve_aliases_in_the_room_the_message_keeps() -> None:
@@ -697,9 +727,6 @@ def test_cli_and_mcp_route_aliases_resolved_in_the_repository_room(
                 json={"role": "pm", "session_id": holder, "assigned": True},
             )
             assert response.status_code == 200, response.text
-        other_label = db.execute(
-            "SELECT label FROM agent_chat.sessions WHERE id = %s", (other["session_id"],)
-        ).fetchone()["label"]
         adapter = _TestClientAdapter(client, sender_token)
 
         args = cli_parser().parse_args(
@@ -722,7 +749,7 @@ def test_cli_and_mcp_route_aliases_resolved_in_the_repository_room(
         assert mcp_result["room_id"] == str(target)
 
         fallback_args = cli_parser().parse_args(
-            ["send", "--key", str(uuid4()), "--ref", "pr:acme/widgets#9", "--to", other_label]
+            ["send", "--key", str(uuid4()), "--ref", "pr:acme/widgets#9", "--to", other["session_id"]]
         )
         stayed = execute(fallback_args, adapter, body="stays in homelab")
         assert stayed["room_id"] == credentials.room
@@ -755,3 +782,40 @@ def test_openapi_documents_the_route_flag_and_suggested_room() -> None:
     )
     suggested = spec["components"]["schemas"]["PublicationMessage"]["properties"]["suggested_room"]
     assert suggested["required"] == ["id", "slug", "label"]
+
+
+def test_cli_and_mcp_refuse_missing_repository_role_when_homelab_pm_is_a_member(
+    db: Any, database: str, credentials: Any
+) -> None:
+    operator_principal = db.execute(
+        "SELECT id FROM agent_chat.principals WHERE kind = 'operator' LIMIT 1"
+    ).fetchone()["id"]
+    _make_room(db, "widgets-room-2", "Widgets 2", UUID(credentials.principal), operator_principal)
+    routes = {"widgets-room-2": RoomRoute(repositories=["acme/widgets2"])}
+    with _routed_client(database, routes) as client:
+        sender_token, _sender = _register(client, credentials.agent, "inverse-sender")
+        holder_token, holder = _register(client, credentials.agent, "inverse-holder")
+        _join(client, holder_token, "widgets-room-2")
+        response = client.post(
+            f"/v1/rooms/{credentials.room}/roles",
+            headers={"Authorization": f"Bearer {credentials.operator}"},
+            json={"role": "pm", "session_id": holder["session_id"], "assigned": True},
+        )
+        assert response.status_code == 200, response.text
+        adapter = _TestClientAdapter(client, sender_token)
+
+        args = cli_parser().parse_args(
+            ["send", "--key", str(uuid4()), "--ref", "pr:acme/widgets2#1", "--to", "pm"]
+        )
+        with pytest.raises(HintedError) as refused:
+            execute(args, adapter, body="inverse role")
+        assert refused.value.code == "INVALID_RECIPIENT"
+
+        mcp_result = _mcp_send(
+            adapter,
+            {"body": "inverse role", "key": str(uuid4()), "recipients": ["pm"], "ref_key": "pr:acme/widgets2#1"},
+        )
+        assert mcp_result["error"]["code"] == "INVALID_RECIPIENT"
+        assert db.execute("SELECT count(*) AS n FROM agent_chat.messages").fetchone()["n"] == 0
+
+

@@ -494,8 +494,9 @@ keeps the message there; a `resource:` key or a repository without exactly one
 granted routed room also stays in the requested room, and `suggested_room` is
 omitted unless one granted repository room matches. For an omitted-room routed
 send, both clients resolve recipient labels, `harness@host` names and role
-aliases in that granted repository room first, falling back to the default room
-when a selector does not resolve there. The flag does not change idempotency: a
+aliases in the room the message lands in: in that granted repository room when
+every recipient can be a member there (a selector missing there is refused),
+and otherwise in the requested room. The flag does not change idempotency: a
 replay returns the original message in its original room even if recipient
 memberships changed since the first attempt.
 

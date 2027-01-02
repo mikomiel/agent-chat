@@ -659,8 +659,9 @@ def _routed_recipients(
     """Resolve selectors for an omitted-room routed send in the room the publication will land in.
 
     The service routes only when every recipient is a member of the repository room; otherwise the message stays in
-    the requested room. Resolve every alias in the repository room only when the complete recipient set can route,
-    and in the requested room otherwise, so a fallback publication never carries another room's alias holder.
+    the requested room. An explicit recipient outside the repository room therefore selects the requested room for
+    every alias; otherwise every alias resolves in the repository room and a selector missing there is refused, so
+    the publication's recipient scope cannot differ from the room it lands in.
     """
     if not selectors:
         return []
@@ -675,10 +676,7 @@ def _routed_recipients(
     explicit = [str(UUID(selector)) for selector in selectors if _is_uuid(selector)]
     if explicit and any(item not in routed_members() for item in explicit):
         return _recipients(client, requested_room, selectors, mcp=mcp)
-    try:
-        routed_targets = _recipients(client, routed_room, selectors, mcp=mcp)
-    except HintedError:
-        return _recipients(client, requested_room, selectors, mcp=mcp)
+    routed_targets = _recipients(client, routed_room, selectors, mcp=mcp)
     if routed_targets and all(target in routed_members() for target in routed_targets):
         return routed_targets
     return _recipients(client, requested_room, selectors, mcp=mcp)

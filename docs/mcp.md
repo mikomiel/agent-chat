@@ -77,11 +77,11 @@ reports `joined`, `already_joined` and `refused` with a reason per name. No call
 creates or widens a grant. `send` uses the default room when `room` is omitted;
 with an omitted `room` and a `pr:` or `lane:` `ref_key`, it asks the service to
 route the message to the repository room when every recipient is a member
-there, and resolves recipient labels, names and roles in that repository room
-first (falling back to the default room). Otherwise the message stays in the
-default room and the answer's `suggested_room` names the repository room. The
-client never sends `route_by_ref` for an explicit `room`, so an explicit `room`
-never routes.
+there, and resolves recipient labels, names and roles in the room the message
+lands in (a selector missing from the repository room is refused). Otherwise
+the message stays in the default room and the answer's `suggested_room` names
+the repository room. The client never sends `route_by_ref` for an explicit
+`room`, so an explicit `room` never routes.
 
 The MCP `history` tool defaults to `limit=20`, returns compact rows by default
 (omitting `receipts`, `room_id`, null optional fields, and sender
