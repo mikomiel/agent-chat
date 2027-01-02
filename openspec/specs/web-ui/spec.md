@@ -6,7 +6,7 @@ Defines the browser surface of the SessionYard service: the sign-in and session 
 ## Requirements
 
 ### Requirement: The browser surface exists only with a public origin and serves a fixed asset set
-The service MUST register the page, the sign-in routes and the UI assets only when a public origin is configured, and MUST serve exactly seven package assets by fixed name: `chat.js`, `dom.js`, `format.js`, `api.js`, `i18n.js`, `chat.css` and `Manrope-Variable.ttf`. Every response, errors included, MUST carry a content security policy that allows only same-origin resources and no framing, `nosniff`, no referrer and `X-Frame-Options: DENY`.
+The service MUST register the page, the sign-in routes and the UI assets only when a public origin is configured, and MUST serve exactly eight package assets by fixed name: `chat.js`, `dom.js`, `format.js`, `api.js`, `roster.js`, `i18n.js`, `chat.css` and `Manrope-Variable.ttf`. Every response, errors included, MUST carry a content security policy that allows only same-origin resources and no framing, `nosniff`, no referrer and `X-Frame-Options: DENY`.
 
 #### Scenario: No public origin
 - **WHEN** the service runs without a public origin and a request carries no `Origin` and no `Cookie` header

@@ -37,6 +37,10 @@ export function sessionName(p) {
   return p.title || sessionIdentity(p);
 }
 
+export function senderInitial(sender) {
+  return sender.session_id === null ? "OP" : (sender.harness ?? "A").slice(0, 2).toUpperCase();
+}
+
 export function formatAge(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return "";
   if (seconds < 60) return `${seconds} s`;
@@ -70,6 +74,10 @@ export function sortParticipantsOnlineFirst(rows) {
   return [...online, ...offline];
 }
 
+export function buildParticipantSearchText(p) {
+  return `${sessionName(p)} ${sessionIdentity(p)} ${p.session_id} ${p.lane ?? ""} ${p.model ?? ""}`.toLowerCase();
+}
+
 // One slot of a validation-lease observation, as text.
 export function slotLine(slot, since, t = identity) {
   const who = [slot.lane ?? slot.owner, slot.branch, slot.profile].filter(Boolean).join(", ");
@@ -79,4 +87,20 @@ export function slotLine(slot, since, t = identity) {
     stuck: t("zablokowany (stuck)"),
   }[slot.state];
   return `Slot ${slot.slot ?? "?"}: ${state ?? t("nieznany")}`;
+}
+
+export function noticeTone(message, kind = null) {
+  if (kind === "error" || kind === "warn" || kind === "success" || kind === "info") return kind;
+  const text = String(message ?? "");
+  if (!text) return "info";
+  if (/niepotwierdz|odrzucon|błąd|wygasł|cofnięt|nie udało|brak dostępu|nie jest już dostępny|niepoprawn|musi zawierać|wybierz konkretnego|podaj dokładny|podaj poprawny|zbyt wiele|unconfirmed|refused|expired|revoked|could not|no access|no longer available|invalid|too many/i.test(text)) {
+    return "error";
+  }
+  if (/nieaktualne|usunięto klucz|już nie istnieje|maksymalnie|najwyżej|out of date|removed:|no longer exists|at most/i.test(text)) {
+    return "warn";
+  }
+  if (/potwierdzono|zapisano|pokój zapisany|członkostwo zapisane|wylogowano|confirmed|stored|logged out/i.test(text)) {
+    return "success";
+  }
+  return "info";
 }
