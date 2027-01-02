@@ -249,10 +249,12 @@ def test_room_map_reports_attention_and_closed_consultations(
         assert after_by_slug["alpha"]["closed_consultations"] == 0
 
         # Viewers still receive minimal {id, slug, label} rows even with details=true and include_sessions=true.
-        viewer_rows = rooms.catalog(db, Actor(viewer.principal, None, None), read=True,
-                                    details=True, include_sessions=True)
+        from agent_chat import browser
+
+        viewer_session = browser.login(db, viewer.token)
+        viewer_actor = browser.authenticate_cookie(db, viewer_session.token)
+        viewer_rows = rooms.catalog(db, viewer_actor, read=True, details=True, include_sessions=True)
         assert [set(row) for row in viewer_rows] == [{"id", "slug", "label"}, {"id", "slug", "label"}]
-        assert caller_token and peer_token and third_token
 
 
 def test_join_two_rooms_is_additive_and_refuses_ungranted_and_unknown_identically(
