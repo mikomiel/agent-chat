@@ -995,6 +995,8 @@ async function control(path, payload, { matches, success, label, updateRooms = f
       if (access === "operator" && availableRooms.length > 1) {
         await roomOptions(current, { details: true, includeSessions: view === "overview" });
       }
+    } else {
+      overviewSessionsFresh = false;
     }
     if (stale(controlRequest, attempt, current)) return;
     if (selectedRoom) await Promise.all([participants(current, after), history(current, historyAfter),
@@ -1088,12 +1090,21 @@ function catalogLive() {
     && !document.hidden && (view === "overview" || view === "chat");
 }
 
-function armCatalog() {
-  clearTimeout(catalogTimer);
-  catalogTimer = catalogLive() ? setTimeout(refreshCatalog, SESSIONS_REFRESH_MS) : null;
+function armCatalog({ reset = false } = {}) {
+  if (!catalogLive()) {
+    clearTimeout(catalogTimer);
+    catalogTimer = null;
+    return;
+  }
+  if (reset || catalogTimer === null) {
+    clearTimeout(catalogTimer);
+    catalogTimer = setTimeout(refreshCatalog, SESSIONS_REFRESH_MS);
+  }
 }
 
 function refreshCatalog() {
+  clearTimeout(catalogTimer);
+  catalogTimer = null;
   if (!catalogLive()) return;
   live.catalogDirty = true;
   scheduleLive(live);
@@ -1644,7 +1655,7 @@ async function roomOptions(current, { details = false, includeSessions = false }
   if (view === "overview" && (access !== "operator" || availableRooms.length <= 1)) {
     selectView("chat");
   }
-  armCatalog();
+  armCatalog({ reset: details || includeSessions });
   return availableRooms;
 }
 
@@ -1713,6 +1724,7 @@ function disconnectLive(owner, resync = false) {
   owner.source = null;
   owner.resync ||= resync;
   owner.dirty = true;
+  if (access === "operator" && availableRooms.length > 1) owner.catalogDirty = true;
   // Fence old reads without aborting an outstanding, immutable mutation.
   invalidate(false);
   scopeEpoch += 1;
@@ -1733,6 +1745,7 @@ function reconnectLive(owner) {
   owner.source?.close();
   owner.source = null;
   owner.dirty = attentionOwed = true;
+  if (access === "operator" && availableRooms.length > 1) owner.catalogDirty = true;
   el("live-indicator").dataset.live = "off";
   el("live-status").textContent = t("Strumień zakończony; ponowne łączenie od zapamiętanego kursora.");
   scheduleLive(owner, 1000);
@@ -1783,6 +1796,10 @@ function connectLive(owner) {
         // Receipt, state and thread events change nothing that the sessions table shows.
         if (kind === "message" || kind === "control") queueSessions();
         if (["message", "receipt", "thread"].includes(kind)) attentionOwed = true;
+        if (access === "operator" && availableRooms.length > 1
+            && ["message", "receipt", "control", "thread"].includes(kind)) {
+          owner.catalogDirty = true;
+        }
         owner.dirty = true;
         scheduleLive(owner);
       } else if (access === "operator" && ["message", "receipt", "control", "thread"].includes(kind)) {
@@ -1819,16 +1836,19 @@ async function refreshLive(owner) {
     });
     if (stale(live, owner, current)) return;
     const scope = available.map((r) => r.id).sort().join(",");
-    if (scope !== owner.rooms) {
+    const scopeChanged = scope !== owner.rooms;
+    if (scopeChanged) {
       owner.rooms = scope;
       owner.resync = true;
-      if (access === "operator" && available.length > 1 && !wantCatalog) {
-        available = await roomOptions(current, {
-          details: true,
-          includeSessions: view === "overview",
-        });
-        if (stale(live, owner, current)) return;
-      }
+    }
+    const missingDetails = access === "operator" && available.length > 1
+      && available.some((r) => r.live_sessions === undefined);
+    if ((scopeChanged || missingDetails) && access === "operator" && available.length > 1 && !wantCatalog) {
+      available = await roomOptions(current, {
+        details: true,
+        includeSessions: view === "overview",
+      });
+      if (stale(live, owner, current)) return;
     }
     if (!selectedRoom) {
       stopLive(available.length ? t("Nie wybrano pokoju; zdarzenia wyłączone.") : t("Brak dostępnych pokoi; zdarzenia wyłączone."));
@@ -2061,6 +2081,7 @@ async function sendPending() {
         (expected.ref_key !== undefined && data.thread_ref_key !== expected.ref_key))
       throw new Error("UNCONFIRMED_RECEIPT");
     pending = null;
+    overviewSessionsFresh = false;
     clearDraft();
     // The message is committed: report it before the read-back, which can only add to that report.
     const elsewhere = selectedThread !== null ? data.thread_id !== selectedThread

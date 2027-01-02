@@ -4280,3 +4280,100 @@ def test_catalog_only_live_refresh_does_not_reenable_composer_after_failed_read(
     ui.page.unroute(room_history_route)
     expect(ui.page.locator(".body")).to_have_text("history before catalog refresh")
     expect(send_button).to_be_enabled()
+
+
+def test_selected_room_events_update_overview_and_rail_live(ui, db, credentials, actors):
+    room, first, second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    create(db, operator, RoomCreation(slug="theta-room", label="Theta Room"))
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+
+    home_card = ui.page.locator(f'#overview-view .room-card[data-room-id="{credentials.room}"]')
+    home_questions = home_card.locator(".overview-pill", has_text="Otwarte pytania").locator(".overview-pill-value")
+    summary_questions = ui.page.locator(
+        ".overview-summary .overview-stat", has_text="Otwarte pytania"
+    ).locator(".overview-stat-value")
+    expect(home_card).to_contain_text("Brak wiadomości")
+    expect(home_questions).to_have_text("0")
+
+    first_question = publish(
+        db,
+        first,
+        room,
+        uuid4(),
+        Publication(kind="question", body="selected room question", recipients=(second.session_id,)),
+    )
+    expect(home_questions).to_have_text("1")
+    expect(summary_questions).to_have_text("1")
+    expect(home_card.locator("time.overview-card-time")).to_have_count(1)
+    expect(home_card).not_to_contain_text("Brak wiadomości")
+
+    acknowledge(db, second, first_question["id"])
+    expect(home_questions).to_have_text("0")
+    expect(summary_questions).to_have_text("0")
+
+    room_requests: list[str] = []
+    ui.page.on(
+        "request",
+        lambda req: room_requests.append(req.url.removeprefix(ui.origin))
+        if re.search(r"/v1/rooms(?:\?[^/]*)?$", req.url)
+        else None,
+    )
+    ui.page.locator("#tab-chat").click()
+    room_requests.clear()
+    rail_badge = ui.page.locator(f'#room-rail button[data-room-id="{credentials.room}"] .rail-badge.is-question')
+    second_question = publish(
+        db,
+        first,
+        room,
+        uuid4(),
+        Publication(kind="question", body="selected room rail question", recipients=(second.session_id,)),
+    )
+    expect(rail_badge).to_have_text("1")
+    assert "/v1/rooms?details=true" in room_requests
+    assert all("include_sessions" not in url for url in room_requests)
+
+    acknowledge(db, second, second_question["id"])
+    expect(rail_badge).to_have_count(0)
+
+
+def test_frequent_scope_only_events_do_not_starve_catalog_timer(ui, db, credentials, actors, make_producer):
+    _room, first, _second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="iota-room", label="Iota Room"))["id"]
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (first.principal_id, other))
+    db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (other, first.session_id))
+    producer = make_producer()
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.page.clock.install()
+    ui.login()
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+
+    other_card = ui.page.locator(f'#overview-view .room-card[data-room-id="{other}"]')
+    online_count = other_card.locator(".overview-pill", has_text="Online").locator(".overview-pill-value")
+    expect(online_count).to_have_text("1")
+
+    db.execute(
+        "UPDATE agent_chat.instances SET heartbeat_at = now() - interval '100 seconds' WHERE id = %s",
+        (first.instance_id,),
+    )
+    ui.page.clock.fast_forward(15_000)
+    seed_state(db, credentials.room, producer, "probe:node-a:1", {"tick": 1})
+    expect(ui.page.locator("#live-count")).to_contain_text("Odebrane zdarzenia: 1")
+    with (
+        ui.page.expect_response(lambda resp: resp.url == f"{ui.origin}/v1/rooms" and resp.status == 200),
+        ui.page.expect_response(
+            lambda resp: re.search(r"/v1/rooms/[^/]+/state(?:\?|$)", resp.url) is not None and resp.status == 200
+        ),
+    ):
+        ui.page.clock.fast_forward(1_000)
+    expect(online_count).to_have_text("1")
+
+    # Total elapsed time passes 30 s from the initial catalog load, though only 15 s passed since the state event.
+    ui.page.clock.fast_forward(15_000)
+    ui.page.clock.fast_forward(1_000)
+    expect(online_count).to_have_text("0")
