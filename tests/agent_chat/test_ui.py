@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import secrets
 import socket
 import subprocess
 import time
@@ -20,7 +22,15 @@ from psycopg import Connection, sql
 from agent_chat import roles, sessions, state, threads
 from agent_chat.api import create_app
 from agent_chat.auth import authenticate, authenticate_producer
-from agent_chat.models import Heartbeat, Publication, RoomCreation, StateEntry, StateUpsert, WorkDeclaration
+from agent_chat.models import (
+    Heartbeat,
+    LaneDeclaration,
+    Publication,
+    RoomCreation,
+    StateEntry,
+    StateUpsert,
+    WorkDeclaration,
+)
 from agent_chat.publication import publish
 from agent_chat.receipts import acknowledge
 from agent_chat.retention import prune
@@ -279,6 +289,8 @@ def test_refresh_preserves_the_selected_room_and_the_draft(ui, db, credentials):
     stored(db, credentials, "only in the first room")
     publish(db, operator, other["id"], uuid4(), Publication(kind="message", body="second room history"))
     ui.login()
+    expect(ui.page.locator("#overview-view")).to_be_visible()
+    ui.page.locator("#tab-chat").click()
     expect(ui.page.locator(".body")).to_have_text("only in the first room")
     ui.page.locator("#room").select_option(str(other["id"]))
     expect(ui.page.locator(".body")).to_have_text("second room history")
@@ -315,6 +327,8 @@ def test_refresh_with_a_revoked_room_requires_explicit_selection(ui, db, credent
     operator = authenticate(db, credentials.operator)
     create(db, operator, RoomCreation(slug="z-spare", label="Spare"))
     ui.login()
+    expect(ui.page.locator("#overview-view")).to_be_visible()
+    ui.page.locator("#tab-chat").click()
     ui.page.locator("#body").fill("draft survives the revoked room")
     db.execute("DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s",
                (operator.principal_id, credentials.room))
@@ -352,6 +366,7 @@ def test_late_old_room_response_cannot_render_in_new_room(ui, db, credentials):
     stored(db, credentials, "old-room-private-text")
     other = create(db, authenticate(db, credentials.operator), RoomCreation(slug="other", label="Other"))
     ui.login()
+    ui.page.locator("#tab-chat").click()
     old_data = ui.context.request.get(ui.origin + f"/v1/rooms/{credentials.room}/history").json()
     assert old_data["messages"][0]["body"] == "old-room-private-text"
     # Model a transport whose result cannot be canceled. Keep real fetch/JSON/DOM semantics;
@@ -637,7 +652,7 @@ def test_only_allowlisted_assets_are_served_and_errors_keep_security_headers(ui)
     assert font.status == 200 and font.headers["content-type"].startswith("font/ttf")
     i18n = ui.context.request.get(ui.origin + "/ui/i18n.js")
     assert i18n.status == 200 and i18n.headers["content-type"].startswith("text/javascript")
-    for module in ("dom.js", "format.js", "api.js", "roster.js"):
+    for module in ("dom.js", "format.js", "api.js", "overview.js", "roster.js"):
         asset = ui.context.request.get(ui.origin + f"/ui/{module}")
         assert asset.status == 200 and asset.headers["content-type"].startswith("text/javascript")
         mod_etag = f'"{sha256(asset.body()).hexdigest()}"'
@@ -1223,6 +1238,8 @@ def test_thread_filter_cannot_select_another_room_and_resets_on_room_change(ui, 
     other = create(db, actor, RoomCreation(slug="other", label="Other"))
     message = publish(db, actor, other["id"], uuid4(), Publication(kind="message", body="other room text"))
     ui.login()
+    expect(ui.page.locator("#overview-view")).to_be_visible()
+    ui.page.locator("#tab-chat").click()
     ui.page.locator("#thread").fill(str(message["thread_id"]))
     ui.page.locator("#apply-thread").click()
     expect(ui.page.locator("#notice")).to_contain_text("Filtr nie zmienia")
@@ -1641,12 +1658,13 @@ def test_lost_room_creation_confirmation_requires_readback_not_retry(ui, db):
 
 def test_failed_room_list_after_a_good_session_still_offers_refresh_and_logout(ui):
     ui.login()
-    ui.page.route("**/v1/rooms", lambda route: route.abort())
+    pattern = re.compile(r"/v1/rooms(?:\?[^/]*)?$")
+    ui.page.route(pattern, lambda route: route.abort())
     ui.page.locator("#refresh").click()
     expect(ui.page.locator("#notice")).to_contain_text("Nie udało się odczytać danych")
     expect(ui.page.locator("#logout")).to_be_visible()
     expect(ui.page.locator("#refresh")).to_be_visible()
-    ui.page.unroute("**/v1/rooms")
+    ui.page.unroute(pattern)
     ui.page.locator("#refresh").click()
     expect(ui.page.locator("#notice")).to_contain_text("Migawka historii")
 
@@ -1833,7 +1851,7 @@ def test_live_scope_error_with_inherited_event_id_loads_older_new_scope(ui, db, 
 WIDGETS = "Widgets — acme-widgets"
 
 
-def _widgets_room(ui, db, credentials):
+def _widgets_room(ui, db, credentials, *, open_chat: bool = True):
     """A second room whose slug sorts before homelab, after a sign-in: its message writer, its id and its option."""
     operator = authenticate(db, credentials.operator)
     room = create(db, operator, RoomCreation(slug="acme-widgets", label="Widgets"))["id"]
@@ -1844,6 +1862,8 @@ def _widgets_room(ui, db, credentials):
 
     write("older than live events")
     ui.login()
+    if open_chat:
+        ui.page.locator("#tab-chat").click()
     return write, room, ui.page.locator(f'#room option[value="{room}"]')
 
 
@@ -1864,8 +1884,13 @@ def _first_stream(ui, body):
 
 
 def test_the_page_opens_the_default_room_although_another_slug_sorts_earlier(ui, db, credentials):
-    _widgets_room(ui, db, credentials)
+    _widgets_room(ui, db, credentials, open_chat=False)
     assert ui.page.locator("#room").input_value() == credentials.room
+    expect(ui.page.locator("#overview-view")).to_be_visible()
+    slugs = ui.page.locator("#overview-view .room-card").evaluate_all("cards => cards.map(c => c.dataset.slug)")
+    assert slugs == ["homelab", "acme-widgets"]
+    ui.page.locator(f'#overview-view .room-card[data-room-id="{credentials.room}"] .open-room-btn').click()
+    expect(ui.page.locator("#chat-view")).to_be_visible()
     expect(ui.page.locator(".body")).to_have_text(["home history"])
 
 
@@ -1954,6 +1979,8 @@ def test_vanished_room_keeps_the_draft_and_never_selects_another_room(ui, db, cr
     spare = create(db, operator, RoomCreation(slug="z-spare", label="Spare"))
     stored(db, credentials, "home history")
     ui.login()
+    expect(ui.page.locator("#overview-view")).to_be_visible()
+    ui.page.locator("#tab-chat").click()
     ui.page.locator("#body").fill("draft written for the room that disappears")
     ui.page.locator("#live-toggle").click()
     expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
@@ -2135,6 +2162,13 @@ def test_the_english_interface_leaves_no_polish_in_script_built_text(
     page = ui.page
     page.locator("#token").fill(credentials.operator)
     page.get_by_role("button", name="Log in", exact=True).click()
+    expect(page.locator("#overview-view")).to_be_visible()
+    expect(page.locator("#overview-view")).to_contain_text("Room overview")
+    expect(page.locator("#overview-view")).to_contain_text("Open room")
+    expect(page.locator("#overview-view")).to_contain_text("Needs operator")
+    expect(page.locator("#overview-view")).not_to_contain_text("Przegląd")
+    expect(page.locator("#overview-view")).not_to_contain_text("Otwórz pokój")
+    page.locator("#tab-chat").click()
     expect(page.locator("#notice")).to_contain_text("History snapshot")
     hint = page.locator("#targets").evaluate("node => getComputedStyle(node, '::before').content")
     assert "No recipient" in hint
@@ -3766,6 +3800,7 @@ def test_a_late_attention_reply_of_another_room_is_dropped(ui, db, credentials, 
     other = create(db, operator, RoomCreation(slug="other", label="Other"))
     publish(db, operator, other["id"], uuid4(), Publication(kind="blocked_on", body="new-room item"))
     ui.login()
+    ui.page.locator("#tab-chat").click()
     old_data = ui.context.request.get(ui.origin + f"/v1/rooms/{room}/attention").json()
     assert len(old_data["items"]) == 1
     # As in the history test above: a transport that cannot be cancelled proves the fence, not the cancellation.
@@ -3880,6 +3915,83 @@ def test_delayed_i18n_module_still_initializes_ui(ui, db, credentials):
         ui.page.unroute("**/ui/i18n.js")
 
 
+def test_multi_room_operator_overview_and_single_room_or_viewer_skip(ui, db, credentials, actors, make_viewer):
+    room, first, _second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    # Single-room operator lands directly in Chat with Overview hidden.
+    ui.login()
+    expect(ui.page.locator("#tab-overview")).to_be_hidden()
+    expect(ui.page.locator("#chat-view")).to_be_visible()
+    ui.page.locator("#logout").click()
+    expect(ui.page.locator("#login")).to_be_visible()
+
+    other = create(db, operator, RoomCreation(slug="alpha-ops", label="Alpha Ops"))["id"]
+    sessions.heartbeat(
+        db,
+        first,
+        Heartbeat(native_state="busy", stopped=False, plan_mode=False, wake_ready=False, model="claude-synthetic"),
+    )
+    sessions.declare_lane(db, first, LaneDeclaration(lane="lane/alpha::s1"))
+    publish(db, first, room, uuid4(), Publication(kind="decision_needed", body="needs operator decision"))
+    publish(db, operator, other, uuid4(), Publication(kind="message", body="alpha message"))
+
+    ui.login()
+    expect(ui.page.locator("#tab-overview")).to_be_visible()
+    expect(ui.page.locator("#overview-view")).to_be_visible()
+    home_card = ui.page.locator(f'#overview-view .room-card[data-room-id="{room}"]')
+    other_card = ui.page.locator(f'#overview-view .room-card[data-room-id="{other}"]')
+    expect(home_card).to_contain_text("niebudzalna")
+    expect(home_card).to_contain_text("lane/alpha::s1")
+    expect(home_card).to_contain_text("Wymaga operatora")
+    # Refresh preserves the active Overview view.
+    ui.page.locator("#refresh").click()
+    expect(ui.page.locator("#overview-view")).to_be_visible()
+    # Attention shortcut switches directly to that room's attention view.
+    home_card.locator(".open-attention-btn").click()
+    expect(ui.page.locator("#attention-view")).to_be_visible()
+    expect(ui.page.locator("#attention-list")).to_contain_text("needs operator decision")
+    # Back to Overview, open the second room directly into Chat.
+    ui.page.locator("#tab-overview").click()
+    other_card.locator(".open-room-btn").click()
+    expect(ui.page.locator("#chat-view")).to_be_visible()
+    assert ui.page.locator("#room").input_value() == str(other)
+    expect(ui.page.locator(".body")).to_have_text(["alpha message"])
+
+    # Viewer with two rooms never sees Overview and fetches /v1/rooms without query parameters.
+    ui.page.locator("#logout").click()
+    expect(ui.page.locator("#login")).to_be_visible()
+    room_requests: list[str] = []
+    ui.page.on("request", lambda req: room_requests.append(req.url) if "/v1/rooms" in req.url else None)
+    viewer = make_viewer(room, other)
+    ui.login(viewer.token)
+    expect(ui.page.locator("#tab-overview")).to_be_hidden()
+    expect(ui.page.locator("#chat-view")).to_be_visible()
+    catalog_calls = [url for url in room_requests if "/participants" not in url
+                     and "/history" not in url and "/state" not in url and "/attention" not in url]
+    assert catalog_calls and all(url.endswith("/v1/rooms") for url in catalog_calls)
+
+
+def test_left_room_rail_switches_rooms_and_syncs_with_selector(ui, db, credentials):
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="beta-room", label="Beta Room"))["id"]
+    stored(db, credentials, "home rail msg")
+    publish(db, operator, other, uuid4(), Publication(kind="message", body="beta rail msg"))
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    ui.page.locator("#tab-chat").click()
+    rail = ui.page.locator("#room-rail")
+    expect(rail).to_be_visible()
+    other_btn = rail.locator(f'button[data-room-id="{other}"]')
+    other_btn.click()
+    assert ui.page.locator("#room").input_value() == str(other)
+    expect(other_btn).to_have_attribute("aria-current", "page")
+    expect(ui.page.locator(".body")).to_have_text(["beta rail msg"])
+    # Narrow desktop collapses the rail while keeping the #room selector usable.
+    ui.page.set_viewport_size({"width": 900, "height": 900})
+    expect(rail).to_be_hidden()
+    expect(ui.page.locator("#room")).to_be_visible()
+
+
 def test_roster_inspector_roles_rich_metadata_wake_ready_and_offline_toggle(
     ui, db, credentials, actors, actor_factory
 ):
@@ -3986,3 +4098,420 @@ def test_new_harness_hues_and_responsive_no_overflow(ui, db, credentials, actors
     expect(ui.page.locator('#messages > li[data-harness="antigravity"]')).to_have_count(1)
     expect(ui.page.locator('#messages > li[data-harness="opencode"]')).to_have_count(1)
     assert ui.page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+def test_revoking_all_rooms_clears_rail_overview_tab_and_cards(ui, db, credentials):
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="gamma-room", label="Gamma Room"))["id"]
+    stored(db, credentials, "home secret")
+    publish(db, operator, other, uuid4(), Publication(kind="message", body="gamma secret"))
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    expect(ui.page.locator("#overview-view .room-card")).to_have_count(2)
+    expect(ui.page.locator("#tab-overview")).to_be_visible()
+    ui.page.locator("#tab-chat").click()
+    expect(ui.page.locator("#room-rail")).to_be_visible()
+    expect(ui.page.locator("#room-rail button")).to_have_count(2)
+
+    db.execute("DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s", (operator.principal_id,))
+    ui.page.locator("#refresh").click()
+    expect(ui.page.locator("#notice")).to_contain_text("Brak dostępnych pokoi")
+    expect(ui.page.locator("#room-rail")).to_be_hidden()
+    expect(ui.page.locator("#room-rail")).to_be_empty()
+    expect(ui.page.locator("#tab-overview")).to_be_hidden()
+    expect(ui.page.locator("#overview-view")).to_be_empty()
+    expect(ui.page.locator("#messages")).to_be_empty()
+
+
+def test_overview_live_updates_when_receipt_clears_unselected_room_question(ui, db, credentials, actors):
+    _room, first, second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="delta-room", label="Delta Room"))["id"]
+    for actor in (first, second):
+        db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (actor.principal_id, other))
+        db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (other, actor.session_id))
+    question = publish(
+        db,
+        first,
+        other,
+        uuid4(),
+        Publication(kind="question", body="needs ack in other room", recipients=(second.session_id,)),
+    )
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    other_card = ui.page.locator(f'#overview-view .room-card[data-room-id="{other}"]')
+    questions_count = other_card.locator(".overview-pill", has_text="Otwarte pytania").locator(".overview-pill-value")
+    expect(questions_count).to_have_text("1")
+
+    # While away in Chat, an ACK in the unselected room clears the rail badge and refreshes Overview state live.
+    room_requests: list[str] = []
+    ui.page.on(
+        "request",
+        lambda req: room_requests.append(req.url.removeprefix(ui.origin))
+        if re.search(r"/v1/rooms(?:\?[^/]*)?$", req.url)
+        else None,
+    )
+    ui.page.locator("#tab-chat").click()
+    rail_badge = ui.page.locator(f'#room-rail button[data-room-id="{other}"] .rail-badge.is-question')
+    expect(rail_badge).to_have_text("1")
+    room_requests.clear()
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+    assert "/v1/rooms" in room_requests
+    assert all(url == "/v1/rooms" for url in room_requests)
+
+    room_requests.clear()
+    acknowledge(db, second, question["id"])
+    expect(rail_badge).to_have_count(0)
+    assert "/v1/rooms?details=true" in room_requests
+    assert all("include_sessions" not in url for url in room_requests)
+
+    with ui.page.expect_request(
+        lambda req: req.url.endswith("/v1/rooms?details=true&include_sessions=true&session_limit=6")
+    ):
+        ui.page.locator("#tab-overview").click()
+    expect(questions_count).to_have_text("0")
+
+    # While directly on Overview, a new question and its ACK both update the card live.
+    second_question = publish(
+        db,
+        first,
+        other,
+        uuid4(),
+        Publication(kind="question", body="second ack in other room", recipients=(second.session_id,)),
+    )
+    expect(questions_count).to_have_text("1")
+    acknowledge(db, second, second_question["id"])
+    expect(questions_count).to_have_text("0")
+
+
+def test_overview_and_rail_follow_no_event_presence_changes(ui, db, credentials, actors, actor_factory):
+    _room, first, _second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="epsilon-room", label="Epsilon Room"))["id"]
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (first.principal_id, other))
+    db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (other, first.session_id))
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.page.clock.install()
+    ui.login()
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+
+    other_card = ui.page.locator(f'#overview-view .room-card[data-room-id="{other}"]')
+    online_count = other_card.locator(".overview-pill", has_text="Online").locator(".overview-pill-value")
+    expect(online_count).to_have_text("1")
+
+    # Lease expiry emits no SSE event; the 30 s catalog timer refreshes Overview.
+    db.execute(
+        "UPDATE agent_chat.instances SET heartbeat_at = now() - interval '100 seconds' WHERE id = %s",
+        (first.instance_id,),
+    )
+    _pass_refresh_interval(ui.page)
+    expect(online_count).to_have_text("0")
+
+    # A silent join in the unselected room updates the room rail on the 30 s catalog timer.
+    ui.page.locator("#tab-chat").click()
+    rail_live = ui.page.locator(f'#room-rail button[data-room-id="{other}"] .rail-live')
+    expect(rail_live).to_have_text("0")
+    joined = actor_factory(other)
+    _pass_refresh_interval(ui.page)
+    expect(rail_live).to_have_text("1")
+
+    # Re-entering Overview revalidates immediately without waiting for the 30 s timer.
+    db.execute(
+        "UPDATE agent_chat.instances SET heartbeat_at = now() - interval '100 seconds' WHERE id = %s",
+        (joined.instance_id,),
+    )
+    ui.page.locator("#tab-overview").click()
+    ui.page.clock.fast_forward(1_000)
+    expect(online_count).to_have_text("0")
+
+    # No background catalog polling while the document is hidden.
+    reads: list[str] = []
+    ui.page.on("request", lambda req: reads.append(req.url) if "/v1/rooms?" in req.url else None)
+    ui.page.evaluate(
+        """(hidden) => {
+            Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""",
+        True,
+    )
+    _pass_refresh_interval(ui.page)
+    _pass_refresh_interval(ui.page)
+    assert reads == []
+
+
+def test_principal_change_clears_catalog_even_when_room_list_fails(ui, db, credentials, actors):
+    _room, first, _second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="secret-a", label="Secret A"))["id"]
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (first.principal_id, other))
+    db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (other, first.session_id))
+    db.execute("UPDATE agent_chat.sessions SET title = 'Principal A secret' WHERE id = %s", (first.session_id,))
+
+    other_principal_id = uuid4()
+    other_token = secrets.token_hex(32)
+    db.execute(
+        "INSERT INTO agent_chat.principals(id, kind, credential_hash) VALUES (%s, 'operator', %s)",
+        (other_principal_id, sha256(other_token.encode()).hexdigest()),
+    )
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (other_principal_id, credentials.room))
+
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    expect(ui.page.locator("#overview-view .room-card")).to_have_count(2)
+    expect(ui.page.locator("#overview-view")).to_contain_text("Secret A")
+    expect(ui.page.locator("#overview-view")).to_contain_text("Principal A secret")
+
+    other_tab = ui.context.new_page()
+    other_tab.set_default_timeout(5000)
+    other_tab.on("pageerror", lambda error: ui.errors.append(type(error).__name__))
+    other_tab.goto(ui.origin)
+    other_tab.locator("#logout").click()
+    expect(other_tab.locator("#token")).to_be_visible()
+    other_tab.locator("#token").fill(other_token)
+    other_tab.get_by_role("button", name="Zaloguj").click()
+    expect(other_tab.locator("#notice")).to_contain_text("Migawka historii")
+
+    ui.page.route(re.compile(r"/v1/rooms(?:\?[^/]*)?$"), lambda route: route.abort())
+    ui.page.locator("#refresh").click()
+    expect(ui.page.locator("#notice")).to_contain_text("Nie udało się odczytać danych")
+    expect(ui.page.locator("#overview-view")).to_be_empty()
+    expect(ui.page.locator("#room-rail")).to_be_hidden()
+    expect(ui.page.locator("#room-rail")).to_be_empty()
+    expect(ui.page.locator("#tab-overview")).to_be_hidden()
+    assert ui.page.locator("#room option").count() == 0
+    html = ui.page.content()
+    assert "Secret A" not in html
+    assert "Principal A secret" not in html
+    other_tab.close()
+
+
+def test_catalog_only_live_refresh_does_not_reenable_composer_after_failed_read(ui, db, credentials, actors):
+    _room, first, _second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="zeta-room", label="Zeta Room"))["id"]
+    message = stored(db, credentials, "history before catalog refresh")
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    ui.page.locator("#tab-chat").click()
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+
+    thread_route = "**/history?*thread_id=*"
+    room_history_route = re.compile(rf"/v1/rooms/{re.escape(str(credentials.room))}/history")
+    ui.page.route(thread_route, lambda route: route.abort())
+    ui.page.locator("#thread").fill(str(message["thread_id"]))
+    ui.page.locator("#apply-thread").click()
+    expect(ui.page.locator("#notice")).to_contain_text("Nie udało się odczytać danych")
+    expect(ui.page.locator("#messages")).to_be_empty()
+    send_button = ui.page.get_by_role("button", name="Wyślij", exact=True)
+    expect(send_button).to_be_disabled()
+
+    ui.page.route(room_history_route, lambda route: route.abort())
+    publish(db, operator, other, uuid4(), Publication(kind="message", body="unselected room event"))
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie przerwane")
+    expect(send_button).to_be_disabled()
+    expect(ui.page.locator("#messages")).to_be_empty()
+
+    ui.page.unroute(thread_route)
+    ui.page.unroute(room_history_route)
+    expect(ui.page.locator(".body")).to_have_text("history before catalog refresh")
+    expect(send_button).to_be_enabled()
+
+
+def test_selected_room_events_update_overview_and_rail_live(ui, db, credentials, actors):
+    room, first, second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    create(db, operator, RoomCreation(slug="theta-room", label="Theta Room"))
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+
+    home_card = ui.page.locator(f'#overview-view .room-card[data-room-id="{credentials.room}"]')
+    home_questions = home_card.locator(".overview-pill", has_text="Otwarte pytania").locator(".overview-pill-value")
+    summary_questions = ui.page.locator(
+        ".overview-summary .overview-stat", has_text="Otwarte pytania"
+    ).locator(".overview-stat-value")
+    expect(home_card).to_contain_text("Brak wiadomości")
+    expect(home_questions).to_have_text("0")
+
+    first_question = publish(
+        db,
+        first,
+        room,
+        uuid4(),
+        Publication(kind="question", body="selected room question", recipients=(second.session_id,)),
+    )
+    expect(home_questions).to_have_text("1")
+    expect(summary_questions).to_have_text("1")
+    expect(home_card.locator("time.overview-card-time")).to_have_count(1)
+    expect(home_card).not_to_contain_text("Brak wiadomości")
+
+    acknowledge(db, second, first_question["id"])
+    expect(home_questions).to_have_text("0")
+    expect(summary_questions).to_have_text("0")
+
+    room_requests: list[str] = []
+    ui.page.on(
+        "request",
+        lambda req: room_requests.append(req.url.removeprefix(ui.origin))
+        if re.search(r"/v1/rooms(?:\?[^/]*)?$", req.url)
+        else None,
+    )
+    ui.page.locator("#tab-chat").click()
+    room_requests.clear()
+    rail_badge = ui.page.locator(f'#room-rail button[data-room-id="{credentials.room}"] .rail-badge.is-question')
+    second_question = publish(
+        db,
+        first,
+        room,
+        uuid4(),
+        Publication(kind="question", body="selected room rail question", recipients=(second.session_id,)),
+    )
+    expect(rail_badge).to_have_text("1")
+    assert "/v1/rooms?details=true" in room_requests
+    assert all("include_sessions" not in url for url in room_requests)
+
+    acknowledge(db, second, second_question["id"])
+    expect(rail_badge).to_have_count(0)
+
+
+def test_frequent_scope_only_events_do_not_starve_catalog_timer(ui, db, credentials, actors, make_producer):
+    _room, first, _second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="iota-room", label="Iota Room"))["id"]
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (first.principal_id, other))
+    db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (other, first.session_id))
+    producer = make_producer()
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.page.clock.install()
+    ui.login()
+    ui.page.locator("#live-toggle").click()
+    expect(ui.page.locator("#live-status")).to_contain_text("Połączenie zdarzeń aktywne")
+
+    other_card = ui.page.locator(f'#overview-view .room-card[data-room-id="{other}"]')
+    online_count = other_card.locator(".overview-pill", has_text="Online").locator(".overview-pill-value")
+    expect(online_count).to_have_text("1")
+
+    db.execute(
+        "UPDATE agent_chat.instances SET heartbeat_at = now() - interval '100 seconds' WHERE id = %s",
+        (first.instance_id,),
+    )
+    ui.page.clock.fast_forward(15_000)
+    seed_state(db, credentials.room, producer, "probe:node-a:1", {"tick": 1})
+    expect(ui.page.locator("#live-count")).to_contain_text("Odebrane zdarzenia: 1")
+    with (
+        ui.page.expect_response(lambda resp: resp.url == f"{ui.origin}/v1/rooms" and resp.status == 200),
+        ui.page.expect_response(
+            lambda resp: re.search(r"/v1/rooms/[^/]+/state(?:\?|$)", resp.url) is not None and resp.status == 200
+        ),
+    ):
+        ui.page.clock.fast_forward(1_000)
+    expect(online_count).to_have_text("1")
+
+    # Total elapsed time passes 30 s from the initial catalog load, though only 15 s passed since the state event.
+    ui.page.clock.fast_forward(15_000)
+    ui.page.clock.fast_forward(1_000)
+    expect(online_count).to_have_text("0")
+
+
+def test_masked_control_refusal_clears_multi_room_catalog(ui, db, credentials, actors):
+    room, first, _second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="secret-b", label="Secret B"))["id"]
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (first.principal_id, other))
+    db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (other, first.session_id))
+    db.execute("UPDATE agent_chat.sessions SET title = 'Secret B peer' WHERE id = %s", (first.session_id,))
+    publish(db, first, room, uuid4(), Publication(kind="message", body="inside", ref_key=RESOURCE))
+
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    expect(ui.page.locator("#overview-view")).to_contain_text("Secret B")
+    expect(ui.page.locator("#overview-view")).to_contain_text("Secret B peer")
+    ui.page.locator("#tab-chat").click()
+    expect(ui.page.locator("#room-rail button")).to_have_count(2)
+    expect(ui.page.locator("#tab-overview")).to_be_visible()
+    ui.page.locator("#thread").fill(RESOURCE)
+    ui.page.locator("#apply-thread").click()
+    expect(ui.page.locator("#thread-header")).to_contain_text(RESOURCE)
+
+    db.execute("DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s", (operator.principal_id,))
+    with ui.page.expect_response(
+        lambda response: "/resolution" in response.url and response.request.method == "POST"
+    ) as response:
+        ui.page.get_by_role("button", name="Oznacz jako rozwiązany", exact=True).click()
+    assert response.value.status == 404
+    expect(ui.page.locator("#notice")).to_contain_text("NOT_FOUND")
+    expect(ui.page.locator("#messages")).to_be_empty()
+    expect(ui.page.locator("#participants")).to_be_empty()
+    expect(ui.page.locator("#overview-view")).to_be_empty()
+    expect(ui.page.locator("#room-rail")).to_be_hidden()
+    expect(ui.page.locator("#room-rail")).to_be_empty()
+    expect(ui.page.locator("#tab-overview")).to_be_hidden()
+    assert ui.page.locator("#room option").count() == 0
+    html = ui.page.content()
+    assert "Secret B" not in html
+    assert "Secret B peer" not in html
+
+    db.execute(
+        "INSERT INTO agent_chat.principal_rooms(principal_id, room_id) VALUES (%s, %s)",
+        (operator.principal_id, room),
+    )
+    ui.page.locator("#refresh").click()
+    expect(ui.page.locator("#notice")).to_contain_text("Migawka historii")
+    expect(ui.page.locator(".body")).to_have_text("inside")
+    expect(ui.page.locator("#tab-overview")).to_be_hidden()
+    expect(ui.page.locator("#room-rail")).to_be_hidden()
+    assert "Secret B" not in ui.page.content()
+
+
+def test_publication_refusal_and_partial_regrant_retry_do_not_expose_revoked_catalog(ui, db, credentials, actors):
+    _room, first, _second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="secret-c", label="Secret C"))["id"]
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (first.principal_id, other))
+    db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (other, first.session_id))
+    db.execute("UPDATE agent_chat.sessions SET title = 'Secret C peer' WHERE id = %s", (first.session_id,))
+
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    expect(ui.page.locator("#overview-view")).to_contain_text("Secret C")
+    expect(ui.page.locator("#overview-view")).to_contain_text("Secret C peer")
+    ui.page.locator("#tab-chat").click()
+    expect(ui.page.locator("#room-rail button")).to_have_count(2)
+    lose_first_publication(ui, "committed before multi-room refusal")
+
+    db.execute("DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s", (operator.principal_id,))
+    ui.page.locator("#retry-write").click()
+    expect(ui.page.locator("#write-status")).to_contain_text("Brak dostępu")
+    expect(ui.page.locator("#viewer")).to_be_hidden()
+    expect(ui.page.locator("#pending")).to_be_visible()
+    expect(ui.page.locator("#overview-view")).to_be_empty()
+    expect(ui.page.locator("#room-rail")).to_be_hidden()
+    expect(ui.page.locator("#room-rail")).to_be_empty()
+    expect(ui.page.locator("#tab-overview")).to_be_hidden()
+    assert ui.page.locator("#room option").count() == 0
+    html = ui.page.content()
+    assert "Secret C" not in html
+    assert "Secret C peer" not in html
+
+    db.execute(
+        "INSERT INTO agent_chat.principal_rooms(principal_id, room_id) VALUES (%s, %s)",
+        (operator.principal_id, credentials.room),
+    )
+    ui.page.locator("#retry-write").click()
+    expect(ui.page.locator("#notice")).to_contain_text("Zapisano")
+    expect(ui.page.locator("#viewer")).to_be_visible()
+    expect(ui.page.locator("#pending")).to_be_hidden()
+    expect(ui.page.locator("#messages")).to_contain_text("committed before multi-room refusal")
+    expect(ui.page.locator("#tab-overview")).to_be_hidden()
+    expect(ui.page.locator("#room-rail")).to_be_hidden()
+    expect(ui.page.locator("#room-rail")).to_be_empty()
+    expect(ui.page.locator("#overview-view")).to_be_empty()
+    assert ui.page.locator("#room option").count() == 2
+    after_html = ui.page.content()
+    assert "Secret C" not in after_html
+    assert "Secret C peer" not in after_html
+

@@ -116,12 +116,16 @@
 
   <section id="viewer" class="app-shell" hidden>
     <nav id="app-tabs" class="app-tabs" aria-label="Widoki">
+      <button id="tab-overview" type="button" class="tab" aria-selected="false" hidden>Przegląd</button>
       <button id="tab-chat" type="button" class="tab" aria-selected="true">Rozmowy</button>
       <button id="tab-sessions" type="button" class="tab" aria-selected="false">Sesje</button>
       <button id="tab-attention" type="button" class="tab" aria-selected="false">Wymaga uwagi
         <span id="attention-count" class="chip" hidden></span></button>
     </nav>
+    <section id="overview-view" class="overview-view" hidden aria-label="Przegląd pokoi"></section>
     <div id="chat-view" class="workspace">
+    <aside id="room-rail" class="room-rail" hidden aria-label="Pokoje"></aside>
+
     <main class="conversation" aria-label="Rozmowa">
       <header class="conversation-header">
         <div class="conversation-heading">

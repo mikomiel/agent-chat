@@ -63,6 +63,37 @@ export function roomHasNews(roomId, selectedRoom, roomNews, roomRead) {
   return BigInt(roomNews.get(roomId) ?? "0") > BigInt(roomRead.get(roomId) ?? "0");
 }
 
+export function roomAttentionCounts(room) {
+  const operator = Number(room?.attention_operator) || 0;
+  const questions = Number(room?.attention_questions) || 0;
+  const closed = Number(room?.closed_consultations) || 0;
+  return { operator, questions, closed, total: operator + questions };
+}
+
+export function fleetSummary(rooms) {
+  let totalLiveSessions = 0;
+  let totalOperatorAttention = 0;
+  let totalQuestionAttention = 0;
+  let totalClosedConsultations = 0;
+  let roomsNeedingAttention = 0;
+  for (const room of rooms) {
+    totalLiveSessions += Number(room?.live_sessions) || 0;
+    const counts = roomAttentionCounts(room);
+    totalOperatorAttention += counts.operator;
+    totalQuestionAttention += counts.questions;
+    totalClosedConsultations += counts.closed;
+    if (counts.total > 0 || counts.closed > 0) roomsNeedingAttention += 1;
+  }
+  return {
+    roomCount: rooms.length,
+    totalLiveSessions,
+    totalOperatorAttention,
+    totalQuestionAttention,
+    totalClosedConsultations,
+    roomsNeedingAttention,
+  };
+}
+
 // Online sessions first, preserving server order within each group.
 export function sortParticipantsOnlineFirst(rows) {
   const online = [];
