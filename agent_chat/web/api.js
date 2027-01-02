@@ -10,8 +10,32 @@ export const ROSTER_OPERATOR_FIELDS = [
   "last_seen_at", "recent_refs", "model", "recent_counterparts", "rooms",
 ].join(",");
 
-export function buildRoomsUrl() {
-  return "/v1/rooms";
+export const OVERVIEW_SESSION_LIMIT = 6;
+
+export const THREAD_STATUS_FILTERS = Object.freeze([
+  "all", "open", "attention", "consultation_closed", "resolved",
+]);
+
+export function buildThreadsUrl(roomId, { status = "all", refOnly = false, before = null, limit = 50 } = {}) {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (THREAD_STATUS_FILTERS.includes(status) && status !== "all") query.set("status", status);
+  if (refOnly) query.set("ref_only", "true");
+  if (before !== null && before !== undefined) query.set("before", String(before));
+  return `/v1/rooms/${encodeURIComponent(roomId)}/threads?${query}`;
+}
+
+export function buildRoomsUrl(
+  access,
+  { details = false, includeSessions = false, sessionLimit = OVERVIEW_SESSION_LIMIT } = {},
+) {
+  if (access !== "operator" || (!details && !includeSessions)) return "/v1/rooms";
+  const query = new URLSearchParams();
+  if (details) query.set("details", "true");
+  if (includeSessions) {
+    query.set("include_sessions", "true");
+    if (sessionLimit != null) query.set("session_limit", String(sessionLimit));
+  }
+  return `/v1/rooms?${query}`;
 }
 
 export function buildParticipantsUrl(roomId, { access, limit = 50, after = null, extended = false } = {}) {

@@ -6,7 +6,7 @@ Defines the browser surface of the SessionYard service: the sign-in and session 
 ## Requirements
 
 ### Requirement: The browser surface exists only with a public origin and serves a fixed asset set
-The service MUST register the page, the sign-in routes and the UI assets only when a public origin is configured, and MUST serve exactly eight package assets by fixed name: `chat.js`, `dom.js`, `format.js`, `api.js`, `roster.js`, `i18n.js`, `chat.css` and `Manrope-Variable.ttf`. Every response, errors included, MUST carry a content security policy that allows only same-origin resources and no framing, `nosniff`, no referrer and `X-Frame-Options: DENY`.
+The service MUST register the page, the sign-in routes and the UI assets only when a public origin is configured, and MUST serve exactly ten package assets by fixed name: `chat.js`, `dom.js`, `format.js`, `api.js`, `overview.js`, `roster.js`, `threads.js`, `i18n.js`, `chat.css` and `Manrope-Variable.ttf`. Every response, errors included, MUST carry a content security policy that allows only same-origin resources and no framing, `nosniff`, no referrer and `X-Frame-Options: DENY`.
 
 #### Scenario: No public origin
 - **WHEN** the service runs without a public origin and a request carries no `Origin` and no `Cookie` header
@@ -243,7 +243,7 @@ A new message event for a room that is not selected MUST mark that room in the r
 - **WHEN** a message event arrives for a room that is not selected and is newer than the position at which live events started
 - **THEN** the room's entry in the room list says in text that it has new messages, also after the page re-reads the list
 - **AND** a line beside the closed list tells how many rooms have a mark
-- **AND** the page reads and shows no other data of that room, and the title of the open room does not change
+- **AND** the page reads no history, participants, state or attention of that room (an operator with multiple rooms refreshes only the room catalog metadata), and the title of the open room does not change
 - **AND** opening the room or signing out removes the mark
 
 #### Scenario: Event that is not a new message
@@ -610,3 +610,39 @@ The page MUST take its language from a `lang` value in the URL fragment, else fr
 #### Scenario: Switch cancelled with a draft
 - **WHEN** a draft exists and the user cancels the confirmation of a language change
 - **THEN** the language and the draft stay unchanged
+
+### Requirement: Multi-room operators land on a room overview before opening one room
+When an operator has access to more than one room, initial sign-in MUST open a room overview showing each room's live session count, online session previews, attention counts, closed consultations and last message time, while keeping the default room selected. A single-room operator or a viewer MUST open the first room directly.
+
+#### Scenario: Operator with multiple rooms
+- **WHEN** an operator with access to two or more rooms signs in
+- **THEN** the overview view opens first with one card per granted room, default room first
+- **AND** the room selector keeps the default room selected and the page uses plain `/v1/rooms` for scope checks and `/v1/rooms?details=true&include_sessions=true&session_limit=6` for the overview
+
+#### Scenario: Single-room operator or viewer
+- **WHEN** an operator with one room or a viewer with any number of rooms signs in
+- **THEN** the conversation view opens directly and the overview tab stays hidden
+- **AND** a viewer requests `/v1/rooms` without `details` or `include_sessions`
+
+#### Scenario: Opening a room from the overview
+- **WHEN** the operator clicks the room action or attention action on a room card
+- **THEN** the page switches to that room's conversation or attention view, asking before discarding a draft when changing rooms
+
+### Requirement: Operators open rooms in a threaded index with a one-click timeline switch
+When an operator opens a room without a thread filter, the conversation view MUST default to a threaded index fetched from `/v1/rooms/{room}/threads` with status filters, a keyed toggle, pagination, and a one-click switch to the chronological timeline. Viewers MUST default to the timeline without requesting `/threads`. The active mode MUST NOT be stored in browser storage, and every `/threads` fetch MUST revalidate the browser binding.
+
+#### Scenario: Operator lands in threads index
+- **WHEN** an operator signs in and opens a room without a thread filter
+- **THEN** the conversation view opens in threads mode showing the room's threads with status chips, a keyed toggle, and pagination
+
+#### Scenario: Viewer defaults to timeline without requesting threads
+- **WHEN** a viewer signs in, refreshes, switches rooms, or receives live events
+- **THEN** the conversation view stays in timeline mode and never requests `/v1/rooms/{room}/threads` unless the viewer switches to threads mode
+
+#### Scenario: Opening a thread and consultation-closed alert
+- **WHEN** the user opens a thread from the threads index
+- **THEN** the thread reader shows a back-to-threads control and displays a status alert when the thread's consultation is closed
+
+#### Scenario: Switching between threads and timeline keeps draft and revalidates binding
+- **WHEN** the user switches between threads mode and timeline mode
+- **THEN** any composer draft is preserved, no mode choice is written to browser storage, and standalone threads reads revalidate the browser binding
