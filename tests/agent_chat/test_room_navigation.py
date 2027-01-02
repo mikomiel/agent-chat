@@ -455,3 +455,32 @@ def test_cli_rooms_join_and_who_all_rooms(process_api: Any, credentials: Any, db
     assert code == 2 and bad_recipient["error"]["code"] == "INVALID_RECIPIENT"
     assert "--all-rooms" in bad_recipient["error"]["hint"]
     assert "all_rooms=true" not in bad_recipient["error"]["hint"]
+
+
+def test_join_resolves_a_uuid_shaped_slug_as_every_other_selector_does(process_api, credentials, db):
+    by_id, by_slug = uuid4(), uuid4()
+    lonely = str(uuid4())
+    # One room's slug is the ID of another one, and a second slug is a UUID that is nobody's ID.
+    for room, slug in ((by_id, "plain"), (by_slug, str(by_id)), (uuid4(), lonely)):
+        db.execute("INSERT INTO agent_chat.rooms VALUES (%s, %s, %s)", (room, slug, slug))
+        db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (credentials.principal, room))
+    token, _ = _register_http(process_api, credentials.agent, "joiner")
+
+    status, answer = process_api.request("POST", "/v1/instance/rooms", {"rooms": [str(by_id), lonely]}, token)
+    assert status == 200
+    assert answer["joined"] == ["plain"]
+    assert answer["refused"] == [{"room": lonely, "reason": "ROOM_FORBIDDEN"}]
+
+
+def test_join_refuses_a_surrogate_selector_before_it_joins(process_api, credentials, db):
+    alpha = uuid4()
+    db.execute("INSERT INTO agent_chat.rooms VALUES (%s, 'alpha', 'Alpha')", (alpha,))
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (credentials.principal, alpha))
+    token, binding = _register_http(process_api, credentials.agent, "joiner")
+
+    assert process_api.request("POST", "/v1/instance/rooms", {"rooms": ["alpha", "\ud800"]}, token)[0] == 422
+    joined = db.execute(
+        "SELECT count(*) AS n FROM agent_chat.memberships WHERE session_id = %s AND room_id = %s",
+        (binding["session_id"], alpha),
+    ).fetchone()
+    assert joined["n"] == 0

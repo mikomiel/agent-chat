@@ -425,8 +425,10 @@ class RoomJoin(BaseModel):
     @classmethod
     def valid_selectors(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         for item in value:
-            if not item or len(item) > 63 or any(ord(ch) < 32 or ord(ch) == 127 for ch in item):
-                raise ValueError("each room must be 1 to 63 characters without control characters")
+            # A refused selector is echoed in the answer, so a lone surrogate would fail it after the join.
+            unsafe = any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in item)
+            if not item or len(item) > 63 or unsafe:
+                raise ValueError("each room must be 1 to 63 characters without control or surrogate characters")
         return value
 
 

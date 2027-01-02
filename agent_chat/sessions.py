@@ -405,9 +405,12 @@ def join_rooms(db: Connection[dict[str, Any]], actor: Actor, request: RoomJoin) 
             if not is_uuid and not re.fullmatch(ROOM_SLUG_PATTERN, raw):
                 refused.append({"room": raw, "reason": "INVALID_ROOM"})
                 continue
-            target = by_slug.get(raw)
-            if target is None and is_uuid:
+            # As every other room selector resolves: a 36-character UUID is a room ID, even when a room has it as
+            # its slug; any other text is a slug first and then an ID.
+            if is_uuid and len(raw) == 36:
                 target = by_id.get(str(UUID(raw)))
+            else:
+                target = by_slug.get(raw) or (by_id.get(str(UUID(raw))) if is_uuid else None)
             if target is None:
                 refused.append({"room": raw, "reason": "ROOM_FORBIDDEN"})
                 continue

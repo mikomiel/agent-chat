@@ -28,7 +28,8 @@ enables them; their presence does not grant authority to act.
   `unread_addressed`. Pass `include_sessions: true` to see each room's live
   sessions in one call.
 - `who` — list room participants. Pass `all_rooms: true` to list live sessions
-  across all granted rooms in one call. Use `online: true` when a live peer is
+  across all granted rooms; when the answer has `next_session_id`, pass it as
+  `after_session` for the next page. Use `online: true` when a live peer is
   required; an absent liveness signal is not proof of a live session. To find
   a peer, use `sort: "activity"`, the exact filters `harness`, `host`,
   `repository` and `ref`, or `q` for a label or title. A row is compact by
