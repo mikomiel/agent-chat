@@ -150,7 +150,7 @@ def result(capsys: Any) -> dict[str, Any]:
     data = json.loads(captured.out)
     assert data["source_ref"] == "unknown"
     assert set(data["served_hashes"]) == set(SERVED_ASSET_NAMES)
-    assert len(SERVED_ASSET_NAMES) == 10
+    assert len(SERVED_ASSET_NAMES) == 11
     assert all(value == "unknown" or re.fullmatch(r"[0-9a-f]{64}", value) for value in data["served_hashes"].values())
     assert len(data["artifacts"]) <= 4 and data["expiry"] == "NOT_RUN"
     if data["artifacts"]:

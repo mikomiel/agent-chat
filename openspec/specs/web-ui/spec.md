@@ -6,7 +6,7 @@ Defines the browser surface of the SessionYard service: the sign-in and session 
 ## Requirements
 
 ### Requirement: The browser surface exists only with a public origin and serves a fixed asset set
-The service MUST register the page, the sign-in routes and the UI assets only when a public origin is configured, and MUST serve exactly nine package assets by fixed name: `chat.js`, `dom.js`, `format.js`, `api.js`, `overview.js`, `roster.js`, `i18n.js`, `chat.css` and `Manrope-Variable.ttf`. Every response, errors included, MUST carry a content security policy that allows only same-origin resources and no framing, `nosniff`, no referrer and `X-Frame-Options: DENY`.
+The service MUST register the page, the sign-in routes and the UI assets only when a public origin is configured, and MUST serve exactly ten package assets by fixed name: `chat.js`, `dom.js`, `format.js`, `api.js`, `overview.js`, `roster.js`, `threads.js`, `i18n.js`, `chat.css` and `Manrope-Variable.ttf`. Every response, errors included, MUST carry a content security policy that allows only same-origin resources and no framing, `nosniff`, no referrer and `X-Frame-Options: DENY`.
 
 #### Scenario: No public origin
 - **WHEN** the service runs without a public origin and a request carries no `Origin` and no `Cookie` header
@@ -627,3 +627,22 @@ When an operator has access to more than one room, initial sign-in MUST open a r
 #### Scenario: Opening a room from the overview
 - **WHEN** the operator clicks the room action or attention action on a room card
 - **THEN** the page switches to that room's conversation or attention view, asking before discarding a draft when changing rooms
+
+### Requirement: Operators open rooms in a threaded index with a one-click timeline switch
+When an operator opens a room without a thread filter, the conversation view MUST default to a threaded index fetched from `/v1/rooms/{room}/threads` with status filters, a keyed toggle, pagination, and a one-click switch to the chronological timeline. Viewers MUST default to the timeline without requesting `/threads`. The active mode MUST NOT be stored in browser storage, and every `/threads` fetch MUST revalidate the browser binding.
+
+#### Scenario: Operator lands in threads index
+- **WHEN** an operator signs in and opens a room without a thread filter
+- **THEN** the conversation view opens in threads mode showing the room's threads with status chips, a keyed toggle, and pagination
+
+#### Scenario: Viewer defaults to timeline without requesting threads
+- **WHEN** a viewer signs in, refreshes, switches rooms, or receives live events
+- **THEN** the conversation view stays in timeline mode and never requests `/v1/rooms/{room}/threads` unless the viewer switches to threads mode
+
+#### Scenario: Opening a thread and consultation-closed alert
+- **WHEN** the user opens a thread from the threads index
+- **THEN** the thread reader shows a back-to-threads control and displays a status alert when the thread's consultation is closed
+
+#### Scenario: Switching between threads and timeline keeps draft and revalidates binding
+- **WHEN** the user switches between threads mode and timeline mode
+- **THEN** any composer draft is preserved, no mode choice is written to browser storage, and standalone threads reads revalidate the browser binding
