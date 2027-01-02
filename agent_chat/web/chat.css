@@ -200,13 +200,15 @@ a { color: var(--primary); }
 .live-group {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 6px;
   padding: 2px 4px 2px 9px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--canvas);
 }
-.live-indicator { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.live-indicator { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .live-indicator p { margin: 0; }
 .live-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--input); }
 .live-indicator[data-live="on"] .live-dot { background: var(--success); box-shadow: 0 0 0 3px var(--success-soft); }
@@ -955,7 +957,7 @@ li[data-harness="antigravity"] .message-avatar, li[data-harness="opencode"] .mes
   .app-room { order: 5; flex: 1 1 100%; }
   .app-room select { flex: 1 1 auto; }
   #read-only-indicator { order: 6; }
-  .live-group { order: 7; flex: 1 1 100%; justify-content: space-between; }
+  .live-group { order: 7; flex: 1 1 100%; justify-content: space-between; border-radius: 10px; padding: 4px 8px; }
   .live-indicator { flex: 1 1 10rem; }
   #live-status { max-width: none; }
   .workspace, .workspace:has(.room-rail[hidden]) { display: flex; flex-direction: column; overflow: visible; }
