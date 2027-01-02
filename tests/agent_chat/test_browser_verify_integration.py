@@ -19,6 +19,7 @@ from agent_chat import receipts, sessions
 from agent_chat.api import create_app
 from agent_chat.models import Heartbeat, Publication
 from agent_chat.publication import publish
+from agent_chat.web_assets import SERVED_ASSET_NAMES
 
 from .test_browser_verify import invoke
 from .test_ui import tls_cert as tls_cert
@@ -118,7 +119,7 @@ def test_command_observes_real_viewer_service_without_chat_effects(
     web = Path(__file__).parents[2] / "agent_chat/web"
     assert evidence["served_hashes"] == {
         name: hashlib.sha256((web / name).read_bytes()).hexdigest()
-        for name in ("index.html", "chat.js", "i18n.js", "chat.css", "Manrope-Variable.ttf")
+        for name in SERVED_ASSET_NAMES
     }
     assert snapshot(db) == before
     assert db.execute("SELECT count(*) AS count FROM agent_chat.browser_sessions").fetchone()["count"] == 0

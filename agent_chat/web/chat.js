@@ -1,15 +1,37 @@
-"use strict";
+import "./i18n.js";
+import {
+  PRESERVE_ON_REFUSAL,
+  buildParticipantsUrl,
+  buildRoomsUrl,
+  refusalMessage,
+} from "./api.js";
+import { bdi, definition, el, reconcileRows, text } from "./dom.js";
+import {
+  NEWEST,
+  QUESTION_KINDS,
+  REF_KEY,
+  ROLE_LABELS,
+  ROLE_ORDER,
+  cursorValid,
+  formatAge,
+  formatTimestamp,
+  roomDisplayName,
+  roomHasNews,
+  sessionIdentity,
+  sessionName,
+  slotLine,
+  sortParticipantsOnlineFirst,
+  uuid,
+} from "./format.js";
 
 const t = window.AgentChatI18n.t;
 const UI_LOCALE = window.AgentChatI18n.locale;
 
 // Operator publications use an immutable in-memory attempt. No ACK or automatic retry.
 (() => {
-  const el = (id) => document.getElementById(id);
   let csrf = null;
   let principal = null;
   let access = null;
-  const uuid = (value) => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 
   function acceptSession(data) {
     if (!uuid(data.principal_id) || typeof data.csrf_token !== "string" || !/^[0-9a-f]{64}$/.test(data.csrf_token)
@@ -115,35 +137,11 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   let reads = 0;
   let historyEventCursor = "0";
   let historyFloor = "0";
-  const cursorValid = (value) => typeof value === "string" && /^(0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= 9223372036854775807n;
-  // The server reads any `before` cursor above the event clock as "now", i.e. the newest page.
-  const NEWEST = "9223372036854775807";
-  // The same grammar the server enforces on a thread key; the server stays the authority.
-  const REF_KEY = /^(pr:[A-Za-z0-9_.-]{1,40}\/[A-Za-z0-9_.-]{1,80}#[1-9][0-9]{0,9}|lane:[A-Za-z0-9_.\/-]{1,80}::[A-Za-z0-9-]{1,40}|resource:[a-z0-9][a-z0-9-]{0,62}:[a-z0-9][a-z0-9-]{0,62})$/;
   const KIND_LABELS = {
     message: t("Wiadomość"), status: t("Status"), question: t("Pytanie"), consultation: t("Konsultacja"), reply: t("Odpowiedź"),
     heads_up: t("Uwaga"), blocked_on: t("Zablokowany przez"), decision_needed: t("Potrzebna decyzja"), intent: t("Zamiar"),
   };
-  const QUESTION_KINDS = new Set(["question", "consultation"]);
-  // Safe, allowlisted server refusals. An unknown code keeps the generic fallback.
-  const REFUSAL_TEXT = {
-    ROLE_CONFLICT: t("Ta sesja ma już inną rolę w tym pokoju. Zdejmij obecną rolę i spróbuj ponownie."),
-    ROOM_CONFLICT: t("Nie można utworzyć pokoju o tym identyfikatorze."),
-    INVALID_REQUEST: t("Serwer odrzucił żądanie. Sprawdź wybrane wartości."),
-    INVALID_RECIPIENT: t("Wybrany odbiorca nie jest już dostępny w tym pokoju."),
-    MESSAGE_EXPIRED: t("Wiadomość wygasła; nie można wykonać tej operacji."),
-    STALE_INSTANCE: t("Ta sesja nie jest już aktywna. Odśwież widok."),
-    ROOM_FORBIDDEN: t("Brak dostępu do tego pokoju."),
-    SESSION_FORBIDDEN: t("Brak uprawnień do tej zmiany."),
-    NOT_FOUND: t("Nie znaleziono obiektu. Odśwież widok."),
-  };
-  // Only a refusal that cannot mask a revoked scope may keep the loaded view.
-  // NOT_FOUND can deliberately mask ROOM_FORBIDDEN for a message-derived room.
-  const PRESERVE_ON_REFUSAL = new Set(["ROLE_CONFLICT"]);
-  function refusal(error) {
-    const detail = REFUSAL_TEXT[error.code];
-    return detail ? `${error.code}: ${t(detail)}` : "";
-  }
+  const refusal = (error) => refusalMessage(error, t);
   const TIME_FORMAT = new Intl.DateTimeFormat(UI_LOCALE, { dateStyle: "short", timeStyle: "short" });
   const UPDATED_FORMAT = new Intl.DateTimeFormat(UI_LOCALE, { dateStyle: "short", timeStyle: "medium" });
 
@@ -385,57 +383,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     try { await work(); return false; } catch (error) { return failed(error, current, options); }
   }
 
-  function text(tag, value, className) {
-    const node = document.createElement(tag);
-    node.textContent = value == null ? "—" : String(value);
-    if (className) node.className = className;
-    return node;
-  }
-
-  // The markup that each shown row was built with.
-  const rowMarkup = new WeakMap();
-  const rowKey = (row) => row.dataset.messageId ?? row.dataset.sessionId;
-
-  // Shows the freshly built `rows` in `list`. A row that was built with the same markup before keeps its node, and with
-  // it a text selection, the focus and an open disclosure; only the other rows are inserted, replaced or removed. The
-  // builders therefore leave out view state (open, disabled, hidden, selected), which the callers set on the shown rows.
-  function reconcileRows(list, rows) {
-    const old = new Map(Array.from(list.children, (row) => [rowKey(row), row]));
-    const focused = list.contains(document.activeElement) ? document.activeElement : null;
-    let focus = focused;
-    const next = rows.map((row) => {
-      const markup = row.outerHTML;
-      const shown = old.get(rowKey(row));
-      if (shown && rowMarkup.get(shown) === markup) return shown;
-      rowMarkup.set(row, markup);
-      if (shown?.querySelector("details")?.open) row.querySelector("details").open = true;
-      if (shown?.contains(focused)) {
-        focus = Array.from(row.querySelectorAll("button, summary")).find((control) =>
-          control.className === focused.className && control.dataset.role === focused.dataset.role);
-      }
-      return row;
-    });
-    const kept = new Set(next);
-    for (const row of Array.from(list.children)) if (!kept.has(row)) row.remove();
-    next.forEach((row, index) => {
-      if (list.children[index] !== row) list.insertBefore(row, list.children[index] ?? null);
-    });
-    // After the last row: focus lays the page out, and a shorter list would cut the scroll position.
-    focus?.focus({ preventScroll: true });
-  }
-
-  // Isolates a session-controlled label so bidirectional controls cannot reorder the text around it.
-  function bdi(value) { return text("bdi", value); }
-
   function roomPath(room = selectedRoom) { return `/v1/rooms/${encodeURIComponent(room)}`; }
-
-  function sessionIdentity(p) {
-    return `${p.harness ?? "Agent"}${p.host ? ` · ${p.host}` : ""} · ${p.session_id.slice(0, 8)}`;
-  }
-
-  function sessionName(p) {
-    return p.title || sessionIdentity(p);
-  }
 
   function senderInfo(m) {
     return participantNames.get(m.sender.session_id) ?? m.sender;
@@ -449,10 +397,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     return m.sender.session_id === null ? "OP" : (senderInfo(m).harness ?? "A").slice(0, 2).toUpperCase();
   }
 
-  function displayTimestamp(value) {
-    const parsed = new Date(value);
-    return Number.isNaN(parsed.getTime()) ? String(value) : TIME_FORMAT.format(parsed);
-  }
+  const displayTimestamp = (value) => formatTimestamp(value, TIME_FORMAT);
 
   // Desktop scrolls #messages; the narrow layout scrolls the document instead.
   const mobileLayout = () => window.matchMedia("(max-width: 820px)").matches;
@@ -470,17 +415,6 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 80;
     const list = el("messages");
     return list.scrollHeight - list.scrollTop - list.clientHeight < 80;
-  }
-
-  function identifier(value) {
-    return text("code", value == null ? "—" : String(value), "identifier");
-  }
-
-  function definition(term, value) {
-    const dt = text("dt", term);
-    const dd = document.createElement("dd");
-    dd.append(identifier(value));
-    return [dt, dd];
   }
 
   function receiptState(label, present) {
@@ -583,7 +517,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     renderPmMark(pm);
     // Online sessions first, the server's order inside each group. The group headings are drawn by CSS from data
     // attributes that applyRosterFilter places, so the list keeps exactly one <li> per participant.
-    const ordered = [...rows.filter((p) => p.online), ...rows.filter((p) => !p.online)];
+    const ordered = sortParticipantsOnlineFirst(rows);
     const onlineCount = rows.length - ordered.filter((p) => !p.online).length;
     // The counts describe the loaded page. While it is the whole room they stand bare; otherwise they say so, and the
     // tooltip explains it, because the server sends no room-wide total.
@@ -847,17 +781,6 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     el("state-groups").replaceChildren();
   }
 
-  // One slot of a validation-lease observation, as text.
-  function slotLine(slot, since) {
-    const who = [slot.lane ?? slot.owner, slot.branch, slot.profile].filter(Boolean).join(", ");
-    const state = {
-      free: t("wolny"),
-      held: t("zajęty ({who}) od {since}", { who, since }),
-      stuck: t("zablokowany (stuck)"),
-    }[slot.state];
-    return `Slot ${slot.slot ?? "?"}: ${state ?? t("nieznany")}`;
-  }
-
   function renderStateValue(entry) {
     const box = document.createElement("div");
     const value = entry.value;
@@ -870,7 +793,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       else {
         // Times are local and absolute; the exact ISO value stays in the tooltip.
         for (const slot of (Array.isArray(value.slots) ? value.slots : []).slice(0, 16)) {
-          const line = text("p", slotLine(slot && typeof slot === "object" ? slot : {}, displayTimestamp(entry.changed_at)));
+          const line = text("p", slotLine(slot && typeof slot === "object" ? slot : {}, displayTimestamp(entry.changed_at), t));
           if (slot?.state === "held") line.title = `od: ${entry.changed_at}`;
           box.append(line);
         }
@@ -964,9 +887,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   }
 
   async function participants(current, after = null) {
-    const query = new URLSearchParams({ limit: "50" });
-    if (after !== null) query.set("after_session", after);
-    const data = await request(`${roomPath()}/participants?${query}`);
+    const data = await request(buildParticipantsUrl(selectedRoom, { limit: 50, after }));
     if (current !== generation) return;
     renderParticipants(data.participants, data.pm ?? null, after !== null || data.next_session_id !== null);
     participantPageStart = after;
@@ -1278,17 +1199,6 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     });
   }
 
-  const ROLE_LABELS = { pm: "Forgejo PM", github_pm: "GitHub PM", delivery_manager: "Delivery manager" };
-  const ROLE_ORDER = ["pm", "github_pm", "delivery_manager"];
-
-  function formatAge(seconds) {
-    if (!Number.isFinite(seconds) || seconds < 0) return "";
-    if (seconds < 60) return `${seconds} s`;
-    if (seconds < 3600) return `${Math.floor(seconds / 60)} min`;
-    if (seconds < 86400) return `${Math.floor(seconds / 3600)} h`;
-    return `${Math.floor(seconds / 86400)} d`;
-  }
-
   function selectView(next) {
     view = next;
     for (const name of ["chat", "sessions", "attention"]) {
@@ -1386,9 +1296,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       let data;
       let count = 0;
       do {
-        const query = new URLSearchParams({ limit: "100" });
-        if (count) query.set("after_session", data.next_session_id);
-        data = await request(`${roomPath(room)}/participants?${query}`);
+        data = await request(buildParticipantsUrl(room, { limit: 100, after: count ? data.next_session_id : null }));
         // A harmless live-refresh restart bumps the generation; only a real scope change discards this read.
         if (room !== selectedRoom || epoch !== scopeEpoch) return false;
         if (!Array.isArray(data.participants)) throw new Error("INVALID_RESPONSE");
@@ -1436,8 +1344,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     sessionsLoadingMore = true;
     renderSessions();
     try {
-      const query = new URLSearchParams({ limit: "100", after_session: after });
-      const data = await request(`${roomPath(room)}/participants?${query}`);
+      const data = await request(buildParticipantsUrl(room, { limit: 100, after }));
       // Append only to the exact snapshot this request extended. A revisit of
       // Sessions may have replaced it while the request was in flight.
       if (room !== selectedRoom || epoch !== scopeEpoch || sessionsPage !== basePage) return;
@@ -1745,7 +1652,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     for (const option of el("room").options) {
       const id = option.value;
       if (!id) continue;
-      const marked = id !== selectedRoom && BigInt(roomNews.get(id) ?? "0") > BigInt(roomRead.get(id) ?? "0");
+      const marked = roomHasNews(id, selectedRoom, roomNews, roomRead);
       option.textContent = marked ? t("{room} · nowe wiadomości", { room: option.dataset.name }) : option.dataset.name;
       if (marked) count += 1;
     }
@@ -1754,14 +1661,14 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   }
 
   async function roomOptions(current) {
-    const data = await request("/v1/rooms");
+    const data = await request(buildRoomsUrl());
     if (current !== generation) return;
     const empty = text("option", t("Wybierz pokój"));
     empty.value = "";
     el("room").replaceChildren(empty, ...data.rooms.map((r) => {
       const option = document.createElement("option");
       option.value = r.id;
-      option.dataset.name = r.label && r.label !== r.slug ? `${r.label} — ${r.slug}` : r.slug;
+      option.dataset.name = roomDisplayName(r);
       option.dataset.slug = r.slug;
       option.dataset.label = r.label || r.slug;
       option.title = `${r.label || r.slug} (${r.slug})`;
