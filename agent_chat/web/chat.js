@@ -79,6 +79,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   let selectedRoom = "";
   let availableRooms = [];
   let overviewSessionsFresh = false;
+  let catalogEpoch = 0;
   // Event positions by room id: the newest message event of a room, and the last history read while it was open. A
   // room that is not selected is marked while the first is above the second.
   const roomNews = new Map();
@@ -261,6 +262,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
 
   function invalidate(abort = true) {
     generation += 1;
+    catalogEpoch += 1;
     if (abort) requestController.abort();
     requestController = new AbortController();
     return generation;
@@ -311,6 +313,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   }
 
   function clearCatalog({ clearSelector = false, clearOptions = false } = {}) {
+    catalogEpoch += 1;
     availableRooms = [];
     overviewSessionsFresh = false;
     el("tab-overview").hidden = true;
@@ -684,25 +687,29 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   }
 
   async function roomState(current) {
+    const roomId = selectedRoom;
     const epoch = stateEpoch;
     try {
-      const data = await request(`${roomPath()}/state?limit=100`);
-      if (current === generation && epoch === stateEpoch) renderState(data);
+      const data = await request(`${roomPath(roomId)}/state?limit=100`);
+      if (current === generation && epoch === stateEpoch && roomId === selectedRoom) renderState(data);
     } catch (error) {
       // The card is advisory: only a lost session ends the view; any other failure leaves the rest readable.
       if (error.status === 401 || error.status === 403) throw error;
-      if (current === generation) el("state-groups").replaceChildren(text("p", t("Stan zasobów niedostępny."), "meta"));
+      if (current === generation && epoch === stateEpoch && roomId === selectedRoom)
+        el("state-groups").replaceChildren(text("p", t("Stan zasobów niedostępny."), "meta"));
     }
   }
 
   async function participants(current, after = null) {
-    const data = await request(buildParticipantsUrl(selectedRoom, {
+    const roomId = selectedRoom;
+    const epoch = scopeEpoch;
+    const data = await request(buildParticipantsUrl(roomId, {
       access,
       limit: 50,
       after,
       extended: access === "operator",
     }));
-    if (current !== generation) return;
+    if (current !== generation || epoch !== scopeEpoch || roomId !== selectedRoom) return;
     rosterPartial = after !== null || data.next_session_id !== null;
     const counts = renderParticipantsPanel({
       listEl: el("participants"),
@@ -761,6 +768,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   // never overlap. Like the state card it is advisory: only a lost session ends the view.
   async function attention(current, more = false) {
     if (!more && !attentionOwed) return;
+    const roomId = selectedRoom;
+    const epoch = scopeEpoch;
     if (!more) attentionOwed = false;
     const at = new Date();
     let { items, next_cursor: after } = more ? attentionPage : { items: [], next_cursor: null };
@@ -769,8 +778,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       do {
         const query = new URLSearchParams({ limit: "100" });
         if (after !== null) query.set("after", after);
-        const data = await request(`${roomPath()}/attention?${query}`);
-        if (current !== generation) break;
+        const data = await request(`${roomPath(roomId)}/attention?${query}`);
+        if (current !== generation || epoch !== scopeEpoch || roomId !== selectedRoom) break;
         if (!Array.isArray(data.items) || !(data.next_cursor === null || cursorValid(data.next_cursor)))
           throw new Error("INVALID_RESPONSE");
         items = [...items, ...data.items];
@@ -778,15 +787,15 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         pages -= 1;
       } while (after !== null && pages > 0);
     } catch (error) {
-      if (current === generation) {
+      if (current === generation && epoch === scopeEpoch && roomId === selectedRoom) {
         if (error.status === 401 || error.status === 403) throw error;
         attentionOwed = attentionFailed = true;
         renderAttention();
         return;
       }
     }
-    if (current !== generation) {
-      attentionOwed = true;
+    if (current !== generation || epoch !== scopeEpoch || roomId !== selectedRoom) {
+      if (roomId === selectedRoom) attentionOwed = true;
       return;
     }
     attentionPage = { items, next_cursor: after, at: more ? attentionPage.at : at };
@@ -884,25 +893,27 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   }
 
   async function history(current, before = null) {
+    const roomId = selectedRoom;
+    const epoch = scopeEpoch;
     lostThread = "";
     const query = new URLSearchParams({ limit: "50", before: before ?? NEWEST });
     if (selectedThread !== null) query.set("thread_id", selectedThread);
     else if (selectedRef !== null) query.set("ref_key", selectedRef);
-    const data = await request(`${roomPath()}/history?${query}`);
-    if (current !== generation) return;
+    const data = await request(`${roomPath(roomId)}/history?${query}`);
+    if (current !== generation || epoch !== scopeEpoch || roomId !== selectedRoom) return;
     if (![data.next_cursor, data.retained_floor, data.position].every(cursorValid)) throw new Error("INVALID_HISTORY_CURSOR");
     if (threadSeen && before === null && !data.messages.length) {
       // Retention or expiry removed every message of the selected thread.
       selectThread(null);
       await history(current);
-      if (current !== generation) return;
+      if (current !== generation || epoch !== scopeEpoch || roomId !== selectedRoom) return;
       lostThread = t("Wybrany wątek już nie istnieje w tym pokoju. Pokazano całą historię pokoju.");
       setNotice(lostThread, "warn");
       return;
     }
     threadSeen ||= data.messages.length > 0 && (selectedThread !== null || selectedRef !== null);
     historyEventCursor = data.position;
-    roomRead.set(selectedRoom, data.position);
+    roomRead.set(roomId, data.position);
     historyFloor = data.retained_floor;
     const follow = before === null && atBottom();
     renderMessages(data.messages, { follow });
@@ -951,6 +962,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       return;
     }
     const current = invalidate();
+    const roomId = selectedRoom;
+    const epoch = scopeEpoch;
     selectThread(thread);
     el("thread-header").hidden = true;
     el("messages").replaceChildren();
@@ -960,18 +973,21 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     setNotice(t("Odczyt historii…"), "info");
     await read(async () => {
       await history(current);
-      if (current === generation) setNotice(t("Migawka historii. Filtr nie zmienia szkicu ani odbiorców."), "info");
+      if (current === generation && epoch === scopeEpoch && roomId === selectedRoom)
+        setNotice(t("Migawka historii. Filtr nie zmienia szkicu ani odbiorców."), "info");
     }, current);
   }
 
   async function latestHistory() {
     if (busy() || !composerReady || historyPageStart === null) return;
     const current = invalidate();
+    const roomId = selectedRoom;
+    const epoch = scopeEpoch;
     el("latest").disabled = true;
     setNotice(t("Powrót do najnowszych…"), "info");
     await read(async () => {
       await history(current);
-      if (current === generation) {
+      if (current === generation && epoch === scopeEpoch && roomId === selectedRoom) {
         scrollMessagesToBottom();
         settled(t("Migawka historii. Filtr nie zmienia szkicu ani odbiorców."), "info");
       }
@@ -1001,6 +1017,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         if (access === "operator" && availableRooms.length > 1) {
           await roomOptions(current, { details: true, includeSessions: view === "overview" });
         }
+      } else if (access === "operator" && availableRooms.length > 1) {
+        await roomOptions(current, { details: true, includeSessions: view === "overview" });
       } else {
         overviewSessionsFresh = false;
       }
@@ -1071,6 +1089,17 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     renderAttention();
   }
 
+  async function refreshOverviewSnapshot() {
+    const current = generation;
+    const catalogCurrent = catalogEpoch + 1;
+    try {
+      await roomOptions(current, { details: true, includeSessions: true });
+    } catch (error) {
+      if (catalogCurrent !== catalogEpoch) return;
+      failed(error, current);
+    }
+  }
+
   function showView(next) {
     if (view === "chat" && next !== "chat") savedChatScroll = messageScrollTop();
     selectView(next);
@@ -1086,7 +1115,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         live.catalogDirty = true;
         scheduleLive(live, 0);
       } else if (!overviewSessionsFresh && !busy()) {
-        read(() => roomOptions(generation, { details: true, includeSessions: true }), generation);
+        refreshOverviewSnapshot();
       }
     }
   }
@@ -1544,10 +1573,12 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       syncComposer();
       return false;
     }
+    const roomId = selectedRoom;
+    const epoch = scopeEpoch;
     setNotice(saved ? `${saved} ${t("Odczyt pokoju…")}` : t("Odczyt pokoju…"), "info");
     const failedRead = await read(async () => {
       await Promise.all([participants(current), history(current), roomState(current), attention(current)]);
-      if (current === generation) {
+      if (current === generation && epoch === scopeEpoch && roomId === selectedRoom) {
         el("viewer").hidden = false;
         composerReady = controlsReady = true;
         syncComposer();
@@ -1558,7 +1589,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         resumeLive();
       }
     }, current, { saved });
-    return !failedRead && current === generation && csrf !== null && selectedRoom !== "";
+    return !failedRead && current === generation && epoch === scopeEpoch && roomId === selectedRoom
+      && csrf !== null && selectedRoom !== "";
   }
 
   function renderNavigation() {
@@ -1604,8 +1636,9 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   }
 
   async function roomOptions(current, { details = false, includeSessions = false } = {}) {
+    const catalogCurrent = ++catalogEpoch;
     const data = await request(buildRoomsUrl(access, { details, includeSessions }));
-    if (current !== generation) return;
+    if (current !== generation || catalogCurrent !== catalogEpoch) return;
     const incoming = Array.isArray(data.rooms) ? data.rooms : [];
     if (access !== "operator") {
       availableRooms = incoming;
@@ -1671,10 +1704,10 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   async function rooms(current, { initial = false, keepDraft = false } = {}) {
     const hadSelection = Boolean(selectedRoom);
     let available = await roomOptions(current, { details: false, includeSessions: false });
-    if (current !== generation) return;
+    if (current !== generation || !available) return;
     if (access === "operator" && available.length > 1) {
       available = await roomOptions(current, { details: true, includeSessions: initial || view === "overview" });
-      if (current !== generation) return;
+      if (current !== generation || !available) return;
     }
     if (!available.length) {
       clearRoom();
@@ -1841,7 +1874,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         details: wantCatalog && access === "operator",
         includeSessions: wantCatalog && access === "operator" && view === "overview",
       });
-      if (stale(live, owner, current)) return;
+      if (stale(live, owner, current) || !available) return;
       const scope = available.map((r) => r.id).sort().join(",");
       const scopeChanged = scope !== owner.rooms;
       if (scopeChanged) {
@@ -1855,7 +1888,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
           details: true,
           includeSessions: view === "overview",
         });
-        if (stale(live, owner, current)) return;
+        if (stale(live, owner, current) || !available) return;
       }
       if (!selectedRoom) {
         stopLive(available.length ? t("Nie wybrano pokoju; zdarzenia wyłączone.") : t("Brak dostępnych pokoi; zdarzenia wyłączone."));
@@ -2100,10 +2133,10 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       const readback = invalidate();
       const failedCatalog = await read(async () => {
         let available = await roomOptions(readback, { details: false, includeSessions: false });
-        if (readback !== generation) return;
+        if (readback !== generation || !available) return;
         if (access === "operator" && available.length > 1) {
           available = await roomOptions(readback, { details: true, includeSessions: view === "overview" });
-          if (readback !== generation) return;
+          if (readback !== generation || !available) return;
         }
         roomAvailable = available.some((r) => r.id === attempt.room);
         if (roomAvailable) el("room").value = attempt.room;

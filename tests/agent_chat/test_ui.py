@@ -4515,3 +4515,161 @@ def test_publication_refusal_and_partial_regrant_retry_do_not_expose_revoked_cat
     assert "Secret C" not in after_html
     assert "Secret C peer" not in after_html
 
+
+def test_late_overview_catalog_response_cannot_restore_revoked_room(ui, db, credentials, actors):
+    _room, first, _second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="secret-d", label="Secret D"))["id"]
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (first.principal_id, other))
+    db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (other, first.session_id))
+    db.execute("UPDATE agent_chat.sessions SET title = 'Secret D peer' WHERE id = %s", (first.session_id,))
+
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    ui.page.locator("#tab-chat").click()
+    ui.page.locator("#refresh").click()
+    expect(ui.page.locator("#notice")).to_contain_text("Migawka historii")
+
+    ui.page.evaluate(
+        """(prefix) => {
+            const original = window.fetch;
+            let marked = false;
+            window.fetch = async (url, options) => {
+                if (marked || !String(url).startsWith(prefix)) return original(url, options);
+                marked = true;
+                const response = await original(url, {...options, signal: undefined});
+                const json = response.json.bind(response);
+                response.json = async () => {
+                    const data = await json();
+                    window.staleCatalogConsumed = true;
+                    return data;
+                };
+                return response;
+            };
+        }""",
+        "/v1/rooms?details=true&include_sessions=true",
+    )
+    pattern = re.compile(r"/v1/rooms\?.*include_sessions=true")
+    held_f1 = hold_response(ui.page, pattern, fetch=True, first=True)
+    try:
+        ui.page.locator("#tab-overview").click()
+        wait_held(ui.page, held_f1)
+
+        db.execute(
+            "DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s",
+            (operator.principal_id, other),
+        )
+        ui.page.locator("#tab-chat").click()
+        ui.page.locator("#tab-overview").click()
+        expect(ui.page.locator("#tab-overview")).to_be_hidden()
+        expect(ui.page.locator("#overview-view")).to_be_empty()
+        expect(ui.page.locator("#room-rail")).to_be_hidden()
+        expect(ui.page.locator("#room-rail")).to_be_empty()
+
+        held_f1[0][0].fulfill(response=held_f1[0][1])
+        wait_flag(ui.page, "staleCatalogConsumed")
+        expect(ui.page.locator("#tab-overview")).to_be_hidden()
+        expect(ui.page.locator("#overview-view")).to_be_empty()
+        expect(ui.page.locator("#room-rail")).to_be_hidden()
+        expect(ui.page.locator("#room-rail")).to_be_empty()
+        assert ui.page.locator("#room option").count() == 2
+        html = ui.page.content()
+        assert "Secret D" not in html
+        assert "Secret D peer" not in html
+    finally:
+        ui.page.unroute(pattern)
+
+
+def test_late_room_read_cannot_repaint_after_catalog_revokes_selected_room(ui, db, credentials, actors):
+    _room, _first, _second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    create(db, operator, RoomCreation(slug="spare-e", label="Spare E"))
+    stored(db, credentials, "revoked room secret body")
+
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    ui.page.locator("#tab-chat").click()
+    ui.page.locator("#refresh").click()
+    expect(ui.page.locator("#notice")).to_contain_text("Migawka historii")
+
+    ui.page.evaluate(
+        """(prefix) => {
+            const original = window.fetch;
+            let marked = false;
+            window.fetch = async (url, options) => {
+                if (marked || !String(url).startsWith(prefix)) return original(url, options);
+                marked = true;
+                const response = await original(url, {...options, signal: undefined});
+                const json = response.json.bind(response);
+                response.json = async () => {
+                    const data = await json();
+                    window.staleHistoryConsumed = true;
+                    return data;
+                };
+                return response;
+            };
+        }""",
+        f"/v1/rooms/{credentials.room}/history?",
+    )
+    pattern = f"**/v1/rooms/{credentials.room}/history?*"
+    held_history = hold_response(ui.page, pattern, fetch=True, first=True)
+    try:
+        ui.page.locator("#all-history").click()
+        wait_held(ui.page, held_history)
+
+        db.execute(
+            "DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s",
+            (operator.principal_id, credentials.room),
+        )
+        ui.page.locator("#tab-overview").click()
+        expect(ui.page.locator("#notice")).to_contain_text("Wybrany pokój nie jest już dostępny")
+        expect(ui.page.locator("#messages")).to_be_empty()
+        expect(ui.page.locator("#tab-overview")).to_be_hidden()
+
+        held_history[0][0].fulfill(response=held_history[0][1])
+        wait_flag(ui.page, "staleHistoryConsumed")
+        expect(ui.page.locator("#messages")).to_be_empty()
+        expect(ui.page.locator("#notice")).to_contain_text("Wybrany pokój nie jest już dostępny")
+        expect(ui.page.get_by_role("button", name="Wyślij", exact=True)).to_be_disabled()
+        assert "revoked room secret body" not in ui.page.content()
+    finally:
+        ui.page.unroute(pattern)
+
+
+def test_controls_refresh_room_rail_when_live_events_are_off(ui, db, credentials, actors, actor_factory):
+    room, first, second, _operator = actors
+    operator = authenticate(db, credentials.operator)
+    other = create(db, operator, RoomCreation(slug="kappa-room", label="Kappa Room"))["id"]
+    question = publish(
+        db,
+        first,
+        room,
+        uuid4(),
+        Publication(kind="question", body="rail control question", recipients=(second.session_id,)),
+    )
+    third = actor_factory(other)
+    db.execute(
+        "INSERT INTO agent_chat.principal_rooms(principal_id, room_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+        (third.principal_id, room),
+    )
+
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    ui.page.locator("#tab-chat").click()
+    home_rail = ui.page.locator(f'#room-rail button[data-room-id="{credentials.room}"]')
+    expect(home_rail.locator(".rail-badge.is-question")).to_have_text("1")
+    expect(home_rail.locator(".rail-live")).to_have_text("2")
+    expect(ui.page.locator("#live-indicator")).to_have_attribute("data-live", "off")
+
+    ui.page.locator("#thread").fill(str(question["thread_id"]))
+    ui.page.locator("#apply-thread").click()
+    ui.page.get_by_role("button", name="Oznacz jako rozwiązany", exact=True).click()
+    expect(home_rail.locator(".rail-badge.is-question")).to_have_count(0)
+    expect(ui.page.locator("#live-indicator")).to_have_attribute("data-live", "off")
+
+    ui.page.locator("#room-admin > summary").click()
+    ui.page.locator("#member-session").fill(str(third.session_id))
+    ui.page.get_by_role("button", name="Dodaj sesję", exact=True).click()
+    expect(home_rail.locator(".rail-live")).to_have_text("3")
+    expect(ui.page.locator("#live-indicator")).to_have_attribute("data-live", "off")
+
