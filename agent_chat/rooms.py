@@ -276,7 +276,7 @@ def participants(
         else "s.id"
     )
     with db.transaction():
-        access = authorize_room(db, actor, room, read=True)
+        access = authorize_room(db, actor, room, read=True, by_grant=True)
         # `ref` and `recent_refs` read messages of this room only, under the rule `feed.history` applies: unredacted
         # and unexpired, with no per-recipient filter. A reader of the room learns nothing here that history does
         # not already show. Each subquery scopes the room once, through the table it reaches first.

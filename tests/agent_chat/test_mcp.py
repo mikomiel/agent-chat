@@ -1288,15 +1288,10 @@ def test_every_tool_states_its_hints():
     def named(hint):
         return {tool.name for tool in tools if getattr(tool.annotations, hint)}
 
-    assert named("read_only_hint") == {"rooms", "state", "status"}
+    assert named("read_only_hint") == {"rooms", "who", "history", "attention", "state", "status"}
     assert named("destructive_hint") == {"unresolve", "lane", "title", "work"}
     assert named("idempotent_hint") == {
-        "who", "history", "attention", "reply", "ack", "mute", "unmute", "resolve", "unresolve", "lane", "title",
-        "work", "join",
-    }
-    ro_tools = asyncio.run(create_mcp(lambda: None, False, Metrics()).list_tools())
-    assert {tool.name for tool in ro_tools if getattr(tool.annotations, "read_only_hint")} == {
-        "rooms", "who", "history", "attention", "state", "status",
+        "reply", "ack", "mute", "unmute", "resolve", "unresolve", "lane", "title", "work", "join",
     }
 
 

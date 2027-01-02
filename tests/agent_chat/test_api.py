@@ -388,7 +388,10 @@ def test_room_grants_do_not_automatically_expand_membership(http_api, credential
     binding, token, _ = join(http_api, credentials)
     listed = http_api("GET", "/v1/rooms", token=token)[1]["rooms"]
     assert [(row["slug"], row["joined"]) for row in listed] == [("homelab", True), ("allowed-extra", False)]
-    assert http_api("GET", f"/v1/rooms/{foreign}/history", token=token)[0] == 403
+    # A granted room is readable without a membership, and the read creates none.
+    assert http_api("GET", f"/v1/rooms/{foreign}/history", token=token)[0] == 200
+    after_read = http_api("GET", "/v1/rooms", token=token)[1]["rooms"]
+    assert [(row["slug"], row["joined"]) for row in after_read] == [("homelab", True), ("allowed-extra", False)]
     db.execute(
         "DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s",
         (credentials.principal, credentials.room),

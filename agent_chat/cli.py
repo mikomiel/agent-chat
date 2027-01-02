@@ -358,7 +358,10 @@ def _room_forbidden_hint(rows: list[dict[str, Any]] | None, *, mcp: bool = False
     if not slugs:
         return f"you hold no room grants; ask an operator for access or call {rooms_cmd}"
     shown = ", ".join(slugs[:8]) + ("..." if len(slugs) > 8 else "")
-    return f"no joined/granted room matches (your rooms: {shown}); call {rooms_cmd} to inspect them, or use {join_cmd}"
+    return (
+        f"the room is not granted, or this call needs a joined room (your rooms: {shown}); "
+        f"call {rooms_cmd} to inspect them, or use {join_cmd}"
+    )
 
 
 def _with_room_forbidden_hint(client: Client, error: ChatError, *, mcp: bool = False) -> ChatError:
@@ -384,17 +387,7 @@ def _room(client: Client, selector: str, *, join: bool = False, mcp: bool = Fals
             return str(UUID(selector))
         raise HintedError("ROOM_FORBIDDEN", _room_forbidden_hint(rows, mcp=mcp)) from None
     match = matches[0]
-    if match.get("joined", True) is False:
-        if not join:
-            join_hint = (
-                "call join with this room slug (or work with its repository) first; both need enabled writes"
-                if mcp
-                else "call sessionyard join with this room slug (or sessionyard work with its repository) first"
-            )
-            raise HintedError(
-                "ROOM_FORBIDDEN",
-                f"you have not joined this granted room yet; {join_hint}",
-            ) from None
+    if join and match.get("joined", True) is False:
         joined = client.request("POST", "/v1/instance/rooms", {"rooms": [selector]})
         accepted = set(joined.get("joined") or ()) | set(joined.get("already_joined") or ())
         if selector not in accepted:
@@ -740,7 +733,7 @@ def execute(args: argparse.Namespace, client: Client, *, body: str | None = None
             q=args.q,
             fields=args.fields,
         )
-    join_on_use = command in ("who", "history", "send", "attention")
+    join_on_use = command in ("send", "reply")
     room = _room(client, DEFAULT_ROOM if args.room is None else args.room, join=join_on_use)
     try:
         if command == "state":

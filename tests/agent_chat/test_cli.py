@@ -277,6 +277,8 @@ def test_one_step_reply_refuses_a_message_outside_the_session_scope(cli, process
         target_token,
         {"Idempotency-Key": str(uuid4())},
     )[1]
+    revoke = "DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s"
+    db.execute(revoke, (credentials.principal, room))
     before = _message_count(db)
     code, output = cli.run("reply", hidden["id"], body=b"intrusion")
     assert code != 0 and "error" in output

@@ -585,6 +585,8 @@ def create_app(
                 """,
                 (actor.principal_id, scope, key),
             ).fetchone()
+            if previous is None and actor.instance_id is not None:
+                sessions.join_for_reply(db, actor, message)
             room_id = previous["room_id"] if previous is not None else receipts.locate(db, actor, message)["room_id"]
             publication = Publication(
                 kind="reply",

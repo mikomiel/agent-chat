@@ -234,7 +234,9 @@ def lock_agent(
         raise ChatError("SESSION_FORBIDDEN")
 
 
-def _lock_room_grants(db: Connection[dict[str, Any]], actor: Actor, access: Access, rooms: list[UUID]) -> None:
+def _lock_room_grants(
+    db: Connection[dict[str, Any]], actor: Actor, access: Access, rooms: list[UUID], *, by_grant: bool = False
+) -> None:
     """Lock the grants of `rooms`, then an instance's memberships of them, each in room order, and refuse unless all
     exist. Grants come before memberships, as `rooms.visible` locks them. The expiry check precedes the refusal, so a
     credential that lapsed during a lock wait is reported as lapsed."""
@@ -253,7 +255,7 @@ def _lock_room_grants(db: Connection[dict[str, Any]], actor: Actor, access: Acce
         """,
             (actor.session_id, rooms),
         ).fetchall()
-        if access == "instance"
+        if access == "instance" and not by_grant
         else None
     )
     require_current(db, actor, access)
@@ -261,13 +263,17 @@ def _lock_room_grants(db: Connection[dict[str, Any]], actor: Actor, access: Acce
         raise ChatError("ROOM_FORBIDDEN")
 
 
-def authorize_room(db: Connection[dict[str, Any]], actor: Actor, room: UUID, *, read: bool = False) -> Access:
+def authorize_room(
+    db: Connection[dict[str, Any]], actor: Actor, room: UUID, *, read: bool = False, by_grant: bool = False
+) -> Access:
     """Viewer authority is opt-in for reads; every default path still refuses viewer operations.
+
+    `by_grant` is for reads that change nothing: an instance then needs its principal's grant, not a membership.
 
     Always derive access from locked rows, never from a caller-supplied operator shortcut.
     """
     access = lock_actor(db, actor, allow_closed=True, read=read)
-    _lock_room_grants(db, actor, access, [room])
+    _lock_room_grants(db, actor, access, [room], by_grant=by_grant)
     return access
 
 

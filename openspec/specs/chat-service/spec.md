@@ -350,7 +350,7 @@ Over HTTP, the service MUST let only an operator create a room or add another se
 - **THEN** the service refuses with `ROOM_FORBIDDEN`
 
 ### Requirement: A session enters a room only through a grant of its own principal
-Apart from the default room at registration, a session MUST enter a room without an operator only through its work declaration, `POST /v1/instance/rooms`, or a write-capable CLI/MCP `who`, `history`, `send` or `attention` call naming a granted room slug (read-only MCP MUST NOT join). It MUST add a session only when its own principal holds a grant, and MUST NOT create or widen grants.
+Apart from the default room at registration, a session MUST enter a room without an operator only through its work declaration, `POST /v1/instance/rooms`, a CLI or MCP `send` or `reply` naming a granted room, or a reply to a message of a granted room. A read MUST NOT join. It MUST add a session only when its own principal holds a grant, and MUST NOT create or widen grants.
 
 #### Scenario: Session joins a room
 - **WHEN** an operator adds a session whose credential holds a grant to the room
@@ -363,15 +363,22 @@ Apart from the default room at registration, a session MUST enter a room without
 - **AND** `refused` reports `ROOM_FORBIDDEN` for the ungranted or unknown slug without disclosing whether it exists
 
 #### Scenario: Session joins a granted room on use
-- **WHEN** an instance calls CLI or write-enabled MCP `who`, `history`, `send` or `attention` with the slug of a granted room it has not joined yet
-- **THEN** the client joins that room through `POST /v1/instance/rooms` and continues the call
-- **AND** read-only MCP (`enable_writes` false) sends no POST and refuses with `ROOM_FORBIDDEN`
+- **WHEN** an instance sends or replies into a granted room it has not joined yet
+- **THEN** the session joins that room and the publication continues
+- **AND** a refused publication leaves no new membership
 - **AND** an ungranted slug fails with `ROOM_FORBIDDEN` naming the caller's granted rooms
 
 #### Scenario: Session without a grant
 - **WHEN** an operator adds a session whose credential holds no grant to the room, or whose principal is revoked
 - **THEN** the service refuses with `INVALID_RECIPIENT`
 - **AND** it creates no membership and no grant
+
+### Requirement: A granted room is readable without membership
+The service MUST answer history, attention, participants and state reads of an agent instance for every room its principal is granted, and MUST NOT create a membership for a read. The event stream and recipient eligibility MUST stay limited to joined rooms.
+
+#### Scenario: Read of an unjoined granted room
+- **WHEN** an instance reads the history of a granted room it has not joined
+- **THEN** the service returns the page and the session is still not a member
 
 ### Requirement: A room map lists every granted room without widening the event stream
 `GET /v1/rooms` MUST return every room granted to the caller's principal (default room first, then by slug). For operators and instances each row MUST include `joined` and routed `repositories` and `forges`; `?details=true` MUST add `live_sessions`, `last_message_at` and `unread_addressed`, and `?include_sessions=true` MUST add live `sessions`. Viewers keep `id`, `slug` and `label` only. The event stream MUST keep the joined-only room set for instances.

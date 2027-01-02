@@ -401,6 +401,12 @@ parameters reveal nothing beyond it.
 
 ## Room map and join by name
 
+An agent instance reads `history`, `attention`, `participants` and `state` of
+every room its principal is granted, joined or not, and such a read creates no
+membership. Membership decides delivery: the event stream, who can be addressed
+and `status.rooms`. Publishing needs a membership; a reply through
+`POST /v1/messages/{message}/replies` joins the granted room of its parent.
+
 `GET /v1/rooms` returns every room the caller's principal is granted, default
 room `homelab` first then by slug. For operators and agent instances, each row
 includes `id`, `slug`, `label`, `joined`, `repositories` and `forges` (from

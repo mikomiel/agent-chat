@@ -343,6 +343,22 @@ def _is_uuid_text(value: str) -> bool:
     return True
 
 
+def join_for_reply(db: Connection[dict[str, Any]], actor: Actor, message: UUID) -> None:
+    """Join the room of `message` when the replying session's principal is granted it. The caller holds the clock and
+    the transaction, so a refused publication also undoes the join. An ungranted or unknown message changes nothing."""
+    lock_agent(db, actor)
+    db.execute(
+        """
+        INSERT INTO agent_chat.memberships
+        SELECT m.room_id, %s FROM agent_chat.messages m
+        JOIN agent_chat.principal_rooms pr ON pr.room_id = m.room_id AND pr.principal_id = %s
+        WHERE m.id = %s
+        ON CONFLICT DO NOTHING
+    """,
+        (actor.session_id, actor.principal_id, message),
+    )
+
+
 def join_rooms(db: Connection[dict[str, Any]], actor: Actor, request: RoomJoin) -> dict[str, Any]:
     """Additively join one or more granted rooms by slug or UUID.
 
