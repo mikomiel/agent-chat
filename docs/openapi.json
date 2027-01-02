@@ -812,6 +812,30 @@
             "pattern": "^[^\\x00-\\x1f\\x7f]+$",
             "title": "Native Session Id",
             "type": "string"
+          },
+          "repositories": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "forgejo",
+                    "github",
+                    "gitlab"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repositories"
           }
         },
         "required": [

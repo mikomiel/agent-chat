@@ -133,16 +133,109 @@ def test_an_invalid_declaration_is_refused(http_api: Any, credentials: Any, payl
     assert http_api("GET", "/v1/instance/status", token=token)[1]["repositories"] == {}
 
 
-def test_registration_does_not_accept_work(http_api: Any, credentials: Any) -> None:
+def test_registration_with_repositories_joins_granted_rooms_at_start(
+    db: Any, database: str, credentials: Any
+) -> None:
+    from starlette.testclient import TestClient
+
+    from agent_chat.api import create_app
+    from agent_chat.models import RoomRoute
+
+    widgets = _room(db, "widgets", credentials.principal)
+    team = _room(db, "team-a", credentials.principal)
+    ungranted = _room(db, "ungranted")
+    grants_before = db.execute(
+        "SELECT principal_id, room_id FROM agent_chat.principal_rooms ORDER BY room_id"
+    ).fetchall()
+    app = create_app(
+        database,
+        enabled=True,
+        room_routes={"team-a": RoomRoute(repositories=["acme/routed"])},
+    )
     token = secrets.token_hex(32)
-    payload = {
-        "native_session_id": "worker-at-registration",
+    repositories = {
+        "github": ["acme/widgets", "acme/routed", "acme/ungranted"],
+        "gitlab": ["group/sub/service"],
+    }
+    with TestClient(app) as client:
+        resp = client.post(
+            "/v1/sessions",
+            headers={"Authorization": f"Bearer {credentials.agent}"},
+            json={
+                "native_session_id": "worker-at-registration",
+                "boot_id": str(uuid4()),
+                "instance_token_hash": sha256(token.encode()).hexdigest(),
+                "repositories": repositories,
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        binding = resp.json()
+        assert set(binding) == {"session_id", "instance_id", "room_id", "host", "harness"}
+        assert _joined(db) == ["homelab", "team-a", "widgets"]
+        # Registration stores the map without creating or widening any grant.
+        assert db.execute(
+            "SELECT principal_id, room_id FROM agent_chat.principal_rooms ORDER BY room_id"
+        ).fetchall() == grants_before
+        assert db.execute(
+            "SELECT 1 FROM agent_chat.principal_rooms WHERE room_id = %s", (ungranted,)
+        ).fetchone() is None
+        assert db.execute(
+            "SELECT 1 FROM agent_chat.memberships WHERE room_id = %s", (ungranted,)
+        ).fetchone() is None
+        own = client.get("/v1/instance/status", headers={"Authorization": f"Bearer {token}"})
+        assert own.status_code == 200
+        assert own.json()["repositories"] == {k: sorted(v) for k, v in repositories.items()}
+        assert {row["id"] for row in own.json()["rooms"]} == {
+            credentials.room, str(widgets), str(team),
+        }
+
+
+def test_registration_without_repositories_keeps_the_old_behavior(
+    http_api: Any, db: Any, credentials: Any
+) -> None:
+    _room(db, "widgets", credentials.principal)
+    token = secrets.token_hex(32)
+    status, binding = http_api(
+        "POST",
+        "/v1/sessions",
+        {
+            "native_session_id": "worker-no-work",
+            "boot_id": str(uuid4()),
+            "instance_token_hash": sha256(token.encode()).hexdigest(),
+        },
+        credentials.agent,
+    )
+    assert status == 200 and set(binding) == {"session_id", "instance_id", "room_id", "host", "harness"}
+    assert _joined(db) == ["homelab"]
+    status, own = http_api("GET", "/v1/instance/status", token=token)
+    assert status == 200 and own["repositories"] == {}
+    assert {row["id"] for row in own["rooms"]} == {credentials.room}
+
+
+@pytest.mark.parametrize(
+    ("repositories", "accepted"),
+    [
+        (None, True),
+        ({"bitbucket": ["owner/repo"]}, False),
+        ({"forgejo": ["not-a-repository"]}, False),
+        ({"forgejo": ["owner/repo"] * 17}, False),
+    ],
+)
+def test_registration_validates_an_optional_repository_map(
+    http_api: Any, credentials: Any, repositories: Any, accepted: bool
+) -> None:
+    token = secrets.token_hex(32)
+    payload: dict[str, Any] = {
+        "native_session_id": "worker-at-registration-validated",
         "boot_id": str(uuid4()),
         "instance_token_hash": sha256(token.encode()).hexdigest(),
-        "repositories": {"forgejo": ["owner/project"]},
+        "repositories": repositories,
     }
     status, body = http_api("POST", "/v1/sessions", payload, credentials.agent)
-    assert (status, body["error"]["code"]) == (422, "INVALID_REQUEST")
+    if accepted:
+        assert status == 200 and "error" not in body
+    else:
+        assert (status, body["error"]["code"]) == (422, "INVALID_REQUEST")
 
 
 def test_roster_activity_and_announced_prs(http_api: Any, db: Any, credentials: Any, actors: Any) -> None:

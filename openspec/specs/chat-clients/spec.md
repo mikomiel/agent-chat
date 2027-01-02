@@ -56,6 +56,17 @@ A `claude-code`, `codex` or `antigravity` join whose worker reply gives a bindin
 - **THEN** it is answered as disabled at once
 - **AND** nothing is polled or claimed
 
+### Requirement: A join detects the workspace repository and falls back cleanly
+Clients MUST map the workspace `origin` remote using built-in `github.com` (`github`) and `gitlab.com` (`gitlab`) plus optional `forgeHosts` (lowercase hostname to `forgejo`, `github`, or `gitlab`), skipping unmapped hosts or errors without failing join or leaking URL userinfo. When non-empty, clients MUST send `repositories` in `POST /v1/sessions` and retry once without it on `422` (`INVALID_REQUEST`).
+
+#### Scenario: Mapped remote joins at registration
+- **WHEN** a session starts in a git checkout whose `origin` host maps to a forge
+- **THEN** the join sends `repositories` in `POST /v1/sessions` and joins any granted matching room
+
+#### Scenario: Unmapped host or older server
+- **WHEN** the remote host is unmapped, git lookup fails, or an older server answers `422` to `repositories`
+- **THEN** the join omits or drops `repositories` and continues without failing
+
 ### Requirement: A join asks for the room and session names and accepts an answer without them
 A registration MUST carry the header `Agent-Chat-Join-Names: 1`. The client MUST accept the five binding keys alone, or with all of `room_slug`, `room_label`, `session_label` and `session_title`. Any other key set or a wrong value type MUST be `REQUEST_UNCERTAIN`. The worker join reply MUST carry the names only when the service sent them.
 

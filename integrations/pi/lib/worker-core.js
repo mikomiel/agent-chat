@@ -7,7 +7,7 @@
 // of the worker, which is the native program `sessionyard-session worker`.
 // Nothing starts on import.
 import { createHash } from "node:crypto"
-import { spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { accessSync, constants, lstatSync } from "node:fs"
 import { machine, type } from "node:os"
 import { isAbsolute } from "node:path"
@@ -15,6 +15,62 @@ import { fileURLToPath } from "node:url"
 import { CONFIG_FILE } from "./config-core.js"
 
 const MAX_FRAME = 128 * 1024
+const FORGES = new Set(["forgejo", "github", "gitlab"])
+const BUILTIN_FORGE_HOSTS = Object.freeze({ "github.com": "github", "gitlab.com": "gitlab" })
+const REPOSITORY_PATTERN = /^[A-Za-z0-9_.-]{1,40}(?:\/[A-Za-z0-9_.-]{1,40}){0,3}\/[A-Za-z0-9_.-]{1,80}$/
+const REPOSITORY_LOOKUP_MS = 500
+
+// The workspace of a harness session maps its origin remote to a forge room map. Both helpers fail closed to an empty
+// object on any error and never return or log the remote URL, so URL userinfo cannot leak.
+export function repositoriesForRemote(remote, forgeHosts = {}) {
+  if (typeof remote !== "string") return {}
+  const text = remote.trim()
+  if (!text || /[\x00-\x20\x7f]/.test(text)) return {}
+  let host
+  let path
+  if (text.includes("://")) {
+    let parsed
+    try { parsed = new URL(text) } catch { return {} }
+    if (!["https:", "http:", "ssh:"].includes(parsed.protocol)) return {}
+    host = parsed.hostname.toLowerCase()
+    path = parsed.pathname
+  } else {
+    const match = /^(?:[^/@:\s]+@)?([^/:\s]+):(.+)$/.exec(text)
+    if (!match) return {}
+    host = match[1].toLowerCase()
+    path = match[2]
+  }
+  if (!host) return {}
+  path = path.replace(/^\/+/, "").replace(/\/+$/, "")
+  if (path.endsWith(".git")) path = path.slice(0, -4)
+  path = path.replace(/\/+$/, "")
+  if (!path || !REPOSITORY_PATTERN.test(path)) return {}
+  const hosts = { ...BUILTIN_FORGE_HOSTS }
+  if (forgeHosts && typeof forgeHosts === "object" && !Array.isArray(forgeHosts)) {
+    for (const [name, forge] of Object.entries(forgeHosts)) {
+      if (typeof name === "string" && typeof forge === "string" && FORGES.has(forge)) hosts[name.toLowerCase()] = forge
+    }
+  }
+  const forge = Object.prototype.hasOwnProperty.call(hosts, host) ? hosts[host] : null
+  return forge !== null && FORGES.has(forge) ? { [forge]: [path] } : {}
+}
+
+export function repositoriesForCwd(cwd, forgeHosts = {}) {
+  if (typeof cwd !== "string" || !isAbsolute(cwd)) return {}
+  let remote
+  try {
+    remote = execFileSync("git", ["-C", cwd, "config", "--get", "remote.origin.url"], {
+      encoding: "utf8", timeout: REPOSITORY_LOOKUP_MS, stdio: ["ignore", "pipe", "ignore"],
+    })
+  } catch { return {} }
+  return repositoriesForRemote(remote, forgeHosts)
+}
+
+export function workspaceIdentity(config, identity, cwd) {
+  if (typeof cwd !== "string" || !isAbsolute(cwd)) return identity
+  const repositories = repositoriesForCwd(cwd, config?.forgeHosts)
+  return { ...identity, cwd, ...(Object.keys(repositories).length ? { repositories } : {}) }
+}
 const WORKER_MS = 20_000 // the worker's I/O deadline for one request
 const REQUEST_MS = WORKER_MS + 2_000 // plus exit/IPC margin
 const TERM_MS = 4000 // past the 3 s /v1/instance/end step, before SIGKILL at CLOSE_MS
@@ -108,7 +164,7 @@ export function nativeWorker() {
 // The worker environment is deliberately empty: the harness process carries provider and
 // tool credentials that do not belong in it. The host token travels on stdin. Without a
 // program that starts there is no worker: the package then turns chat off with this code.
-function start(expected, allowed, config, { nativeSessionId, bootId, connectionKeyHash = null, harness = expected }, {
+function start(expected, allowed, config, { nativeSessionId, bootId, connectionKeyHash = null, harness = expected, cwd = null, repositories = null }, {
   spawnImpl = spawn, setIntervalImpl = setInterval, clearIntervalImpl = clearInterval, program = nativeWorker(),
   platform = process.platform,
 } = {}) {
@@ -243,6 +299,11 @@ function start(expected, allowed, config, { nativeSessionId, bootId, connectionK
     })
   }
 
+  const detected = repositories === null || repositories === undefined
+    ? (typeof cwd === "string" && isAbsolute(cwd) ? repositoriesForCwd(cwd, config.forgeHosts) : {})
+    : repositories
+  const repositoryField = detected && typeof detected === "object" && !Array.isArray(detected) && Object.keys(detected).length
+    ? { repositories: detected } : {}
   const ready = request("join", {
     enabled: config.enabled !== false,
     directory: config.directory,
@@ -253,6 +314,7 @@ function start(expected, allowed, config, { nativeSessionId, bootId, connectionK
     harness,
     // Only when there is a key: a core up to 0.11.0 refuses the field.
     ...(connectionKeyHash === null ? {} : { connection_key_hash: connectionKeyHash }),
+    ...repositoryField,
     // Only on macOS, where the worker checks the access list of the file, which Node cannot read. It refuses a join there
     // that names no file, and elsewhere it refuses the field.
     ...(platform === "darwin" ? { config_file: config[CONFIG_FILE] } : {}),

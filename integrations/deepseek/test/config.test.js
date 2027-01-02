@@ -13,7 +13,7 @@ runConfigSuite("deepseek", {
   loadConfig,
   env: "AGENT_CHAT_DEEPSEEK_CONFIG",
   url: new URL("../lib/config.js", import.meta.url),
-  optional: ["idleReleaseSeconds", "noticeBodies", "toolRoute", "mcpUrl"],
+  optional: ["idleReleaseSeconds", "noticeBodies", "toolRoute", "mcpUrl", "forgeHosts"],
 })
 
 test("deepseek: mcpUrl is optional and takes HTTPS, or HTTP on a loopback address", () => {
@@ -88,5 +88,36 @@ test("deepseek: a reader's locate hook must return the file to open; anything el
       assert.equal(read(file, () => located), null, JSON.stringify(located) ?? String(located))
     }
     assert.equal(read(file, () => { throw new Error("untrusted") }), null, "a throw")
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("deepseek: forgeHosts maps lowercase hostnames to forges and refuses unsafe values", () => {
+  const record = {
+    chatEnabled: true, directory: "/tmp/agent-chat-state", serverOrigin: "https://chat.example",
+    hostToken: "synthetic-host-token", python: "/usr/bin/python3",
+  }
+  const dir = mkdtempSync(join(tmpdir(), "sessionyard-config-"))
+  const file = join(dir, "chat.json")
+  const load = forgeHosts => {
+    writeFileSync(file, JSON.stringify({ ...record, forgeHosts }), { mode: 0o600 })
+    return loadConfig({ AGENT_CHAT_DEEPSEEK_CONFIG: file })
+  }
+  const loadText = text => {
+    writeFileSync(file, text, { mode: 0o600 })
+    return loadConfig({ AGENT_CHAT_DEEPSEEK_CONFIG: file })
+  }
+  try {
+    for (const forgeHosts of [{}, { "git.example.invalid": "forgejo" }, { "github.com": "gitlab", "code.example.invalid": "github" }]) {
+      assert.deepEqual(load(forgeHosts)?.forgeHosts, forgeHosts)
+    }
+    const many = Object.fromEntries(Array.from({ length: 33 }, (_, index) => [`h${index}.example.invalid`, "github"]))
+    for (const bad of [null, [], "x", 1, { "Git.Example.com": "github" }, { "https://git.example.com": "github" },
+      { "git.example.com/path": "github" }, { "git.example.com:443": "github" }, { "git example.com": "github" },
+      { "git.example.com": "bitbucket" }, { "git.example.com": 1 }, many]) {
+      assert.equal(load(bad), null, JSON.stringify(bad))
+    }
+    for (const key of ["__proto__", "constructor", "prototype"]) {
+      assert.equal(loadText(JSON.stringify({ ...record, forgeHosts: Object.fromEntries([[key, "github"]]) })), null, key)
+    }
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })

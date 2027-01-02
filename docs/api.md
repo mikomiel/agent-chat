@@ -326,6 +326,11 @@ backward read.
 
 ## Work declaration
 
+`POST /v1/sessions` also accepts an optional `repositories` map with the same
+shape and validation as `POST /v1/instance/work`, storing the map and joining
+any granted rooms resolved for it in the same transaction without widening
+grants.
+
 `POST /v1/instance/work` replaces the calling instance's declared repositories:
 
 ```json

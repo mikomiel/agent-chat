@@ -23,6 +23,7 @@ from .models import (
     ROOM_SLUG_PATTERN,
     Actor,
     ChatError,
+    Forge,
     Heartbeat,
     LaneDeclaration,
     Registration,
@@ -92,6 +93,41 @@ def _binding_digest_taken(
     return conflict is not None
 
 
+def _apply_work(
+    db: Connection[dict[str, Any]],
+    actor: Actor,
+    repositories: Mapping[Forge, tuple[str, ...]],
+    room_routes: Mapping[str, RoomRoute] | None = None,
+) -> dict[str, Any]:
+    """Store the declaration and join the granted rooms resolved for it. The caller holds the transaction and already
+    locked the target instance (and the session)."""
+    row = db.execute(
+        """
+        UPDATE agent_chat.instances SET repositories = %s::jsonb
+        WHERE id = %s
+        RETURNING id AS instance_id, repositories
+        """,
+        (Jsonb(repositories), actor.instance_id),
+    ).fetchone()
+    assert row is not None
+    wanted = resolve_work_rooms(repositories, room_routes)
+    # Lock every grant before the first membership, as `rooms.visible` and `auth._lock_room_grants` do.
+    granted = db.execute(
+        """
+        SELECT r.id, r.slug FROM agent_chat.rooms r JOIN agent_chat.principal_rooms pr ON pr.room_id = r.id
+        WHERE pr.principal_id = %s ORDER BY r.id FOR SHARE OF pr
+    """,
+        (actor.principal_id,),
+    ).fetchall()
+    for room in granted:
+        if room["slug"] in wanted:
+            db.execute(
+                "INSERT INTO agent_chat.memberships VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                (room["id"], actor.session_id),
+            )
+    return row
+
+
 def register(
     db: Connection[dict[str, Any]],
     actor: Actor,
@@ -100,6 +136,7 @@ def register(
     connection_key_hash: str | None = None,
     names: bool = False,
     live_limit: int = MAX_LIVE_INSTANCES_PER_PRINCIPAL,
+    room_routes: Mapping[str, RoomRoute] | None = None,
 ) -> dict[str, Any]:
     if actor.session_id is not None or actor.instance_id is not None:
         raise ChatError("SESSION_FORBIDDEN")
@@ -220,6 +257,19 @@ def register(
                         request.lane,
                     ),
                 )
+            if request.repositories is not None:
+                _apply_work(
+                    db,
+                    Actor(
+                        actor.principal_id,
+                        session["id"],
+                        instance_id,
+                        actor.browser_session_hash,
+                        actor.credential_hash,
+                    ),
+                    request.repositories,
+                    room_routes,
+                )
             db.execute(
                 "INSERT INTO agent_chat.memberships VALUES (%s, %s) ON CONFLICT DO NOTHING",
                 (room["id"], session["id"]),
@@ -240,6 +290,9 @@ def register(
                     session_title=session["title"],
                 )
             return binding
+    except CheckViolation:
+        # A declaration the model's size estimate admitted but the database's jsonb text form refused.
+        raise ChatError("INVALID_REQUEST") from None
     except UniqueViolation:
         # A reused token hash conflicts; its value never enters an HTTP error or log.
         raise ChatError("BINDING_CONFLICT") from None
@@ -303,30 +356,7 @@ def declare_work(
     try:
         with db.transaction():
             lock_agent(db, actor)
-            row = db.execute(
-                """
-                UPDATE agent_chat.instances SET repositories = %s::jsonb
-                WHERE id = %s
-                RETURNING id AS instance_id, repositories
-                """,
-                (Jsonb(request.repositories), actor.instance_id),
-            ).fetchone()
-            assert row is not None
-            wanted = resolve_work_rooms(request.repositories, room_routes)
-            # Lock every grant before the first membership, as `rooms.visible` and `auth._lock_room_grants` do.
-            granted = db.execute(
-                """
-                SELECT r.id, r.slug FROM agent_chat.rooms r JOIN agent_chat.principal_rooms pr ON pr.room_id = r.id
-                WHERE pr.principal_id = %s ORDER BY r.id FOR SHARE OF pr
-            """,
-                (actor.principal_id,),
-            ).fetchall()
-            for room in granted:
-                if room["slug"] in wanted:
-                    db.execute(
-                        "INSERT INTO agent_chat.memberships VALUES (%s, %s) ON CONFLICT DO NOTHING",
-                        (room["id"], actor.session_id),
-                    )
+            row = _apply_work(db, actor, request.repositories, room_routes)
             # Also refuses a lease that expired during the lock waits above, which rolls the whole declaration back.
             row["rooms"] = visible(db, actor)
             return row

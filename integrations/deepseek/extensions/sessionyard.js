@@ -110,6 +110,19 @@ export function isChatEligibleAgent(ctx, agent) {
   return classifyChatEligibility(ctx, agent).eligible
 }
 
+// The workspace directory of a root agent, from its session header or object, or null. Never logged.
+function cwdOfAgent(agent) {
+  const header = agent?.session?.header
+  for (const value of [
+    agent?.cwd, agent?.directory, agent?.workdir, agent?.workspace?.cwd, agent?.workspacePath,
+    agent?.session?.cwd, agent?.session?.directory, agent?.session?.workdir,
+    header?.cwd, header?.directory, header?.workspace, header?.workspacePath, header?.workingDirectory, header?.projectPath,
+  ]) {
+    if (typeof value === "string" && value.startsWith("/")) return value
+  }
+  return null
+}
+
 // The lifecycle and the native half are loaded lazily: when chat is off, or a
 // library file is broken, nothing here may keep the Web process from booting.
 async function defaultLoadParts() {
@@ -259,14 +272,16 @@ export function createAgentChat({ env = process.env, loadParts = defaultLoadPart
           // On macOS only the worker can see that an access list opens the config file to another user, who could then have
           // changed `mcpUrl`. So the client, which sends the connection key there, waits for the first join.
           const afterJoin = platform === "darwin"
+          const cwd = cwdOfAgent(agent)
           // The lifecycle owns the boot id of each join (lib/boot.js): one lifecycle, one session.
           state.lifecycle = loaded.createLifecycle(bus, delivery, config, {
             startProcess: loaded.startProcess,
             env,
+            ...(cwd === null ? {} : { cwd }),
             notice: text => log("info", String(text)),
             onJoined: () => { if (afterJoin) linkMcp() },
           })
-          state.fire("session_start", { nativeSessionId: agent.id })
+          state.fire("session_start", { nativeSessionId: agent.id, ...(cwd === null ? {} : { cwd }) })
           for (const event of state.latchEvents) {
             if (event.kind === "input") {
               // The native delivery has its own stop latch; replaying only the

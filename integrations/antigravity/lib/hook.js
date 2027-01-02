@@ -26,6 +26,23 @@ const REPLY_MARGIN_MS = 1_500
 const EXIT_MS = 500
 const MAX_STDIN = 32 * 1024 * 1024
 const PLAN = /^\/plan(\s|$)/
+
+function workspaceCwd(payload) {
+  const candidates = [
+    payload?.cwd, payload?.workspace_cwd, payload?.workspaceCwd, payload?.workspacePath, payload?.workspaceRoot,
+    payload?.workingDirectory, payload?.projectPath, payload?.directory, payload?.workspace,
+    ...(Array.isArray(payload?.workspacePaths) ? payload.workspacePaths : []),
+  ]
+  for (const value of candidates) {
+    if (typeof value === "string" && value.startsWith("/")) return value
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+      for (const nested of [value.cwd, value.path, value.root, value.directory]) {
+        if (typeof nested === "string" && nested.startsWith("/")) return nested
+      }
+    }
+  }
+  return null
+}
 const RECEIVER = fileURLToPath(new URL("../scripts/receiver.js", import.meta.url))
 
 async function readPayload(stream) {
@@ -63,7 +80,8 @@ async function converse(link, request, waitMs, io, print) {
 
 async function dispatch(name, { payload, config, where, io, print, mono, began }) {
   const key = connectionKey(io.env)
-  const hook = { owner_pid: io.ppid(), setup_hash: setupHash(config, key.hash) }
+  const cwd = workspaceCwd(payload)
+  const hook = { owner_pid: io.ppid(), setup_hash: setupHash(config, key.hash), ...(cwd === null ? {} : { cwd }) }
   if (name === "stop") {
     const link = await io.connect(where.socket)
     try {
@@ -85,7 +103,7 @@ async function dispatch(name, { payload, config, where, io, print, mono, began }
     const start = () => {
       if (isLatched(where.socket, hook.owner_pid, configIdentity(io.env[ANTIGRAVITY_CHAT_CONFIG_ENV]))) throw refusal("CHAT_LATCHED")
       started = true
-      io.startReceiver(config, payload.conversationId, key.hash)
+      io.startReceiver(config, payload.conversationId, key.hash, cwd)
     }
     const link = await connectOrStart(where, { start, connectImpl: io.connect, startMs: START_MS })
     const waitMs = Math.min(REPLY_MS, LIMITS_MS.turn - EXIT_MS - Math.ceil(mono() - began))
@@ -149,8 +167,10 @@ export function nodeIo() {
     }),
     // Antigravity kills the process group of this hook at the timeout, and a receiver is not in it. The parent of this hook is
     // the harness process: hooks.json starts it with `exec`.
-    startReceiver(config, conversationId, keyHash) {
-      launchReceiver("antigravity-receiver", RECEIVER, [conversationId, String(process.ppid)], { cwd: config.directory, env: receiverEnv(process.env, keyHash) })
+    startReceiver(config, conversationId, keyHash, cwd) {
+      const args = [conversationId, String(process.ppid)]
+      if (typeof cwd === "string" && cwd.startsWith("/")) args.push(cwd)
+      launchReceiver("antigravity-receiver", RECEIVER, args, { cwd: config.directory, env: receiverEnv(process.env, keyHash) })
     },
   }
 }

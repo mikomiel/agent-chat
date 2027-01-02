@@ -25,7 +25,7 @@ export function appServerPath(value) {
 }
 
 // `codexProgram` turns the queue wake on (lib/queue-wake.js), which checks the program itself before each command.
-const readConfig = readerFor(["idleReleaseSeconds", "noticeBodies", "toolRoute"], {
+const readConfig = readerFor(["idleReleaseSeconds", "noticeBodies", "toolRoute", "forgeHosts"], {
   appServer: value => appServerPath(value) !== null,
   codexProgram: value => typeof value === "string" && !value.includes("\0") && isAbsolute(value),
 })

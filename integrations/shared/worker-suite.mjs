@@ -95,7 +95,7 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
   if (!HARNESSES.includes(harness) || typeof receipts !== "boolean") {
     throw new TypeError("runWorkerSuite needs the package's harness name and an explicit receipts flag")
   }
-  const { describeFailure, cancelsReceipts, connectionKey } = worker
+  const { describeFailure, cancelsReceipts, connectionKey, repositoriesForRemote } = worker
   // A checkout can hold no program, so these tests name one. The tests of runNativeTests say which programs exist.
   const startWorker = (config, identity, impls) => worker.startWorker(config, identity, { program: PROGRAM, ...impls })
   const joinedRecord = { session_id: "s", instance_id: "i", room_id: "r", host: "h", harness, instance_file: "/tmp/s.json" }
@@ -124,6 +124,52 @@ export function runWorkerSuite(label, worker, { harness, receipts } = {}) {
     assert.equal(captured.args.includes(config.hostToken), false)
     child.stdout.write(reply(0, joinedRecord))
     assert.deepEqual(await started.ready, joinedRecord)
+  })
+
+  it("maps supported git remotes to a forge repository map without exposing userinfo", () => {
+    assert.deepEqual(repositoriesForRemote("https://github.com/acme/widgets.git"), { github: ["acme/widgets"] })
+    assert.deepEqual(repositoriesForRemote("http://gitlab.com/group/sub/service"), { gitlab: ["group/sub/service"] })
+    assert.deepEqual(repositoriesForRemote("ssh://git@github.com:2222/acme/widgets.git"), { github: ["acme/widgets"] })
+    assert.deepEqual(repositoriesForRemote("git@github.com:acme/widgets.git"), { github: ["acme/widgets"] })
+    const withInfo = repositoriesForRemote("https://user:secret@github.com/acme/widgets.git")
+    assert.deepEqual(withInfo, { github: ["acme/widgets"] })
+    assert.equal(JSON.stringify(withInfo).includes("secret"), false)
+    assert.deepEqual(repositoriesForRemote("https://git.example.com/team/tools.git", { "git.example.com": "forgejo" }),
+      { forgejo: ["team/tools"] })
+    assert.deepEqual(repositoriesForRemote("https://github.com/acme/widgets.git", { "github.com": "forgejo" }),
+      { forgejo: ["acme/widgets"] })
+    for (const remote of ["https://unmapped.example/acme/widgets.git", "https://github.com/acme/a/b/c/d/e",
+      "not a url", "", "file:///tmp/acme/widgets.git"]) {
+      assert.deepEqual(repositoriesForRemote(remote), {}, remote)
+    }
+  })
+
+  it("the join frame forwards repositories only when non-empty, including from a workspace cwd", async t => {
+    const { child, frames } = fakeChild()
+    const started = startWorker(config, { ...identity, repositories: { github: ["acme/widgets"] } }, { spawnImpl: () => child })
+    child.stdout.write(reply(0, joinedRecord))
+    await started.ready
+    assert.deepEqual(frames[0].repositories, { github: ["acme/widgets"] })
+
+    const { child: emptyChild, frames: emptyFrames } = fakeChild()
+    const empty = startWorker(config, { ...identity, repositories: {} }, { spawnImpl: () => emptyChild })
+    emptyChild.stdout.write(reply(0, joinedRecord))
+    await empty.ready
+    assert.equal("repositories" in emptyFrames[0], false)
+
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "acwr-")))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    try {
+      execFileSync("git", ["-C", dir, "init", "-q"], { stdio: "ignore" })
+      execFileSync("git", ["-C", dir, "remote", "add", "origin", "https://github.com/acme/widgets.git"], { stdio: "ignore" })
+    } catch {
+      return t.skip("git is unavailable")
+    }
+    const { child: cwdChild, frames: cwdFrames } = fakeChild()
+    const fromCwd = startWorker(config, { ...identity, cwd: dir }, { spawnImpl: () => cwdChild })
+    cwdChild.stdout.write(reply(0, joinedRecord))
+    await fromCwd.ready
+    assert.deepEqual(cwdFrames[0].repositories, { github: ["acme/widgets"] })
   })
 
   it("the join frame names the config file on macOS only, where the worker checks its access list", async () => {

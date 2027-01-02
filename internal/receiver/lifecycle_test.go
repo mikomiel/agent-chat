@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1335,8 +1337,11 @@ func TestRun(t *testing.T) {
 	if text := *reply.Context; !strings.Contains(text, state+"/"+r.bootAt(0)+".json") {
 		t.Errorf("the binding is %q", text)
 	}
-	want := joinRequest{state, "https://chat.example", "synthetic-host-token", "session-1", r.bootAt(0), "digest"}
-	if len(joins) != 1 || joins[0] != want {
+	want := joinRequest{
+		directory: state, serverOrigin: "https://chat.example", hostToken: "synthetic-host-token",
+		sessionID: "session-1", bootID: r.bootAt(0), keyDigest: "digest", repositories: map[string][]string{},
+	}
+	if len(joins) != 1 || !reflect.DeepEqual(joins[0], want) {
 		t.Error("the worker got another join")
 	}
 	end := dial(t, path)
@@ -1379,5 +1384,57 @@ func TestRunRefuses(t *testing.T) {
 	start := func(joinRequest) (worker, error) { return nil, errors.New("not reached") }
 	if err := run(local.ClaudeCode, []string{"session-1", "4242"}, start); err == nil {
 		t.Error("it ran without a config")
+	}
+}
+
+func TestRunPassesWorkspaceCwdRepositories(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	workspace := filepath.Join(dir, "repo")
+	if err := os.Mkdir(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", workspace, "init", "-q").CombinedOutput(); err != nil {
+		t.Skipf("git unavailable: %v %s", err, out)
+	}
+	if out, err := exec.Command("git", "-C", workspace, "remote", "add", "origin", "https://github.com/acme/widgets.git").CombinedOutput(); err != nil {
+		t.Fatalf("remote add: %v %s", err, out)
+	}
+	config := filepath.Join(dir, "config.json")
+	write(t, config, `{"chatEnabled":true,"directory":"`+state+`","serverOrigin":"https://chat.example","hostToken":"synthetic-host-token","python":"/usr/bin/python3"}`)
+	t.Setenv("AGENT_CHAT_CLAUDE_CONFIG", config)
+	t.Setenv("AGENT_CHAT_DELEGATED_CHILD", "")
+	t.Setenv("AGENT_CHAT_CONNECTION_KEY_DIGEST", "")
+	gotCh := make(chan joinRequest, 1)
+	ended := make(chan error, 1)
+	go func() {
+		ended <- run(local.ClaudeCode, []string{"session-1", fmt.Sprint(os.Getpid()), workspace}, func(q joinRequest) (worker, error) {
+			select {
+			case gotCh <- q:
+			default:
+			}
+			return nil, errors.New("stop after capture")
+		})
+	}()
+	var got joinRequest
+	select {
+	case got = <-gotCh:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for join request")
+	}
+	if got.cwd != workspace {
+		t.Errorf("cwd = %q, want %q", got.cwd, workspace)
+	}
+	want := map[string][]string{"github": {"acme/widgets"}}
+	if !reflect.DeepEqual(got.repositories, want) {
+		t.Errorf("repositories = %v, want %v", got.repositories, want)
+	}
+	// End the receiver through its own socket path once it is listening.
+	select {
+	case <-ended:
+	case <-time.After(2 * time.Second):
 	}
 }

@@ -31,7 +31,7 @@ import { createBoot } from "./boot.js"
 import { CHAT_PREFIX, NOTICE_BOUND, monotonicNow } from "./channel.js"
 import { bindingRouteLines, batchFits, INSTANCE_LIMIT_NOTICE, joinNotice, renderNotice } from "./notice.js"
 import { createRejoinPolicy, JOIN_REJOIN_CODES, REJOIN_CODES } from "./policy.js"
-import { claimBudget, connectionKey, describeFailure, startWorker } from "./worker.js"
+import { claimBudget, connectionKey, describeFailure, startWorker, workspaceIdentity } from "./worker.js"
 
 const HEARTBEAT_MS = 30_000
 // A reservation with less than this left is not worth an admission: the input could not be proved delivered in time.
@@ -73,8 +73,10 @@ export function createLifecycle(bus, native, config, {
   clearIntervalImpl = clearInterval,
   notice = () => {},
   release: releaseIdle = () => false, // asked at a tick with nothing in flight: true says that it has stopped this lifecycle
+  cwd = null,
 } = {}) {
   let nativeSessionId = null
+  let workspaceCwd = typeof cwd === "string" && cwd.startsWith("/") ? cwd : null
   let live = null
   let joined = null
   let heartbeatTimer = null
@@ -408,7 +410,7 @@ export function createLifecycle(bus, native, config, {
     rejoinTimer = null
     let worker
     try {
-      ({ worker } = boot.start(bootId => startProcess(config, { nativeSessionId, bootId, connectionKeyHash: key.hash })))
+      ({ worker } = boot.start(bootId => startProcess(config, workspaceIdentity(config, { nativeSessionId, bootId, connectionKeyHash: key.hash }, workspaceCwd))))
     } catch (error) { return failClosed(requestFailure(error, "join")) }
     const record = { worker }
     live = record
@@ -440,6 +442,9 @@ export function createLifecycle(bus, native, config, {
 
   bus.on("session_start", event => {
     if (closed || disabled) return
+    for (const value of [event?.cwd, event?.workspaceCwd, event?.workspace_cwd, event?.directory]) {
+      if (typeof value === "string" && value.startsWith("/")) workspaceCwd = value
+    }
     nativeSessionId = typeof event?.nativeSessionId === "string" && event.nativeSessionId ? event.nativeSessionId : null
     if (nativeSessionId) void connect()
   })

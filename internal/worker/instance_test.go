@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -543,4 +544,74 @@ func TestOrphan(t *testing.T) {
 		t.Errorf("the record stays: %v", err)
 	}
 	found.Discard()
+}
+
+func TestInstanceJoinForwardsRepositoriesAndFallsBackOnOlderServer(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		name := "forward"
+		if fallback {
+			name = "fallback"
+		}
+		t.Run(name, func(t *testing.T) {
+			directory := t.TempDir()
+			if err := os.Chmod(directory, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var payloads []map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/sessions" {
+					http.NotFound(w, r)
+					return
+				}
+				raw, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				body, err := decodeObject(raw)
+				if err != nil {
+					t.Error(err)
+				}
+				payloads = append(payloads, body)
+				if _, present := body["repositories"]; present && fallback {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					io.WriteString(w, `{"error":{"code":"INVALID_REQUEST"}}`)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{`+binding+`,"room_id":"`+sessionID+`","host":"synthetic","harness":"claude"}`)
+			}))
+			defer server.Close()
+			repositories := map[string][]string{"github": {"acme/widgets"}}
+			p := Start(Settings{
+				Directory: directory, ServerOrigin: server.URL, HostToken: strings.Repeat("a", 64),
+				NativeSessionID: "native", BootID: boot, Harness: "claude", Repositories: repositories,
+				Before: func(context.Context) error { return nil },
+				Joined: func(func(context.Context) error) {},
+				Watch:  func(step func()) { step() },
+			})
+			nameConfigFile(t, p.join)
+			if _, err := p.Join(); err != nil {
+				t.Fatal(err)
+			}
+			p.Stop()
+			<-p.Closed()
+			wantLen := 1
+			if fallback {
+				wantLen = 2
+			}
+			if len(payloads) != wantLen {
+				t.Fatalf("got %d requests, want %d", len(payloads), wantLen)
+			}
+			first, _ := payloads[0]["repositories"].(map[string]any)
+			if !reflect.DeepEqual(first, map[string]any{"github": []any{"acme/widgets"}}) {
+				t.Errorf("first request repositories = %v", payloads[0]["repositories"])
+			}
+			if fallback {
+				if _, present := payloads[1]["repositories"]; present {
+					t.Error("fallback request still sent repositories")
+				}
+			}
+		})
+	}
 }

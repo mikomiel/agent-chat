@@ -46,9 +46,10 @@ type Config struct {
 	HostToken    string
 	NoticeBodies bool
 	ToolRoute    string
-	Hold         time.Duration // of the idle-wake waiter
-	IdleWake     bool          // of the Antigravity package: it can ask for an idle waiter
-	IdleRelease  time.Duration // 0 is never
+	ForgeHosts   map[string]string // optional lowercase host -> forgejo|github|gitlab
+	Hold         time.Duration     // of the idle-wake waiter
+	IdleWake     bool              // of the Antigravity package: it can ask for an idle waiter
+	IdleRelease  time.Duration     // 0 is never
 
 	data    map[string]any
 	rawData map[string]jsontext.Value
@@ -72,6 +73,7 @@ var fields = map[string]field{
 	"noticeBodies":        {false, boolean},
 	"mcpSessionArgument":  {false, boolean},
 	"toolRoute":           {false, func(v any) bool { return v == "cli" || v == "mcp" || v == "mcp-with-cli-fallback" }},
+	"forgeHosts":          {false, validForgeHosts},
 }
 
 func boolean(v any) bool {
@@ -139,6 +141,13 @@ func (p Package) Load() *Config {
 	config.NoticeBodies, _ = data["noticeBodies"].(bool)
 	if route, ok := data["toolRoute"].(string); ok {
 		config.ToolRoute = route
+	}
+	if hosts, ok := data["forgeHosts"].(map[string]any); ok {
+		config.ForgeHosts = make(map[string]string, len(hosts))
+		for host, raw := range hosts {
+			forge, _ := raw.(string)
+			config.ForgeHosts[host] = forge
+		}
 	}
 	if wake, ok := data["idleWake"].(bool); ok {
 		config.IdleWake = wake

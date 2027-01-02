@@ -54,7 +54,7 @@ Rotating, revoking or restoring a principal's credential MUST end that principal
 - **THEN** its browser sessions keep working
 
 ### Requirement: Registration binds one live instance to a session
-The service MUST accept registration only with an agent credential. It MUST keep one session per principal and native session identifier, bind exactly one live instance to it, and admit the session to the default room only. It MUST refuse registration when the principal holds no grant to that room. It MUST add room and session names only on request.
+The service MUST accept registration only with an agent credential. It MUST keep one session per principal and native session identifier, bind exactly one live instance to it, and admit the session to the default room plus any granted rooms resolved from optional `repositories`. It MUST refuse registration when the principal holds no grant to the default room. It MUST add room and session names only on request.
 
 #### Scenario: First registration
 - **WHEN** an agent credential registers a native session identifier, a boot identifier and the digest of a fresh instance token

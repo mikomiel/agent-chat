@@ -56,6 +56,14 @@ const RECEIVER = fileURLToPath(new URL("../scripts/receiver.js", import.meta.url
 // The cap is on characters; a UTF-8 byte count is never smaller, so one bound serves.
 const fits = text => text.length <= MAX_OUTPUT_BYTES && Buffer.byteLength(text, "utf8") <= MAX_OUTPUT_BYTES
 
+// The workspace directory of the harness payload, or null when it is absent. It is only passed on, never logged.
+function workspaceCwd(payload) {
+  for (const value of [payload?.cwd, payload?.workspace_cwd, payload?.workspaceCwd, payload?.workspacePath, payload?.workspaceRoot, payload?.projectPath]) {
+    if (typeof value === "string" && value.startsWith("/")) return value
+  }
+  return null
+}
+
 // A delivery names the last moment for its write (`write_by`). After it the receiver has settled the attempt `uncertain`, so a hook
 // that was paused, or slept with the host, writes nothing and answers `refused`. An older receiver names none.
 const sinceOf = io => io.since ?? sinceReader(process.platform)
@@ -198,12 +206,14 @@ async function dispatch(name, { payload, config, where, io }) {
   let startedReceiver = false
   const key = connectionKey(io.env)
   const setup = { setup_hash: setupHash(config, key.hash) }
+  const cwd = workspaceCwd(payload)
+  const located = cwd === null ? {} : { cwd }
   // Claude Code names `session_title` at SessionStart and UserPromptSubmit, and only for a session with a custom title.
   const title = safeTitle(payload.session_title)
   const named = title === undefined ? {} : { title }
   const open = startMs => (startMs
     ? connectOrStart(where, {
-      start: () => { startedReceiver = true; io.startReceiver(config, payload.session_id, key.hash) }, connectImpl: io.connect, startMs,
+      start: () => { startedReceiver = true; io.startReceiver(config, payload.session_id, key.hash, cwd) }, connectImpl: io.connect, startMs,
     })
     : io.connect(where.socket))
   // Every hook names its parent. hooks/hooks.json uses the exec form (`args`) and scripts/wait.sh replaces
@@ -216,15 +226,15 @@ async function dispatch(name, { payload, config, where, io }) {
     const link = await open(startMs)
     const waitMs = Math.min(REPLY_MS, LIMITS_MS[name] - EXIT_MS - Math.ceil(mono() - began))
     const patience = Math.min(PATIENCE_MS, waitMs - REPLY_MARGIN_MS)
-    const request = { op: "turn", permission_mode: mode, patience_ms: patience, owner_pid: io.ppid(), ...setup, ...(startedReceiver ? { wait_ms: patience } : {}), ...named }
+    const request = { op: "turn", permission_mode: mode, patience_ms: patience, owner_pid: io.ppid(), ...setup, ...located, ...(startedReceiver ? { wait_ms: patience } : {}), ...named }
     return converse(link, event, request, waitMs, io)
   }
   switch (name) {
     case "session-start":
-      return again(async () => converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: io.ppid(), ...setup, ...named }, 8_000, io, key.notice))
+      return again(async () => converse(await open(4_000), "SessionStart", { op: "start", wait_ms: 5_000, owner_pid: io.ppid(), ...setup, ...located, ...named }, 8_000, io, key.notice))
     case "prompt": return again(() => turn("UserPromptSubmit", 2_500))
     case "tool": return again(repeat => turn("PostToolUse", repeat ? 2_500 : 0))
-    case "stop": return quiet(await open(0), { op: "stop", permission_mode: mode, owner_pid: io.ppid(), ...setup }, 3_500)
+    case "stop": return quiet(await open(0), { op: "stop", permission_mode: mode, owner_pid: io.ppid(), ...setup, ...located }, 3_500)
     case "wait": return waitForWake(await open(0), io, config, setup)
     // A resumed session has had no turn, so no Stop started a waiter. This one runs beside `session-start` and can reach the
     // receiver first, so it starts a missing one and replaces an outdated one the same way. The SessionStart input names no
@@ -308,8 +318,10 @@ export function nodeIo() {
     write: (stream, text) => new Promise(resolve => {
       try { process[stream].write(text, error => resolve(!error)) } catch { resolve(false) }
     }),
-    startReceiver(config, sessionId, keyHash) {
-      launchReceiver("receiver", RECEIVER, [sessionId, String(process.ppid)], { cwd: config.directory, env: receiverEnv(process.env, keyHash) })
+    startReceiver(config, sessionId, keyHash, cwd) {
+      const args = [sessionId, String(process.ppid)]
+      if (typeof cwd === "string" && cwd.startsWith("/")) args.push(cwd)
+      launchReceiver("receiver", RECEIVER, args, { cwd: config.directory, env: receiverEnv(process.env, keyHash) })
     },
   }
 }

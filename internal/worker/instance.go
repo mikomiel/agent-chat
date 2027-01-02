@@ -34,6 +34,7 @@ type Settings struct {
 	Directory, ServerOrigin, HostToken string
 	NativeSessionID, BootID, Harness   string
 	KeyDigest                          string // of the connection key, or "" without one
+	Repositories                       map[string][]string
 
 	// Before is the first step of the join, inside its time limit. After an error nothing is registered.
 	Before func(context.Context) error
@@ -91,6 +92,9 @@ func startWorker(w *worker, s Settings) *Instance {
 	}
 	if s.KeyDigest != "" {
 		p.join["connection_key_hash"] = s.KeyDigest
+	}
+	if len(s.Repositories) > 0 {
+		p.join["repositories"] = s.Repositories
 	}
 	w.parentLeft = p.stopped
 	go p.serve(request, all, s)
