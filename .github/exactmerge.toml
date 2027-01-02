@@ -16,8 +16,8 @@ reviewer_type = "Bot"
 require_app_approval = false
 required_checks = ["checks", "public-content", "dependency-review", "integrations"]
 gate_context = "review"
-review_workflow = "exactmerge-review.yml"
-merge_workflow = "exactmerge-merge.yml"
+review_workflow = "exactmerge.yml"
+merge_workflow = "exactmerge.yml"
 # The default is true. An approval counts only for the commit it names.
 carry_unchanged_diff = false
 require_reviewed_head = true
@@ -86,5 +86,6 @@ dependency_update_exemption = false
 # After each merge run, update one approved pull request that is behind `main`. `false`
 # for both keys stops the updates. The workflow still runs, and it still needs its key.
 enabled = true
+workflow = "exactmerge.yml"
 # Pin updates and other changes that only a maintainer merges fall behind too.
 include_sensitive = true
