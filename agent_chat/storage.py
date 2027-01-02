@@ -30,6 +30,7 @@ MIGRATIONS = (
     "013_delivery_attempts.sql", "014_antigravity_vibe_harness_admission.sql",
     "015_connection_key.sql", "016_open_harness_names.sql", "017_delivery_attempt_messages.sql",
     "018_connection_key_history_index.sql", "019_connection_key_owners.sql", "020_principal_quotas.sql",
+    "021_instance_wake_ready.sql",
 )
 
 #: Digests a database can still hold from the migration bytes released before 0.1.1.

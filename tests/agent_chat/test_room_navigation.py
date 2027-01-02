@@ -148,7 +148,9 @@ def test_room_map_shows_granted_rooms_and_keeps_event_stream_joined_only(
         assert with_sessions.status_code == 200
         alpha_sessions = {item["slug"]: item["sessions"] for item in with_sessions.json()["rooms"]}["alpha"]
         assert [row["session_id"] for row in alpha_sessions] == [peer["session_id"]]
-        assert set(alpha_sessions[0]) == {"session_id", "label", "host", "harness", "title", "native_state"}
+        assert set(alpha_sessions[0]) == {
+            "session_id", "label", "host", "harness", "title", "native_state", "wake_ready",
+        }
 
         # Event stream stays strictly joined-only: caller does NOT receive alpha's event until joining.
         actor = Actor(credentials.principal, UUID(caller["session_id"]), UUID(caller["instance_id"]))

@@ -908,7 +908,7 @@ func TestWake(t *testing.T) {
 		w.want()
 		r.queue(msg(7))
 		r.advance(wakePollEvery)
-		r.wantHistory("pending", "pending", "claim", "status", "write", "settle:handed", "heartbeat:busy")
+		r.wantHistory("heartbeat:idle", "pending", "pending", "claim", "status", "write", "settle:handed", "heartbeat:busy")
 		if text := w.notice(msg(7)); !strings.HasPrefix(text, chatPrefix) {
 			t.Errorf("the notice is %q", text)
 		}

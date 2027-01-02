@@ -26,7 +26,7 @@ const joined = {
   harness: "opencode",
   instance_file: "/tmp/agent-chat-state/boot-1.json",
 }
-const UNKNOWN = { native_state: "unknown", stopped: true, plan_mode: false }
+const UNKNOWN = { native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false }
 
 function configFile(value = base) {
   const dir = mkdtempSync(join(tmpdir(), "sessionyard-opencode-"))

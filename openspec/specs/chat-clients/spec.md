@@ -2856,3 +2856,17 @@ Before the command the receiver MUST record on disk that a wake may be stored. W
 #### Scenario: Another hook event
 - **WHEN** a tool event, a `Stop`, a session start or a prompt with another text arrives while the record exists
 - **THEN** the record stays
+
+### Requirement: Harness integrations report `wake_ready`
+Each harness integration and pull-only stdio MCP session MUST report boolean `wake_ready` on heartbeats: `true` only when idle or busy with a waiter (Antigravity, Claude Code), a configured Codex queue or bound probed app-server route, or an in-process poller (Pi, DeepSeek); `false` otherwise (and always for OpenCode and stdio). Antigravity and Claude Code receivers MUST report promptly on waiter attach or detach without blocking concurrent turns or wake polls.
+
+#### Scenario: Waiter connects and disconnects while idle
+- **WHEN** an Antigravity or Claude Code session is idle without a waiter, a waiter connects, and the waiter later disconnects
+- **THEN** the receiver sends `wake_ready: false`, then immediately `wake_ready: true` on connect, and immediately `wake_ready: false` on disconnect
+
+### Requirement: Workers tolerate older servers that reject `wake_ready`
+When a heartbeat carrying `wake_ready` receives `422 INVALID_REQUEST` from an older server, the worker and pull-only stdio session MUST retry once without `wake_ready` and omit `wake_ready` for the rest of that worker's lifetime if the plain heartbeat succeeds.
+
+#### Scenario: Worker talks to an older server
+- **WHEN** a worker sends a heartbeat with `wake_ready` and the server answers `422 INVALID_REQUEST`
+- **THEN** the worker retries once without `wake_ready`, succeeds if the plain heartbeat is accepted, and omits `wake_ready` on subsequent heartbeats of that worker

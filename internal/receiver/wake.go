@@ -126,11 +126,15 @@ func (r *receiver) onWaiter(_ jsontext.Value, l *link) {
 	if r.wake.poll == nil {
 		r.wake.poll = r.every(wakePollEvery, r.pollForWaiters)
 	}
+	if len(r.wake.waiters) == 1 {
+		r.reportPassive()
+	}
 	r.wait(l.closed)
 	r.wake.waiters = slices.DeleteFunc(r.wake.waiters, func(other *link) bool { return other == l })
 	if len(r.wake.waiters) == 0 {
 		r.wake.poll.stop()
 		r.wake.poll = nil
+		r.reportPassive()
 	}
 }
 

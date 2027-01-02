@@ -9,7 +9,7 @@ test("a prompt event reports busy and delivers a claimed batch before it settles
   await r.begin()
   const hook = await r.op(turn(), hookDouble({ events: r.events }))
   assert.deepEqual(r.events, ["heartbeat:busy", "pending", "claim", "status", "write", "receipt", "settle:handed"])
-  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "busy", stopped: false, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "busy", stopped: false, plan_mode: false, wake_ready: false })
   const [frame] = hook.sent
   assert.equal(frame.ack, true)
   assert.ok(frame.context.startsWith(CHAT_PREFIX))
@@ -264,7 +264,7 @@ test("Plan Mode is reported and nothing is claimed", async () => {
   const r = await rig({ handlers: { pending: () => ({ messages: ["m1"] }) } })
   await r.begin()
   const hook = await r.op(turn({ permission_mode: "plan" }))
-  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "unknown", stopped: false, plan_mode: true })
+  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "unknown", stopped: false, plan_mode: true, wake_ready: false })
   assert.deepEqual(r.worker.ops("pending"), [])
   assert.deepEqual(r.worker.ops("claim"), [])
   assert.deepEqual(hook.sent, [{ context: null }])
@@ -350,7 +350,7 @@ test("a stop event reports idle and starts no delivery", async () => {
   await r.op(turn())
   r.worker.log.length = 0
   const hook = await r.op({ op: "stop", permission_mode: "default" })
-  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "idle", stopped: false, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false })
   assert.deepEqual(r.worker.ops("pending"), [])
   assert.deepEqual(hook.sent, [{ ok: true }])
 })

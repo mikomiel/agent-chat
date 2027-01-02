@@ -227,6 +227,10 @@ def heartbeat(instance: JoinedInstance, state: Any, *, deadline: float | None = 
         or result.get("native_state") != sent["native_state"]
         or result.get("stopped") is not sent["stopped"]
         or result.get("plan_mode") is not sent["plan_mode"]
+        or (
+            "wake_ready" in sent
+            and ("wake_ready" not in result or result.get("wake_ready") is not sent["wake_ready"])
+        )
     ):
         raise ChatError("INVALID_RESPONSE")
     return result

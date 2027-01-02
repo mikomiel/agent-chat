@@ -230,6 +230,7 @@ export function createDelivery(ctx, agent, {
       native_state: reason === null ? "idle" : reason === "busy" ? "busy" : "unknown",
       stopped: ![null, "busy", "plan"].includes(reason),
       plan_mode: reason === "plan",
+      wake_ready: [null, "busy"].includes(reason),
     }
   }
 

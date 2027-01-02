@@ -1161,8 +1161,8 @@ def test_history_latest_refuses_after_and_before_before_any_request(
 
 
 COMPACT_ROW = [
-    "session_id", "label", "title", "host", "harness", "online", "native_state", "muted", "lane", "repositories",
-    "rooms",
+    "session_id", "label", "title", "host", "harness", "online", "native_state", "wake_ready", "muted", "lane",
+    "repositories", "rooms",
 ]
 
 

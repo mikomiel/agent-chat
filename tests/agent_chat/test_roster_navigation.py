@@ -18,8 +18,8 @@ from agent_chat.publication import publish
 DEFAULT_ENVELOPE = ["participants", "next_session_id", "roles", "pm"]
 DEFAULT_ROW = [
     "session_id", "label", "title", "host", "harness", "native_session_id", "muted", "instance_id", "heartbeat_at",
-    "online", "native_state", "stopped", "plan_mode", "lane", "lane_since", "lane_age_seconds", "repositories",
-    "last_published_at", "messages_24h", "announced_prs",
+    "online", "native_state", "stopped", "plan_mode", "wake_ready", "lane", "lane_since", "lane_age_seconds",
+    "repositories", "last_published_at", "messages_24h", "announced_prs",
 ]
 NEW_ROW_KEYS = {"last_seen_at", "recent_refs", "model", "recent_counterparts", "rooms"}
 PR = "pr:owner/project#7"

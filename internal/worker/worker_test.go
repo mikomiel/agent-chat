@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -577,6 +578,50 @@ func TestBoundBody(t *testing.T) {
 			t.Errorf("%s: %d bytes, cut: %v, want %d bytes", c.name, len(text), cut, c.keep)
 		}
 	}
+}
+
+func TestHeartbeatWakeReadyAndOldServerFallback(t *testing.T) {
+	const (
+		wakeTrueFrame  = `{"id":1,"op":"heartbeat","state":{"native_state":"idle","stopped":false,"plan_mode":false,"wake_ready":true}}`
+		wakeFalseFrame = `{"id":2,"op":"heartbeat","state":{"native_state":"idle","stopped":false,"plan_mode":false,"wake_ready":false}}`
+		wakeTrueReply  = `{` + binding + `,"native_state":"idle","stopped":false,"plan_mode":false,"wake_ready":true,"heartbeat_at":"x"}`
+	)
+	t.Run("echoes wake_ready on new server", func(t *testing.T) {
+		w, _ := joinedWorker(t, step{reply: wakeTrueReply})
+		equal(t, "reply", ask(t, w, wakeTrueFrame), show(t)(decoded(t, wakeTrueReply), nil))
+	})
+	t.Run("refuses missing or mismatched wake_ready echo", func(t *testing.T) {
+		for _, reply := range []string{
+			heartbeatReply,
+			strings.Replace(wakeTrueReply, `"wake_ready":true`, `"wake_ready":false`, 1),
+		} {
+			w, _ := joinedWorker(t, step{reply: reply})
+			equal(t, reply, ask(t, w, wakeTrueFrame), "failed: INVALID_RESPONSE")
+		}
+	})
+	t.Run("retries once without wake_ready on 422 from an older server and caches fallback", func(t *testing.T) {
+		var payloads []object
+		w, _ := joinedWorker(t)
+		w.send = func(_ context.Context, q call) (map[string]any, error) {
+			payloads = append(payloads, maps.Clone(q.payload))
+			if _, hasWake := q.payload["wake_ready"]; hasWake {
+				return nil, codeError("INVALID_REQUEST")
+			}
+			return decoded(t, heartbeatReply), nil
+		}
+		equal(t, "first", ask(t, w, wakeTrueFrame), show(t)(decoded(t, heartbeatReply), nil))
+		equal(t, "second", ask(t, w, wakeFalseFrame), show(t)(decoded(t, heartbeatReply), nil))
+		equal(t, "calls", len(payloads), 3)
+		if _, has := payloads[0]["wake_ready"]; !has {
+			t.Error("first attempt did not send wake_ready")
+		}
+		if _, has := payloads[1]["wake_ready"]; has {
+			t.Error("fallback attempt still sent wake_ready")
+		}
+		if _, has := payloads[2]["wake_ready"]; has {
+			t.Error("cached fallback still sent wake_ready")
+		}
+	})
 }
 
 func TestPlainPath(t *testing.T) {

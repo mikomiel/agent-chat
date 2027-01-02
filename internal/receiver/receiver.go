@@ -134,10 +134,11 @@ type receiver struct {
 	exited   chan struct{} // closed when the process can exit
 	retiring chan struct{} // closed when the worker has ended, if a hook with another setup ends this receiver
 
-	reported string // the state that the newest heartbeat carries, as JSON
-	waiter   *waiter
-	wake     wake                 // of Antigravity, in place of waiter
-	turned   map[processHint]bool // the processes that sent a turn or a stop
+	reported   string // the state that the newest heartbeat carries, as JSON
+	reportWait <-chan struct{}
+	waiter     *waiter
+	wake       wake                 // of Antigravity, in place of waiter
+	turned     map[processHint]bool // the processes that sent a turn or a stop
 
 	delivering  bool
 	claiming    <-chan struct{} // closed when the newest delivery has ended
@@ -327,12 +328,24 @@ type heartbeatState struct {
 	NativeState string  `json:"native_state"`
 	Stopped     bool    `json:"stopped"`
 	PlanMode    bool    `json:"plan_mode"`
+	WakeReady   bool    `json:"wake_ready"`
 	Title       *string `json:"title,omitzero"` // without one the server keeps the title that it has
+}
+
+func (r *receiver) wakeReady() bool {
+	state := r.state()
+	if state != nativeIdle && state != nativeBusy {
+		return false
+	}
+	if r.antigravity() {
+		return len(r.wake.waiters) > 0
+	}
+	return r.waiter != nil
 }
 
 // heartbeatState (receiver.js:186-194) is the state for the server, and the same as text, to compare it.
 func (r *receiver) heartbeatState() (heartbeatState, string) {
-	now := heartbeatState{NativeState: nativeUnknown, Title: r.title}
+	now := heartbeatState{NativeState: nativeUnknown, WakeReady: r.wakeReady(), Title: r.title}
 	switch r.state() {
 	case nativeIdle:
 		now.NativeState = nativeIdle
@@ -422,6 +435,16 @@ func (r *receiver) beat() error {
 
 // report (receiver.js:265-270) sends the state if it changed. atOnce is for exclusive.
 func (r *receiver) report(atOnce bool) <-chan struct{} {
+	return r.reportState(atOnce, true)
+}
+
+// reportPassive sends a state change (such as waiter attach/detach) on the worker queue without counting
+// against inflight, so an advisory wake_ready update never suppresses a concurrent turn delivery or wake poll.
+func (r *receiver) reportPassive() <-chan struct{} {
+	return r.reportState(false, false)
+}
+
+func (r *receiver) reportState(atOnce, counted bool) <-chan struct{} {
 	if r.live == nil || r.joined == nil || r.failure != "" {
 		return closedChan()
 	}
@@ -429,16 +452,32 @@ func (r *receiver) report(atOnce bool) <-chan struct{} {
 	if text == r.reported {
 		return closedChan()
 	}
-	if r.cancelReceipts != nil { // the heartbeat has to wait, and a hook that comes before it sends no second one
+	if !atOnce && r.reportWait != nil {
+		return r.reportWait
+	}
+	if counted && r.cancelReceipts != nil { // the heartbeat has to wait, and a hook that comes before it sends no second one
 		r.reported = text
 	}
-	return r.exclusive(r.beat, atOnce)
+	run := func() error {
+		r.reportWait = nil
+		return r.beat()
+	}
+	var done <-chan struct{}
+	if counted {
+		done = r.exclusive(run, atOnce)
+	} else {
+		done = r.lane(run)
+	}
+	if !atOnce {
+		r.reportWait = done
+	}
+	return done
 }
 
 // stopLive (receiver.js:274-282).
 func (r *receiver) stopLive() {
 	w := r.live
-	r.live, r.joined = nil, nil
+	r.live, r.joined, r.reportWait = nil, nil, nil
 	r.releaseReceipts() // the feed of the next worker has these rows again
 	r.heartbeatTimer.stop()
 	if w != nil {

@@ -109,7 +109,7 @@ def check_result(outcome: Any, reason: Any) -> None:
 def check_heartbeat(value: Any) -> dict[str, Any]:
     """The JSON object of one heartbeat, unchanged: an omitted title or model keeps the stored one, null clears it."""
     required = {"native_state", "stopped", "plan_mode"}
-    if not isinstance(value, dict) or not required <= set(value) <= required | {"title", "model"}:
+    if not isinstance(value, dict) or not required <= set(value) <= required | {"title", "model", "wake_ready"}:
         raise ValueError("invalid heartbeat fields")
     if (
         value["native_state"] not in get_args(NativeState)
@@ -117,6 +117,8 @@ def check_heartbeat(value: Any) -> dict[str, Any]:
         or type(value["plan_mode"]) is not bool
     ):
         raise ValueError("invalid native state")
+    if "wake_ready" in value and value["wake_ready"] is not None and type(value["wake_ready"]) is not bool:
+        raise ValueError("invalid wake_ready")
     for name in ("title", "model"):
         if value.get(name) is not None:
             check_metadata(value[name])

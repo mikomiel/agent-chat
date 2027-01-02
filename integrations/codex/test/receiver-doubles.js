@@ -228,7 +228,7 @@ export const settleVocabulary = result => REASONS[result.outcome]?.includes(resu
 
 export const reading = (reason, observed) => ({ reason, observed: { status: "idle", stopped: false, plan: false, ...observed } })
 export const lastBeat = r => r.worker.ops("heartbeat").at(-1).state
-export const CLEAR_BEAT = { native_state: "idle", stopped: false, plan_mode: false }
+export const CLEAR_BEAT = { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false }
 
 export const WAKE_POLL_MS = 2_000
 export const eventually = async (check, what, limit = 5000) => {

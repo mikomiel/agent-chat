@@ -67,6 +67,7 @@ type worker struct {
 	sessionID, instanceID    string
 	redactor                 *redactor
 	joined, ended            bool
+	noWakeReady              bool // set after an older server refuses wake_ready with 422
 	pendingAt                time.Time
 	pendingDelay             time.Duration
 	published                object
@@ -346,19 +347,48 @@ func (w *worker) request(ctx context.Context, q call) (object, error) {
 	return nil, codeError("TRANSPORT_UNAVAILABLE")
 }
 
+func stripWakeReady(state object) object {
+	plain := maps.Clone(state)
+	delete(plain, "wake_ready")
+	return plain
+}
+
+func (w *worker) sendHeartbeat(ctx context.Context, payload object) (object, error) {
+	reply, err := w.request(ctx, call{path: "/v1/instance/heartbeat", payload: payload, invalid: "INVALID_RESPONSE"})
+	if err == nil {
+		// The server returns the stored row. One without a time, or with another state, confirms nothing.
+		at, _ := reply["heartbeat_at"].(string)
+		if at == "" || reply["native_state"] != payload["native_state"] || reply["stopped"] != payload["stopped"] ||
+			reply["plan_mode"] != payload["plan_mode"] {
+			err = codeError("INVALID_RESPONSE")
+		} else if sent, hasWake := payload["wake_ready"]; hasWake {
+			if got, present := reply["wake_ready"]; !present || got != sent {
+				err = codeError("INVALID_RESPONSE")
+			}
+		}
+	}
+	return reply, err
+}
+
 func (w *worker) heartbeat(ctx context.Context, value any) (object, error) {
 	state, ok := value.(object)
 	if !ok || !validHeartbeat(state) {
 		return nil, codeError("INVALID_REQUEST")
 	}
-	reply, err := w.request(ctx, call{path: "/v1/instance/heartbeat", payload: state, invalid: "INVALID_RESPONSE"})
-	if err == nil {
-		// The server returns the stored row. One without a time, or with another state, confirms nothing.
-		at, _ := reply["heartbeat_at"].(string)
-		if at == "" || reply["native_state"] != state["native_state"] || reply["stopped"] != state["stopped"] ||
-			reply["plan_mode"] != state["plan_mode"] {
-			err = codeError("INVALID_RESPONSE")
+	_, hasWake := state["wake_ready"]
+	payload := state
+	if w.noWakeReady && hasWake {
+		payload = stripWakeReady(state)
+	}
+	reply, err := w.sendHeartbeat(ctx, payload)
+	if err == codeError("INVALID_REQUEST") && hasWake && !w.noWakeReady {
+		// A server of an earlier release rejects wake_ready with 422 (Heartbeat extra="forbid").
+		// Retry once without wake_ready and cache the fallback if that plain heartbeat succeeds.
+		plainReply, plainErr := w.sendHeartbeat(ctx, stripWakeReady(state))
+		if plainErr == nil {
+			w.noWakeReady = true
 		}
+		reply, err = plainReply, plainErr
 	}
 	if err != nil {
 		return w.outage(ctx, "heartbeat", err, heartbeatOutage)

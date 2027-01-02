@@ -174,11 +174,11 @@ test("a Stop hook with a default hint, then a resume that confirms Plan Mode and
     await r.begin()
     await r.op(turn())
     await r.op({ op: "stop", permission_mode: "default" })
-    assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false })
+    assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false })
     await r.clock.advance(30_000) // the tick reads the thread
     await waitFor(() => server.methods().includes("thread/turns/list"), "the newest-turn lookup")
     await waitFor(() => r.worker.ops("heartbeat").at(-1).state.plan_mode === true, "the tick's report")
-    assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: true })
+    assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "unknown", stopped: true, plan_mode: true, wake_ready: false })
     assert.notEqual(r.receiver.state(), "offline")
   } finally {
     await server.close()
@@ -197,7 +197,7 @@ test("a heartbeat read that finds another provider unbinds the thread, follows t
   thread.calls.length = 0
   await r.clock.advance(30_000) // the read finds provider B
   assert.deepEqual(thread.calls, ["observe"])
-  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat").at(-1).state, { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false })
   assert.notEqual(r.receiver.state(), "offline")
   assert.equal(r.worker.state.stops, 0, "the worker stays")
   await r.clock.advance(30_000) // unbound: the next tick binds again

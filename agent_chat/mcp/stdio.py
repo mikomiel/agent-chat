@@ -108,7 +108,7 @@ class _PullOnly:
     """The native half for a client that shows neither its state nor a turn. The poll is off: nothing is delivered."""
 
     def heartbeat_state(self) -> dict[str, Any]:
-        return {"native_state": "unknown", "stopped": False, "plan_mode": False}
+        return {"native_state": "unknown", "stopped": False, "plan_mode": False, "wake_ready": False}
 
     def state(self) -> str | None:
         return "unknown"
@@ -132,6 +132,7 @@ class _SessionOperations:
         self._directory = directory
         self._boot: UUID | None = None
         self._confirmed = 0.0
+        self._no_wake_ready = False
         # The instance that nobody has ended yet. Two threads can end it, and `pop` gives it to one of them.
         self._live: list[JoinedInstance] = []
 
@@ -154,8 +155,21 @@ class _SessionOperations:
         """An outage renews nothing. It passes only while the lease of the last confirmed heartbeat still runs; after
         that the instance can be over. Any failure that does not pass ends the instance before the adapter sees it."""
         sent = time.monotonic()
+        raw = state if isinstance(state, dict) else state.model_dump(exclude_unset=True)
+        has_wake = "wake_ready" in raw
+        payload = {key: value for key, value in raw.items() if key != "wake_ready"} if (
+            self._no_wake_ready and has_wake
+        ) else raw
         try:
-            result = instance_client.heartbeat(instance, state, deadline=deadline)
+            try:
+                result = instance_client.heartbeat(instance, payload, deadline=deadline)
+            except ChatError as error:
+                if error.code == "INVALID_REQUEST" and has_wake and not self._no_wake_ready:
+                    plain = {key: value for key, value in raw.items() if key != "wake_ready"}
+                    result = instance_client.heartbeat(instance, plain, deadline=deadline)
+                    self._no_wake_ready = True
+                else:
+                    raise
         except ChatError as error:
             if error.code in HEARTBEAT_OUTAGE and time.monotonic() - self._confirmed < LEASE_SECONDS:
                 return {"refused": error.code}

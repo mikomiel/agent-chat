@@ -260,6 +260,25 @@ func TestAntigravityWake(t *testing.T) {
 		r.advance(wakePollEvery)
 		r.want(1, 1)
 	})
+	wakeTest(t, "heartbeat reports wake_ready on waiter connect and disconnect", nil, nil, func(t *testing.T, r *rig) {
+		r.wantReply(agyStop, armed)
+		if got := r.lastBeat(); got.NativeState != nativeIdle || got.WakeReady {
+			t.Fatalf("idle without waiter reported %+v", got)
+		}
+		first := r.waits(true)
+		if got := r.lastBeat(); got.NativeState != nativeIdle || !got.WakeReady {
+			t.Fatalf("idle with first waiter reported %+v", got)
+		}
+		second := r.waits(true)
+		first.leave()
+		if got := r.lastBeat(); !got.WakeReady {
+			t.Fatalf("second waiter still connected, got %+v", got)
+		}
+		second.leave()
+		if got := r.lastBeat(); got.NativeState != nativeIdle || got.WakeReady {
+			t.Fatalf("after last waiter left, got %+v", got)
+		}
+	})
 }
 
 // newSource is a place in new directories. The path of the temp directory has a space and a quote.

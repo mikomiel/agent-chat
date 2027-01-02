@@ -62,11 +62,12 @@ annotations are hints, not access control.
 `rooms` returns every room the caller's principal is granted with map metadata
 (`joined`, routed `repositories` and `forges`, `live_sessions`,
 `last_message_at`, `unread_addressed`), and `include_sessions: true` adds each
-room's live sessions in one call. `who` includes `rooms` (strictly scoped to the
-caller's grants) in its compact row, and `all_rooms: true` lists live sessions
-across all granted rooms from `GET /v1/rooms?include_sessions=true` (paged with
-`after_session`; `fields` accepts a subset of `session_id`, `label`, `title`,
-`host`, `harness`, `online`, `native_state`, `rooms`, or `all`). The MCP
+room's live sessions in one call. `who` includes `wake_ready` and `rooms`
+(strictly scoped to the caller's grants) in its compact row, and
+`all_rooms: true` lists live sessions across all granted rooms from
+`GET /v1/rooms?include_sessions=true` (paged with `after_session`; `fields`
+accepts a subset of `session_id`, `label`, `title`, `host`, `harness`,
+`online`, `native_state`, `wake_ready`, `rooms`, or `all`). The MCP
 service joins a granted room in the transaction of a `send` or `reply` into it;
 a refused publication leaves no membership (joining adds a room to the session's
 event stream and closes an open stream with `ROOM_SCOPE_CHANGED`). `who`,

@@ -15,7 +15,7 @@ import {
 test("a session start joins, reports unknown and stopped, and announces the binding", async () => {
   const r = await rig()
   assert.equal(r.worker.bootIds.length, 1)
-  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "unknown", stopped: true, plan_mode: false })
+  assert.deepEqual(r.worker.ops("heartbeat")[0].state, { native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false })
   const hook = await r.op({ op: "start", wait_ms: 5000 })
   const reply = hook.sent[0]
   assert.equal(reply.ack, true)
@@ -29,7 +29,7 @@ test("a session start joins, reports unknown and stopped, and announces the bind
   assert.equal(binding.instance_file, `/tmp/agent-chat-state/${r.worker.bootIds[0]}.json`)
   assert.ok(bytes(reply.context) <= MAX_BINDING_BYTES)
   assert.doesNotMatch(JSON.stringify(reply), /synthetic-host-token/)
-  assert.deepEqual(Object.keys(r.worker.log.find(entry => entry.op === "heartbeat").state).sort(), ["native_state", "plan_mode", "stopped"])
+  assert.deepEqual(Object.keys(r.worker.log.find(entry => entry.op === "heartbeat").state).sort(), ["native_state", "plan_mode", "stopped", "wake_ready"])
 })
 
 // A binding that could not be shown must not be joined for. The receiver renders the longest binding any join could give this

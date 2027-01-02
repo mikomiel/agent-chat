@@ -225,6 +225,9 @@ class Heartbeat(BaseModel):
     native_state: NativeState
     stopped: bool = Field(strict=True)
     plan_mode: bool = Field(strict=True)
+    # Advisory: whether this instance can currently wake from idle (waiter attached or in-process/queue waker ready).
+    # Omitting or passing null stores NULL (unreported).
+    wake_ready: bool | None = Field(default=None, strict=True)
     # Omission preserves the stored title: the normal path for a harness without a native title (Codex) and
     # for a session without a custom one. JSON null clears it.
     title: SessionMetadata | None = None

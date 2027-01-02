@@ -298,6 +298,25 @@ def test_title_heartbeat_serialization_preserves_omitted_and_explicit_null(peer)
     assert instance_client.status(joined)["title"] is None
 
 
+def test_wake_ready_heartbeat_round_trips_and_validates_echo(peer):
+    joined = peer.join()
+    assert instance_client.status(joined)["wake_ready"] is None
+    for value in (True, False, None):
+        observed = instance_client.heartbeat(
+            joined, {"native_state": "idle", "stopped": False, "plan_mode": False, "wake_ready": value},
+        )
+        assert observed["wake_ready"] is value
+        assert instance_client.status(joined)["wake_ready"] is value
+    # Omitting wake_ready stores None rather than retaining a stale True.
+    instance_client.heartbeat(
+        joined, {"native_state": "idle", "stopped": False, "plan_mode": False, "wake_ready": True},
+    )
+    assert instance_client.status(joined)["wake_ready"] is True
+    observed = instance_client.heartbeat(joined, {"native_state": "idle", "stopped": False, "plan_mode": False})
+    assert observed["wake_ready"] is None
+    assert instance_client.status(joined)["wake_ready"] is None
+
+
 @pytest.mark.parametrize("value", ["synthetic-connection-key", "${AGENT_CHAT_CONNECTION_KEY}", "A" * 64, ""])
 def test_a_malformed_connection_key_digest_is_refused_before_any_file_or_network_activity(peer, db, value):
     # The value goes to the server in a header, so a key passed in place of its digest must never leave.

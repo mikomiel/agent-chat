@@ -47,9 +47,9 @@ const requestFailure = (error, operation) => Object.assign(error ?? new Error("C
 
 // What every heartbeat reports between hooks: the plugin cannot say what the session is doing, so it is unknown and stopped,
 // never idle.
-const UNKNOWN_STATE = Object.freeze({ native_state: "unknown", stopped: true, plan_mode: false })
+const UNKNOWN_STATE = Object.freeze({ native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false })
 // What the idle hook reports for its own duration: the session is between model work and idle, not stopped, not in Plan Mode.
-const BUSY_STATE = Object.freeze({ native_state: "busy", stopped: false, plan_mode: false })
+const BUSY_STATE = Object.freeze({ native_state: "busy", stopped: false, plan_mode: false, wake_ready: false })
 // The settlements this module makes itself, from the worker's vocabulary (`agent_chat/models.py`, DELIVERY_REASONS). The
 // settlement of an admitted input is lib/delivery.js's.
 const UNCERTAIN = Object.freeze({ outcome: "uncertain", reason: "transport_ambiguous" })

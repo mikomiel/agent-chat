@@ -452,7 +452,9 @@ def _with_recipient_hint(
     return HintedError("INVALID_RECIPIENT", _recipient_rooms_hint(client, selectors, room_id, mcp=mcp))
 
 
-ALL_ROOMS_FIELDS = ("session_id", "label", "title", "host", "harness", "online", "native_state", "rooms")
+ALL_ROOMS_FIELDS = (
+    "session_id", "label", "title", "host", "harness", "online", "native_state", "wake_ready", "rooms",
+)
 
 
 def _who_all_rooms(
@@ -501,6 +503,7 @@ def _who_all_rooms(
                     "harness": member.get("harness"),
                     "online": True,
                     "native_state": member.get("native_state"),
+                    "wake_ready": member.get("wake_ready"),
                 }
                 rooms_by_session[sid] = []
             if slug not in rooms_by_session[sid]:

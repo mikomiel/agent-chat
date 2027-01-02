@@ -319,14 +319,17 @@ func (r *receiver) follow(pid int) {
 
 // adoptOwner (receiver.js:764-769) follows the process that a hook names, if it runs. The waiter belongs to the process
 // before it, which can have another setup.
-func (r *receiver) adoptOwner(hint processHint) {
+func (r *receiver) adoptOwner(hint processHint) bool {
 	if hint.kind != hintPID || hint.pid <= 1 || hint.pid > math.MaxInt32 || !r.host.alive(int(hint.pid)) {
-		return
+		return false
 	}
+	dropped := false
 	if hint != r.owner {
+		dropped = r.waiter != nil
 		r.leaveWaiter()
 	}
 	r.follow(int(hint.pid))
+	return dropped
 }
 
 // ownerRunning (receiver.js:774-778) reports that the recorded process runs, and not a later one with its pid. A start time that
@@ -447,8 +450,9 @@ func (r *receiver) dispatch(q hookRequest, l *link) {
 		r.retire(l)
 		return
 	}
+	droppedWaiter := false
 	if moves {
-		r.adoptOwner(q.owner)
+		droppedWaiter = r.adoptOwner(q.owner)
 	}
 	if differs {
 		if resume { // no later hook of that process may come, so it is held until the delivery has ended
@@ -466,6 +470,9 @@ func (r *receiver) dispatch(q hookRequest, l *link) {
 	case "wait":
 		r.onWait(q, l)
 	case "start":
+		if droppedWaiter {
+			r.reportPassive()
+		}
 		r.onStart(q, l)
 	case "turn":
 		r.onTurn(q, l)

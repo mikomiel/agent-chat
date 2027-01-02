@@ -1075,6 +1075,28 @@ def test_a_heartbeat_outage_is_tolerated_until_the_confirmed_lease_can_have_ende
     assert ends == [joined]
 
 
+def test_pull_only_heartbeat_sets_wake_ready_false_and_falls_back_on_422(tmp_path, monkeypatch):
+    assert stdio._PullOnly().heartbeat_state() == {
+        "native_state": "unknown", "stopped": False, "plan_mode": False, "wake_ready": False,
+    }
+    operations, joined = stdio._SessionOperations(tmp_path), SimpleNamespace(binding=SimpleNamespace(boot_id=uuid4()))
+    sent = []
+
+    def older_server(_instance, state, **_kwargs):
+        sent.append(dict(state))
+        if "wake_ready" in state:
+            raise ChatError("INVALID_REQUEST")
+        return {"heartbeat_at": "2026-01-01T00:00:00+00:00", **state}
+
+    monkeypatch.setattr(instance_client, "join_instance", lambda *_args, **_kwargs: joined)
+    monkeypatch.setattr(instance_client, "heartbeat", older_server)
+    operations.join_instance(tmp_path, "synthetic", uuid4(), deadline=20.0)
+    beat = stdio._PullOnly().heartbeat_state()
+    operations.heartbeat(joined, beat, deadline=20.0)
+    operations.heartbeat(joined, beat, deadline=20.0)
+    assert ["wake_ready" in item for item in sent] == [True, False, False]
+
+
 def test_a_lost_join_answer_repeats_the_same_boot(live_record, tmp_path, monkeypatch, db):
     """The service registered the instance, so a new boot would meet `BINDING_CONFLICT` until the lease ends."""
     join, boots = instance_client.join_instance, []

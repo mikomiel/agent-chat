@@ -121,15 +121,15 @@ def _query(**values: Any) -> str:
 # this process does not have; a test keeps the two equal.
 ROSTER_FIELDS = (
     "session_id", "label", "title", "host", "harness", "native_session_id", "muted", "instance_id", "heartbeat_at",
-    "online", "native_state", "stopped", "plan_mode", "lane", "lane_since", "lane_age_seconds", "repositories",
-    "last_published_at", "messages_24h", "announced_prs", "last_seen_at", "recent_refs",
+    "online", "native_state", "stopped", "plan_mode", "wake_ready", "lane", "lane_since", "lane_age_seconds",
+    "repositories", "last_published_at", "messages_24h", "announced_prs", "last_seen_at", "recent_refs",
     "model", "recent_counterparts", "rooms",
 )
 # The row of a `who` without `fields`: enough to address a session and to see whether it is live. `fields="all"` asks
 # for every key.
 COMPACT_ROSTER_FIELDS = (
-    "session_id", "label", "title", "host", "harness", "online", "native_state", "muted", "lane", "repositories",
-    "rooms",
+    "session_id", "label", "title", "host", "harness", "online", "native_state", "wake_ready", "muted", "lane",
+    "repositories", "rooms",
 )
 # MCP `history` defaults keep a busy-room read inside harness tool-result limits.
 DEFAULT_HISTORY_LIMIT = 20
@@ -628,8 +628,10 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
         """Publish a message to a room using the caller's idempotency UUID, which the answer repeats as
         ``idempotency_key``.
 
-        The response includes advisory delivery hints. If all targets report ``no_instance``,
-        consider another recipient or a non-waking room message. Use receipts to confirm delivery.
+        The response includes advisory delivery hints (``state``, ``native_state``, ``wake_ready``, ``last_seen_at``).
+        If targets report ``no_instance``, or ``native_state: "idle"`` with ``wake_ready: false``, the recipient has
+        no active idle waiter and will not wake until a manual turn (and a stopped heartbeat can stay ``live`` for up
+        to the 90-second lease). Use receipts to confirm delivery.
         ``consultation_open: false``: the thread delivers nothing more, this message included if it is not
         delivered yet, and refuses replies until an operator message in it.
         After ``REQUEST_UNCERTAIN`` or ``CLI_INTERRUPTED``, repeat the same call with the same ``key``
@@ -681,8 +683,9 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
 
         Omit ``key`` to derive the room and retry key from the parent. The result, or the error of a failed
         publication, holds the ``idempotency_key`` that was used. With ``key`` and no ``room``, the room also comes
-        from the parent, unless a recipient is a label or role: that resolves in the default room. If all targets
-        report ``no_instance``, consider another recipient or a non-waking room message.
+        from the parent, unless a recipient is a label or role: that resolves in the default room. Check
+        ``delivery_hints``: ``no_instance``, or ``native_state: "idle"`` with ``wake_ready: false``, means no active
+        idle waiter (and a stopped heartbeat can stay ``live`` for up to the 90-second lease).
         ``consultation_open: false``: the thread delivers nothing more, this reply included if it is not
         delivered yet, and refuses replies until an operator message in it. After ``REQUEST_UNCERTAIN``
         or ``CLI_INTERRUPTED``, repeat the same call while ``status`` still names the same session.

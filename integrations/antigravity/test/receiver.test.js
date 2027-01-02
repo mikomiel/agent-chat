@@ -98,16 +98,16 @@ const offered = (extra = {}) => ({ pending: () => ({ messages: ["m1"] }), ...ext
 
 test("a turn reports busy, its end idle, and a cancelled turn stopped until the next turn", async () => {
   const r = await rig()
-  assert.deepEqual(r.state(), { native_state: "unknown", stopped: true, plan_mode: false }, "before the first hook")
+  assert.deepEqual(r.state(), { native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false }, "before the first hook")
   await r.op(turn())
-  assert.deepEqual(r.state(), { native_state: "busy", stopped: false, plan_mode: false })
+  assert.deepEqual(r.state(), { native_state: "busy", stopped: false, plan_mode: false, wake_ready: false })
   assert.deepEqual(await r.op(stop()), [{ ok: true }])
-  assert.deepEqual(r.state(), { native_state: "idle", stopped: false, plan_mode: false })
+  assert.deepEqual(r.state(), { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false })
   await r.op(turn())
   await r.op(stop({ stopped: true }))
-  assert.deepEqual(r.state(), { native_state: "unknown", stopped: true, plan_mode: false })
+  assert.deepEqual(r.state(), { native_state: "unknown", stopped: true, plan_mode: false, wake_ready: false })
   await r.op(turn())
-  assert.deepEqual(r.state(), { native_state: "busy", stopped: false, plan_mode: false })
+  assert.deepEqual(r.state(), { native_state: "busy", stopped: false, plan_mode: false, wake_ready: false })
 })
 
 test("Plan Mode shows a due binding, claims nothing and lasts through the end of its turn", async () => {
@@ -115,9 +115,28 @@ test("Plan Mode shows a due binding, claims nothing and lasts through the end of
   assert.match((await r.op(turn({ plan: true })))[0].context, BINDING)
   assert.deepEqual(await r.op(turn({ plan: true })), [{ context: null }])
   await r.op(stop())
-  assert.deepEqual(r.state(), { native_state: "unknown", stopped: false, plan_mode: true })
+  assert.deepEqual(r.state(), { native_state: "unknown", stopped: false, plan_mode: true, wake_ready: false })
   assert.equal(r.ops("pending").length, 0)
   assert.match((await r.op(turn()))[0].context, /"id":"m1"/, "the next turn without it gets the message")
+})
+
+test("wake_ready flips immediately when a waiter connects and disconnects", async () => {
+  const r = await asking()
+  await r.op(turn())
+  await r.op(stop())
+  assert.deepEqual(r.state(), { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false })
+  const first = waiterDouble()
+  void r.receiver.onWaiter(first)
+  await settle()
+  assert.deepEqual(r.state(), { native_state: "idle", stopped: false, plan_mode: false, wake_ready: true })
+  const second = waiterDouble()
+  void r.receiver.onWaiter(second)
+  first.leave()
+  await settle()
+  assert.equal(r.state().wake_ready, true)
+  second.leave()
+  await settle()
+  assert.deepEqual(r.state(), { native_state: "idle", stopped: false, plan_mode: false, wake_ready: false })
 })
 
 test("the turn that started the receiver waits for the join and gets the binding alone; the next one gets the message", async () => {
