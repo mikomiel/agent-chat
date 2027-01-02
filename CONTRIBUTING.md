@@ -242,7 +242,10 @@ status published from the default branch, and a complete policy evaluation.
 
 This is a spare-time project with one maintainer. Expect an acknowledgement
 within a few days, not an immediate review. A new commit restarts CI and the
-review cycle; an approval from before the latest commit does not count.
+review cycle; an approval from before the latest commit does not count. If a
+pull request receives review feedback or a follow-up question and there is no
+reply within 48 hours, the maintainer may take over the task to finish it in a
+fresh pull request (crediting you) and close the stalled pull request.
 
 ## Releases
 
