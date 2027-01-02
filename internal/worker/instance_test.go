@@ -588,8 +588,9 @@ func TestInstanceJoinForwardsRepositoriesAndFallsBackOnOlderServer(t *testing.T)
 				NativeSessionID: "native", BootID: boot, Harness: "claude", Repositories: repositories,
 				Before: func(context.Context) error { return nil },
 				Joined: func(func(context.Context) error) {},
-				Watch: func(step func()) { step() },
+				Watch:  func(step func()) { step() },
 			})
+			nameConfigFile(t, p.join)
 			if _, err := p.Join(); err != nil {
 				t.Fatal(err)
 			}

@@ -18,8 +18,8 @@ type joinRequest struct {
 	directory, serverOrigin, hostToken string
 	sessionID                          string // of the harness
 	bootID                             string
-	keyDigest                          string // of the connection key, or "" without one
-	cwd                                string // workspace of the harness, or "" without one
+	keyDigest                          string              // of the connection key, or "" without one
+	cwd                                string              // workspace of the harness, or "" without one
 	repositories                       map[string][]string // detected from cwd's origin remote, if any
 }
 

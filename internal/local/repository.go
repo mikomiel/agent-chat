@@ -14,7 +14,7 @@ import (
 
 const (
 	repositoryLookupTimeout = 500 * time.Millisecond
-	maxForgeHosts            = 32
+	maxForgeHosts           = 32
 )
 
 var (

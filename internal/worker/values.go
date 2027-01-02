@@ -28,10 +28,10 @@ var (
 	harnessPattern   = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	principalPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	// A credential, and the SHA-256 digest of one.
-	hex64Pattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	cursorPattern = regexp.MustCompile(`^[0-9]{1,19}$`)
-	uuidPattern   = regexp.MustCompile(`^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`)
-	momentPattern = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$`)
+	hex64Pattern      = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	cursorPattern     = regexp.MustCompile(`^[0-9]{1,19}$`)
+	uuidPattern       = regexp.MustCompile(`^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`)
+	momentPattern     = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$`)
 	repositoryPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,40}(?:/[A-Za-z0-9_.-]{1,40}){0,3}/[A-Za-z0-9_.-]{1,80}$`)
 
 	forges       = []string{"forgejo", "github", "gitlab"}

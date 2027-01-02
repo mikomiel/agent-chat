@@ -47,9 +47,9 @@ type Config struct {
 	NoticeBodies bool
 	ToolRoute    string
 	ForgeHosts   map[string]string // optional lowercase host -> forgejo|github|gitlab
-	Hold         time.Duration // of the idle-wake waiter
-	IdleWake     bool          // of the Antigravity package: it can ask for an idle waiter
-	IdleRelease  time.Duration // 0 is never
+	Hold         time.Duration     // of the idle-wake waiter
+	IdleWake     bool              // of the Antigravity package: it can ask for an idle waiter
+	IdleRelease  time.Duration     // 0 is never
 
 	data    map[string]any
 	rawData map[string]jsontext.Value
