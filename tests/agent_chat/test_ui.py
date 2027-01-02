@@ -4416,7 +4416,7 @@ def test_frequent_scope_only_events_do_not_starve_catalog_timer(ui, db, credenti
     other = create(db, operator, RoomCreation(slug="iota-room", label="Iota Room"))["id"]
     db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (first.principal_id, other))
     db.execute("INSERT INTO agent_chat.memberships VALUES (%s, %s)", (other, first.session_id))
-    producer = make_producer()
+    producer = make_producer(producer="probe")
     ui.page.set_viewport_size({"width": 1440, "height": 900})
     ui.page.clock.install()
     ui.login()
@@ -4801,4 +4801,108 @@ def test_manual_overview_choice_wins_over_pending_room_selector_change(ui, db, c
         expect(ui.page.locator("#chat-view")).to_be_hidden()
     finally:
         ui.page.unroute(pattern)
+
+
+def test_overview_snapshot_fails_closed_when_another_tab_rotates_principal(ui, db, credentials, actor_factory):
+    operator = authenticate(db, credentials.operator)
+    create(db, operator, RoomCreation(slug="secret-e", label="Secret E"))
+    other_b = create(db, operator, RoomCreation(slug="principal-b-room", label="Principal B Room"))["id"]
+    peer_b = actor_factory(other_b)
+    db.execute("UPDATE agent_chat.sessions SET title = 'Principal B secret' WHERE id = %s", (peer_b.session_id,))
+
+    other_principal_id = uuid4()
+    other_token = secrets.token_hex(32)
+    db.execute(
+        "INSERT INTO agent_chat.principals(id, kind, credential_hash) VALUES (%s, 'operator', %s)",
+        (other_principal_id, sha256(other_token.encode()).hexdigest()),
+    )
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (other_principal_id, other_b))
+    db.execute(
+        "DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s",
+        (operator.principal_id, other_b),
+    )
+
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    ui.page.locator("#tab-chat").click()
+    _refresh_and_wait(ui.page, expect_details=True)
+
+    other_tab = ui.context.new_page()
+    try:
+        other_tab.set_default_timeout(5000)
+        other_tab.on("pageerror", lambda error: ui.errors.append(type(error).__name__))
+        other_tab.goto(ui.origin)
+        other_tab.locator("#logout").click()
+        expect(other_tab.locator("#token")).to_be_visible()
+        other_tab.locator("#token").fill(other_token)
+        other_tab.get_by_role("button", name="Zaloguj").click()
+        expect(other_tab.locator("#notice")).to_contain_text("Migawka historii")
+
+        ui.page.locator("#tab-overview").click()
+        expect(ui.page.locator("#login")).to_be_visible()
+        expect(ui.page.locator("#viewer")).to_be_hidden()
+        expect(ui.page.locator("#notice")).to_contain_text("nie przyjmujemy innego powiązania")
+        expect(ui.page.locator("#overview-view")).to_be_empty()
+        expect(ui.page.locator("#room-rail")).to_be_empty()
+        html = ui.page.content()
+        assert "Principal B Room" not in html
+        assert "Principal B secret" not in html
+        assert "Secret E" not in html
+    finally:
+        other_tab.close()
+
+
+def test_catalog_response_from_rotated_principal_is_rejected_before_rendering(ui, db, credentials, actor_factory):
+    operator = authenticate(db, credentials.operator)
+    create(db, operator, RoomCreation(slug="secret-f", label="Secret F"))
+    other_b = create(db, operator, RoomCreation(slug="principal-b-toctou", label="Principal B TOCTOU"))["id"]
+    peer_b = actor_factory(other_b)
+    db.execute("UPDATE agent_chat.sessions SET title = 'TOCTOU secret' WHERE id = %s", (peer_b.session_id,))
+
+    other_principal_id = uuid4()
+    other_token = secrets.token_hex(32)
+    db.execute(
+        "INSERT INTO agent_chat.principals(id, kind, credential_hash) VALUES (%s, 'operator', %s)",
+        (other_principal_id, sha256(other_token.encode()).hexdigest()),
+    )
+    db.execute("INSERT INTO agent_chat.principal_rooms VALUES (%s, %s)", (other_principal_id, other_b))
+    db.execute(
+        "DELETE FROM agent_chat.principal_rooms WHERE principal_id = %s AND room_id = %s",
+        (operator.principal_id, other_b),
+    )
+
+    ui.page.set_viewport_size({"width": 1440, "height": 900})
+    ui.login()
+    ui.page.locator("#tab-chat").click()
+    _refresh_and_wait(ui.page, expect_details=True)
+
+    pattern = re.compile(r"/v1/rooms\?.*include_sessions=true")
+    held = hold_response(ui.page, pattern, fetch=False, first=True)
+    other_tab = ui.context.new_page()
+    try:
+        ui.page.locator("#tab-overview").click()
+        wait_held(ui.page, held)
+
+        other_tab.set_default_timeout(5000)
+        other_tab.on("pageerror", lambda error: ui.errors.append(type(error).__name__))
+        other_tab.goto(ui.origin)
+        other_tab.locator("#logout").click()
+        expect(other_tab.locator("#token")).to_be_visible()
+        other_tab.locator("#token").fill(other_token)
+        other_tab.get_by_role("button", name="Zaloguj").click()
+        expect(other_tab.locator("#notice")).to_contain_text("Migawka historii")
+
+        held[0][0].continue_()
+        expect(ui.page.locator("#login")).to_be_visible()
+        expect(ui.page.locator("#viewer")).to_be_hidden()
+        expect(ui.page.locator("#notice")).to_contain_text("nie przyjmujemy innego powiązania")
+        expect(ui.page.locator("#overview-view")).to_be_empty()
+        expect(ui.page.locator("#room-rail")).to_be_empty()
+        html = ui.page.content()
+        assert "Principal B TOCTOU" not in html
+        assert "TOCTOU secret" not in html
+        assert "Secret F" not in html
+    finally:
+        ui.page.unroute(pattern)
+        other_tab.close()
 

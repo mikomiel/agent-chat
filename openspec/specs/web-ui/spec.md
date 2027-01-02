@@ -243,7 +243,7 @@ A new message event for a room that is not selected MUST mark that room in the r
 - **WHEN** a message event arrives for a room that is not selected and is newer than the position at which live events started
 - **THEN** the room's entry in the room list says in text that it has new messages, also after the page re-reads the list
 - **AND** a line beside the closed list tells how many rooms have a mark
-- **AND** the page reads and shows no other data of that room, and the title of the open room does not change
+- **AND** the page reads no history, participants, state or attention of that room (an operator with multiple rooms refreshes only the room catalog metadata), and the title of the open room does not change
 - **AND** opening the room or signing out removes the mark
 
 #### Scenario: Event that is not a new message

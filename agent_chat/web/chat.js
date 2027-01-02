@@ -60,6 +60,21 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     el("viewer").dataset.access = access;
     el("read-only-indicator").hidden = access !== "viewer";
   }
+
+  async function assertBoundSession(expectedPrincipal, expectedCsrf, expectedAccess, { signal } = {}) {
+    if (!expectedPrincipal || !expectedCsrf || !expectedAccess) {
+      throw Object.assign(new Error("BINDING_CHANGED"), { status: 401 });
+    }
+    const session = await request("/v1/browser/session", { signal });
+    if (!uuid(session.principal_id) || typeof session.csrf_token !== "string"
+        || !/^[0-9a-f]{64}$/.test(session.csrf_token) || !["operator", "viewer"].includes(session.access)
+        || session.principal_id !== expectedPrincipal
+        || session.csrf_token !== expectedCsrf
+        || session.access !== expectedAccess) {
+      throw Object.assign(new Error("BINDING_CHANGED"), { status: 401 });
+    }
+    return session;
+  }
   let generation = 0;
   // Bumped only when the authenticated scope really changes (login/logout, room switch, SSE scope
   // invalidation), never by a harmless live-refresh cycle. Sessions reads and their deferred request
@@ -361,6 +376,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     el("login").hidden = false;
     el("login-view").hidden = false;
     selectView("chat");
+    savedChatScroll = null;
     el("sessions-filter").value = "";
   }
 
@@ -403,14 +419,17 @@ const UI_LOCALE = window.AgentChatI18n.locale;
 
   // A failed read discards potentially stale scope-sensitive content, never the operator's draft.
   // `saved` is a confirmed write that this read followed: the failure is appended, not substituted.
-  function failed(error, current, { saved = "", denied = t("Sesja wygasła lub dostęp został cofnięty. Zaloguj się ponownie.") } = {}) {
+  function failed(error, current, { saved = "", denied = null } = {}) {
     if (current !== generation || pending || controlRequest) return false;
     invalidate();
     clearRoom();
     const prefix = saved ? `${saved} ` : "";
     if (error.status === 401 || error.status === 403) {
       lock();
-      setNotice(prefix + denied, "error");
+      const reason = denied ?? (error.message === "BINDING_CHANGED"
+        ? t("Sesja lub zakres zmieniły się. Zaloguj się ponownie; nie przyjmujemy innego powiązania automatycznie.")
+        : t("Sesja wygasła lub dostęp został cofnięty. Zaloguj się ponownie."));
+      setNotice(prefix + reason, "error");
     } else {
       clearCatalog({ clearSelector: false });
       if (error.status === 429) {
@@ -1016,7 +1035,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         await roomOptions(current, { details: false, includeSessions: false });
         if (stale(controlRequest, attempt, current)) return;
         if (access === "operator" && availableRooms.length > 1) {
-          await roomOptions(current, { details: true, includeSessions: view === "overview" });
+          await roomOptions(current, { details: true, includeSessions: view === "overview", verifyBefore: false });
         }
       } else if (access === "operator" && availableRooms.length > 1) {
         await roomOptions(current, { details: true, includeSessions: view === "overview" });
@@ -1094,9 +1113,17 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   async function refreshOverviewSnapshot() {
     const current = generation;
     const catalogCurrent = catalogEpoch + 1;
+    const expectedPrincipal = principal;
+    const expectedCsrf = csrf;
     try {
       await roomOptions(current, { details: true, includeSessions: true });
     } catch (error) {
+      if (error.message === "BINDING_CHANGED" && !pending && !controlRequest
+          && principal === expectedPrincipal && csrf === expectedCsrf) {
+        lock();
+        setNotice(t("Sesja lub zakres zmieniły się. Zaloguj się ponownie; nie przyjmujemy innego powiązania automatycznie."), "error");
+        return;
+      }
       if (catalogCurrent !== catalogEpoch) return;
       failed(error, current);
     }
@@ -1565,6 +1592,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       selectThread(null);
       rosterOnlineOnly = false;
       rosterOnlineExplicit = false;
+      savedChatScroll = null;
     }
     selectedRoom = el("room").value;
     markRooms();
@@ -1642,12 +1670,26 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     renderNavigation();
   }
 
-  async function roomOptions(current, { details = false, includeSessions = false } = {}) {
+  async function roomOptions(current, { details = false, includeSessions = false, signal, verifyBefore = true } = {}) {
     const catalogCurrent = ++catalogEpoch;
-    const data = await request(buildRoomsUrl(access, { details, includeSessions }));
-    if (current !== generation || catalogCurrent !== catalogEpoch) return;
+    const expectedPrincipal = principal;
+    const expectedCsrf = csrf;
+    const expectedAccess = access;
+    if (!expectedPrincipal || !expectedCsrf || !expectedAccess) {
+      throw Object.assign(new Error("BINDING_CHANGED"), { status: 401 });
+    }
+    const staleCatalog = () => current !== generation || catalogCurrent !== catalogEpoch
+      || principal !== expectedPrincipal || csrf !== expectedCsrf || access !== expectedAccess;
+    if (verifyBefore) {
+      await assertBoundSession(expectedPrincipal, expectedCsrf, expectedAccess, { signal });
+      if (staleCatalog()) return;
+    }
+    const data = await request(buildRoomsUrl(expectedAccess, { details, includeSessions }), { signal });
+    if (staleCatalog()) return;
+    await assertBoundSession(expectedPrincipal, expectedCsrf, expectedAccess, { signal });
+    if (staleCatalog()) return;
     const incoming = Array.isArray(data.rooms) ? data.rooms : [];
-    if (access !== "operator") {
+    if (expectedAccess !== "operator") {
       availableRooms = incoming;
       overviewSessionsFresh = false;
     } else if (includeSessions) {
@@ -1711,10 +1753,14 @@ const UI_LOCALE = window.AgentChatI18n.locale;
   async function rooms(current, { initial = false, keepDraft = false } = {}) {
     const navEpoch = viewEpoch;
     const hadSelection = Boolean(selectedRoom);
-    let available = await roomOptions(current, { details: false, includeSessions: false });
+    let available = await roomOptions(current, { details: false, includeSessions: false, verifyBefore: false });
     if (current !== generation || !available) return;
     if (access === "operator" && available.length > 1) {
-      available = await roomOptions(current, { details: true, includeSessions: initial || view === "overview" });
+      available = await roomOptions(current, {
+        details: true,
+        includeSessions: initial || view === "overview",
+        verifyBefore: false,
+      });
       if (current !== generation || !available) return;
     }
     if (!available.length) {
@@ -1878,13 +1924,13 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     syncComposer();
     let delay = 500;
     try {
-      const session = await request("/v1/browser/session", { signal: owner.controller.signal });
+      await assertBoundSession(owner.principal, owner.csrf, access, { signal: owner.controller.signal });
       if (stale(live, owner, current)) return;
-      if (session.principal_id !== owner.principal || session.csrf_token !== owner.csrf || session.access !== access)
-        throw Object.assign(new Error("BINDING_CHANGED"), { status: 401 });
       let available = await roomOptions(current, {
         details: wantCatalog && access === "operator",
         includeSessions: wantCatalog && access === "operator" && view === "overview",
+        signal: owner.controller.signal,
+        verifyBefore: false,
       });
       if (stale(live, owner, current) || !available) return;
       const scope = available.map((r) => r.id).sort().join(",");
@@ -1899,6 +1945,8 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         available = await roomOptions(current, {
           details: true,
           includeSessions: view === "overview",
+          signal: owner.controller.signal,
+          verifyBefore: false,
         });
         if (stale(live, owner, current) || !available) return;
       }
@@ -2148,7 +2196,11 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         let available = await roomOptions(readback, { details: false, includeSessions: false });
         if (readback !== generation || !available) return;
         if (access === "operator" && available.length > 1) {
-          available = await roomOptions(readback, { details: true, includeSessions: view === "overview" });
+          available = await roomOptions(readback, {
+            details: true,
+            includeSessions: view === "overview",
+            verifyBefore: false,
+          });
           if (readback !== generation || !available) return;
         }
         roomAvailable = available.some((r) => r.id === attempt.room);
