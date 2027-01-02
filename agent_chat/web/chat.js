@@ -1,3 +1,4 @@
+import "./i18n.js";
 import {
   PRESERVE_ON_REFUSAL,
   buildParticipantsUrl,

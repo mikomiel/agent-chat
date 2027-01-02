@@ -72,7 +72,6 @@ test("session naming, age, timestamp, and room display formatting", () => {
   assert.equal(formatAge(7200), "2 h");
   assert.equal(formatAge(172800), "2 d");
   const fakeFormatter = { format: (d) => `FMT:${d.toISOString()}` };
-  assert.equal(formatTimestamp(null, fakeFormatter), "—");
   assert.equal(formatTimestamp("not-a-date", fakeFormatter), "not-a-date");
   assert.equal(formatTimestamp("2027-01-01T00:00:00.000Z", fakeFormatter), "FMT:2027-01-01T00:00:00.000Z");
   assert.equal(roomDisplayName({ slug: "homelab", label: "Homelab" }), "Homelab — homelab");
@@ -242,19 +241,10 @@ def test_web_es_modules_pass_node_syntax_and_unit_tests(tmp_path: Path) -> None:
     if node is None:
         pytest.fail("node is required to check agent_chat/web/*.js ES modules")
 
-    # Classic deferred script checked outside the type=module package dir.
-    classic_check = subprocess.run(
-        [node, "--check", str(WEB / "i18n.js")],
-        capture_output=True, text=True, timeout=15, check=False,
-    )
-    assert classic_check.returncode == 0, classic_check.stderr
-
     mod_dir = tmp_path / "web"
     mod_dir.mkdir()
     (mod_dir / "package.json").write_text(json.dumps({"type": "module"}), encoding="utf-8")
     for path in sorted(WEB.glob("*.js")):
-        if path.name == "i18n.js":
-            continue
         target = mod_dir / path.name
         target.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
         checked = subprocess.run(

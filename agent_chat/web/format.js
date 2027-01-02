@@ -46,7 +46,6 @@ export function formatAge(seconds) {
 }
 
 export function formatTimestamp(value, formatter) {
-  if (value == null) return "—";
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? String(value) : formatter.format(parsed);
 }

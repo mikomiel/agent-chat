@@ -3830,3 +3830,41 @@ def test_more_items_after_a_failed_read_start_from_the_first_page(ui, db, actors
     expect(ui.page.locator("#attention-count")).to_have_text("101")
     expect(rows.first.locator(".attention-excerpt")).to_have_text("blocker 001")
     expect(ui.page.locator("#attention-updated")).not_to_contain_text("Dane są nieaktualne")
+
+
+def test_delayed_i18n_module_still_initializes_ui(ui, db, credentials):
+    held = hold_response(ui.page, "**/ui/i18n.js", fetch=True, first=True)
+    loaded: set[str] = set()
+    expected_scripts = {"/ui/chat.js", "/ui/api.js", "/ui/dom.js", "/ui/format.js"}
+
+    def record_script(response: Any) -> None:
+        if response.status != 200 or not response.url.startswith(ui.origin + "/"):
+            return
+        path = response.url.removeprefix(ui.origin)
+        if path.startswith("/ui/") and path.endswith(".js"):
+            loaded.add(path)
+
+    ui.page.on("response", record_script)
+    try:
+        # Leave the fixture's origin/ document so #lang=en triggers a full module load instead of a hash jump.
+        ui.page.goto("about:blank")
+        ui.page.goto(f"{ui.origin}/#lang=en", wait_until="commit")
+        deadline = time.monotonic() + 5
+        while not (held and expected_scripts <= loaded):
+            assert time.monotonic() < deadline, (
+                f"missing delayed module load: held={len(held)} loaded={sorted(loaded)}"
+            )
+            ui.page.wait_for_timeout(10)
+        assert "/ui/i18n.js" not in loaded
+        assert ui.errors == []
+        held[0][0].fulfill(response=held[0][1])
+        expect(ui.page.locator("html")).to_have_attribute("lang", "en")
+        expect(ui.page.get_by_role("button", name="Log in", exact=True)).to_be_visible()
+        ui.page.locator("#token").fill(credentials.operator)
+        ui.page.get_by_role("button", name="Log in", exact=True).click()
+        expect(ui.page.locator("#viewer")).to_be_visible()
+        expect(ui.page.locator("#notice")).to_contain_text("History snapshot")
+        assert ui.errors == []
+    finally:
+        ui.page.remove_listener("response", record_script)
+        ui.page.unroute("**/ui/i18n.js")
