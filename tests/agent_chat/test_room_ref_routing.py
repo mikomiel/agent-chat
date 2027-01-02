@@ -315,7 +315,7 @@ class _FakeClient:
         **options: Any,
     ) -> dict[str, Any]:
         self.paths.append((method, path))
-        if self.reject_query and "?" in path:
+        if self.reject_query and method == "POST" and "?" in path:
             raise ChatError("INVALID_REQUEST")
         if method == "GET" and path == "/v1/rooms":
             return {
@@ -423,13 +423,15 @@ def test_mcp_send_falls_back_for_an_older_server_rejecting_the_query() -> None:
 class _AliasFakeClient(_FakeClient):
     """A granted repository room with its own participants and PM mark, distinct from homelab."""
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, *, reject_query: bool = False) -> None:
+        super().__init__(reject_query=reject_query)
         self.widgets = str(uuid4())
         self.widgets_peer = str(uuid4())
         self.widgets_pm = str(uuid4())
+        self.widgets_shared = str(uuid4())
         self.default_peer = str(uuid4())
         self.default_pm = str(uuid4())
+        self.default_shared = str(uuid4())
         self.payloads: list[dict[str, Any] | None] = []
 
     @staticmethod
@@ -452,8 +454,12 @@ class _AliasFakeClient(_FakeClient):
         key: str | None = None,
         **options: Any,
     ) -> dict[str, Any]:
+        self.paths.append((method, path))
+        if method == "POST":
+            self.payloads.append(payload)
+        if self.reject_query and method == "POST" and "?" in path:
+            raise ChatError("INVALID_REQUEST")
         if method == "GET" and path == "/v1/rooms":
-            self.paths.append((method, path))
             return {
                 "rooms": [
                     {
@@ -475,21 +481,24 @@ class _AliasFakeClient(_FakeClient):
                 ]
             }
         if method == "GET" and "/participants" in path:
-            self.paths.append((method, path))
             if f"/v1/rooms/{self.widgets}/participants" in path:
                 return {
-                    "participants": [self._row(self.widgets_peer, "widgets-peer", "w1")],
+                    "participants": [
+                        self._row(self.widgets_peer, "widgets-peer", "w1"),
+                        self._row(self.widgets_shared, "shared-peer", "w2"),
+                    ],
                     "next_session_id": None,
                     "roles": {"pm": {"session_id": self.widgets_pm}},
                 }
             return {
-                "participants": [self._row(self.default_peer, "default-peer", "d1")],
+                "participants": [
+                    self._row(self.default_peer, "default-peer", "d1"),
+                    self._row(self.default_shared, "shared-peer", "d2"),
+                ],
                 "next_session_id": None,
                 "roles": {"pm": {"session_id": self.default_pm}},
             }
         if method == "POST":
-            self.paths.append((method, path))
-            self.payloads.append(payload)
             return {"id": str(uuid4()), "room_id": self.homelab, "body": (payload or {}).get("body")}
         raise AssertionError((method, path))
 
@@ -533,6 +542,58 @@ def test_mcp_send_resolves_aliases_in_the_routed_repository_room() -> None:
     assert "error" not in result, result
     assert fallback.payloads[-1] is not None
     assert fallback.payloads[-1]["recipients"] == [fallback.default_peer]
+
+
+def test_cli_send_older_server_fallback_resolves_aliases_in_the_requested_room() -> None:
+    for selector, attribute in (("pm", "default_pm"), ("shared-peer", "default_shared")):
+        client = _AliasFakeClient(reject_query=True)
+        _cli_send(client, "--ref", "pr:acme/widgets#1", "--to", selector)
+        posts = [path for method, path in client.paths if method == "POST"]
+        assert posts == [
+            f"/v1/rooms/{client.homelab}/messages?route_by_ref=true",
+            f"/v1/rooms/{client.homelab}/messages",
+        ]
+        assert client.payloads[0] is not None and client.payloads[1] is not None
+        assert client.payloads[0]["recipients"] == [
+            getattr(client, "widgets_pm" if selector == "pm" else "widgets_shared")
+        ]
+        assert client.payloads[1]["recipients"] == [getattr(client, attribute)]
+
+    explicit = str(uuid4())
+    uuid_client = _AliasFakeClient(reject_query=True)
+    _cli_send(uuid_client, "--ref", "pr:acme/widgets#1", "--to", explicit)
+    assert uuid_client.payloads[-1] is not None
+    assert uuid_client.payloads[-1]["recipients"] == [explicit]
+
+
+def test_mcp_send_older_server_fallback_resolves_aliases_in_the_requested_room() -> None:
+    key = str(uuid4())
+    for selector, attribute in (("pm", "default_pm"), ("shared-peer", "default_shared")):
+        client = _AliasFakeClient(reject_query=True)
+        result = _mcp_send(
+            client, {"body": "hello", "key": key, "recipients": [selector], "ref_key": "pr:acme/widgets#1"}
+        )
+        assert "error" not in result, result
+        posts = [path for method, path in client.paths if method == "POST"]
+        assert posts == [
+            f"/v1/rooms/{client.homelab}/messages?route_by_ref=true",
+            f"/v1/rooms/{client.homelab}/messages",
+        ]
+        assert client.payloads[0] is not None and client.payloads[1] is not None
+        assert client.payloads[0]["recipients"] == [
+            getattr(client, "widgets_pm" if selector == "pm" else "widgets_shared")
+        ]
+        assert client.payloads[1]["recipients"] == [getattr(client, attribute)]
+
+    explicit = str(uuid4())
+    uuid_client = _AliasFakeClient(reject_query=True)
+    result = _mcp_send(
+        uuid_client,
+        {"body": "hello", "key": key, "recipients": [explicit], "ref_key": "pr:acme/widgets#1"},
+    )
+    assert "error" not in result, result
+    assert uuid_client.payloads[-1] is not None
+    assert uuid_client.payloads[-1]["recipients"] == [explicit]
 
 
 class _TestClientAdapter:

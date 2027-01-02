@@ -842,17 +842,18 @@ def execute(args: argparse.Namespace, client: Client, *, body: str | None = None
             args.to,
             fallback_room=room if routed_room is not None else None,
         )
-        # Room publication binds reply-parent validation to the same room used for aliases.
-        assert request_body is not None
-        request = Publication(
-            kind="reply" if command == "reply" else args.kind,
-            body=request_body,
-            recipients=tuple(UUID(item) for item in targets),
-            thread_id=args.thread if command == "send" else None,
-            reply_to=args.message if command == "reply" else None,
-            ref_key=args.ref if command == "send" else None,
-            receipts=args.receipts,
-        )
+        def publication_for(recipient_ids: list[str]) -> Publication:
+            return Publication(
+                kind="reply" if command == "reply" else args.kind,
+                body=request_body,
+                recipients=tuple(UUID(item) for item in recipient_ids),
+                thread_id=args.thread if command == "send" else None,
+                reply_to=args.message if command == "reply" else None,
+                ref_key=args.ref if command == "send" else None,
+                receipts=args.receipts,
+            )
+
+        request = publication_for(targets)
         path = f"/v1/rooms/{room}/messages"
         if route_by_ref:
             try:
@@ -861,6 +862,9 @@ def execute(args: argparse.Namespace, client: Client, *, body: str | None = None
                 # A server older than the parameter rejects any POST query with INVALID_REQUEST before routing.
                 if error.code != "INVALID_REQUEST":
                     raise
+                if routed_room is not None:
+                    # The old server cannot route: resolve aliases in the requested room and keep explicit UUIDs.
+                    request = publication_for(_recipients(client, room, args.to))
         return client.request("POST", path, _payload(request), str(args.key))
     except ChatError as error:
         if error.code == "ROOM_FORBIDDEN":

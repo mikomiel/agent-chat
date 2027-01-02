@@ -680,14 +680,17 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
                     mcp=True,
                     fallback_room=room_id if routed is not None else None,
                 )
-                publication = Publication.model_validate({
-                    "kind": kind,
-                    "body": body,
-                    "recipients": tuple(UUID(item) for item in targets),
-                    "thread_id": thread,
-                    "ref_key": ref_key,
-                    "receipts": receipts,
-                })
+                def publication_for(recipient_ids: list[str]) -> Publication:
+                    return Publication.model_validate({
+                        "kind": kind,
+                        "body": body,
+                        "recipients": tuple(UUID(item) for item in recipient_ids),
+                        "thread_id": thread,
+                        "ref_key": ref_key,
+                        "receipts": receipts,
+                    })
+
+                publication = publication_for(targets)
                 path = f"/v1/rooms/{room_id}/messages"
                 try:
                     if route_by_ref:
@@ -699,6 +702,9 @@ def register(mcp: FastMCP, connect: Callable[[], Client], enable_writes: bool) -
                             # A server older than the parameter rejects any POST query with INVALID_REQUEST.
                             if error.code != "INVALID_REQUEST":
                                 raise
+                            if routed is not None:
+                                # The old server cannot route: resolve aliases in the default room and keep UUIDs.
+                                publication = publication_for(_recipients(client, room_id, recipients or [], mcp=True))
                     return _publish(client, path, _payload(publication), publication_key)
                 except ChatError as error:
                     if error.code == "ROOM_FORBIDDEN":
