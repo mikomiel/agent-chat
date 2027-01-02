@@ -464,9 +464,15 @@ JS = """
       if (!untitled || cfg.fault === 'untitled-sender-repeated')
         add(item, 'bdi', 'sender-identity', 'claude · synthetic · 55555555');
       add(item, 'p', 'body', cfg.fault === 'dom-body' ? 'Contrary body' : m.body);
-      const ul = add(item, 'ul', 'receipt-summary', ''); const li = add(ul, 'li', '', '');
+      const block = add(item, 'div', 'receipts-block', '');
+      const ul = add(block, 'ul', 'receipt-summary', ''); const li = add(ul, 'li', '', '');
+      add(li, 'span', 'receipt-pill', cfg.fault === 'dom-receipt' ? 'Wrong state' : 'Zapisano');
+      const ledger = add(block, 'details', 'receipt-ledger', '');
+      add(ledger, 'summary', 'receipt-ledger-summary', 'Etapy dostarczenia (1)');
+      const ledgerList = add(ledger, 'ul', 'receipt-ledger-list', '');
+      const ledgerItem = add(ledgerList, 'li', '', '');
       for (const state of ['zapis: tak', 'przekazanie: —', 'ACK: —', 'odpowiedź: —', 'niepewność: —', 'próba: —'])
-        add(li, 'span', 'receipt-state', cfg.fault === 'dom-receipt' ? 'Wrong state' : state);
+        add(ledgerItem, 'span', 'receipt-state', cfg.fault === 'dom-receipt-ledger' ? 'Wrong state' : state);
       const details = add(item, 'details', 'message-evidence', ''); add(details, 'summary', '', 'Evidence');
       const full = add(details, 'ul', 'evidence-receipts', '');
       add(full, 'li', '', '44444444-4444-4444-8444-444444444444 · zapis: 2026-01-01T00:00:00Z · ' +
@@ -792,6 +798,7 @@ def test_a_roster_other_than_the_online_first_page_still_fails_the_participant_i
     ("", "layout", "UNAVAILABLE", "LAYOUT_DATA_UNAVAILABLE"),
     ("api-title", "session-title", "FAIL", "EXPECTED_TITLE_MISMATCH"),
     ("dom-receipt", "history-receipt", "FAIL", "RECEIPT_STATE_DOM_MISMATCH"),
+    ("dom-receipt-ledger", "history-receipt", "FAIL", "RECEIPT_STATE_DOM_MISMATCH"),
     ("overflow", "layout", "FAIL", "DOCUMENT_OVERFLOW"),
     ("missing-session", "session-title", "UNAVAILABLE", "SESSION_UNAVAILABLE"),
     ("missing-message", "history-receipt", "UNAVAILABLE", "MESSAGE_UNAVAILABLE"),

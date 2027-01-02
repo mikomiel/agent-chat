@@ -196,10 +196,16 @@ PREPARE = """(root, input) => {
     const title = root.querySelector('.session-title');
     if (input.title && title && !title.children.length && title.textContent === input.title) allowed = [title];
   } else if (input.kind === 'history-receipt') {
-    const safe = new Set(['zapis: tak','zapis: —','przekazanie: tak','przekazanie: —',
-                          'ACK: tak','ACK: —','odpowiedź: tak','odpowiedź: —']);
-    allowed = [...root.querySelectorAll('.receipt-summary .receipt-state')]
-      .filter(n => !n.children.length && safe.has(n.textContent));
+    const safePills = new Set(['Odpowiedziano','Potwierdzono (ACK)','Przekazano','W trakcie przekazywania',
+                               'Zapisano','Oczekuje','Niepewne','Błąd dostarczenia','Odroczone']);
+    const safeStates = new Set(['zapis: tak','zapis: —','przekazanie: tak','przekazanie: —',
+                                'ACK: tak','ACK: —','odpowiedź: tak','odpowiedź: —']);
+    allowed = [
+      ...[...root.querySelectorAll('.receipt-summary .receipt-pill')]
+        .filter(n => !n.children.length && safePills.has(n.textContent)),
+      ...[...root.querySelectorAll('.receipt-ledger-list .receipt-state')]
+        .filter(n => !n.children.length && safeStates.has(n.textContent)),
+    ];
   }
   const keep = n => allowed.includes(n) || allowed.some(a => n.contains(a));
   if (allowed.length && nodes.some(n => keep(n) && !allowed.includes(n) &&

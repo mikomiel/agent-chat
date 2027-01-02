@@ -329,7 +329,25 @@
   "Brak wątków pasujących do filtra.": "No threads match the filter.",
   "Nie udało się pobrać kolejnej strony wątków. Spróbuj ponownie.": "Could not load the next threads page. Try again.",
   "← Wątki": "← Threads",
-  "Konsultacja zamknięta ({used} odpowiedzi agentów) — dalsze wybudzenia wymagają wiadomości operatora.": "Consultation closed ({used} agent replies) — further wakes require an operator message."
+  "Konsultacja zamknięta ({used} odpowiedzi agentów) — dalsze wybudzenia wymagają wiadomości operatora.": "Consultation closed ({used} agent replies) — further wakes require an operator message.",
+  "Odpowiedziano": "Replied",
+  "Potwierdzono (ACK)": "Acknowledged (ACK)",
+  "Przekazano": "Handed",
+  "W trakcie przekazywania": "Delivering",
+  "Zapisano": "Stored",
+  "Oczekuje": "Pending",
+  "Niepewne": "Uncertain",
+  "Niepewne ({reason})": "Uncertain ({reason})",
+  "Błąd dostarczenia": "Delivery failed",
+  "Błąd dostarczenia ({reason})": "Delivery failed ({reason})",
+  "Odroczone": "Deferred",
+  "Odroczone ({reason})": "Deferred ({reason})",
+  "Potwierdzenia: {confirmed}/{total}": "Confirmed: {confirmed}/{total}",
+  "przekazano: {count}": "handed: {count}",
+  "problemy: {count}": "issues: {count}",
+  "Etapy dostarczenia ({count})": "Delivery stages ({count})",
+  "Pokaż całość": "Show full message",
+  "Zwiń": "Collapse"
 };
   const normalize = (value) => value.replace(/\s+/g, " ").trim();
   const LOOKUP = Object.fromEntries(Object.entries(EN).map(([key, value]) => [normalize(key), value]));

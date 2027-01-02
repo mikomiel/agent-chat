@@ -10,18 +10,23 @@ import { bdi, definition, el, reconcileRows, text } from "./dom.js";
 import {
   NEWEST,
   QUESTION_KINDS,
+  RECEIPT_INLINE_LIMIT,
   REF_KEY,
   ROLE_LABELS,
   ROLE_ORDER,
+  classifyReceipt,
   cursorValid,
   formatAge,
+  formatDeliveryAttempt,
   formatTimestamp,
+  isLongBody,
   noticeTone,
   roomDisplayName,
   roomHasNews,
   senderInitial,
   sessionIdentity,
   sessionName,
+  summarizeReceipts,
   threadConsultationClosed,
   uuid,
 } from "./format.js";
@@ -260,6 +265,10 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       return item;
     }));
     for (const row of el("participants").children) row.classList.toggle("is-target", targets.has(row.dataset.sessionId));
+    const hasComposerDraft = Boolean(composerDraft());
+    el("composer").classList.toggle("has-draft", hasComposerDraft);
+    el("clear-draft").hidden = !hasComposerDraft;
+    el("reply-target").classList.toggle("is-reply", replyTarget !== null);
     el("reply-target").textContent = replyTarget
       ? t("Odpowiedź na {id} · wątek {thread}", { id: replyTarget.id, thread: replyTarget.thread_id })
       : t("Nowy wątek");
@@ -520,21 +529,57 @@ const UI_LOCALE = window.AgentChatI18n.locale;
     return text("bdi", peer.title ? `${peer.title} · ${sessionIdentity(peer)}` : sessionIdentity(peer), "receipt-session");
   }
 
-  function receiptSummary(receipt) {
+  function receiptLedgerRow(receipt) {
     const item = document.createElement("li");
     item.append(receiptPeer(receipt));
     item.append(receiptState(t("zapis"), Boolean(receipt.stored_at)));
     item.append(receiptState(t("przekazanie"), Boolean(receipt.handed_at)));
     item.append(receiptState("ACK", Boolean(receipt.acknowledged_at)));
     item.append(receiptState(t("odpowiedź"), Boolean(receipt.replying_message_id)));
-    // Every state renders, absent ones as "—". `browser_verify_checks.py`
-    // asserts this exact set against the API row, so hiding the empty ones
-    // would break the verifier's receipt contract rather than merely tidy the
-    // line. Readability here is the label fix above, not dropping fields.
+    // Every stage renders in the expandable ledger, absent ones as "—".
+    // `browser_verify_checks.py` asserts this exact set against the API row.
     item.append(text("span", t("niepewność: {reason}", { reason: receipt.uncertainty_reason ?? "—" }),
       `receipt-state ${receipt.uncertainty_reason ? "is-uncertain" : "is-missing"}`));
-    item.append(text("span", t("próba: {outcome}", { outcome: receipt.delivery?.outcome ?? "—" }), "receipt-state"));
+    item.append(text("span", t("próba: {outcome}", { outcome: formatDeliveryAttempt(receipt.delivery) }),
+      "receipt-state"));
     return item;
+  }
+
+  function renderReceiptsBlock(receipts) {
+    const block = document.createElement("div");
+    block.className = "receipts-block";
+    const summary = document.createElement("ul");
+    summary.className = "receipt-summary";
+    summary.setAttribute("aria-label", t("Potwierdzenia dostarczenia"));
+    if (receipts.length <= RECEIPT_INLINE_LIMIT) {
+      for (const receipt of receipts) {
+        const status = classifyReceipt(receipt, t);
+        const row = document.createElement("li");
+        const pill = text("span", status.label, `receipt-pill ${status.tone}`);
+        pill.dataset.receiptCode = status.code;
+        row.append(receiptPeer(receipt), pill);
+        summary.append(row);
+      }
+    } else {
+      const rollup = summarizeReceipts(receipts, t);
+      const row = document.createElement("li");
+      row.className = "receipt-aggregate";
+      const pill = text("span", rollup.label, `receipt-pill ${rollup.tone}`);
+      pill.dataset.receiptCode = "aggregate";
+      row.append(pill);
+      summary.append(row);
+    }
+    block.append(summary);
+    const ledger = document.createElement("details");
+    ledger.className = "receipt-ledger";
+    ledger.append(text("summary", t("Etapy dostarczenia ({count})", { count: receipts.length }),
+      "receipt-ledger-summary"));
+    const ledgerList = document.createElement("ul");
+    ledgerList.className = "receipt-ledger-list";
+    for (const receipt of receipts) ledgerList.append(receiptLedgerRow(receipt));
+    ledger.append(ledgerList);
+    block.append(ledger);
+    return block;
   }
 
   function syncRosterFilter() {
@@ -644,14 +689,24 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       main.className = "message-main";
       main.append(messageHeader(m));
       if (m.reply_to) main.append(text("p", t("Odpowiedź na {id}", { id: `${String(m.reply_to).slice(0, 8)}…` }), "reply-context"));
-      main.append(text("p", m.body, "body"));
-      if (receipts.length) {
-        const summary = document.createElement("ul");
-        summary.className = "receipt-summary";
-        summary.setAttribute("aria-label", t("Potwierdzenia dostarczenia"));
-        for (const receipt of receipts) summary.append(receiptSummary(receipt));
-        main.append(summary);
+      const longBody = isLongBody(m.body);
+      const bodyEl = text("p", m.body, longBody ? "body is-clamped" : "body");
+      main.append(bodyEl);
+      if (longBody) {
+        const toggle = text("button", t("Pokaż całość"), "ghost compact body-toggle");
+        toggle.type = "button";
+        toggle.setAttribute("aria-expanded", "false");
+        toggle.dataset.expandLabel = t("Pokaż całość");
+        toggle.dataset.collapseLabel = t("Zwiń");
+        toggle.addEventListener("click", () => {
+          const expanded = bodyEl.classList.toggle("is-expanded");
+          bodyEl.classList.toggle("is-clamped", !expanded);
+          toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+          toggle.textContent = expanded ? toggle.dataset.collapseLabel : toggle.dataset.expandLabel;
+        });
+        main.append(toggle);
       }
+      if (receipts.length) main.append(renderReceiptsBlock(receipts));
       const actions = document.createElement("div");
       actions.className = "message-actions";
       // The identifier belongs in the evidence disclosure, not in the label: a
@@ -674,7 +729,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
       main.append(actions);
       const evidence = document.createElement("details");
       evidence.className = "message-evidence";
-      evidence.append(text("summary", t("Szczegóły techniczne")));
+      evidence.append(text("summary", t("Szczegóły techniczne"), "message-evidence-summary"));
       const grid = document.createElement("dl");
       grid.className = "evidence-grid";
       grid.append(...definition(t("ID wiadomości"), m.id));
@@ -691,7 +746,7 @@ const UI_LOCALE = window.AgentChatI18n.locale;
         for (const receipt of receipts) full.append(text("li",
           `${receipt.session_id} · ${t("zapis:")} ${receipt.stored_at ?? "—"} · ${t("przekazanie:")} ${receipt.handed_at ?? "—"} · ` +
           `ACK: ${receipt.acknowledged_at ?? "—"} · ${t("odpowiedź:")} ${receipt.replying_message_id ?? "—"} · ` +
-          `${t("niepewność:")} ${receipt.uncertainty_reason ?? "—"} · ${t("próba:")} ${receipt.delivery?.outcome ?? "—"}`,
+          `${t("niepewność:")} ${receipt.uncertainty_reason ?? "—"} · ${t("próba:")} ${formatDeliveryAttempt(receipt.delivery)}`,
         ));
         evidence.append(full);
       }

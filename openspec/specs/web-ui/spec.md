@@ -646,3 +646,21 @@ When an operator opens a room without a thread filter, the conversation view MUS
 #### Scenario: Switching between threads and timeline keeps draft and revalidates binding
 - **WHEN** the user switches between threads mode and timeline mode
 - **THEN** any composer draft is preserved, no mode choice is written to browser storage, and standalone threads reads revalidate the browser binding
+
+### Requirement: Delivery receipts summarize one truthful status pill per recipient with an expandable six-stage ledger
+For each message with delivery receipts, the UI MUST show one semantic status pill per recipient for up to three recipients, or one aggregate pill for more than three, and keep an expandable six-stage ledger in API order. Labels MUST keep storage, handoff, ACK, reply, uncertainty, and delivery attempt reasons distinct. Long message bodies MUST clamp visually with a toggle without truncating inert DOM text.
+
+#### Scenario: Up to three recipients show one semantic status pill each
+- **WHEN** a message has one to three delivery receipts
+- **THEN** each recipient shows its identifier and one semantic status pill reflecting reply, ACK, uncertainty, handoff, delivery attempt reason, storage, or pending state
+- **AND** expanding the delivery stages ledger reveals all six stages per recipient in API order
+
+#### Scenario: More than three recipients aggregate into one summary pill
+- **WHEN** a message has more than three delivery receipts
+- **THEN** the inline summary shows one aggregate pill reporting confirmed count, optional handed count, and optional issue count
+- **AND** expanding the delivery stages ledger still reveals all six stages for every recipient in API order
+
+#### Scenario: Long message bodies clamp visually without truncating DOM text
+- **WHEN** a message body exceeds 700 characters or 12 lines
+- **THEN** the body renders as full inert text with a visual clamp and a toggle button that expands and collapses it
+- **AND** live refreshes keep the expanded state and open receipt or evidence disclosures intact
