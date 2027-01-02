@@ -191,6 +191,7 @@ export function consumeExpired(socket) {
     if (!info.isFile() || info.uid !== BigInt(process.geteuid()) || info.nlink !== 1n || info.size !== 0n) return false
   } catch { return false }
   safeUnlink(path)
+  safeUnlink(socket.replace(/\.sock$/, ".ttl"))
   return true
 }
 
@@ -241,12 +242,15 @@ export async function openWake(conversationId, onWaiter, temporary = os.tmpdir()
       assertPrivateDirectory(directory)
       const socket = wakeSocket(directory, conversationId)
       const maxDisconnected = Number.isInteger(maxDisconnectedSeconds) && maxDisconnectedSeconds > 0 ? maxDisconnectedSeconds : 0
-      if (maxDisconnected > 0) {
-        const ttlMarker = join(directory, `${basename(socket, ".sock")}.ttl`)
-        const markerTemp = `${ttlMarker}.${randomUUID()}`
-        writeFileSync(markerTemp, "", { flag: "wx", mode: 0o600 })
-        try { renameSync(markerTemp, ttlMarker) } finally { safeUnlink(markerTemp) }
+      const ttlMarker = socket.replace(/\.sock$/, ".ttl")
+      const armed = () => {
+        if (maxDisconnected <= 0) return
+        const temp = `${ttlMarker}.${randomUUID()}`
+        writeFileSync(temp, "", { flag: "wx", mode: 0o600 })
+        try { renameSync(temp, ttlMarker) } finally { safeUnlink(temp) }
       }
+      const disarmed = () => { safeUnlink(ttlMarker) }
+      if (maxDisconnected <= 0) disarmed()
       // Renamed into place: another conversation can start its waiter from the same path at this moment.
       const script = join(directory, "wait.js")
       const copy = `${script}.${randomUUID()}`
@@ -268,7 +272,7 @@ export async function openWake(conversationId, onWaiter, temporary = os.tmpdir()
         sawExpired = false
         return found
       }
-      return { text: armText(command), close, expired: sawExpired, takeExpired }
+      return { text: armText(command), close, expired: sawExpired, takeExpired, armed, disarmed }
     } finally { unlock?.() }
   } finally {
     const left = (activeOpens.get(realTemp) ?? 1) - 1

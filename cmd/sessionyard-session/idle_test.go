@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -187,5 +188,48 @@ func TestIdleParity(t *testing.T) {
 		if found == nil || strings.ReplaceAll(string(found[1]), "1_000", "1000") != want {
 			t.Errorf("%s: JavaScript has %s, want %s", name, found, want)
 		}
+	}
+}
+
+func TestExpireReplacesHardLinkWithoutTruncating(t *testing.T) {
+	directory := t.TempDir()
+	victim := filepath.Join(directory, "victim")
+	if err := os.WriteFile(victim, []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(directory, "s")
+	if err := os.Link(victim, socket+".expired"); err != nil {
+		t.Fatal(err)
+	}
+	expire(socket)
+	if content, err := os.ReadFile(victim); err != nil || string(content) != "keep me" {
+		t.Errorf("the linked file is %q, %v", content, err)
+	}
+	info, err := os.Lstat(socket + ".expired")
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != 0 || info.Mode().Perm() != 0o600 || !ok || stat.Nlink != 1 {
+		t.Errorf("the marker is %v, %v", info, err)
+	}
+}
+
+func TestExpireReplacesFIFO(t *testing.T) {
+	directory := t.TempDir()
+	socket := filepath.Join(directory, "s")
+	if err := syscall.Mkfifo(socket+".expired", 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		expire(socket)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expire blocked on the FIFO")
+	}
+	info, err := os.Lstat(socket + ".expired")
+	if err != nil || !info.Mode().IsRegular() || info.Size() != 0 || info.Mode().Perm() != 0o600 {
+		t.Errorf("the marker is %v, %v", info, err)
 	}
 }

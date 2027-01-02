@@ -20,7 +20,7 @@ function maxDisconnectedMS() {
   return seconds * 1_000
 }
 
-function run({ createConnection }, fs, maxMS) {
+function run({ createConnection }, fs, crypto, maxMS) {
   const socketPath = script.replace(/wait\.js$/, `${id}.sock`)
   let disconnectedSince = performance.now()
   let expired = false
@@ -29,8 +29,11 @@ function run({ createConnection }, fs, maxMS) {
     if (expired) return
     expired = true
     try {
-      const fd = fs.openSync(`${socketPath}.expired`, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW, 0o600)
+      const marker = `${socketPath}.expired`
+      const temporary = `${marker}.${crypto.randomBytes(8).toString("hex")}`
+      const fd = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600)
       fs.closeSync(fd)
+      try { fs.renameSync(temporary, marker) } catch { try { fs.unlinkSync(temporary) } catch { /* gone */ } }
     } catch { /* the marker is best effort */ }
     process.stdout.write(EXPIRED, () => process.exit(0))
   }
@@ -68,4 +71,4 @@ function run({ createConnection }, fs, maxMS) {
 }
 
 const maxMS = maxDisconnectedMS()
-Promise.all([import("node:net"), import("node:fs")]).then(([net, fs]) => run(net, fs, maxMS))
+Promise.all([import("node:net"), import("node:fs"), import("node:crypto")]).then(([net, fs, crypto]) => run(net, fs, crypto, maxMS))

@@ -81,6 +81,8 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
   notice = () => {}, // Antigravity has no place that shows it to the user, and it must not reach the model
   wakeText = () => null, // the text that asks for a waiter; null when there is no place for one
   wakeExpired = () => false, // consumes a retired waiter's marker; true when one was there
+  wakeArmed = () => {}, // records that the hook asked for a TTL waiter
+  wakeDisarmed = () => {}, // clears the TTL handoff once the waiter woke or the limit is off
   latch = () => false, // records the latch for the hooks that come after this process; false when it cannot
   release = () => {},
   exit = () => {},
@@ -362,6 +364,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
       for (const [id, at] of woken) if (mono() - at > OFFER_MAX_AGE_MS) woken.delete(id)
       const fresh = ((await readPending())?.messages ?? []).filter(id => !woken.has(id))
       if (!fresh.length || !ready() || !(await waiters.at(-1).send("wake"))) return
+      wakeDisarmed()
       active = mono() // the turn that this starts must find this receiver
       for (const id of fresh) woken.set(id, active)
       asked = false
@@ -439,6 +442,7 @@ export function createReceiver(config, { sessionId, ownerPid, connectionKeyHash 
     asked = true
     expiredAsked = false
     if (!(await link.send({ ok: true, arm })) || isDone(await link.next(1_000), "refused")) asked = false
+    else wakeArmed()
   }
 
   // The listener goes first so the next hook can start a receiver while this worker finishes ending its instance.
@@ -524,6 +528,8 @@ export async function runReceiver(argv, env) {
   const receiver = createReceiver(config, { sessionId, ownerPid: Number(owner), connectionKeyHash: env[CONNECTION_KEY_DIGEST_ENV] ?? null }, {
     wakeText: () => wake?.text ?? null,
     wakeExpired: () => wake?.takeExpired() ?? false,
+    wakeArmed: () => wake?.armed(),
+    wakeDisarmed: () => wake?.disarmed(),
     latch: (pid, start) => writeLatch(where.socket, pid, start, identity),
     release: () => { listener?.close(); wake?.close() },
     exit: code => process.exit(code),

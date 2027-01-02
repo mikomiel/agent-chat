@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { once } from "node:events"
 import { chmodSync, closeSync, constants, copyFileSync, existsSync, fchmodSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
@@ -328,6 +328,7 @@ test("openWake consumes a retired waiter marker, and close preserves an unconsum
 test("receiver close with a disconnected TTL waiter keeps a marker-writable directory", { timeout: 15_000 }, async t => {
   const w = await place(t, { withState: true })
   const first = await w.open(1)
+  first.armed()
   const waiter = start(t, first.text)
   first.close()
   const directory = wakeDirectory(w.temporary, w.state)
@@ -340,11 +341,15 @@ test("receiver close with a disconnected TTL waiter keeps a marker-writable dire
   const next = await w.open(1)
   assert.equal(next.expired, true)
   assert.equal(existsSync(`${socket}.expired`), false)
+  assert.equal(existsSync(socket.replace(/\.sock$/, ".ttl")), false)
+  next.close()
+  assert.equal(existsSync(directory), false)
 })
 
 test("receiver close keeps an unconsumed TTL expiry marker for the next receiver", async t => {
   const w = await place(t, { withState: true })
   const wake = await w.open(30)
+  wake.armed()
   const directory = wakeDirectory(w.temporary, w.state)
   const socket = join(directory, `${createHash("sha256").update("conversation-1").digest("hex").slice(0, 12)}.sock`)
   writeFileSync(`${socket}.expired`, "", { mode: 0o600, flag: "wx" })
@@ -354,6 +359,47 @@ test("receiver close keeps an unconsumed TTL expiry marker for the next receiver
   const next = await w.open(30)
   assert.equal(next.expired, true)
   assert.equal(existsSync(`${socket}.expired`), false)
+  assert.equal(existsSync(socket.replace(/\.sock$/, ".ttl")), false)
+  next.close()
+  assert.equal(existsSync(directory), false)
+})
+
+test("receiver close removes the TTL handoff once the limit is disabled", async t => {
+  const w = await place(t, { withState: true })
+  const timed = await w.open(30)
+  timed.armed()
+  const directory = wakeDirectory(w.temporary, w.state)
+  const socket = join(directory, `${createHash("sha256").update("conversation-1").digest("hex").slice(0, 12)}.sock`)
+  const ttl = socket.replace(/\.sock$/, ".ttl")
+  timed.close()
+  assert.equal(existsSync(ttl), true)
+  const plain = await openWake("conversation-1", () => {}, w.temporary, w.state, 0)
+  t.after(() => plain.close())
+  assert.equal(existsSync(ttl), false)
+  plain.close()
+  assert.equal(existsSync(directory), false)
+})
+
+test("a waiter expiry replaces a hard-linked marker without truncating the linked file", { timeout: 10_000 }, async t => {
+  const w = waiterCopy(t)
+  const victim = join(w.directory, "victim")
+  writeFileSync(victim, "keep me")
+  linkSync(victim, `${w.socket}.expired`)
+  const waiter = w.start("1")
+  assert.deepEqual(await waiter.ended, [0, null])
+  assert.equal(readFileSync(victim, "utf8"), "keep me")
+  const info = statSync(`${w.socket}.expired`)
+  assert.deepEqual([info.isFile(), info.size, info.mode & 0o777, info.nlink], [true, 0, 0o600, 1])
+})
+
+test("a waiter expiry replaces a planted FIFO marker without blocking", { timeout: 10_000, skip: process.platform === "win32" }, async t => {
+  const w = waiterCopy(t)
+  execFileSync("mkfifo", [`${w.socket}.expired`])
+  const waiter = w.start("1")
+  assert.deepEqual(await waiter.ended, [0, null])
+  assert.equal(waiter.stdout, EXPIRED)
+  const info = statSync(`${w.socket}.expired`)
+  assert.deepEqual([info.isFile(), info.size, info.mode & 0o777], [true, 0, 0o600])
 })
 
 test("concurrent opens and close share wake.id and keep active directory until last close", async t => {

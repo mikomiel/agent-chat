@@ -114,6 +114,8 @@ func (r *receiver) onAntigravityStop(q hookRequest, l *link) {
 	r.wake.asked, r.wake.expired = true, false
 	if !r.send(l, statusReply{OK: true, Arm: arm}) || r.receipt(l, refusalWait) == "refused" {
 		r.wake.asked = false
+	} else {
+		r.wake.place.armed()
 	}
 }
 

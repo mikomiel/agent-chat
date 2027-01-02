@@ -577,6 +577,7 @@ func TestWakePlacePreservesTTLHandoffAcrossClose(t *testing.T) {
 			s := newSource(t)
 			s.maxDisconnected = 45
 			p := mustOpen(t, s)
+			p.armed()
 			directory, socket := p.directory, p.listener.path
 			if writeBefore {
 				write(t, socket+".expired", "")
@@ -598,7 +599,36 @@ func TestWakePlacePreservesTTLHandoffAcrossClose(t *testing.T) {
 			if _, err := os.Lstat(socket + ".expired"); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("the marker stays: %v", err)
 			}
+			if _, err := os.Lstat(ttlMarker(socket)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the TTL handoff stays after consumption: %v", err)
+			}
+			next.close()
+			if _, err := os.Lstat(directory); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the directory stays after the consumed close: %v", err)
+			}
 		})
+	}
+}
+
+func TestWakePlaceRemovesTTLHandoffWhenDisabled(t *testing.T) {
+	s := newSource(t)
+	s.maxDisconnected = 45
+	p := mustOpen(t, s)
+	p.armed()
+	directory, socket := p.directory, p.listener.path
+	p.close()
+	if _, err := os.Lstat(directory); err != nil {
+		t.Fatalf("the wake directory after close: %v", err)
+	}
+	disabled := s
+	disabled.maxDisconnected = 0
+	next := mustOpen(t, disabled)
+	if _, err := os.Lstat(ttlMarker(socket)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the TTL handoff stays after disablement: %v", err)
+	}
+	next.close()
+	if _, err := os.Lstat(directory); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the directory stays after disablement close: %v", err)
 	}
 }
 

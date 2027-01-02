@@ -163,6 +163,7 @@ func (r *receiver) pollForWaiters() {
 		if len(fresh) == 0 || !ready() || !r.send(r.wake.waiters[len(r.wake.waiters)-1], "wake") {
 			return nil
 		}
+		r.wake.place.disarmed()
 		r.active = r.host.mono() // the turn that this starts must find this receiver
 		if r.wake.woken == nil {
 			r.wake.woken = map[string]time.Duration{}
@@ -192,6 +193,7 @@ type wakePlace struct {
 	listener        *listener
 	request         string
 	expired         bool // a valid <socket>.expired mark was consumed while opening
+	ttl             bool // the waiter can retire after a disconnected time
 }
 
 // openPlace is openWake in wake.js. All sessions of one state directory share the directory and the waiter in it.
@@ -200,7 +202,7 @@ func openPlace(source wakeSource, onWaiter func(jsontext.Value, *link)) (*wakePl
 	if err != nil {
 		return nil, err
 	}
-	place := &wakePlace{lock: filepath.Join(source.state, "wake.lock")}
+	place := &wakePlace{lock: filepath.Join(source.state, "wake.lock"), ttl: source.maxDisconnected > 0}
 	for end := time.Now().Add(wakeLockWait); ; time.Sleep(wakeLockPause) {
 		err := takeWakeLock(place.lock)
 		if err == nil {
@@ -220,10 +222,8 @@ func openPlace(source wakeSource, onWaiter func(jsontext.Value, *link)) (*wakePl
 	if len(socket) > local.MaxSocketPath {
 		return nil, errSocketPath
 	}
-	if source.maxDisconnected > 0 {
-		if err := putFile(filepath.Join(place.directory, id+".ttl"), 0o600, strings.NewReader("")); err != nil {
-			return nil, err
-		}
+	if source.maxDisconnected <= 0 {
+		os.Remove(ttlMarker(socket))
 	}
 	command, err := source.putWaiter(place.directory, id, socket, source.maxDisconnected)
 	if err != nil {
@@ -367,7 +367,30 @@ func consumeExpired(socket string) bool {
 		return false
 	}
 	os.Remove(path)
+	os.Remove(ttlMarker(socket))
 	return true
+}
+
+// ttlMarker is the private file that keeps a wake directory across receiver close while a TTL waiter may still write its
+// expiry marker. It is created when a waiter is armed and removed when the handoff is consumed, woken or disabled.
+func ttlMarker(socket string) string {
+	return strings.TrimSuffix(socket, ".sock") + ".ttl"
+}
+
+// armed records that this receiver asked for a TTL waiter. It leaves no file when the waiter has no expiry limit.
+func (p *wakePlace) armed() {
+	if p == nil || !p.ttl || p.listener == nil {
+		return
+	}
+	_ = putFile(ttlMarker(p.listener.path), 0o600, strings.NewReader(""))
+}
+
+// disarmed removes the handoff file once the waiter woke or the limit is off, so the next close can remove the directory.
+func (p *wakePlace) disarmed() {
+	if p == nil || p.listener == nil {
+		return
+	}
+	os.Remove(ttlMarker(p.listener.path))
 }
 
 func quote(text string) string { return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'" }

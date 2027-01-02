@@ -3,8 +3,8 @@ package main
 import (
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
-	"syscall"
 	"time"
 )
 
@@ -52,11 +52,21 @@ func idle(socket string, maxDisconnected time.Duration) int {
 	}
 }
 
-// expire writes the empty private marker that a receiver consumes. Its failure is ignored: the waiter still ends.
+// expire writes the empty private marker that a receiver consumes. It uses a fresh private file renamed over the marker, so a
+// planted hard link or FIFO can neither be truncated nor block the waiter. Its failure is ignored: the waiter still ends.
 func expire(socket string) {
-	file, err := os.OpenFile(socket+".expired", os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600)
-	if err == nil {
-		file.Close()
+	path := socket + ".expired"
+	file, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return
+	}
+	temporary := file.Name()
+	if err := file.Close(); err != nil {
+		os.Remove(temporary)
+		return
+	}
+	if err := os.Rename(temporary, path); err != nil {
+		os.Remove(temporary)
 	}
 }
 
