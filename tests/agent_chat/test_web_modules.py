@@ -31,16 +31,22 @@ import {
 } from "./api.js";
 import { bdi, definition, el, h, reconcileRows, text } from "./dom.js";
 import {
+  BODY_COLLAPSE_CHARS,
+  BODY_COLLAPSE_LINES,
   NEWEST,
   QUESTION_KINDS,
+  RECEIPT_INLINE_LIMIT,
   REF_KEY,
   ROLE_LABELS,
   ROLE_ORDER,
   buildParticipantSearchText,
+  classifyReceipt,
   cursorValid,
   fleetSummary,
   formatAge,
+  formatDeliveryAttempt,
   formatTimestamp,
+  isLongBody,
   noticeTone,
   roomAttentionCounts,
   roomDisplayName,
@@ -50,6 +56,7 @@ import {
   sessionName,
   slotLine,
   sortParticipantsOnlineFirst,
+  summarizeReceipts,
   threadConsultationClosed,
   threadTitle,
   uuid,
@@ -237,19 +244,61 @@ test("dom helpers insert untrusted text as text nodes and reject raw HTML props"
       this.dataset = {};
       this.listeners = {};
       this.textContent = "";
-      this.className = "";
+      this._className = "";
+      this.open = false;
+      this.classList = {
+        contains: (name) => this._className.split(/\s+/).filter(Boolean).includes(name),
+        add: (...names) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const name of names) set.add(name);
+          this._className = [...set].join(" ");
+        },
+        remove: (...names) => {
+          const drop = new Set(names);
+          this._className = this._className.split(/\s+/).filter((c) => c && !drop.has(c)).join(" ");
+        },
+      };
     }
+    get className() { return this._className; }
+    set className(value) { this._className = String(value ?? ""); }
     append(...items) { this.children.push(...items); }
     setAttribute(key, value) { this.attrs[key] = value; }
     addEventListener(event, fn) { this.listeners[event] = fn; }
-    contains() { return false; }
+    contains(target) {
+      if (this === target) return true;
+      return this.children.some((child) => typeof child?.contains === "function" && child.contains(target));
+    }
+    _matches(selector) {
+      return selector.split(",").some((part) => {
+        const trimmed = part.trim();
+        const tagMatch = trimmed.match(/^[a-z0-9-]+/i);
+        if (tagMatch && this.tagName !== tagMatch[0]) return false;
+        const classes = [...trimmed.matchAll(/\.([A-Za-z0-9_-]+)/g)].map((m) => m[1]);
+        return classes.every((name) => this.classList.contains(name));
+      });
+    }
+    querySelectorAll(selector) {
+      const out = [];
+      const walk = (node) => {
+        for (const child of node.children ?? []) {
+          if (!child || typeof child._matches !== "function") continue;
+          if (child._matches(selector)) out.push(child);
+          walk(child);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+    remove() {}
     insertBefore(node, ref) {
       const idx = ref ? this.children.indexOf(ref) : -1;
       if (idx === -1) this.children.push(node);
       else this.children.splice(idx, 0, node);
     }
+    focus() { document.activeElement = this; }
     get outerHTML() {
-      return `<${this.tagName}>${this.textContent}</${this.tagName}>`;
+      return `<${this.tagName} class="${this._className}">${this.textContent}</${this.tagName}>`;
     }
   }
   const byId = new Map();
@@ -298,6 +347,52 @@ test("dom helpers insert untrusted text as text nodes and reject raw HTML props"
   same.textContent = "one";
   reconcileRows(list, [same]);
   assert.equal(list.children[0], first);
+
+  const msgList = new FakeNode("ol");
+  const buildMsg = (tag, bodyText) => {
+    const row = new FakeNode("li");
+    row.dataset.messageId = "m1";
+    row.textContent = tag;
+    const body = new FakeNode("p");
+    body.className = "body is-clamped";
+    body.textContent = bodyText;
+    const toggle = new FakeNode("button");
+    toggle.className = "ghost compact body-toggle";
+    toggle.dataset.collapseLabel = "Zwiń";
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.textContent = "Pokaż całość";
+    const ledger = new FakeNode("details");
+    ledger.className = "receipt-ledger";
+    const ledgerSummary = new FakeNode("summary");
+    ledgerSummary.className = "receipt-ledger-summary";
+    ledger.append(ledgerSummary);
+    const evidence = new FakeNode("details");
+    evidence.className = "message-evidence";
+    const evidenceSummary = new FakeNode("summary");
+    evidenceSummary.className = "message-evidence-summary";
+    evidence.append(evidenceSummary);
+    row.append(body, toggle, ledger, evidence);
+    return { row, body, toggle, ledger, evidence, evidenceSummary };
+  };
+  const oldMsg = buildMsg("v1", "long body");
+  reconcileRows(msgList, [oldMsg.row]);
+  oldMsg.body.classList.remove("is-clamped");
+  oldMsg.body.classList.add("is-expanded");
+  oldMsg.ledger.open = true;
+  oldMsg.evidence.open = true;
+  globalThis.document.activeElement = oldMsg.evidenceSummary;
+
+  const newMsg = buildMsg("v2", "long body");
+  reconcileRows(msgList, [newMsg.row]);
+  assert.equal(msgList.children[0], newMsg.row);
+  assert.equal(newMsg.ledger.open, true);
+  assert.equal(newMsg.evidence.open, true);
+  assert.equal(newMsg.body.classList.contains("is-expanded"), true);
+  assert.equal(newMsg.body.classList.contains("is-clamped"), false);
+  assert.equal(newMsg.toggle.attrs["aria-expanded"], "true");
+  assert.equal(newMsg.toggle.textContent, "Zwiń");
+  assert.equal(globalThis.document.activeElement, newMsg.evidenceSummary);
+
   assert.throws(() => h("div", { innerHTML: payload }), /FORBIDDEN_DOM_PROP:innerHTML/);
   assert.throws(() => h("div", { outerHTML: payload }), /FORBIDDEN_DOM_PROP:outerHTML/);
   assert.throws(() => h("div", { insertAdjacentHTML: payload }), /FORBIDDEN_DOM_PROP:insertAdjacentHTML/);
@@ -329,6 +424,231 @@ test("noticeTone, senderInitial, and buildParticipantSearchText handle roster he
   assert.ok(search.includes("claude · node-a · abcdef12"));
   assert.ok(search.includes("org/repo::lane-1"));
   assert.ok(search.includes("claude-test"));
+});
+
+test("reconcileRows matches details disclosures by className without swapping", () => {
+  class DisclosureNode {
+    constructor(tag, className = "") {
+      this.tagName = tag;
+      this.className = className;
+      this.children = [];
+      this.dataset = {};
+      this.open = false;
+      this.textContent = "";
+    }
+    append(...items) { this.children.push(...items); }
+    contains() { return false; }
+    querySelectorAll(selector) {
+      if (selector !== "details") return [];
+      return this.children.filter((child) => child.tagName === "details");
+    }
+    querySelector() { return null; }
+    remove() {}
+    insertBefore(node, ref) {
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx === -1) this.children.push(node);
+      else this.children.splice(idx, 0, node);
+    }
+    get outerHTML() { return `<${this.tagName}>${this.textContent}</${this.tagName}>`; }
+  }
+  globalThis.document = { activeElement: null };
+  const list = new DisclosureNode("ol");
+  const oldRow = new DisclosureNode("li");
+  oldRow.dataset.messageId = "m2";
+  oldRow.textContent = "old";
+  const oldLedger = new DisclosureNode("details", "receipt-ledger");
+  oldLedger.open = true;
+  const oldEvidence = new DisclosureNode("details", "message-evidence");
+  oldRow.append(oldLedger, oldEvidence);
+  reconcileRows(list, [oldRow]);
+
+  const newRow = new DisclosureNode("li");
+  newRow.dataset.messageId = "m2";
+  newRow.textContent = "new";
+  const newEvidence = new DisclosureNode("details", "message-evidence");
+  newRow.append(newEvidence);
+  reconcileRows(list, [newRow]);
+  assert.equal(newEvidence.open, false);
+
+  const fallbackOld = new DisclosureNode("li");
+  fallbackOld.dataset.messageId = "m3";
+  fallbackOld.textContent = "old";
+  const unnamedOld = new DisclosureNode("details", "");
+  unnamedOld.open = true;
+  fallbackOld.append(unnamedOld);
+  reconcileRows(list, [fallbackOld]);
+  const fallbackNew = new DisclosureNode("li");
+  fallbackNew.dataset.messageId = "m3";
+  fallbackNew.textContent = "new";
+  const unnamedNew = new DisclosureNode("details", "");
+  fallbackNew.append(unnamedNew);
+  reconcileRows(list, [fallbackNew]);
+  assert.equal(unnamedNew.open, true);
+});
+
+test("receipt classification, aggregation, delivery attempts, and body collapse boundaries", () => {
+  assert.equal(RECEIPT_INLINE_LIMIT, 3);
+  assert.equal(BODY_COLLAPSE_CHARS, 700);
+  assert.equal(BODY_COLLAPSE_LINES, 12);
+
+  assert.equal(isLongBody(null), false);
+  assert.equal(isLongBody(""), false);
+  assert.equal(isLongBody("a".repeat(700)), false);
+  assert.equal(isLongBody("a".repeat(701)), true);
+  assert.equal(isLongBody("x\n".repeat(11) + "x"), false);
+  assert.equal(isLongBody("x\n".repeat(12) + "x"), true);
+
+  assert.equal(formatDeliveryAttempt(null), "—");
+  assert.equal(formatDeliveryAttempt({}), "—");
+  assert.equal(formatDeliveryAttempt({ outcome: "handed", reason: null }), "handed");
+  assert.equal(formatDeliveryAttempt({ outcome: "deferred", reason: "busy" }), "deferred (busy)");
+
+  const enMap = {
+    "Odpowiedziano": "Replied",
+    "Potwierdzono (ACK)": "Acknowledged (ACK)",
+    "Przekazano": "Handed",
+    "W trakcie przekazywania": "Delivering",
+    "Zapisano": "Stored",
+    "Oczekuje": "Pending",
+    "Niepewne": "Uncertain",
+    "Niepewne ({reason})": "Uncertain ({reason})",
+    "Błąd dostarczenia": "Delivery failed",
+    "Błąd dostarczenia ({reason})": "Delivery failed ({reason})",
+    "Odroczone": "Deferred",
+    "Odroczone ({reason})": "Deferred ({reason})",
+    "Potwierdzenia: {confirmed}/{total}": "Confirmed: {confirmed}/{total}",
+    "przekazano: {count}": "handed: {count}",
+    "problemy: {count}": "issues: {count}",
+  };
+  const en = (s, values = {}) =>
+    (enMap[s] ?? s).replace(/\{([A-Za-z0-9_]+)\}/g, (m, k) => (k in values ? String(values[k]) : m));
+
+  assert.deepEqual(
+    classifyReceipt({
+      replying_message_id: "r1",
+      acknowledged_at: "t2",
+      uncertainty_reason: "u",
+      handed_at: "t1",
+      stored_at: "t0",
+      delivery: { outcome: "failed", reason: "native_unavailable" },
+    }),
+    { code: "replied", tone: "is-replied", reason: null, label: "Odpowiedziano" },
+  );
+  assert.deepEqual(
+    classifyReceipt({
+      acknowledged_at: "t2",
+      uncertainty_reason: "u",
+      handed_at: "t1",
+      stored_at: "t0",
+      delivery: { outcome: "deferred", reason: "busy" },
+    }, en),
+    { code: "acknowledged", tone: "is-acked", reason: null, label: "Acknowledged (ACK)" },
+  );
+  assert.deepEqual(
+    classifyReceipt({
+      uncertainty_reason: "delivery_exhausted",
+      handed_at: "t1",
+      stored_at: "t0",
+      delivery: { outcome: "failed", reason: "native_unavailable" },
+    }, en),
+    { code: "uncertain", tone: "is-uncertain", reason: "delivery_exhausted", label: "Uncertain (delivery_exhausted)" },
+  );
+  assert.deepEqual(
+    classifyReceipt({ handed_at: "t1", stored_at: "t0", delivery: { outcome: "deferred", reason: "busy" } }),
+    { code: "handed", tone: "is-handed", reason: null, label: "Przekazano" },
+  );
+  assert.deepEqual(
+    classifyReceipt({ stored_at: "t0", delivery: { outcome: "uncertain", reason: "transport_ambiguous" } }),
+    {
+      code: "uncertain",
+      tone: "is-uncertain",
+      reason: "transport_ambiguous",
+      label: "Niepewne (transport_ambiguous)",
+    },
+  );
+  assert.deepEqual(
+    classifyReceipt({ stored_at: "t0", delivery: { outcome: "uncertain", reason: null } }, en),
+    { code: "uncertain", tone: "is-uncertain", reason: null, label: "Uncertain" },
+  );
+  assert.deepEqual(
+    classifyReceipt({ stored_at: "t0", delivery: { outcome: "failed", reason: "native_unavailable" } }),
+    {
+      code: "failed",
+      tone: "is-failed",
+      reason: "native_unavailable",
+      label: "Błąd dostarczenia (native_unavailable)",
+    },
+  );
+  assert.deepEqual(
+    classifyReceipt({ stored_at: "t0", delivery: { outcome: "failed", reason: null } }, en),
+    { code: "failed", tone: "is-failed", reason: null, label: "Delivery failed" },
+  );
+  assert.deepEqual(
+    classifyReceipt({ stored_at: "t0", delivery: { outcome: "deferred", reason: "busy" } }),
+    { code: "deferred", tone: "is-deferred", reason: "busy", label: "Odroczone (busy)" },
+  );
+  assert.deepEqual(
+    classifyReceipt({ stored_at: "t0", delivery: { outcome: "deferred", reason: null } }, en),
+    { code: "deferred", tone: "is-deferred", reason: null, label: "Deferred" },
+  );
+  assert.deepEqual(
+    classifyReceipt({ stored_at: "t0", delivery: { outcome: "claimed", reason: null } }, en),
+    { code: "claimed", tone: "is-claimed", reason: null, label: "Delivering" },
+  );
+  assert.deepEqual(
+    classifyReceipt({ stored_at: "t0", delivery: null }),
+    { code: "stored", tone: "is-stored", reason: null, label: "Zapisano" },
+  );
+  assert.deepEqual(
+    classifyReceipt({}),
+    { code: "pending", tone: "is-stored", reason: null, label: "Oczekuje" },
+  );
+
+  const emptySummary = summarizeReceipts([]);
+  assert.equal(emptySummary.total, 0);
+  assert.equal(emptySummary.tone, "is-stored");
+  assert.equal(emptySummary.hasWarning, false);
+  assert.equal(emptySummary.label, "Potwierdzenia: 0/0");
+
+  const acked = summarizeReceipts([{ replying_message_id: "r1" }, { acknowledged_at: "t1" }]);
+  assert.equal(acked.tone, "is-acked");
+  assert.equal(acked.confirmed, 2);
+  assert.equal(acked.label, "Potwierdzenia: 2/2");
+
+  const handedAll = summarizeReceipts([{ acknowledged_at: "t1" }, { handed_at: "t2" }]);
+  assert.equal(handedAll.tone, "is-handed");
+  assert.equal(handedAll.label, "Potwierdzenia: 1/2 · przekazano: 1");
+
+  const deferredOnly = summarizeReceipts([
+    { stored_at: "t0", delivery: { outcome: "deferred", reason: "busy" } },
+    { stored_at: "t0" },
+  ]);
+  assert.equal(deferredOnly.tone, "is-deferred");
+  assert.equal(deferredOnly.hasWarning, true);
+  assert.equal(deferredOnly.pending, 1);
+  assert.equal(deferredOnly.label, "Potwierdzenia: 0/2 · problemy: 1");
+
+  const uncertainBeatsDeferred = summarizeReceipts([
+    { stored_at: "t0", delivery: { outcome: "deferred", reason: "busy" } },
+    { stored_at: "t0", uncertainty_reason: "claim_expired" },
+  ]);
+  assert.equal(uncertainBeatsDeferred.tone, "is-uncertain");
+
+  const mixed = summarizeReceipts([
+    { replying_message_id: "r1" },
+    { handed_at: "t1" },
+    { stored_at: "t0", uncertainty_reason: "claim_expired" },
+    { stored_at: "t0", delivery: { outcome: "failed", reason: "native_unavailable" } },
+    { stored_at: "t0", delivery: { outcome: "claimed" } },
+  ], en);
+  assert.equal(mixed.total, 5);
+  assert.equal(mixed.confirmed, 1);
+  assert.equal(mixed.handed, 1);
+  assert.equal(mixed.issues, 2);
+  assert.equal(mixed.pending, 1);
+  assert.equal(mixed.hasWarning, true);
+  assert.equal(mixed.tone, "is-failed");
+  assert.equal(mixed.label, "Confirmed: 1/5 · handed: 1 · issues: 2");
 });
 """
 
